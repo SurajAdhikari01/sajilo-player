@@ -5,7 +5,6 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use libmpv2::Mpv;
-use std::fmt::Write as _;
 
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT};
@@ -20,6 +19,8 @@ pub enum PlayerAction {
     SearchSubtitles,
     /// Play the next episode of the series.
     NextEpisode,
+    /// Leave the video page (or full screen) while it keeps playing.
+    Back,
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
@@ -33,6 +34,12 @@ pub struct VideoFrame<'a> {
     pub pieces: &'a [u8],
     /// A next episode exists, so show the skip button.
     pub has_next: bool,
+    /// Where the layout put the video this frame.
+    pub slot: &'a std::cell::Cell<Option<Rect>>,
+    /// Only reserve the space: the app draws the video on top while it animates.
+    pub floating: bool,
+    /// The video is moving between places; keep the controls out of the way.
+    pub moving: bool,
 }
 
 /// Playback state read from mpv each frame.
@@ -75,16 +82,19 @@ pub fn show(
 ) -> Vec<PlayerAction> {
     let mut actions = Vec::new();
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let ppp = ui.ctx().pixels_per_point();
-    *video.render_px = [px(rect.width() * ppp), px(rect.height() * ppp)];
+    video.slot.set(Some(rect));
+    if video.floating {
+        return actions;
+    }
+    // Keep mpv's render size while the video glides between places: resizing its
+    // framebuffer every frame of the move made the animation stutter. The frame is
+    // scaled meanwhile and re-rendered sharp once it lands.
+    if !video.moving {
+        let ppp = ui.ctx().pixels_per_point();
+        *video.render_px = [px(rect.width() * ppp), px(rect.height() * ppp)];
+    }
 
-    let radius = if fullscreen {
-        0
-    } else if compact {
-        12
-    } else {
-        18
-    };
+    let radius = if compact { 12 } else { 0 };
     ui.painter().rect_filled(rect, radius, Color32::BLACK);
     if let Some(texture) = video.texture {
         egui::Image::new((texture, rect.size()))
@@ -92,6 +102,9 @@ pub fn show(
             .paint_at(ui, rect);
     }
 
+    if !compact {
+        seek_flash(ui, rect);
+    }
     let mpv = video.mpv;
     let status = Status::read(mpv);
     if status.waiting {
@@ -115,20 +128,31 @@ pub fn show(
     // Keep the controls (and so any open menu) up while a menu is open, even when the
     // pointer moves onto the part of the menu that sticks out above the video.
     // Otherwise they hide after a short rest of the mouse, unless it is on the bar itself.
-    let show_controls = status.paused
-        || egui::Popup::is_any_open(ui.ctx())
-        || (ui.rect_contains_pointer(rect) && !pointer_resting(ui, rect));
-    if !show_controls {
+    let show_controls = !video.moving
+        && (status.paused
+            || egui::Popup::is_any_open(ui.ctx())
+            || (ui.rect_contains_pointer(rect) && !pointer_resting(ui, rect)));
+    // Fade the controls in and out instead of popping them.
+    let opacity =
+        ui.ctx()
+            .animate_bool_with_time(ui.scope_id().with("controls"), show_controls, 0.2);
+    lift_subtitles(ui, mpv, rect, if compact { 0.0 } else { opacity });
+    if !compact && video.has_next && !video.moving {
+        next_episode_prompt(ui, rect, mpv, &status, opacity, &mut actions);
+    }
+    if opacity <= 0.0 {
         if fullscreen {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }
         return actions;
     }
 
+    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    controls.multiply_opacity(opacity);
     if compact {
-        compact_controls(ui, rect, mpv, &status, &mut actions);
+        compact_controls(&controls, rect, mpv, &status, &mut actions);
     } else {
-        full_controls(ui, rect, video, &status, fullscreen, &mut actions);
+        full_controls(&controls, rect, video, &status, fullscreen, &mut actions);
     }
     actions
 }
@@ -168,7 +192,7 @@ fn pointer_resting(ui: &Ui, rect: Rect) -> bool {
 }
 
 fn full_controls(
-    ui: &mut Ui,
+    ui: &Ui,
     rect: Rect,
     video: &VideoFrame<'_>,
     status: &Status,
@@ -176,7 +200,7 @@ fn full_controls(
     actions: &mut Vec<PlayerAction>,
 ) {
     let mpv = video.mpv;
-    let bar_height = 96.0;
+    let bar_height = 150.0;
     let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bar_height), rect.max);
     theme::vertical_gradient(
         ui,
@@ -185,118 +209,171 @@ fn full_controls(
         Color32::from_black_alpha(220),
     );
 
+    // Top bar: a soft shade with Back on the left; it fades with the other controls.
+    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 84.0));
+    theme::vertical_gradient(
+        ui,
+        top,
+        Color32::from_black_alpha(170),
+        Color32::TRANSPARENT,
+    );
+    if back_button(
+        ui,
+        rect.left_top() + vec2(18.0, 14.0),
+        if fullscreen {
+            "Exit full screen"
+        } else {
+            "Back"
+        },
+    )
+    .clicked()
+    {
+        actions.push(PlayerAction::Back);
+    }
+
     // Close in the top-right corner.
     let close = Rect::from_min_size(rect.right_top() + vec2(-52.0, 14.0), vec2(38.0, 38.0));
     if round_button(ui, close, Icon::X, "Close video").clicked() {
         actions.push(PlayerAction::Close);
     }
 
-    // Seek bar with buffered range.
+    // Layout: a full-width seek bar, then a row of dark capsules: play on its own,
+    // then volume and time on the left, and every other control grouped on the right.
+    let row: f32 = 48.0;
+    let row_top = rect.bottom() - row - 16.0;
+    let y = row_top + row / 2.0;
     let track = Rect::from_min_max(
-        pos2(rect.left() + 24.0, bar.top() + 30.0),
-        pos2(rect.right() - 24.0, bar.top() + 36.0),
+        pos2(rect.left() + 20.0, row_top - 22.0),
+        pos2(rect.right() - 20.0, row_top - 18.0),
     );
     seek_bar(ui, track, video, status);
 
-    // Buttons row.
-    let y = rect.bottom() - 30.0;
-    let mut x = rect.left() + 20.0;
-    let button = |ui: &mut Ui, x: &mut f32, icon: Icon, tip: &str| {
-        let r = Rect::from_center_size(pos2(*x + 18.0, y), vec2(36.0, 36.0));
-        *x += 42.0;
-        icon_button(ui, r, icon, tip).clicked()
-    };
+    let mut x = rect.left() + 16.0;
+    // Play / pause in its own circle.
+    let play = Rect::from_min_size(pos2(x, row_top), vec2(row, row));
+    capsule(ui, play);
     let play_icon = if status.paused {
         Icon::Play
     } else {
         Icon::Pause
     };
-    if button(ui, &mut x, play_icon, "Play / pause (Space)") {
+    if icon_button(ui, play, play_icon, "Play / pause (Space)").clicked() {
         toggle_pause(mpv, status.paused);
     }
-    if button(ui, &mut x, Icon::RotateCcw, "Back 10 seconds (←)") {
-        seek_relative(mpv, -10.0);
+    x += row + 8.0;
+
+    if video.has_next {
+        let next = Rect::from_min_size(pos2(x, row_top), vec2(row, row));
+        capsule(ui, next);
+        if icon_button(ui, next, Icon::SkipForward, "Next episode").clicked() {
+            actions.push(PlayerAction::NextEpisode);
+        }
+        x += row + 8.0;
     }
-    if button(ui, &mut x, Icon::RotateCw, "Forward 10 seconds (→)") {
-        seek_relative(mpv, 10.0);
-    }
-    if video.has_next && button(ui, &mut x, Icon::SkipForward, "Next episode") {
-        actions.push(PlayerAction::NextEpisode);
-    }
+
+    // Volume: icon plus slider in one capsule.
+    let volume = Rect::from_min_size(pos2(x, row_top), vec2(row + 104.0, row));
+    capsule(ui, volume);
     let volume_icon = if status.muted || status.volume <= 0.0 {
         Icon::VolumeX
     } else {
         Icon::Volume2
     };
-    if button(ui, &mut x, volume_icon, "Mute (M)") {
+    if icon_button(
+        ui,
+        Rect::from_min_size(volume.min, vec2(row, row)),
+        volume_icon,
+        "Mute (M)",
+    )
+    .clicked()
+    {
         let _ignored = mpv.set_property("mute", !status.muted);
     }
-    let slider = Rect::from_min_size(pos2(x, y - 10.0), vec2(90.0, 20.0));
-    let mut volume = status.volume;
-    if ui
-        .place(
-            slider,
-            egui::Slider::new(&mut volume, 0.0..=100.0).show_value(false),
-        )
-        .changed()
-    {
-        let _ignored = mpv.set_property("volume", volume);
-    }
-    x += 104.0;
+    volume_slider(
+        ui,
+        Rect::from_min_size(pos2(volume.left() + row - 4.0, y - 12.0), vec2(96.0, 24.0)),
+        mpv,
+        status,
+    );
+    x = volume.right() + 8.0;
+
+    // Time.
     let time = format!(
         "{} / {}",
         theme::format_time(status.position),
         theme::format_time(status.duration)
     );
-    ui.painter().text(
-        pos2(x, y),
-        Align2::LEFT_CENTER,
-        time,
-        FontId::proportional(14.0),
+    let galley = ui
+        .painter()
+        .layout_no_wrap(time, FontId::proportional(15.0), Color32::WHITE);
+    let time_rect = Rect::from_min_size(pos2(x, row_top), vec2(galley.size().x + 32.0, row));
+    capsule(ui, time_rect);
+    ui.painter().galley(
+        time_rect.center() - galley.size() / 2.0,
+        galley,
         Color32::WHITE,
     );
 
-    let mut x = rect.right() - 20.0;
-    let right_button = |ui: &mut Ui, x: &mut f32, icon: Icon, tip: &str| {
-        let r = Rect::from_center_size(pos2(*x - 18.0, y), vec2(36.0, 36.0));
-        *x -= 42.0;
-        icon_button(ui, r, icon, tip).clicked()
+    // Right group, laid out from the right edge: full screen, subtitles, audio, speed, screenshot.
+    let slots: f32 = 5.0;
+    let group = Rect::from_min_size(
+        pos2(slots.mul_add(-44.0, rect.right() - 16.0) - 8.0, row_top),
+        vec2(slots.mul_add(44.0, 8.0), row),
+    );
+    capsule(ui, group);
+    let slot = |index: f32| {
+        Rect::from_center_size(
+            pos2(index.mul_add(-44.0, group.right() - 26.0), y),
+            vec2(40.0, 40.0),
+        )
     };
+
     let fullscreen_icon = if fullscreen {
         Icon::Minimize
     } else {
         Icon::Maximize
     };
-    if right_button(ui, &mut x, fullscreen_icon, "Full screen (F)") {
+    if icon_button(ui, slot(0.0), fullscreen_icon, "Full screen (F)").clicked() {
         actions.push(PlayerAction::ToggleFullscreen);
     }
-    let subs_rect = Rect::from_center_size(pos2(x - 18.0, y), vec2(36.0, 36.0));
-    let subs = icon_button(ui, subs_rect, Icon::Captions, "Subtitles");
+
+    let subs = icon_button(ui, slot(1.0), Icon::Captions, "Subtitles");
     // Stays open while adjusting timing or sliders; closes on a click outside or Esc.
     let keep_open = egui::PopupCloseBehavior::CloseOnClickOutside;
-    let menu_height = (rect.height() - 120.0).max(160.0);
+    let menu_height = (rect.height() - 140.0).max(160.0);
     egui::Popup::menu(&subs)
         .align(egui::RectAlign::TOP_END)
-        .width(340.0)
+        .width(MENU_WIDTH)
         .close_behavior(keep_open)
         .show(|ui| {
+            menu_style(ui);
             egui::ScrollArea::vertical()
                 .max_height(menu_height)
                 .show(ui, |ui| {
                     track_menu(ui, mpv, "sub", "Subtitles");
-                    ui.separator();
+                    menu_divider(ui);
                     subtitle_adjustments(ui, mpv);
-                    ui.separator();
-                    if ui
-                        .button(icons::with_label(Icon::Search, "Search online…"))
-                        .clicked()
+                    menu_divider(ui);
+                    if menu_row(
+                        ui,
+                        false,
+                        Some(Icon::Search),
+                        "Search online",
+                        "OpenSubtitles",
+                    )
+                    .clicked()
                     {
                         actions.push(PlayerAction::SearchSubtitles);
                         ui.close();
                     }
-                    if ui
-                        .button(icons::with_label(Icon::FolderOpen, "Load from file…"))
-                        .clicked()
+                    if menu_row(
+                        ui,
+                        false,
+                        Some(Icon::FolderOpen),
+                        "Load from file",
+                        ".srt, .ass, .vtt, .sub",
+                    )
+                    .clicked()
                     {
                         ui.close();
                         if let Some(path) = rfd::FileDialog::new()
@@ -309,25 +386,27 @@ fn full_controls(
                     }
                 });
         });
-    let audio_rect = Rect::from_center_size(pos2(x - 60.0, y), vec2(36.0, 36.0));
-    let audio = icon_button(ui, audio_rect, Icon::AudioLines, "Audio track");
+
+    let audio = icon_button(ui, slot(2.0), Icon::AudioLines, "Audio track");
     egui::Popup::menu(&audio)
         .align(egui::RectAlign::TOP_END)
-        .width(300.0)
+        .width(MENU_WIDTH)
         .show(|ui| {
+            menu_style(ui);
             egui::ScrollArea::vertical()
                 .max_height(menu_height)
                 .show(ui, |ui| track_menu(ui, mpv, "audio", "Audio"));
         });
 
     let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-    let speed_rect = Rect::from_center_size(pos2(x - 108.0, y), vec2(48.0, 32.0));
+    let speed_rect = slot(3.0);
     let speed_button = ui
         .interact(speed_rect, ui.scope_id().with("speed"), Sense::click())
-        .on_hover_text("Playback speed ([ and ])");
+        .on_hover_text("Playback speed ([ and ])")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if speed_button.hovered() {
         ui.painter()
-            .rect_filled(speed_rect, 8.0, Color32::from_white_alpha(30));
+            .circle_filled(speed_rect.center(), 20.0, Color32::from_white_alpha(28));
     }
     ui.painter().text(
         speed_rect.center(),
@@ -338,80 +417,243 @@ fn full_controls(
     );
     egui::Popup::menu(&speed_button)
         .align(egui::RectAlign::TOP)
-        .width(110.0)
+        .width(150.0)
         .show(|ui| {
-            ui.label(egui::RichText::new("Speed").strong());
+            menu_style(ui);
+            menu_heading(ui, "Speed");
             for option in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0] {
-                if ui
-                    .selectable_label((speed - option).abs() < 0.01, format_speed(option))
-                    .clicked()
-                {
+                let label = if (option - 1.0f64).abs() < 0.01 {
+                    "Normal".to_owned()
+                } else {
+                    format_speed(option)
+                };
+                if menu_row(ui, (speed - option).abs() < 0.01, None, &label, "").clicked() {
                     let _ignored = mpv.set_property("speed", option);
                 }
             }
         });
 
-    let shot_rect = Rect::from_center_size(pos2(x - 156.0, y), vec2(36.0, 36.0));
-    if icon_button(ui, shot_rect, Icon::Camera, "Screenshot to Pictures/Sajilo").clicked() {
+    if icon_button(ui, slot(4.0), Icon::Camera, "Screenshot to Pictures/Sajilo").clicked() {
         screenshot(mpv);
     }
 }
 
+/// The dark translucent pill behind a group of controls.
+fn capsule(ui: &Ui, rect: Rect) {
+    ui.painter().rect_filled(
+        rect,
+        rect.height() / 2.0,
+        Color32::from_rgba_unmultiplied(28, 28, 32, 170),
+    );
+}
+
+/// Width of the track menus.
+const MENU_WIDTH: f32 = 320.0;
+
+/// Roomier, quieter spacing for the player's menus.
+fn menu_style(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add_space(4.0);
+}
+
+/// A small uppercase section title.
+fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(text.to_uppercase())
+                .size(11.0)
+                .strong()
+                .extra_letter_spacing(0.8)
+                .color(theme::MUTED),
+        );
+    });
+    ui.add_space(4.0);
+}
+
+fn menu_divider(ui: &mut Ui) {
+    ui.add_space(6.0);
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().hline(
+        rect.x_range().shrink(8.0),
+        rect.top(),
+        Stroke::new(1.0, Color32::from_white_alpha(14)),
+    );
+    ui.add_space(7.0);
+}
+
+/// One choice in a menu: a check mark (or icon) column, the name, and an optional
+/// muted detail line. The chosen row is marked with the check, not a filled bar.
+fn menu_row(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Option<Icon>,
+    title: &str,
+    detail: &str,
+) -> egui::Response {
+    let height = if detail.is_empty() { 34.0 } else { 46.0 };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.1);
+    if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 8, Color32::from_white_alpha(alpha(16.0 * hover)));
+    }
+    let mark = pos2(rect.left() + 20.0, rect.center().y);
+    if selected {
+        ui.painter().text(
+            mark,
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Check),
+            FontId::proportional(16.0),
+            ACCENT,
+        );
+    } else if let Some(icon) = icon {
+        ui.painter().text(
+            mark,
+            Align2::CENTER_CENTER,
+            icons::icon(icon),
+            FontId::proportional(15.0),
+            Color32::from_white_alpha(200),
+        );
+    }
+    let left = rect.left() + 40.0;
+    let max_width = rect.right() - left - 8.0;
+    let title_color = if selected {
+        Color32::WHITE
+    } else {
+        Color32::from_white_alpha(225)
+    };
+    let title_galley = ui.painter().layout(
+        title.to_owned(),
+        FontId::proportional(14.0),
+        title_color,
+        max_width,
+    );
+    if detail.is_empty() {
+        ui.painter().galley(
+            pos2(left, rect.center().y - title_galley.size().y / 2.0),
+            title_galley,
+            title_color,
+        );
+    } else {
+        ui.painter()
+            .galley(pos2(left, rect.top() + 6.0), title_galley, title_color);
+        ui.painter().text(
+            pos2(left, rect.bottom() - 8.0),
+            Align2::LEFT_BOTTOM,
+            detail,
+            FontId::proportional(11.5),
+            theme::MUTED,
+        );
+    }
+    response
+}
+
+/// A small round button with an icon, for the timing stepper.
+fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let response = response
+        .on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if response.hovered() {
+        Color32::from_white_alpha(34)
+    } else {
+        Color32::from_white_alpha(14)
+    };
+    ui.painter().circle_filled(rect.center(), 15.0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(14.0),
+        Color32::WHITE,
+    );
+    response
+}
+
+/// A label on the left with its control filling the rest of the row.
+fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
+        ui.add_space(10.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(66.0, 30.0), Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.5),
+            Color32::from_white_alpha(225),
+        );
+        add(ui);
+    });
+}
+
 /// Timing offset, vertical position and size of the subtitles.
 fn subtitle_adjustments(ui: &mut Ui, mpv: &Mpv) {
+    menu_heading(ui, "Adjust");
     let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
-    ui.label(egui::RichText::new("Timing").strong());
-    ui.horizontal(|ui| {
-        for (label, step) in [("−1s", -1.0), ("−0.1s", -0.1)] {
-            if ui.small_button(label).clicked() {
-                let _ignored = mpv.set_property("sub-delay", delay + step);
-            }
+    adjust_row(ui, "Delay", |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if mini_button(ui, Icon::Minus, "Earlier by 0.1 s (Z)").clicked() {
+            let _ignored = mpv.set_property("sub-delay", delay - 0.1);
         }
-        let mut ms = (delay * 1000.0).round();
-        let field = egui::DragValue::new(&mut ms)
-            .speed(10.0)
-            .suffix(" ms")
-            .custom_formatter(|v, _| format!("{v:+.0}"));
-        if ui.add(field).changed() {
-            let _ignored = mpv.set_property("sub-delay", ms / 1000.0);
+        let (value, _) = ui.allocate_exact_size(vec2(64.0, 30.0), Sense::hover());
+        let text = if delay.abs() < 0.05 {
+            "In sync".to_owned()
+        } else {
+            format!("{delay:+.1} s")
+        };
+        ui.painter().text(
+            value.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(13.5),
+            Color32::WHITE,
+        );
+        if mini_button(ui, Icon::Plus, "Later by 0.1 s (X)").clicked() {
+            let _ignored = mpv.set_property("sub-delay", delay + 0.1);
         }
-        for (label, step) in [("+0.1s", 0.1), ("+1s", 1.0)] {
-            if ui.small_button(label).clicked() {
-                let _ignored = mpv.set_property("sub-delay", delay + step);
-            }
-        }
-        if ui.small_button("Reset").clicked() {
+        if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked() {
             let _ignored = mpv.set_property("sub-delay", 0.0);
         }
     });
-    ui.label(
-        egui::RichText::new("Positive shows subtitles later, negative earlier. Shortcut: Z / X.")
-            .size(11.0)
-            .color(theme::MUTED),
-    );
 
+    let width = |ui: &Ui| (ui.available_width() - 60.0).max(80.0);
     let mut position = mpv.get_property::<f64>("sub-pos").unwrap_or(100.0);
-    ui.horizontal(|ui| {
-        ui.label("Position");
+    adjust_row(ui, "Position", |ui| {
+        ui.spacing_mut().slider_width = width(ui);
         if ui
             .add(egui::Slider::new(&mut position, 50.0..=100.0).show_value(false))
             .changed()
         {
             let _ignored = mpv.set_property("sub-pos", position.round());
         }
+        let label = if position >= 99.5 {
+            "Low".to_owned()
+        } else {
+            format!("{:.0}%", 100.0 - position)
+        };
+        ui.label(egui::RichText::new(label).size(12.5).color(theme::MUTED));
     });
     let mut scale = mpv.get_property::<f64>("sub-scale").unwrap_or(1.0);
-    ui.horizontal(|ui| {
-        ui.label("Size");
+    adjust_row(ui, "Size", |ui| {
+        ui.spacing_mut().slider_width = width(ui);
         if ui
-            .add(
-                egui::Slider::new(&mut scale, 0.5..=2.0)
-                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-            )
+            .add(egui::Slider::new(&mut scale, 0.5..=2.0).show_value(false))
             .changed()
         {
             let _ignored = mpv.set_property("sub-scale", scale);
         }
+        ui.label(
+            egui::RichText::new(format!("{:.0}%", scale * 100.0))
+                .size(12.5)
+                .color(theme::MUTED),
+        );
     });
 }
 
@@ -449,56 +691,91 @@ fn tracks(mpv: &Mpv, kind: &str) -> Vec<Track> {
         .collect()
 }
 
-/// A radio list of tracks of one kind (`sub` or `audio`), with Off for subtitles.
+/// The tracks of one kind (`sub` or `audio`), with Off for subtitles.
 fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str, heading: &str) {
-    ui.label(egui::RichText::new(heading).strong());
+    menu_heading(ui, heading);
     let list = tracks(mpv, kind);
     let property = if kind == "sub" { "sid" } else { "aid" };
-    if kind == "sub"
-        && ui
-            .selectable_label(!list.iter().any(|t| t.selected), "Off")
-            .clicked()
-    {
+    if kind == "sub" && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked() {
         let _ignored = mpv.set_property(property, "no");
     }
     if list.is_empty() {
-        ui.label(
-            egui::RichText::new(if kind == "sub" {
-                "No subtitles in this video yet."
-            } else {
-                "No audio tracks."
-            })
-            .color(theme::MUTED),
-        );
+        ui.horizontal(|ui| {
+            ui.add_space(40.0);
+            ui.label(
+                egui::RichText::new(if kind == "sub" {
+                    "None in this video yet"
+                } else {
+                    "No audio tracks"
+                })
+                .size(12.5)
+                .color(theme::MUTED),
+            );
+        });
     }
-    for track in &list {
-        if ui
-            .selectable_label(track.selected, track_label(track))
-            .clicked()
-        {
+    let texts: Vec<(String, String)> = list.iter().map(track_text).collect();
+    for (track, (title, detail)) in list.iter().zip(&texts) {
+        // Two tracks that would read the same get their number, so they can be told apart.
+        let twin = texts
+            .iter()
+            .filter(|t| t.0 == *title && t.1 == *detail)
+            .count()
+            > 1;
+        let detail = if twin {
+            format!("{detail} · #{}", track.id)
+        } else {
+            detail.clone()
+        };
+        if menu_row(ui, track.selected, None, title, &detail).clicked() {
             let _ignored = mpv.set_property(property, track.id);
         }
     }
 }
 
-fn track_label(track: &Track) -> String {
+/// A track's name (its language, else its title) and a detail line: the rest of the
+/// title (such as "SDH"), the kind of track, and whether it came from a file.
+fn track_text(track: &Track) -> (String, String) {
     let language = language_name(&track.lang);
-    let mut label = match (language, track.title.is_empty()) {
-        (Some(language), false) if !track.title.eq_ignore_ascii_case(language) => {
-            format!("{language} · {}", track.title)
+    // Loaded files are often titled after their extension; that says nothing.
+    let title = Some(track.title.trim()).filter(|t| {
+        !t.is_empty() && !["sub", "srt", "idx"].contains(&t.to_ascii_lowercase().as_str())
+    });
+    let mut detail = Vec::new();
+    let name = match (language, title) {
+        (Some(language), Some(title)) if !title.eq_ignore_ascii_case(language) => {
+            detail.push(title.to_owned());
+            language.to_owned()
         }
         (Some(language), _) => language.to_owned(),
-        (None, false) => track.title.clone(),
-        (None, true) if !track.lang.is_empty() => track.lang.clone(),
-        (None, true) => format!("Track {}", track.id),
+        (None, Some(title)) => title.to_owned(),
+        (None, None) if !track.lang.is_empty() => track.lang.clone(),
+        (None, None) if track.external => "Loaded subtitles".to_owned(),
+        (None, None) => format!("Track {}", track.id),
     };
-    if !track.codec.is_empty() {
-        let _infallible = write!(label, "  ({})", track.codec.to_uppercase());
+    if let Some(kind) = codec_name(&track.codec) {
+        detail.push(kind);
     }
     if track.external {
-        label.push_str("  · file");
+        detail.push("From file".to_owned());
     }
-    label
+    (name, detail.join(" · "))
+}
+
+/// A readable name for a track's codec.
+fn codec_name(codec: &str) -> Option<String> {
+    let name = match codec.to_ascii_lowercase().as_str() {
+        "" => return None,
+        "subrip" | "srt" | "webvtt" | "mov_text" | "text" => "Text",
+        "ass" | "ssa" => "Styled text",
+        "dvd_subtitle" | "dvdsub" | "vobsub" => "Image · DVD",
+        "hdmv_pgs_subtitle" | "pgs" | "pgssub" => "Image · Blu-ray",
+        "ac3" => "Dolby Digital",
+        "eac3" => "Dolby Digital Plus",
+        "truehd" => "Dolby TrueHD",
+        "dts" => "DTS",
+        other => return Some(other.to_uppercase()),
+    };
+    Some(name.to_owned())
 }
 
 /// English names for common ISO 639 codes (two- or three-letter).
@@ -610,6 +887,112 @@ fn chapters(mpv: &Mpv) -> Vec<(f64, String)> {
         .collect()
 }
 
+/// Seconds before the end the "Next episode" button appears when the file has no
+/// credits chapter.
+const CREDITS_FALLBACK_SECS: f64 = 45.0;
+
+/// Where the end credits start: a chapter named like credits or an outro, else a
+/// fixed time before the end. `None` while the length is unknown.
+fn credits_start(mpv: &Mpv, duration: f64) -> Option<f64> {
+    if duration <= 0.0 {
+        return None;
+    }
+    let marked = chapters(mpv).into_iter().rev().find(|(time, title)| {
+        let title = title.to_lowercase();
+        *time > duration * 0.5
+            && ["credit", "outro", "ending", "end ", "ed"]
+                .iter()
+                .any(|k| title == *k || title.contains(k.trim_end()) && *k != "ed")
+    });
+    let fallback = if duration > 600.0 {
+        CREDITS_FALLBACK_SECS
+    } else {
+        15.0
+    };
+    Some(marked.map_or(duration - fallback, |(time, _)| time))
+}
+
+/// A "Next episode" button in the bottom-right corner during the end credits, with
+/// a fill that tracks how much of the credits has passed. It rides above the control
+/// bar while that shows.
+fn next_episode_prompt(
+    ui: &Ui,
+    rect: Rect,
+    mpv: &Mpv,
+    status: &Status,
+    controls: f32,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let Some(start) = credits_start(mpv, status.duration) else {
+        return;
+    };
+    let showing = status.position >= start && status.position < status.duration - 0.5;
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(ui.scope_id().with("next-prompt"), showing, 0.25);
+    if t <= 0.0 {
+        return;
+    }
+    let size = vec2(196.0, 48.0);
+    let lift = 96.0f32.mul_add(controls, 28.0);
+    let min = pos2(
+        rect.right() - size.x - 28.0,
+        12.0f32.mul_add(1.0 - t, rect.bottom() - size.y - lift),
+    );
+    let button = Rect::from_min_size(min, size);
+    let response = ui
+        .interact(button, ui.scope_id().with("next-episode"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Play the next episode now");
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let painter = ui.painter();
+    painter.rect_filled(
+        button,
+        12,
+        Color32::from_rgb(20, 20, 24).gamma_multiply(0.92 * t),
+    );
+    #[expect(clippy::cast_possible_truncation, reason = "a 0..=1 fraction")]
+    let progress =
+        ((status.position - start) / (status.duration - start).max(1.0)).clamp(0.0, 1.0) as f32;
+    let fill = Rect::from_min_max(
+        button.min,
+        pos2(
+            button.width().mul_add(progress, button.left()),
+            button.bottom(),
+        ),
+    );
+    painter.rect_filled(
+        fill,
+        12,
+        ACCENT.gamma_multiply(0.25f32.mul_add(hover, 0.45) * t),
+    );
+    painter.rect_stroke(
+        button,
+        12,
+        Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.25 * t)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        pos2(button.left() + 26.0, button.center().y),
+        Align2::CENTER_CENTER,
+        icons::icon(Icon::SkipForward),
+        FontId::proportional(18.0),
+        Color32::WHITE.gamma_multiply(t),
+    );
+    painter.text(
+        pos2(button.left() + 46.0, button.center().y),
+        Align2::LEFT_CENTER,
+        "Next episode",
+        FontId::proportional(16.0),
+        Color32::WHITE.gamma_multiply(t),
+    );
+    if showing && response.clicked() {
+        actions.push(PlayerAction::NextEpisode);
+    }
+}
+
 /// Whether the moment at `fraction` of the file is already on disk or in mpv's cache,
 /// so a preview can be grabbed without new downloading.
 #[expect(
@@ -630,47 +1013,20 @@ fn is_loaded(fraction: f32, at: f64, status: &Status, pieces: &[u8]) -> bool {
 
 fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     let mpv = video.mpv;
-    let hit = track.expand2(vec2(0.0, 8.0));
-    let response = ui.interact(hit, ui.scope_id().with("seek"), Sense::click_and_drag());
-    let hovered = response.hovered() || response.dragged();
-    let track = if hovered {
-        track.expand2(vec2(0.0, 1.5))
-    } else {
-        track
-    };
-    ui.painter()
-        .rect_filled(track, 3.0, Color32::from_white_alpha(50));
-    let cached = Rect::from_min_size(
-        track.min,
-        vec2(
-            track.width() * fraction(status.cached_until, status.duration),
-            track.height(),
-        ),
+    let hit = track.expand2(vec2(0.0, 10.0));
+    let response = ui
+        .interact(hit, ui.scope_id().with("seek"), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let active = ui.ctx().animate_bool_with_time(
+        response.id,
+        response.hovered() || response.dragged(),
+        0.12,
     );
-    ui.painter()
-        .rect_filled(cached, 3.0, Color32::from_white_alpha(90));
-    let played = Rect::from_min_size(
-        track.min,
-        vec2(
-            track.width() * fraction(status.position, status.duration),
-            track.height(),
-        ),
-    );
-    ui.painter().rect_filled(played, 3.0, ACCENT);
-    if hovered {
-        ui.painter()
-            .circle_filled(pos2(played.right(), track.center().y), 8.0, Color32::WHITE);
-    }
-    if let Some(pointer) = response
-        .interact_pointer_pos()
-        .filter(|_| response.clicked() || response.dragged())
-        && status.duration > 0.0
-    {
-        let target = f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
-            * status.duration;
-        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), "absolute"]);
-    }
-    // Downloaded parts of the file, from the piece map, as a faint layer under the cache.
+    // A thin line that thickens under the pointer.
+    let track = track.expand2(vec2(0.0, active));
+    let painter = ui.painter();
+    painter.rect_filled(track, 3.0, Color32::from_white_alpha(45));
+    // Downloaded parts of the file, from the piece map.
     if !video.pieces.is_empty() {
         let cell_width = track.width() / video.pieces.len() as f32;
         for (i, _) in video
@@ -684,9 +1040,46 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
                 pos2(x, track.top()),
                 pos2((x + cell_width).min(track.right()), track.bottom()),
             );
-            ui.painter()
-                .rect_filled(cell, 0.0, Color32::from_white_alpha(35));
+            painter.rect_filled(cell, 0.0, Color32::from_white_alpha(30));
         }
+    }
+    let cached = Rect::from_min_size(
+        track.min,
+        vec2(
+            track.width() * fraction(status.cached_until, status.duration),
+            track.height(),
+        ),
+    );
+    painter.rect_filled(cached, 3.0, Color32::from_white_alpha(95));
+    // While hovering, the part up to the pointer brightens, like a ruler.
+    if let Some(pointer) = response.hover_pos() {
+        let upto = Rect::from_min_max(
+            track.min,
+            pos2(pointer.x.clamp(track.left(), track.right()), track.bottom()),
+        );
+        painter.rect_filled(upto, 3.0, Color32::from_white_alpha(60));
+    }
+    let played = Rect::from_min_size(
+        track.min,
+        vec2(
+            track.width() * fraction(status.position, status.duration),
+            track.height(),
+        ),
+    );
+    painter.rect_filled(played, 3.0, ACCENT);
+    painter.circle_filled(
+        pos2(played.right(), track.center().y),
+        2.0f32.mul_add(active, 6.0),
+        ACCENT,
+    );
+    if let Some(pointer) = response
+        .interact_pointer_pos()
+        .filter(|_| response.clicked() || response.dragged())
+        && status.duration > 0.0
+    {
+        let target = f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
+            * status.duration;
+        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), "absolute"]);
     }
 
     let chapters = if status.duration > 0.0 {
@@ -702,7 +1095,7 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
         );
         ui.painter().line_segment(
             [pos2(x, track.top()), pos2(x, track.bottom())],
-            Stroke::new(2.0, Color32::BLACK),
+            Stroke::new(2.0, Color32::from_black_alpha(170)),
         );
     }
 
@@ -737,8 +1130,8 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     }
 }
 
-/// The floating preview above the seek bar: a frame from that moment when it is
-/// loaded, its time, and the chapter name.
+/// The floating preview above the seek bar: the chapter name, a white-framed
+/// frame from that moment when it is loaded, and a time pill.
 fn preview(
     ui: &Ui,
     x: f32,
@@ -748,58 +1141,62 @@ fn preview(
     thumbnail: Option<&std::path::Path>,
     chapter: Option<&str>,
 ) {
-    const SIZE: Vec2 = Vec2::new(208.0, 117.0);
+    const SIZE: Vec2 = Vec2::new(240.0, 135.0);
     let left = (x - SIZE.x / 2.0).clamp(track.left(), track.right() - SIZE.x);
-    let height = if loaded { SIZE.y + 30.0 } else { 34.0 };
-    let pos = pos2(left, track.top() - height - 14.0);
-    egui::Area::new(ui.scope_id().with("seek-preview"))
-        .order(egui::Order::Tooltip)
-        .fixed_pos(pos)
-        .interactable(false)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(Color32::from_black_alpha(230))
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        ui.scope_id().with("seek-preview"),
+    ));
+    let pill_top = track.top() - 52.0;
+    let top = if loaded {
+        let frame = Rect::from_min_size(pos2(left, pill_top - SIZE.y - 10.0), SIZE);
+        painter.rect_filled(frame, 10, Color32::from_gray(18));
+        if let Some(path) = thumbnail {
+            egui::Image::new(format!("file://{}", path.display()))
                 .corner_radius(10)
-                .inner_margin(5)
-                .stroke((1.0, Color32::from_white_alpha(40)))
-                .show(ui, |ui| {
-                    ui.set_width(SIZE.x);
-                    if loaded {
-                        let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
-                        ui.painter().rect_filled(rect, 6, Color32::from_gray(20));
-                        match thumbnail {
-                            Some(path) => egui::Image::new(format!("file://{}", path.display()))
-                                .corner_radius(6)
-                                .paint_at(ui, rect),
-                            None => {
-                                ui.put(
-                                    Rect::from_center_size(rect.center(), vec2(22.0, 22.0)),
-                                    egui::Spinner::new().size(22.0),
-                                );
-                            }
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(theme::format_time(at))
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                        if let Some(chapter) = chapter {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(chapter).color(theme::MUTED))
-                                    .truncate(),
-                            );
-                        } else if !loaded {
-                            ui.label(
-                                egui::RichText::new("not loaded yet")
-                                    .size(12.0)
-                                    .color(theme::MUTED),
-                            );
-                        }
-                    });
-                });
-        });
+                .paint_at(ui, frame);
+        } else {
+            painter.circle_stroke(
+                frame.center(),
+                11.0,
+                Stroke::new(2.0, Color32::from_white_alpha(90)),
+            );
+        }
+        painter.rect_stroke(
+            frame,
+            10,
+            Stroke::new(2.0, Color32::WHITE),
+            egui::StrokeKind::Outside,
+        );
+        frame.top()
+    } else {
+        pill_top
+    };
+    if let Some(chapter) = chapter {
+        painter.text(
+            pos2(left + SIZE.x / 2.0, top - 8.0),
+            Align2::CENTER_BOTTOM,
+            chapter,
+            FontId::proportional(14.0),
+            Color32::WHITE,
+        );
+    }
+    let label = if loaded {
+        theme::format_time(at)
+    } else {
+        format!("{} · not downloaded yet", theme::format_time(at))
+    };
+    let galley = painter.layout_no_wrap(label, FontId::proportional(14.0), Color32::WHITE);
+    let pill = Rect::from_center_size(
+        pos2(left + SIZE.x / 2.0, pill_top + 16.0),
+        galley.size() + vec2(28.0, 14.0),
+    );
+    painter.rect_filled(
+        pill,
+        pill.height() / 2.0,
+        Color32::from_rgba_unmultiplied(28, 28, 32, 200),
+    );
+    painter.galley(pill.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
 fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
@@ -809,15 +1206,15 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
     if response.hovered() {
         ui.painter().circle_filled(
             rect.center(),
-            rect.width() / 2.0,
-            Color32::from_white_alpha(30),
+            rect.width().min(rect.height()) / 2.0 - 2.0,
+            Color32::from_white_alpha(28),
         );
     }
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         icons::icon(icon),
-        FontId::proportional(20.0),
+        FontId::proportional(22.0),
         Color32::WHITE,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -852,6 +1249,131 @@ pub fn seek_relative(mpv: &Mpv, secs: f64) {
     let _ignored = mpv.command("seek", &[&format!("{secs}"), "relative"]);
 }
 
+/// Seconds the arrow keys skip.
+const SKIP_SECS: f64 = 5.0;
+/// How long the skip ripple stays on screen after the last press.
+const FLASH_SECS: f64 = 0.75;
+
+/// The last arrow-key skip, for the ripple on that side of the video.
+#[derive(Clone, Copy)]
+struct SkipFlash {
+    forward: bool,
+    /// Seconds skipped by presses in a row in this direction.
+    total: f64,
+    /// When the first and the latest press of the row happened.
+    first: f64,
+    last: f64,
+}
+
+fn flash_id() -> egui::Id {
+    egui::Id::NULL.with("sajilo-skip-flash")
+}
+
+fn note_skip(ctx: &egui::Context, forward: bool, now: f64) {
+    ctx.data_mut(|d| {
+        let previous = d
+            .get_temp::<SkipFlash>(flash_id())
+            .filter(|f| f.forward == forward && now - f.last < FLASH_SECS);
+        let flash = previous.map_or(
+            SkipFlash {
+                forward,
+                total: SKIP_SECS,
+                first: now,
+                last: now,
+            },
+            |f| SkipFlash {
+                total: f.total + SKIP_SECS,
+                last: now,
+                ..f
+            },
+        );
+        d.insert_temp(flash_id(), flash);
+    });
+    ctx.request_repaint();
+}
+
+/// YouTube-style skip feedback: a soft half-circle on the side that was skipped
+/// toward, with three chevrons lighting up in turn and the seconds skipped.
+#[expect(clippy::cast_possible_truncation, reason = "animation fractions")]
+fn seek_flash(ui: &Ui, rect: Rect) {
+    let Some(flash) = ui.ctx().data(|d| d.get_temp::<SkipFlash>(flash_id())) else {
+        return;
+    };
+    let now = ui.input(|i| i.time);
+    let since_last = now - flash.last;
+    if since_last >= FLASH_SECS {
+        ui.ctx().data_mut(|d| d.remove::<SkipFlash>(flash_id()));
+        return;
+    }
+    ui.ctx().request_repaint();
+    let appear = ((now - flash.first) / 0.12).clamp(0.0, 1.0) as f32;
+    let vanish = ((FLASH_SECS - since_last) / 0.25).clamp(0.0, 1.0) as f32;
+    let fade = appear.min(vanish);
+
+    let side_width = rect.width() * 0.36;
+    let side = if flash.forward {
+        Rect::from_min_max(pos2(rect.right() - side_width, rect.top()), rect.max)
+    } else {
+        Rect::from_min_max(rect.min, pos2(rect.left() + side_width, rect.bottom()))
+    };
+    let painter = ui.painter_at(side);
+    // A big circle whose inner edge bulges into the video.
+    let radius = rect.height().max(side_width) * 0.9;
+    let center_x = if flash.forward {
+        side.left() + radius
+    } else {
+        side.right() - radius
+    };
+    let grow = 0.15f32.mul_add(appear, 0.85);
+    painter.circle_filled(
+        pos2(center_x, rect.center().y),
+        radius * grow,
+        Color32::from_white_alpha(alpha(26.0 * fade)),
+    );
+
+    // Three chevrons, lit one after another in the skip direction.
+    let mid = side.center();
+    let phase = ((now - flash.first) / 0.16) as f32 % 3.0;
+    for i in 0..3u8 {
+        let slot = f32::from(i);
+        let order = if flash.forward { slot } else { 2.0 - slot };
+        let lit = (1.0 - (phase - order).abs()).max(0.0);
+        let x = (slot - 1.0).mul_add(16.0, mid.x);
+        let y = mid.y - 14.0;
+        let (tip, back) = if flash.forward {
+            (7.0, -7.0)
+        } else {
+            (-7.0, 7.0)
+        };
+        let shade = 0.65f32.mul_add(lit, 0.35) * fade;
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                pos2(x + back, y - 8.0),
+                pos2(x + tip, y),
+                pos2(x + back, y + 8.0),
+            ],
+            Color32::WHITE.gamma_multiply(shade),
+            Stroke::NONE,
+        ));
+    }
+    painter.text(
+        mid + vec2(0.0, 16.0),
+        Align2::CENTER_CENTER,
+        format!("{:.0} seconds", flash.total),
+        FontId::proportional(15.0),
+        Color32::WHITE.gamma_multiply(fade),
+    );
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to 0..=255"
+)]
+const fn alpha(value: f32) -> u8 {
+    value.clamp(0.0, 255.0) as u8
+}
+
 /// Keyboard shortcuts while a video is playing. Returns true when F was pressed.
 pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> bool {
     if ctx.egui_wants_keyboard_input() {
@@ -861,11 +1383,11 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> bool {
         if i.key_pressed(egui::Key::Space) {
             toggle_pause(mpv, mpv.get_property("pause").unwrap_or(false));
         }
-        if i.key_pressed(egui::Key::ArrowLeft) {
-            seek_relative(mpv, -10.0);
-        }
-        if i.key_pressed(egui::Key::ArrowRight) {
-            seek_relative(mpv, 10.0);
+        for (key, forward) in [(egui::Key::ArrowLeft, false), (egui::Key::ArrowRight, true)] {
+            if i.key_pressed(key) {
+                seek_relative(mpv, if forward { SKIP_SECS } else { -SKIP_SECS });
+                note_skip(ctx, forward, i.time);
+            }
         }
         if i.key_pressed(egui::Key::ArrowUp) {
             let _ignored = mpv.command("add", &["volume", "5"]);
@@ -918,6 +1440,110 @@ fn px(value: f32) -> i32 {
     value.round().clamp(1.0, 8192.0) as i32
 }
 
+/// A slim volume bar: white fill on a faint track, with a knob that grows on hover.
+/// Click or drag to set; muted shows as empty.
+fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
+    let response = ui
+        .interact(rect, ui.scope_id().with("volume"), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 12.0, 4.0));
+    let mut volume = status.volume.clamp(0.0, 100.0);
+    if let Some(pointer) = response
+        .interact_pointer_pos()
+        .filter(|_| response.is_pointer_button_down_on() || response.clicked())
+    {
+        volume =
+            f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) * 100.0).round();
+        let _ignored = mpv.set_property("volume", volume);
+        if status.muted {
+            let _ignored = mpv.set_property("mute", false);
+        }
+    }
+
+    let shown = if status.muted { 0.0 } else { volume };
+    #[expect(clippy::cast_possible_truncation, reason = "a 0..=1 fraction")]
+    let fraction = (shown / 100.0) as f32;
+    let active = ui.ctx().animate_bool_with_time(
+        response.id,
+        response.hovered() || response.dragged(),
+        0.12,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(track, 2.0, Color32::from_white_alpha(50));
+    let filled = Rect::from_min_max(
+        track.min,
+        pos2(track.width().mul_add(fraction, track.left()), track.max.y),
+    );
+    painter.rect_filled(
+        filled,
+        2.0,
+        if active > 0.0 {
+            Color32::WHITE.lerp_to_gamma(ACCENT, active)
+        } else {
+            Color32::WHITE
+        },
+    );
+    let knob = pos2(filled.right(), track.center().y);
+    painter.circle_filled(knob, 2.5f32.mul_add(active, 4.5), Color32::WHITE);
+    if response.hovered() || response.dragged() {
+        response.on_hover_text(format!("Volume {shown:.0}%"));
+    }
+}
+
+/// A translucent pill with a back arrow, placed at `min`.
+fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
+    let font = FontId::proportional(14.0);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    let rect = Rect::from_min_size(min, vec2(text.size().x + 50.0, 38.0));
+    let response = ui
+        .interact(rect, ui.scope_id().with("player-back"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    ui.painter().rect_filled(
+        rect,
+        19,
+        Color32::BLACK.gamma_multiply(0.2f32.mul_add(hover, 0.45)),
+    );
+    ui.painter().text(
+        pos2(rect.left() + 21.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icons::icon(Icon::ArrowLeft),
+        FontId::proportional(17.0),
+        Color32::WHITE,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 36.0, rect.center().y - text.size().y / 2.0),
+        text,
+        Color32::WHITE,
+    );
+    response
+}
+
+/// Bottom margin for subtitles while the controls are hidden, in mpv's 720-line
+/// script units (mpv's own default of 22 left a visible gap).
+const SUB_MARGIN: f32 = 12.0;
+
+/// Raises subtitles above the control bar while it shows (`amount` 0–1), so they
+/// never sit under the seek bar.
+fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, amount: f32) {
+    let lift = amount * 110.0 / rect.height().max(1.0) * 720.0;
+    let margin = (SUB_MARGIN + lift).round();
+    let id = egui::Id::NULL.with("sajilo-sub-margin");
+    let last = ui.ctx().data(|d| d.get_temp::<f32>(id));
+    if last != Some(margin) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, margin));
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a margin of a few hundred units"
+        )]
+        let _ignored = mpv.set_property("sub-margin-y", margin as i64);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -935,12 +1561,27 @@ mod tests {
 
     #[test]
     fn labels_tracks_readably() {
-        assert_eq!(track_label(&track("eng", "", false)), "English  (SUBRIP)");
+        let text = |t: &Track| track_text(t);
         assert_eq!(
-            track_label(&track("fr", "Forced", true)),
-            "French · Forced  (SUBRIP)  · file"
+            text(&track("eng", "", false)),
+            ("English".into(), "Text".into())
         );
-        assert_eq!(track_label(&track("", "", false)), "Track 3  (SUBRIP)");
-        assert_eq!(track_label(&track("xx", "", false)), "xx  (SUBRIP)");
+        assert_eq!(
+            text(&track("eng", "SDH", false)),
+            ("English".into(), "SDH · Text".into())
+        );
+        assert_eq!(
+            text(&track("fr", "Forced", true)),
+            ("French".into(), "Forced · Text · From file".into())
+        );
+        assert_eq!(
+            text(&track("", "sub", true)),
+            ("Loaded subtitles".into(), "Text · From file".into())
+        );
+        assert_eq!(
+            text(&track("", "", false)),
+            ("Track 3".into(), "Text".into())
+        );
+        assert_eq!(text(&track("xx", "", false)), ("xx".into(), "Text".into()));
     }
 }

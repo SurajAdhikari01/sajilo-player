@@ -11,8 +11,11 @@ pub struct Series<'a> {
     pub values: Vec<f64>,
 }
 
-/// A line chart with a shared y axis starting at zero. `capacity` is how many samples
-/// fit across, so a short history grows in from the right.
+/// Colour of a piece that is not downloaded.
+pub const EMPTY: Color32 = Color32::from_rgb(44, 44, 52);
+
+/// A line chart with soft area fills and a shared y axis starting at zero.
+/// `capacity` is how many samples fit across, so a short history grows in from the right.
 pub fn line_chart(
     ui: &mut Ui,
     title: &str,
@@ -24,26 +27,39 @@ pub fn line_chart(
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 10.0, SURFACE);
-    let plot = Rect::from_min_max(rect.min + vec2(12.0, 30.0), rect.max - vec2(12.0, 22.0));
+    painter.rect_filled(rect, 14.0, SURFACE);
+    let pad = 18.0;
 
+    // Header: title on the left, latest values as dot + name + value on the right.
     painter.text(
-        rect.min + vec2(12.0, 8.0),
+        rect.min + vec2(pad, pad),
         egui::Align2::LEFT_TOP,
         title,
         FontId::proportional(14.0),
         Color32::WHITE,
     );
-    let mut legend_x = rect.right() - 12.0;
+    let mut x = rect.right() - pad;
     for s in series.iter().rev() {
         let latest = s.values.last().copied().unwrap_or(0.0);
-        let text = format!("{} {}", s.name, format_value(latest, unit));
-        let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), s.color);
-        legend_x -= galley.size().x;
-        painter.galley(pos2(legend_x, rect.top() + 10.0), galley, s.color);
-        legend_x -= 14.0;
+        let value = painter.layout_no_wrap(
+            format_value(latest, unit),
+            FontId::proportional(12.0),
+            Color32::WHITE,
+        );
+        x -= value.size().x;
+        let y = rect.top() + pad + 1.0;
+        painter.galley(pos2(x, y), value, Color32::WHITE);
+        let name = painter.layout_no_wrap(s.name.to_owned(), FontId::proportional(12.0), MUTED);
+        x -= name.size().x + 5.0;
+        painter.galley(pos2(x, y), name, MUTED);
+        painter.circle_filled(pos2(x - 8.0, y + 7.5), 3.5, s.color);
+        x -= 24.0;
     }
 
+    let plot = Rect::from_min_max(
+        rect.min + vec2(pad, pad + 34.0),
+        rect.max - vec2(pad, pad + 14.0),
+    );
     let max = series
         .iter()
         .flat_map(|s| s.values.iter().copied())
@@ -55,25 +71,28 @@ pub fn line_chart(
             .mul_add(-f32_from(f64::from(i) / 2.0), plot.bottom());
         painter.line_segment(
             [pos2(plot.left(), y), pos2(plot.right(), y)],
-            Stroke::new(1.0, Color32::from_white_alpha(14)),
+            Stroke::new(1.0, Color32::from_white_alpha(10)),
         );
     }
+    if top > 0.0 {
+        painter.text(
+            plot.right_top() + vec2(0.0, -4.0),
+            egui::Align2::RIGHT_BOTTOM,
+            format_value(top, unit),
+            FontId::proportional(10.0),
+            MUTED,
+        );
+    }
+    let footer_y = rect.bottom() - pad + 4.0;
     painter.text(
-        plot.left_top(),
-        egui::Align2::LEFT_BOTTOM,
-        format_value(top, unit),
-        FontId::proportional(10.0),
-        MUTED,
-    );
-    painter.text(
-        pos2(plot.left(), rect.bottom() - 6.0),
+        pos2(plot.left(), footer_y),
         egui::Align2::LEFT_BOTTOM,
         format!("{} min ago", capacity / 60),
         FontId::proportional(10.0),
         MUTED,
     );
     painter.text(
-        pos2(plot.right(), rect.bottom() - 6.0),
+        pos2(plot.right(), footer_y),
         egui::Align2::RIGHT_BOTTOM,
         "now",
         FontId::proportional(10.0),
@@ -81,6 +100,13 @@ pub fn line_chart(
     );
 
     if top <= 0.0 {
+        painter.text(
+            plot.center(),
+            egui::Align2::CENTER_CENTER,
+            "No activity yet",
+            FontId::proportional(12.0),
+            MUTED,
+        );
         return;
     }
     let step = plot.width() / f32_from(capacity.saturating_sub(1).max(1) as f64);
@@ -98,7 +124,8 @@ pub fn line_chart(
             })
             .collect();
         if points.len() >= 2 {
-            painter.add(Shape::line(points, Stroke::new(2.0, s.color)));
+            painter.add(area_fill(&points, plot.bottom(), s.color));
+            painter.add(Shape::line(points, Stroke::new(1.75, s.color)));
         }
     }
 
@@ -124,70 +151,80 @@ pub fn line_chart(
     }
 }
 
-/// The piece map of one file: a grid of cells coloured by how much is downloaded,
-/// with the player's read position outlined.
+/// A fill under a line that fades from the line's colour to transparent.
+fn area_fill(points: &[Pos2], bottom: f32, color: Color32) -> Shape {
+    let mut mesh = egui::Mesh::default();
+    let top_color = color.gamma_multiply(0.22);
+    for pair in points.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let base = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
+        mesh.colored_vertex(a, top_color);
+        mesh.colored_vertex(b, top_color);
+        mesh.colored_vertex(pos2(b.x, bottom), Color32::TRANSPARENT);
+        mesh.colored_vertex(pos2(a.x, bottom), Color32::TRANSPARENT);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    Shape::mesh(mesh)
+}
+
+/// The piece map of one file: small cells coloured by how much is downloaded, with
+/// the player's position marked.
 pub fn piece_grid(ui: &mut Ui, cells: &[u8], read_head: Option<f32>, width: f32) {
-    const SIZE: f32 = 11.0;
-    const GAP: f32 = 2.0;
+    const SIZE: f32 = 8.0;
+    const GAP: f32 = 3.0;
     let columns = ((width + GAP) / (SIZE + GAP)).floor().max(1.0);
     let columns_n = usize_from(columns).unwrap_or(1).max(1);
     let rows = cells.len().div_ceil(columns_n).max(1);
-    let height = f32_from(rows as f64) * (SIZE + GAP);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let painter = ui.painter_at(rect);
+    let height = f32_from(rows as f64).mul_add(SIZE + GAP, -GAP);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter_at(rect.expand(4.0));
     let head_cell = read_head.map(|f| {
         usize_from((f32_from(cells.len() as f64) * f).floor())
             .unwrap_or(0)
             .min(cells.len().saturating_sub(1))
     });
 
-    for (i, &fill) in cells.iter().enumerate() {
+    let cell_rect = |i: usize| {
         let (row, col) = (i / columns_n, i % columns_n);
-        let min = rect.min
-            + vec2(
-                f32_from(col as f64) * (SIZE + GAP),
-                f32_from(row as f64) * (SIZE + GAP),
-            );
-        let cell = Rect::from_min_size(min, vec2(SIZE, SIZE));
-        let color = if fill == 0 {
-            Color32::from_gray(40)
-        } else {
-            Color32::from_gray(40).lerp_to_gamma(ACCENT, f32::from(fill) / 255.0)
-        };
-        painter.rect_filled(cell, 2.0, color);
-        if head_cell == Some(i) {
-            painter.rect_stroke(
-                cell.expand(1.5),
-                3.0,
-                Stroke::new(2.0, Color32::WHITE),
-                egui::StrokeKind::Outside,
-            );
+        Rect::from_min_size(
+            rect.min
+                + vec2(
+                    f32_from(col as f64) * (SIZE + GAP),
+                    f32_from(row as f64) * (SIZE + GAP),
+                ),
+            vec2(SIZE, SIZE),
+        )
+    };
+    for (i, &fill) in cells.iter().enumerate() {
+        let color = EMPTY.lerp_to_gamma(ACCENT, f32::from(fill) / 255.0);
+        painter.rect_filled(cell_rect(i), 2.0, color);
+    }
+    if let Some(head) = head_cell {
+        let cell = cell_rect(head);
+        painter.rect_filled(cell, 2.0, Color32::WHITE);
+        painter.rect_stroke(
+            cell.expand(2.0),
+            3.0,
+            Stroke::new(1.0, Color32::from_white_alpha(120)),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if let Some(pointer) = response.hover_pos() {
+        let col = usize_from((pointer.x - rect.left()) / (SIZE + GAP));
+        let row = usize_from((pointer.y - rect.top()) / (SIZE + GAP));
+        if let (Some(col), Some(row)) = (col, row)
+            && let Some(&fill) = cells.get(row * columns_n + col)
+        {
+            let pct = f32::from(fill) / 255.0 * 100.0;
+            response.on_hover_text(format!(
+                "Part {} of {} · {pct:.0}% downloaded",
+                row * columns_n + col + 1,
+                cells.len()
+            ));
         }
     }
 }
-
-/// A one-line strip version of the piece map, for episode cards.
-pub fn piece_strip(ui: &Ui, rect: Rect, cells: &[u8], read_head: Option<f32>) {
-    if cells.is_empty() {
-        return;
-    }
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 1.0, Color32::from_gray(40));
-    let width = rect.width() / f32_from(cells.len() as f64);
-    for (i, &fill) in cells.iter().enumerate().filter(|(_, f)| **f > 0) {
-        let x = width.mul_add(f32_from(i as f64), rect.left());
-        let cell = Rect::from_min_max(pos2(x, rect.top()), pos2(x + width + 0.5, rect.bottom()));
-        painter.rect_filled(cell, 0.0, ACCENT.gamma_multiply(f32::from(fill) / 255.0));
-    }
-    if let Some(head) = read_head {
-        let x = rect.width().mul_add(head, rect.left());
-        painter.line_segment(
-            [pos2(x, rect.top() - 2.0), pos2(x, rect.bottom() + 2.0)],
-            Stroke::new(2.0, Color32::WHITE),
-        );
-    }
-}
-
 /// A horizontal bar chart: (label, value) pairs.
 pub fn bar_chart(ui: &mut Ui, bars: &[(String, Option<f64>)], unit: &str, width: f32) {
     let max = bars

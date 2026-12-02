@@ -1,7 +1,8 @@
-//! Optional posters, backdrops and descriptions from TMDB (themoviedb.org).
+//! Posters, backdrops and descriptions for titles.
 //!
-//! Only used when the viewer adds their own free TMDB API key in Settings. Results
-//! are stored in the library so each title is looked up once.
+//! With the viewer's own free TMDB key (themoviedb.org) in Settings, TMDB is used.
+//! Without one, series come from TVmaze and films from Wikipedia, neither of which
+//! needs a key. Results are stored in the library so each title is looked up once.
 
 use std::time::Duration;
 
@@ -107,4 +108,195 @@ pub async fn lookup(
         year: date.get(..4).and_then(|y| y.parse().ok()),
         rating: hit.vote_average.filter(|r| *r > 0.0),
     }))
+}
+
+const USER_AGENT: &str = concat!("Sajilo/", env!("CARGO_PKG_VERSION"));
+
+/// Looks up a title without an API key: TVmaze for series, Wikipedia for films.
+/// Returns `Ok(None)` when nothing matches.
+///
+/// # Errors
+/// Fails on network errors.
+pub async fn lookup_free(
+    title: &str,
+    year: Option<u16>,
+    kind: Kind,
+) -> anyhow::Result<Option<Metadata>> {
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    match kind {
+        Kind::Tv => tvmaze(&client, title).await,
+        Kind::Movie => {
+            let mut pages = Vec::new();
+            if let Some(year) = year {
+                pages.push(format!("{title} ({year} film)"));
+            }
+            pages.push(format!("{title} (film)"));
+            pages.push(title.to_owned());
+            for page in pages {
+                if let Some(found) = wikipedia(&client, &page, year).await? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+async fn tvmaze(client: &reqwest::Client, title: &str) -> anyhow::Result<Option<Metadata>> {
+    let response = client
+        .get("https://api.tvmaze.com/singlesearch/shows")
+        .query(&[("q", title)])
+        .send()
+        .await
+        .context("contacting TVmaze")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let body: serde_json::Value = response
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TVmaze response")?;
+    Ok(parse_tvmaze(&body))
+}
+
+fn parse_tvmaze(body: &serde_json::Value) -> Option<Metadata> {
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+    let name = text(body.get("name")?)?;
+    Some(Metadata {
+        title: name,
+        overview: body
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .map(strip_tags)
+            .unwrap_or_default(),
+        poster_url: body
+            .pointer("/image/original")
+            .or_else(|| body.pointer("/image/medium"))
+            .and_then(text),
+        backdrop_url: None,
+        year: body
+            .get("premiered")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|d| d.get(..4))
+            .and_then(|y| y.parse().ok()),
+        #[expect(clippy::cast_possible_truncation, reason = "a rating out of 10")]
+        rating: body
+            .pointer("/rating/average")
+            .and_then(serde_json::Value::as_f64)
+            .map(|r| r as f32),
+    })
+}
+
+async fn wikipedia(
+    client: &reqwest::Client,
+    page: &str,
+    year: Option<u16>,
+) -> anyhow::Result<Option<Metadata>> {
+    let url = format!(
+        "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
+        crate::webseed::encode_segment(&page.replace(' ', "_"))
+    );
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .context("contacting Wikipedia")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let body: serde_json::Value = response
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading Wikipedia response")?;
+    Ok(parse_wikipedia(&body, year))
+}
+
+/// Accepts only pages that describe a film (and the right year, when known).
+fn parse_wikipedia(body: &serde_json::Value, year: Option<u16>) -> Option<Metadata> {
+    let description = body
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if body.get("type").and_then(serde_json::Value::as_str) == Some("disambiguation")
+        || !description.contains("film")
+    {
+        return None;
+    }
+    if let Some(year) = year
+        && !description.contains(&year.to_string())
+    {
+        return None;
+    }
+    let text = |pointer: &str| {
+        body.pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    Some(Metadata {
+        title: text("/title").unwrap_or_default(),
+        overview: text("/extract").unwrap_or_default(),
+        poster_url: text("/originalimage/source").or_else(|| text("/thumbnail/source")),
+        backdrop_url: None,
+        year: year.or_else(|| {
+            description
+                .split(|c: char| !c.is_ascii_digit())
+                .find(|w| w.len() == 4)
+                .and_then(|y| y.parse().ok())
+        }),
+        rating: None,
+    })
+}
+
+fn strip_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_tvmaze_shows() {
+        let body = json!({"name": "Show", "summary": "<p>A <b>good</b> show.</p>", "premiered": "2008-01-20",
+            "image": {"medium": "m.jpg", "original": "o.jpg"}, "rating": {"average": 9.1}});
+        let found = parse_tvmaze(&body);
+        assert_eq!(
+            found.as_ref().map(|m| m.overview.as_str()),
+            Some("A good show.")
+        );
+        assert_eq!(
+            found.as_ref().and_then(|m| m.poster_url.as_deref()),
+            Some("o.jpg")
+        );
+        assert_eq!(found.and_then(|m| m.year), Some(2008));
+    }
+
+    #[test]
+    fn accepts_only_film_pages_from_wikipedia() {
+        let film = json!({"type": "standard", "title": "Big Buck Bunny", "description": "2008 animated short film",
+            "extract": "A short.", "thumbnail": {"source": "t.png"}});
+        assert_eq!(
+            parse_wikipedia(&film, Some(2008)).and_then(|m| m.poster_url),
+            Some("t.png".to_owned())
+        );
+        assert!(parse_wikipedia(&film, Some(1999)).is_none());
+        let other = json!({"type": "standard", "description": "Species of rabbit"});
+        assert!(parse_wikipedia(&other, None).is_none());
+    }
 }

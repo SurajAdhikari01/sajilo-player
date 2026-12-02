@@ -9,6 +9,7 @@
     reason = "egui layout code is long but linear; splitting it scatters one screen across functions"
 )]
 
+mod preview;
 mod thumbnails;
 mod ui;
 mod video;
@@ -129,11 +130,15 @@ fn main() -> anyhow::Result<()> {
                     .inspect_err(|e| tracing::error!(error = format!("{e:#}"), "video surface"))
                     .ok()
             });
+            let preview = preview::Preview::new(cc)
+                .inspect_err(|e| tracing::warn!(error = format!("{e:#}"), "hover previews off"))
+                .ok();
             Ok(Box::new(ui::SajiloApp::new(
                 commands,
                 snapshot_rx,
                 mpv,
                 video,
+                preview,
             )))
         }),
     )

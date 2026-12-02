@@ -160,6 +160,15 @@ impl Engine {
         Ok(order_episodes(Self::files(handle)?))
     }
 
+    /// The bencoded info dictionary, once the metadata is known.
+    #[must_use]
+    pub fn info_bytes(handle: &TorrentHandle) -> Option<Vec<u8>> {
+        handle
+            .with_metadata(|m| m.info_bytes.to_vec())
+            .ok()
+            .filter(|b| !b.is_empty())
+    }
+
     /// Every file in the torrent as (file id, path with `/` separators, size).
     ///
     /// # Errors

@@ -40,6 +40,14 @@ pub enum Command {
     },
     /// Drop a torrent from `Snapshot::choosing` without adding it.
     CancelAdd(String),
+    /// How many episodes to download ahead for one show; `None` follows Settings and
+    /// `Some(usize::MAX)` downloads the whole show.
+    SetShowLookahead {
+        /// Show id.
+        show: String,
+        /// The override.
+        lookahead: Option<usize>,
+    },
     /// Play an episode in the mpv window.
     Play {
         /// Show id.
@@ -220,6 +228,8 @@ pub struct EpisodeView {
     pub piece_len: u32,
     /// Where the player last read, as a fraction (0–1) of the file.
     pub read_head: Option<f32>,
+    /// Local HTTP address of the video, for preview frames.
+    pub stream_url: String,
 }
 
 /// How one show looks right now.
@@ -273,6 +283,8 @@ pub struct ShowView {
     pub error: Option<String>,
     /// Episodes in watch order.
     pub episodes: Vec<EpisodeView>,
+    /// This show's own download-ahead count, if it overrides Settings.
+    pub lookahead: Option<usize>,
 }
 
 /// Everything the window draws.
@@ -571,6 +583,13 @@ impl Controller {
                     player.stop()?;
                 }
             }
+            Command::SetShowLookahead { show, lookahead } => {
+                if let Some(entry) = self.library.show_mut(&show) {
+                    entry.lookahead = lookahead;
+                    self.dirty = true;
+                }
+                self.apply_plan(&show).await?;
+            }
             Command::UpdateSettings(settings) => {
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
                 self.library.settings = settings;
@@ -834,8 +853,24 @@ impl Controller {
         let mut videos = Engine::videos(&handle)?;
         let name = handle.name().unwrap_or_else(|| id.clone());
 
+        // Magnets need peers just to learn the file list; keep a .torrent instead so
+        // the show loads instantly on the next start, even with nobody online.
+        if let Some(show) = self.library.show(&id)
+            && show.source.starts_with("magnet:")
+            && let Some(kept) = self.cache_magnet(&show.source.clone(), &handle, &id).await
+        {
+            if let Some(show) = self.library.show_mut(&id) {
+                show.source = kept;
+            }
+            self.dirty = true;
+        }
         if self.library.show(&id).is_none() {
-            let source = self.keep_source(source, &id).await?;
+            let mut source = self.keep_source(source, &id).await?;
+            if source.starts_with("magnet:")
+                && let Some(kept) = self.cache_magnet(&source, &handle, &id).await
+            {
+                source = kept;
+            }
             self.library.shows.push(Show {
                 id: id.clone(),
                 name,
@@ -845,6 +880,7 @@ impl Controller {
                 added_at: now_secs(),
                 last_watched_at: 0,
                 files: None,
+                lookahead: None,
             });
             self.dirty = true;
         }
@@ -910,6 +946,19 @@ impl Controller {
             .await
             .with_context(|| format!("saving a copy of {source}"))?;
         Ok(kept.to_string_lossy().into_owned())
+    }
+
+    /// Writes a `.torrent` for a magnet-added torrent (its info plus the magnet's
+    /// trackers) and returns its path, or `None` when that is not possible.
+    async fn cache_magnet(&self, magnet: &str, handle: &TorrentHandle, id: &str) -> Option<String> {
+        let bytes = crate::webseed::torrent_file(
+            &Engine::info_bytes(handle)?,
+            &crate::webseed::magnet_trackers(magnet),
+        );
+        tokio::fs::create_dir_all(&self.torrents_dir).await.ok()?;
+        let kept = self.torrents_dir.join(format!("{id}.torrent"));
+        tokio::fs::write(&kept, bytes).await.ok()?;
+        Some(kept.to_string_lossy().into_owned())
     }
 
     async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
@@ -1069,13 +1118,32 @@ impl Controller {
             entry.last_watched_at = now_secs();
             self.dirty = true;
         }
+        let was_deleted = self
+            .library
+            .show(show)
+            .and_then(|s| s.episodes.get(&file_id))
+            .is_some_and(|p| p.deleted);
+        if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
+            // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
+            if let Some(player) = &self.player {
+                player.stop()?;
+            }
+            self.playing = None;
+            self.pending_play = Some((show.to_owned(), file_id));
+            return self
+                .reload_show(show, &handle, &BTreeSet::from([file_id]))
+                .await;
+        }
         let previous = self.playing.replace((show.to_owned(), file_id));
         self.apply_plan(show).await?;
         if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
             self.apply_plan(&previous_show).await?;
         }
         if !self.loaded.contains_key(show) {
-            // The episode had been deleted; the torrent is being re-checked first.
+            // Still loading; play once it is ready, and keep mpv silent meanwhile.
+            if let Some(player) = &self.player {
+                player.stop()?;
+            }
             self.pending_play = self.playing.take();
             return Ok(());
         }
@@ -1147,14 +1215,14 @@ impl Controller {
         let Some(show) = self.library.show(show_id) else {
             return;
         };
-        if key.is_empty()
-            || show.metadata.is_some()
-            || !self.meta_requested.insert(show_id.to_owned())
-        {
+        if show.metadata.is_some() || !self.meta_requested.insert(show_id.to_owned()) {
             return;
         }
         let info = parse_release_name(&show.name);
-        let is_series = self.loaded.get(show_id).is_some_and(|l| l.videos.len() > 1);
+        let is_series = self
+            .loaded
+            .get(show_id)
+            .is_some_and(|l| l.videos.len() > 1 || l.videos.iter().any(|v| v.number.is_some()));
         let kind = if is_series || info.season.is_some() {
             Kind::Tv
         } else {
@@ -1162,8 +1230,13 @@ impl Controller {
         };
         let (tx, id) = (self.meta_tx.clone(), show_id.to_owned());
         tokio::spawn(async move {
-            let mut found = metadata::lookup(&key, &info.title, info.year, kind).await;
-            if matches!(found, Ok(None)) && info.year.is_some() {
+            // Without a TMDB key, use the key-free sources (TVmaze, Wikipedia).
+            let mut found = if key.is_empty() {
+                metadata::lookup_free(&info.title, info.year, kind).await
+            } else {
+                metadata::lookup(&key, &info.title, info.year, kind).await
+            };
+            if matches!(found, Ok(None)) && info.year.is_some() && !key.is_empty() {
                 found = metadata::lookup(&key, &info.title, None, kind).await;
             }
             let _closed_receiver_is_fine = tx.send((id, found)).await;
@@ -1212,17 +1285,20 @@ impl Controller {
                 }
             })
             .collect();
+        // An episode waiting to play (its torrent is reloading) counts as playing, so
+        // it is downloaded rather than cleaned up again.
         let playing = self
             .playing
             .as_ref()
+            .or(self.pending_play.as_ref())
             .filter(|(s, _)| s == show_id)
             .map(|(_, f)| *f);
         let settings = &self.library.settings;
-        let lookahead = if settings.prefetch_whole_show {
+        let lookahead = show.lookahead.unwrap_or(if settings.prefetch_whole_show {
             usize::MAX
         } else {
             settings.lookahead
-        };
+        });
         let plan = planner::plan(
             &states,
             playing,
@@ -1233,17 +1309,21 @@ impl Controller {
         );
         let handle = loaded.handle.clone();
 
-        let revive: BTreeSet<usize> = states
+        // A cleaned-up episode only comes back when the viewer plays it (see `play`);
+        // reviving it here re-added the torrent every tick and fought the cleanup.
+        let deleted: HashSet<usize> = states
             .iter()
-            .filter(|s| s.deleted && plan.download.contains(&s.file_id))
+            .filter(|s| s.deleted)
             .map(|s| s.file_id)
             .collect();
-        if !revive.is_empty() {
-            return self.reload_show(show_id, &handle, &revive).await;
-        }
 
         // Subtitle files are tiny; fetch them along with their episodes.
-        let mut download: HashSet<usize> = plan.download.iter().copied().collect();
+        let mut download: HashSet<usize> = plan
+            .download
+            .iter()
+            .copied()
+            .filter(|f| !deleted.contains(f))
+            .collect();
         for file_id in &plan.download {
             if let Some(subs) = loaded.subtitles.get(file_id) {
                 download.extend(subs.iter().map(|s| s.file_id));
@@ -1368,6 +1448,7 @@ impl Controller {
         let info = parse_release_name(&show.name);
         let meta = show.metadata.clone().unwrap_or_default();
         let mut view = ShowView {
+            lookahead: show.lookahead,
             id: show.id.clone(),
             name: show.name.clone(),
             source: show.source.clone(),
@@ -1449,6 +1530,12 @@ impl Controller {
                     piece_count: map.pieces,
                     piece_len: map.piece_len,
                     read_head,
+                    stream_url: stream_server::url(
+                        self.stream_addr,
+                        torrent_id,
+                        v.file_id,
+                        &v.path,
+                    ),
                 }
             })
             .collect::<Vec<EpisodeView>>();
@@ -1457,7 +1544,9 @@ impl Controller {
             .find(|e| e.playing)
             .or_else(|| episodes.iter().find(|e| !e.watched))
             .map(|e| e.file_id);
-        view.is_series = episodes.len() > 1;
+        // Several videos, or even one whose name carries an episode number (a single
+        // episode picked from a season pack), make it a series.
+        view.is_series = episodes.len() > 1 || episodes.iter().any(|e| e.episode.is_some());
         view.loading = self.loading.contains(&show.id);
         view.down_mibps = stats.down_mibps;
         view.up_mibps = stats.up_mibps;

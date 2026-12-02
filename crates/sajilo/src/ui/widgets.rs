@@ -1,15 +1,14 @@
 //! The wide 16:9 card used in every row: image, badge, progress and two lines of text.
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, Response, RichText, Sense, Stroke, Ui, pos2,
-    vec2,
+    self, Align, Color32, FontId, Label, Layout, Rect, Response, RichText, Sense, Ui, pos2, vec2,
 };
 
 use super::theme::{self, ACCENT, MUTED};
 
 pub const CARD_WIDTH: f32 = 320.0;
 pub const CARD_IMAGE_HEIGHT: f32 = CARD_WIDTH * 9.0 / 16.0;
-const RADIUS: u8 = 14;
+pub const RADIUS: u8 = 14;
 
 /// Artwork for a card.
 pub struct CardImage<'a> {
@@ -38,8 +37,9 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
         response.hovered(),
         0.14,
     );
-    let image =
-        Rect::from_min_size(outer.min, vec2(CARD_WIDTH, CARD_IMAGE_HEIGHT)).expand(hover * 3.0);
+    let image = Rect::from_min_size(outer.min, vec2(CARD_WIDTH, CARD_IMAGE_HEIGHT));
+    // Hover grows the picture a little instead of outlining it.
+    let image = Rect::from_center_size(image.center(), image.size() * 0.04f32.mul_add(hover, 1.0));
 
     let (top, bottom) = theme::title_colors(card.title);
     ui.painter().rect_filled(image, RADIUS, bottom);
@@ -92,12 +92,6 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
             play,
             FontId::proportional(22.0 * hover),
             Color32::WHITE,
-        );
-        ui.painter().rect_stroke(
-            image,
-            RADIUS,
-            Stroke::new(2.0 * hover, ACCENT),
-            egui::StrokeKind::Outside,
         );
     }
 

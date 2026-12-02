@@ -6,6 +6,7 @@ mod home;
 pub mod icons;
 mod lab;
 mod player_view;
+mod settings;
 pub mod theme;
 mod title_page;
 mod widgets;
@@ -13,8 +14,8 @@ mod widgets;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, CentralPanel, Color32, Frame, Key, Layout, Panel, RichText, ScrollArea,
-    Slider, TextEdit, ViewportCommand, Window, vec2,
+    self, Align, Align2, CentralPanel, Color32, Frame, Key, Layout, Panel, Rect, RichText,
+    ScrollArea, TextEdit, ViewportCommand, Window, vec2,
 };
 
 use crate::video::VideoSurface;
@@ -50,6 +51,11 @@ pub enum Action {
         file_id: usize,
     },
     ConfirmRemove(String),
+    /// Per-show download-ahead count (`None` follows Settings).
+    SetShowLookahead {
+        show: String,
+        lookahead: Option<usize>,
+    },
     AddFromCatalog {
         item: CatalogItem,
         play: bool,
@@ -60,6 +66,116 @@ pub enum Action {
     UpdateSettings(Settings),
 }
 
+/// Where the video is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum VideoMode {
+    /// At the top of its title page.
+    Page,
+    /// In the corner while browsing elsewhere.
+    Mini,
+    Full,
+}
+
+/// Seconds a move between places takes.
+const MOVE_SECS: f64 = 0.42;
+
+/// Animates the video between places: opening, page ↔ mini player ↔ full screen,
+/// and closing.
+#[derive(Default)]
+struct Motion {
+    mode: Option<VideoMode>,
+    /// The mode before the current move, to fade the full-screen backdrop out.
+    previous: Option<VideoMode>,
+    /// Where the move started; `None` grows it in from its target (opening).
+    from: Option<Rect>,
+    start: f64,
+    /// Where the video was drawn last frame.
+    drawn: Option<Rect>,
+    /// The spot a closed video fades out from, and when it closed.
+    closed: Option<(Rect, f64)>,
+}
+
+impl Motion {
+    fn update(&mut self, mode: Option<VideoMode>, now: f64) {
+        if mode == self.mode {
+            return;
+        }
+        if mode.is_none() {
+            self.closed = self.drawn.take().map(|r| (r, now));
+        } else {
+            self.from = if self.mode.is_none() {
+                None
+            } else {
+                self.drawn
+            };
+            self.start = now;
+            self.closed = None;
+        }
+        self.previous = self.mode;
+        self.mode = mode;
+    }
+
+    #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
+    fn progress(&self, now: f64) -> f32 {
+        ((now - self.start) / MOVE_SECS).clamp(0.0, 1.0) as f32
+    }
+
+    fn moving(&self, now: f64) -> bool {
+        self.mode.is_some() && self.progress(now) < 1.0
+    }
+
+    /// Whether the app draws the video on top instead of the page laying it out.
+    fn floating(&self, now: f64) -> bool {
+        self.mode != Some(VideoMode::Page) || self.moving(now)
+    }
+
+    /// The rect to draw at this frame on the way to `target`, and the opacity.
+    fn place(&mut self, target: Rect, now: f64) -> (Rect, f32) {
+        let t = ease(self.progress(now));
+        let (from, opacity) = self.from.map_or_else(
+            || {
+                (
+                    Rect::from_center_size(target.center(), target.size() * 0.92),
+                    t,
+                )
+            },
+            |from| (from, 1.0),
+        );
+        let rect = from.lerp_towards(&target, t);
+        self.drawn = Some(rect);
+        (rect, opacity)
+    }
+
+    /// How dark the full-screen backdrop behind the video is (0–1): it fades in on
+    /// the way into full screen and out on the way back.
+    fn backdrop(&self, now: f64) -> f32 {
+        let t = ease(self.progress(now));
+        match (self.previous, self.mode) {
+            (_, Some(VideoMode::Full)) => t,
+            (Some(VideoMode::Full), _) => 1.0 - t,
+            _ => 0.0,
+        }
+    }
+
+    /// The closed video's last spot and how far its fade-out is (0–1), while it lasts.
+    #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
+    fn closing(&self, now: f64) -> Option<(Rect, f32)> {
+        let (rect, at) = self.closed?;
+        let t = (now - at) / 0.25;
+        (t < 1.0).then_some((rect, t.max(0.0) as f32))
+    }
+}
+
+/// Cubic ease-in-out: starts and lands gently, so big moves (into full screen) do
+/// not jump on their first frame.
+fn ease(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0f32).mul_add(t, 2.0).powi(3) / 2.0
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum Screen {
     Home,
@@ -68,6 +184,7 @@ enum Screen {
     Pending(CatalogItem),
     Discover,
     Lab,
+    Settings,
 }
 
 pub struct SajiloApp {
@@ -98,6 +215,11 @@ pub struct SajiloApp {
     thumbnails: crate::thumbnails::Thumbnailer,
     /// Ticked videos in the "Choose videos" window, for the torrent it shows.
     picking: Option<(String, std::collections::BTreeSet<usize>, String)>,
+    motion: Motion,
+    /// Video full screen put the window into full screen, so leaving it should undo that.
+    window_made_fullscreen: bool,
+    /// Muted player for card hover previews.
+    preview: Option<crate::preview::Preview>,
 }
 
 impl SajiloApp {
@@ -106,8 +228,10 @@ impl SajiloApp {
         snapshot: watch::Receiver<Snapshot>,
         mpv: Option<&'static Mpv>,
         video: Option<VideoSurface>,
+        preview: Option<crate::preview::Preview>,
     ) -> Self {
         Self {
+            preview,
             commands,
             snapshot,
             screen: Screen::Home,
@@ -131,13 +255,39 @@ impl SajiloApp {
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),
             picking: None,
+            motion: Motion::default(),
+            window_made_fullscreen: false,
         }
     }
 
+    /// Video full screen. The window itself only changes state when it was not
+    /// already full screen, so leaving video full screen never takes the app out of
+    /// a full-screen window the viewer chose.
     fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
-        if self.fullscreen != on {
-            self.fullscreen = on;
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+        if self.fullscreen == on {
+            return;
+        }
+        self.fullscreen = on;
+        if on {
+            // macOS does not always report native full screen, so a window that is
+            // maximized or already covers its monitor counts too.
+            let window_full = ctx.input(|i| {
+                let v = i.viewport();
+                let covers_monitor = match (v.outer_rect, v.monitor_size) {
+                    (Some(rect), Some(monitor)) => {
+                        rect.width() >= monitor.x - 2.0 && rect.height() >= monitor.y - 2.0
+                    }
+                    _ => false,
+                };
+                v.fullscreen.unwrap_or(false) || v.maximized.unwrap_or(false) || covers_monitor
+            });
+            tracing::debug!(window_full, "entering video full screen");
+            self.window_made_fullscreen = !window_full;
+            if !window_full {
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+            }
+        } else if std::mem::take(&mut self.window_made_fullscreen) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
     }
 
@@ -173,6 +323,15 @@ impl SajiloApp {
                 self.set_fullscreen(ctx, false);
                 self.send(Command::StopPlayback);
             }
+            // Full screen steps back to the page; the page steps back home and the
+            // video carries on in the mini player.
+            Action::Video(PlayerAction::Back) => {
+                if self.fullscreen {
+                    self.set_fullscreen(ctx, false);
+                } else {
+                    self.go(Screen::Home);
+                }
+            }
             Action::Video(PlayerAction::ToggleFullscreen) => {
                 self.set_fullscreen(ctx, !self.fullscreen);
             }
@@ -205,6 +364,9 @@ impl SajiloApp {
                 self.send(Command::DeleteEpisode { show, file_id });
             }
             Action::ConfirmRemove(id) => self.confirm_remove = Some(id),
+            Action::SetShowLookahead { show, lookahead } => {
+                self.send(Command::SetShowLookahead { show, lookahead });
+            }
             Action::AddFromCatalog { item, play } => {
                 self.preload_sent.insert(item.id.clone());
                 if play {
@@ -270,6 +432,9 @@ impl SajiloApp {
         if screen == Screen::Home {
             self.search.clear();
         }
+        // Settings edits a copy that is sent on every change, and dropped on leaving.
+        self.settings_draft =
+            (screen == Screen::Settings).then(|| self.snapshot.borrow().settings.clone());
         self.screen = screen;
     }
 
@@ -343,6 +508,10 @@ impl SajiloApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(MARGIN);
+                if self.settings_button(ui).clicked() {
+                    self.go(Screen::Settings);
+                }
+                ui.add_space(10.0);
                 let add = egui::Button::new(
                     RichText::new(icons::with_label(Icon::Plus, "ADD"))
                         .size(14.0)
@@ -372,61 +541,29 @@ impl SajiloApp {
         });
     }
 
-    /// Icon rail on the left, with an accent bar next to the active page.
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(36.0);
-        let items: [(Icon, &str, Option<Screen>); 5] = [
-            (Icon::House, "Home", Some(Screen::Home)),
-            (Icon::Compass, "Discover", Some(Screen::Discover)),
-            (Icon::FlaskConical, "Lab", Some(Screen::Lab)),
-            (Icon::CirclePlus, "Add a title", None),
-            (Icon::Settings, "Settings", None),
-        ];
-        for (icon, tip, screen) in items {
-            let icon = icons::icon(icon);
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 56.0), egui::Sense::click());
-            let active = screen.as_ref().is_some_and(|s| {
-                *s == self.screen || (*s == Screen::Home && matches!(self.screen, Screen::Title(_)))
-            });
-            if active {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 12.0), vec2(4.0, 32.0)),
-                    2.0,
-                    ACCENT,
-                );
-            }
-            let color = if active {
-                ACCENT
-            } else if response.hovered() {
-                Color32::WHITE
-            } else {
-                MUTED
-            };
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                icon,
-                egui::FontId::proportional(22.0),
-                color,
-            );
-            if response
-                .on_hover_text(tip)
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                match (screen, tip) {
-                    (Some(screen), _) => self.go(screen),
-                    (None, "Settings") => {
-                        if self.settings_draft.is_none() {
-                            self.settings_draft = Some(self.snapshot.borrow().settings.clone());
-                        }
-                    }
-                    (None, _) => self.add_open = true,
-                }
-            }
-            ui.add_space(18.0);
-        }
+    /// A round gear button, lit while the Settings page is open.
+    fn settings_button(&self, ui: &mut egui::Ui) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::click());
+        let active = self.screen == Screen::Settings;
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        let fill = if active {
+            ACCENT.gamma_multiply(0.22)
+        } else {
+            theme::SURFACE.lerp_to_gamma(Color32::from_rgb(58, 58, 66), hover)
+        };
+        ui.painter().circle_filled(rect.center(), 20.0, fill);
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Settings),
+            egui::FontId::proportional(19.0),
+            if active { ACCENT } else { Color32::WHITE },
+        );
+        response
+            .on_hover_text("Settings")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -473,53 +610,230 @@ impl SajiloApp {
         if !self.add_open {
             return;
         }
-        let mut open = true;
+        let mut close = false;
         let mut submit = None;
-        Window::new("Add a title")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_TOP, [0.0, 120.0])
-            .fixed_size([520.0, 0.0])
+        let frame = Frame::new()
+            .fill(theme::SURFACE)
+            .corner_radius(20)
+            .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(14)))
+            .inner_margin(28.0)
+            .shadow(egui::Shadow {
+                offset: [0, 18],
+                blur: 48,
+                spread: 0,
+                color: Color32::from_black_alpha(140),
+            });
+        let modal = egui::Modal::new(egui::Id::NULL.with("sajilo-add"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Paste a magnet link or a link to a .torrent file.").color(MUTED),
-                );
-                ui.add_space(6.0);
-                let field = ui.add(
-                    TextEdit::singleline(&mut self.link)
-                        .hint_text("magnet:?xt=urn:btih:…")
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(10.0, 8.0)),
-                );
-                field.request_focus();
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.add_space(8.0);
+                ui.set_width(500.0);
+                // Header: icon, title and subtitle, close button.
                 ui.horizontal(|ui| {
-                    if theme::primary_button(ui, "Add").clicked() || entered {
-                        submit = Some(std::mem::take(&mut self.link));
-                    }
-                    if theme::secondary_button(ui, "Open .torrent file…").clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Torrent", &["torrent"])
-                            .pick_file()
-                    {
-                        submit = Some(path.to_string_lossy().into_owned());
-                    }
+                    let (badge, _) = ui.allocate_exact_size(vec2(44.0, 44.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(badge, 12, ACCENT.gamma_multiply(0.16));
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        icons::icon(Icon::Link),
+                        egui::FontId::proportional(20.0),
+                        ACCENT,
+                    );
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new("Add a title").size(19.0).strong());
+                        ui.label(
+                            RichText::new("From a magnet link, a torrent URL or a .torrent file")
+                                .size(13.0)
+                                .color(MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(icons::sized(Icon::X, 16.0).color(MUTED))
+                                    .frame(false),
+                            )
+                            .on_hover_text("Close (Esc)")
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Season packs work best: episodes are found by names like S01E02.",
-                    )
-                    .size(12.0)
-                    .color(MUTED),
+                ui.add_space(22.0);
+
+                // Link field with an icon, highlighted while focused.
+                let link = self.link.trim().to_owned();
+                let looks_valid = link.is_empty()
+                    || link.starts_with("magnet:")
+                    || link.starts_with("http://")
+                    || link.starts_with("https://")
+                    || link.to_ascii_lowercase().ends_with(".torrent");
+                let field_id = egui::Id::NULL.with("sajilo-add-field");
+                let focused = ui.memory(|m| m.has_focus(field_id));
+                let border = if !looks_valid {
+                    theme::ERROR
+                } else if focused {
+                    ACCENT.gamma_multiply(0.8)
+                } else {
+                    Color32::from_white_alpha(18)
+                };
+                let mut entered = false;
+                Frame::new()
+                    .fill(Color32::from_rgb(14, 14, 18))
+                    .corner_radius(12)
+                    .stroke(egui::Stroke::new(1.0, border))
+                    .inner_margin(egui::Margin::symmetric(14, 0))
+                    .show(ui, |ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 48.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label(icons::sized(Icon::Link2, 16.0).color(MUTED));
+                                let field = ui.add(
+                                    TextEdit::singleline(&mut self.link)
+                                        .id(field_id)
+                                        .hint_text("magnet:?xt=urn:btih:…")
+                                        .frame(Frame::NONE)
+                                        .font(egui::FontId::proportional(15.0))
+                                        .desired_width(f32::INFINITY)
+                                        .margin(vec2(6.0, 0.0)),
+                                );
+                                field.request_focus();
+                                entered =
+                                    field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                            },
+                        );
+                    });
+                ui.add_space(6.0);
+                let hint = if looks_valid {
+                    RichText::new("Paste with ⌘V, then press Enter.")
+                        .size(12.0)
+                        .color(MUTED)
+                } else {
+                    RichText::new("That doesn't look like a magnet link or a torrent URL.")
+                        .size(12.0)
+                        .color(theme::ERROR)
+                };
+                ui.label(hint);
+                ui.add_space(18.0);
+
+                // "or" divider.
+                ui.horizontal(|ui| {
+                    let rule = |ui: &mut egui::Ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2((ui.available_width() - 30.0).max(0.0) / 2.0, 12.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().hline(
+                            rect.x_range(),
+                            rect.center().y,
+                            egui::Stroke::new(1.0, Color32::from_white_alpha(16)),
+                        );
+                    };
+                    rule(ui);
+                    ui.label(RichText::new("or").size(12.0).color(MUTED));
+                    rule(ui);
+                });
+                ui.add_space(14.0);
+
+                // File drop zone: click to choose, or drop anywhere on the window.
+                let (zone, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 92.0), egui::Sense::click());
+                let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
+                let hot = ui.ctx().animate_bool_with_time(
+                    response.id,
+                    response.hovered() || hovering_file,
+                    0.12,
                 );
+                ui.painter().rect_filled(
+                    zone,
+                    14,
+                    ACCENT.gamma_multiply(0.08f32.mul_add(hot, 0.04)),
+                );
+                let stroke = egui::Stroke::new(
+                    1.2,
+                    Color32::from_white_alpha(30).lerp_to_gamma(ACCENT, hot),
+                );
+                let corners = zone.shrink(1.0);
+                let outline = [
+                    corners.left_top(),
+                    corners.right_top(),
+                    corners.right_bottom(),
+                    corners.left_bottom(),
+                    corners.left_top(),
+                ];
+                {
+                    ui.painter()
+                        .extend(egui::Shape::dashed_line(&outline, stroke, 6.0, 5.0));
+                }
+                ui.painter().text(
+                    zone.center() - vec2(0.0, 14.0),
+                    Align2::CENTER_CENTER,
+                    icons::icon(Icon::FileUp),
+                    egui::FontId::proportional(22.0),
+                    Color32::from_gray(170).lerp_to_gamma(ACCENT, hot),
+                );
+                ui.painter().text(
+                    zone.center() + vec2(0.0, 16.0),
+                    Align2::CENTER_CENTER,
+                    "Choose a .torrent file, or drop one here",
+                    egui::FontId::proportional(13.0),
+                    theme::TEXT,
+                );
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Torrent", &["torrent"])
+                        .pick_file()
+                {
+                    submit = Some(path.to_string_lossy().into_owned());
+                }
+                ui.add_space(22.0);
+
+                // Footer: tip on the left, actions on the right.
+                ui.horizontal(|ui| {
+                    ui.label(icons::sized(Icon::Info, 13.0).color(MUTED));
+                    ui.label(
+                        RichText::new("Season packs work best (S01E02 names)")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_add = !link.is_empty() && looks_valid;
+                        let add = egui::Button::new(
+                            RichText::new("Add title")
+                                .size(14.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(if can_add {
+                            ACCENT
+                        } else {
+                            ACCENT.gamma_multiply(0.35)
+                        })
+                        .corner_radius(10)
+                        .min_size(vec2(108.0, 38.0));
+                        if ui.add_enabled(can_add, add).clicked() || (entered && can_add) {
+                            submit = Some(std::mem::take(&mut self.link));
+                        }
+                        let cancel = egui::Button::new(RichText::new("Cancel").size(14.0))
+                            .frame(false)
+                            .min_size(vec2(72.0, 38.0));
+                        if ui.add(cancel).clicked() {
+                            close = true;
+                        }
+                    });
+                });
             });
         if let Some(link) = submit {
             self.add_link(&link);
         }
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if close || modal.should_close() {
             self.add_open = false;
         }
     }
@@ -679,148 +993,6 @@ impl SajiloApp {
                 self.send(Command::CancelAdd(source));
             }
             None => {}
-        }
-    }
-
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        let Some(draft) = self.settings_draft.as_mut() else {
-            return;
-        };
-        let before = draft.clone();
-        let mut open = true;
-        Window::new("Settings")
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .anchor(Align2::CENTER_TOP, [0.0, 100.0])
-            .show(ctx, |ui| {
-                egui::Grid::new("settings")
-                    .num_columns(2)
-                    .spacing([20.0, 12.0])
-                    .show(ui, |ui| {
-                        ui.label("Download ahead");
-                        ui.horizontal(|ui| {
-                            ui.add_enabled(
-                                !draft.prefetch_whole_show,
-                                egui::DragValue::new(&mut draft.lookahead)
-                                    .range(0..=10)
-                                    .suffix(" episodes"),
-                            );
-                            ui.checkbox(&mut draft.prefetch_whole_show, "Whole show");
-                        });
-                        ui.end_row();
-
-                        ui.label("Clean up");
-                        ui.checkbox(
-                            &mut draft.delete_watched,
-                            "Delete episodes after watching them",
-                        );
-                        ui.end_row();
-
-                        ui.label("Counts as watched at");
-                        ui.add(
-                            Slider::new(&mut draft.watched_threshold, 0.5..=1.0)
-                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                        );
-                        ui.end_row();
-
-                        ui.label("Autoplay");
-                        ui.checkbox(
-                            &mut draft.autoplay_next,
-                            "Play the next episode when one ends",
-                        );
-                        ui.end_row();
-
-                        ui.label("Subtitle languages");
-                        ui.vertical(|ui| {
-                            ui.add(
-                                TextEdit::singleline(&mut draft.subtitle_languages)
-                                    .hint_text("en,eng")
-                                    .desired_width(200.0),
-                            );
-                            ui.label(
-                                RichText::new("Preferred first. Codes like en, es, ne.")
-                                    .size(12.0)
-                                    .color(MUTED),
-                            );
-                        });
-                        ui.end_row();
-
-                        ui.label("Audio languages");
-                        ui.add(
-                            TextEdit::singleline(&mut draft.audio_languages)
-                                .hint_text("original")
-                                .desired_width(200.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Subtitle search");
-                        ui.vertical(|ui| {
-                            ui.add(
-                                TextEdit::singleline(&mut draft.opensubtitles_api_key)
-                                    .password(true)
-                                    .hint_text("OpenSubtitles API key")
-                                    .desired_width(300.0),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Free key from").size(12.0).color(MUTED));
-                                ui.hyperlink_to(
-                                    RichText::new("opensubtitles.com").size(12.0),
-                                    "https://www.opensubtitles.com/en/consumers",
-                                );
-                            });
-                        });
-                        ui.end_row();
-
-                        ui.label("Posters & descriptions");
-                        ui.vertical(|ui| {
-                            ui.add(
-                                TextEdit::singleline(&mut draft.tmdb_api_key)
-                                    .password(true)
-                                    .hint_text("TMDB API key")
-                                    .desired_width(300.0),
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Free key from").size(12.0).color(MUTED));
-                                ui.hyperlink_to(
-                                    RichText::new("themoviedb.org").size(12.0),
-                                    "https://www.themoviedb.org/settings/api",
-                                );
-                            });
-                        });
-                        ui.end_row();
-
-                        ui.label("Download folder");
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.monospace(draft.download_dir.display().to_string());
-                                if ui.button("Change…").clicked()
-                                    && let Some(dir) = rfd::FileDialog::new()
-                                        .set_directory(&draft.download_dir)
-                                        .pick_folder()
-                                {
-                                    draft.download_dir = dir;
-                                }
-                            });
-                            ui.label(
-                                RichText::new("Takes effect after Sajilo restarts.")
-                                    .size(12.0)
-                                    .color(MUTED),
-                            );
-                        });
-                        ui.end_row();
-                    });
-            });
-        let changed = self
-            .settings_draft
-            .as_ref()
-            .filter(|d| **d != before)
-            .cloned();
-        if let Some(settings) = changed {
-            self.send(Command::UpdateSettings(settings));
-        }
-        if !open {
-            self.settings_draft = None;
         }
     }
 
@@ -1048,6 +1220,9 @@ impl eframe::App for SajiloApp {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(500));
         let snap = self.snapshot.borrow().clone();
+        if let Some(preview) = &mut self.preview {
+            preview.begin_frame(&ctx, frame);
+        }
         self.add_dropped_files(&ctx);
         if let Screen::Title(id) = &self.screen
             && !snap.shows.iter().any(|s| &s.id == id)
@@ -1095,10 +1270,7 @@ impl eframe::App for SajiloApp {
         {
             self.set_fullscreen(&ctx, !self.fullscreen);
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape))
-            && !self.add_open
-            && self.settings_draft.is_none()
-        {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open {
             if self.fullscreen {
                 self.set_fullscreen(&ctx, false);
             } else {
@@ -1106,101 +1278,172 @@ impl eframe::App for SajiloApp {
             }
         }
 
-        let mut actions = Vec::new();
-        if let (true, Some(mpv)) = (self.fullscreen && playing.is_some(), self.mpv) {
-            CentralPanel::no_frame()
-                .frame(Frame::new().fill(Color32::BLACK))
-                .show(ui, |ui| {
-                    let size = ui.available_size();
-                    let mut video = VideoFrame {
-                        mpv,
-                        texture,
-                        render_px: &mut self.render_px,
-                        thumbnails: &self.thumbnails,
-                        pieces: &playing_pieces,
-                        has_next,
-                    };
-                    actions.extend(
-                        player_view::show(ui, &mut video, size, false, true)
-                            .into_iter()
-                            .map(Action::Video),
-                    );
-                });
-            for action in actions {
-                self.apply(&ctx, &snap, action);
-            }
-            self.toasts(&ctx, &snap);
-            return;
-        }
-
-        Panel::top("top_bar")
-            .frame(Frame::new().fill(BG).inner_margin(vec2(0.0, 22.0)))
-            .show(ui, |ui| self.top_bar(ui));
-        Panel::left("sidebar")
-            .exact_size(84.0)
-            .resizable(false)
-            .frame(Frame::new().fill(BG))
-            .show(ui, |ui| self.sidebar(ui));
-
+        // Where the video lives now; a change animates it from its last spot.
         let playing_here = |screen: &Screen| matches!((screen, &playing), (Screen::Title(id), Some((show, _))) if id == show);
         let on_playing_page = playing_here(&self.screen);
-        CentralPanel::no_frame()
-            .frame(Frame::new().fill(BG))
-            .show(ui, |ui| {
-                if snap.shows.is_empty() && self.search.is_empty() && self.screen == Screen::Home {
-                    self.empty_state(ui, &snap);
-                    return;
-                }
-                let mpv = self.mpv;
-                let render_px = &mut self.render_px;
-                let season = &mut self.season;
-                let search = &self.search;
-                let expanded = &mut self.expanded;
-                let discover_query = &mut self.discover_query;
-                let thumbnails = &self.thumbnails;
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match &self.screen {
-                        Screen::Home => home::show(ui, &snap, search, expanded, &mut actions),
-                        Screen::Discover => discover::show(ui, &snap, discover_query, &mut actions),
-                        Screen::Lab => lab::show(ui, &snap, &mut actions),
-                        Screen::Pending(item) => title_page::pending(ui, item, &snap, &mut actions),
-                        Screen::Title(id) => {
-                            if let Some(show) = snap.shows.iter().find(|s| &s.id == id) {
-                                let mut video =
-                                    mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
-                                        mpv,
-                                        texture,
-                                        render_px: &mut *render_px,
-                                        thumbnails,
-                                        pieces: &playing_pieces,
-                                        has_next,
-                                    });
-                                title_page::show(ui, show, season, video.as_mut(), &mut actions);
-                            }
-                        }
-                    });
-            });
+        let mode = match (&playing, self.mpv) {
+            (Some(_), Some(_)) if self.fullscreen => Some(VideoMode::Full),
+            (Some(_), Some(_)) if on_playing_page => Some(VideoMode::Page),
+            (Some(_), Some(_)) => Some(VideoMode::Mini),
+            _ => None,
+        };
+        let now = ctx.input(|i| i.time);
+        self.motion.update(mode, now);
+        let floating = self.motion.floating(now);
+        let moving = self.motion.moving(now);
+        if moving || self.motion.closing(now).is_some() {
+            ctx.request_repaint();
+        }
+        let slot = std::cell::Cell::new(None);
 
-        // Mini player in the corner while browsing elsewhere.
-        if let (Some(mpv), Some(_), false) = (self.mpv, &playing, on_playing_page) {
-            egui::Area::new(egui::Id::NULL.with("sajilo-mini-player"))
-                .anchor(Align2::RIGHT_BOTTOM, [-24.0, -24.0])
-                .show(&ctx, |ui| {
-                    let mut video = VideoFrame {
-                        mpv,
-                        texture,
-                        render_px: &mut self.render_px,
-                        thumbnails: &self.thumbnails,
-                        pieces: &playing_pieces,
-                        has_next,
-                    };
-                    actions.extend(
-                        player_view::show(ui, &mut video, vec2(400.0, 225.0), true, false)
-                            .into_iter()
-                            .map(Action::Video),
-                    );
+        let mut actions = Vec::new();
+        if mode == Some(VideoMode::Full) && !moving {
+            CentralPanel::no_frame()
+                .frame(Frame::new().fill(Color32::BLACK))
+                .show(ui, |_| {});
+        } else {
+            Panel::top("top_bar")
+                .frame(Frame::new().fill(BG).inner_margin(vec2(0.0, 22.0)))
+                .show(ui, |ui| self.top_bar(ui));
+
+            CentralPanel::no_frame()
+                .frame(Frame::new().fill(BG))
+                .show(ui, |ui| {
+                    if snap.shows.is_empty()
+                        && self.search.is_empty()
+                        && self.screen == Screen::Home
+                    {
+                        self.empty_state(ui, &snap);
+                        return;
+                    }
+                    let mpv = self.mpv;
+                    let render_px = &mut self.render_px;
+                    let season = &mut self.season;
+                    let search = &self.search;
+                    let expanded = &mut self.expanded;
+                    let discover_query = &mut self.discover_query;
+                    let thumbnails = &self.thumbnails;
+                    let settings_draft = &mut self.settings_draft;
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match &self.screen {
+                            Screen::Home => home::show(ui, &snap, search, expanded, &mut actions),
+                            Screen::Discover => {
+                                discover::show(ui, &snap, discover_query, &mut actions);
+                            }
+                            Screen::Lab => lab::show(ui, &snap, &mut actions),
+                            Screen::Settings => {
+                                if let Some(draft) = settings_draft.as_mut() {
+                                    let before = draft.clone();
+                                    settings::show(ui, draft);
+                                    if *draft != before {
+                                        actions.push(Action::UpdateSettings(draft.clone()));
+                                    }
+                                }
+                            }
+                            Screen::Pending(item) => {
+                                title_page::pending(ui, item, &snap, &mut actions);
+                            }
+                            Screen::Title(id) => {
+                                if let Some(show) = snap.shows.iter().find(|s| &s.id == id) {
+                                    let mut video =
+                                        mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
+                                            mpv,
+                                            texture,
+                                            render_px: &mut *render_px,
+                                            thumbnails,
+                                            pieces: &playing_pieces,
+                                            has_next,
+                                            slot: &slot,
+                                            floating,
+                                            moving,
+                                        });
+                                    title_page::show(
+                                        ui,
+                                        show,
+                                        season,
+                                        video.as_mut(),
+                                        thumbnails,
+                                        &mut actions,
+                                    );
+                                }
+                            }
+                        });
                 });
+        }
+        if mode == Some(VideoMode::Page) && !floating {
+            self.motion.drawn = slot.get();
+        }
+
+        // The video floats above the page while it moves, as the mini player, and in
+        // full screen.
+        if let (Some(mode), Some(mpv), true) = (mode, self.mpv, floating) {
+            let screen = ctx.content_rect();
+            let mini = Rect::from_min_size(
+                screen.right_bottom() - vec2(424.0, 249.0),
+                vec2(400.0, 225.0),
+            );
+            let target = match mode {
+                VideoMode::Full => screen,
+                VideoMode::Mini => mini,
+                VideoMode::Page => slot.get().unwrap_or(mini),
+            };
+            let (rect, opacity) = self.motion.place(target, now);
+            let backdrop = self.motion.backdrop(now);
+            let unused = std::cell::Cell::new(None);
+            let mut video = VideoFrame {
+                mpv,
+                texture,
+                render_px: &mut self.render_px,
+                thumbnails: &self.thumbnails,
+                pieces: &playing_pieces,
+                has_next,
+                slot: &unused,
+                floating: false,
+                moving,
+            };
+            let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
+                .fixed_pos(rect.min)
+                .constrain(false)
+                .order(egui::Order::Middle)
+                .show(&ctx, |ui| {
+                    if backdrop > 0.0 && backdrop < 1.0 {
+                        ui.painter().with_clip_rect(screen).rect_filled(
+                            screen,
+                            0,
+                            Color32::BLACK.gamma_multiply(backdrop),
+                        );
+                    }
+                    ui.multiply_opacity(opacity);
+                    player_view::show(
+                        ui,
+                        &mut video,
+                        rect.size(),
+                        mode == VideoMode::Mini,
+                        mode == VideoMode::Full,
+                    )
+                });
+            actions.extend(shown.inner.into_iter().map(Action::Video));
+        }
+        // A closed video shrinks and fades out from where it was.
+        if let (Some((rect, t)), Some(texture)) = (
+            self.motion.closing(now),
+            self.video.as_ref().and_then(VideoSurface::last_texture),
+        ) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::NULL.with("sajilo-video-closing"),
+            ));
+            let rect =
+                Rect::from_center_size(rect.center(), rect.size() * 0.08f32.mul_add(-t, 1.0));
+            let fade = Color32::WHITE.gamma_multiply(1.0 - t);
+            painter.rect_filled(rect, 18, Color32::BLACK.gamma_multiply(1.0 - t));
+            painter.image(
+                texture,
+                rect,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                fade,
+            );
         }
 
         for action in actions {
@@ -1208,7 +1451,6 @@ impl eframe::App for SajiloApp {
         }
         self.add_dialog(&ctx);
         self.file_picker(&ctx, &snap);
-        self.settings_window(&ctx);
         self.remove_dialog(&ctx, &snap);
         self.subtitle_window(&ctx, &snap);
         self.toasts(&ctx, &snap);

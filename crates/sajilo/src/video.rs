@@ -96,10 +96,27 @@ impl VideoSurface {
             if let Err(e) = self.render.render::<GlLoader>(fbo, size[0], size[1], false) {
                 tracing::warn!(error = %e, "mpv render");
             }
-            // SAFETY: plain state reset on the context eframe made current for this frame.
-            unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) };
+            // mpv's subtitle blending also writes the alpha channel, leaving text partly
+            // transparent; egui would then blend the dark page through it, so the text
+            // looked dark with a light edge. Force the frame opaque.
+            // SAFETY: plain state changes on the context eframe made current for this
+            // frame; the framebuffer is ours and still bound from mpv's render.
+            unsafe {
+                self.gl
+                    .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
+                self.gl.color_mask(false, false, false, true);
+                self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                self.gl.clear(glow::COLOR_BUFFER_BIT);
+                self.gl.color_mask(true, true, true, true);
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            }
         }
         Some(target.id)
+    }
+
+    /// The texture with the last frame drawn, even after playback stopped.
+    pub fn last_texture(&self) -> Option<egui::TextureId> {
+        self.target.as_ref().map(|t| t.id)
     }
 
     /// Creates the framebuffer and texture, or resizes the texture's storage in place

@@ -93,6 +93,10 @@ pub struct Show {
     /// Files the viewer chose to keep from a multi-video torrent; `None` means all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<std::collections::BTreeSet<usize>>,
+    /// Episodes to download ahead for this show, overriding Settings; `usize::MAX`
+    /// means the whole show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookahead: Option<usize>,
 }
 
 /// Seconds since the Unix epoch, for ordering shows by recency.
@@ -187,6 +191,7 @@ mod tests {
             added_at: 1,
             last_watched_at: 0,
             files: None,
+            lookahead: None,
         });
         lib.save(&path)?;
         assert_eq!(Library::load(&path)?, lib);

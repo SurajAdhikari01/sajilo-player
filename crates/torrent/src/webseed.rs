@@ -119,6 +119,65 @@ pub fn encode_segment(segment: &str) -> String {
     out
 }
 
+/// Builds a minimal `.torrent` from an info dictionary and tracker URLs.
+#[must_use]
+pub fn torrent_file(info: &[u8], trackers: &[String]) -> Vec<u8> {
+    let mut out = b"d".to_vec();
+    if !trackers.is_empty() {
+        // Keys must be sorted: "announce-list" comes before "info".
+        out.extend_from_slice(b"13:announce-listl");
+        for tracker in trackers {
+            out.extend_from_slice(format!("l{}:", tracker.len()).as_bytes());
+            out.extend_from_slice(tracker.as_bytes());
+            out.push(b'e');
+        }
+        out.push(b'e');
+    }
+    out.extend_from_slice(b"4:info");
+    out.extend_from_slice(info);
+    out.push(b'e');
+    out
+}
+
+/// The `tr=` tracker URLs of a magnet link, decoded.
+#[must_use]
+pub fn magnet_trackers(magnet: &str) -> Vec<String> {
+    let query = magnet.split_once('?').map_or("", |(_, q)| q);
+    query
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("tr="))
+        .map(percent_decode)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +193,24 @@ mod tests {
         assert_eq!(url_list(single), vec!["http://x.test/a/b".to_owned()]);
         assert_eq!(url_list(b"d4:infod4:name3:fooee").len(), 0);
         assert_eq!(url_list(b"garbage").len(), 0);
+    }
+
+    #[test]
+    fn builds_torrent_files_from_magnets() {
+        let trackers = magnet_trackers(
+            "magnet:?xt=urn:btih:ab&dn=x&tr=udp%3A%2F%2Ft.test%3A80&tr=http%3A%2F%2Fa.test%2Fann",
+        );
+        assert_eq!(
+            trackers,
+            vec!["udp://t.test:80".to_owned(), "http://a.test/ann".to_owned()]
+        );
+        let file = torrent_file(b"d4:name1:xe", &trackers[..1]);
+        assert_eq!(
+            file,
+            b"d13:announce-listll15:udp://t.test:80ee4:infod4:name1:xee".to_vec()
+        );
+        assert_eq!(torrent_file(b"de", &[]), b"d4:infodee".to_vec());
+        assert_eq!(url_list(&file).len(), 0);
     }
 
     #[test]

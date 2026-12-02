@@ -36,6 +36,10 @@ static TITLE_END: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 static BRACKETED: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\s*\[[^\]]*\]\s*").ok());
+/// A leading website tag such as `www.Example.com - ` that uploaders prepend.
+static SITE_PREFIX: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:www\.)?[a-z0-9-]+\.(?:com|org|net|to|me|io|cc|tv|xyz|info|ws|se|nu|lol|mx|in)\s*-\s*").ok()
+});
 
 /// Parses a torrent or file name. Leading `[Group]` tags are skipped, dots and
 /// underscores become spaces, and everything from the first year, season or quality
@@ -47,6 +51,9 @@ pub fn parse_release_name(name: &str) -> ReleaseInfo {
         .filter(|(_, ext)| ext.len() <= 4 && ext.chars().all(char::is_alphanumeric))
         .map_or(name, |(stem, _)| stem);
     let name = BRACKETED
+        .as_ref()
+        .map_or(name, |re| re.find(name).map_or(name, |m| &name[m.end()..]));
+    let name = SITE_PREFIX
         .as_ref()
         .map_or(name, |re| re.find(name).map_or(name, |m| &name[m.end()..]));
 
@@ -102,6 +109,7 @@ mod tests {
                 && SEASON.is_some()
                 && QUALITY.is_some()
                 && TITLE_END.is_some()
+                && SITE_PREFIX.is_some()
                 && BRACKETED.is_some()
         );
     }
@@ -118,6 +126,19 @@ mod tests {
         assert_eq!(info.title, "The Long Title");
         assert_eq!(info.year, Some(2019));
         assert_eq!(info.quality.as_deref(), Some("2160p"));
+    }
+
+    #[test]
+    fn drops_site_prefixes() {
+        assert_eq!(
+            parse_release_name("www.Torrenting.com   -    Suits S03 1080p").title,
+            "Suits"
+        );
+        assert_eq!(
+            parse_release_name("www.example.org - Some Movie (2020)").title,
+            "Some Movie"
+        );
+        assert_eq!(parse_release_name("Mr. Robot S01").title, "Mr Robot");
     }
 
     #[test]

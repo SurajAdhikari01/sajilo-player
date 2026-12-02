@@ -42,6 +42,9 @@ pub enum PlayerEvent {
 const OPTIONS: &[(&str, &str)] = &[
     ("vo", "libmpv"),
     ("hwdec", "auto-safe"),
+    // Draw frames without waiting for their display time: mpv renders on the UI
+    // thread, and its default 50 ms wait made scrolling stutter during playback.
+    ("video-timing-offset", "0"),
     ("idle", "yes"),
     ("keep-open", "yes"),
     ("ytdl", "no"),
@@ -49,6 +52,19 @@ const OPTIONS: &[(&str, &str)] = &[
     ("demuxer-max-bytes", "256MiB"),
     ("demuxer-readahead-secs", "60"),
     ("input-default-bindings", "no"),
+    // One clean subtitle look for every file: white text, thin dark outline, soft
+    // shadow. "force" also restyles styled (ASS) tracks that ship odd colours.
+    ("sub-ass-override", "force"),
+    ("sub-font", "Helvetica Neue"),
+    ("sub-font-size", "46"),
+    ("sub-bold", "no"),
+    ("sub-color", "#FFFFFFFF"),
+    ("sub-border-style", "outline-and-shadow"),
+    ("sub-outline-size", "2.2"),
+    ("sub-outline-color", "#E6000000"),
+    ("sub-shadow-offset", "1.5"),
+    ("sub-shadow-color", "#99000000"),
+    ("sub-spacing", "0.3"),
     ("osc", "no"),
     ("terminal", "no"),
 ];

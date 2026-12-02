@@ -3,8 +3,7 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
-    pos2, vec2,
+    self, Align, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2,
 };
 use torrent::controller::{ShowView, Snapshot};
 
@@ -234,14 +233,6 @@ fn preview_card(ui: &mut Ui, show: &ShowView, size: egui::Vec2, actions: &mut Ve
         Color32::WHITE,
     );
 
-    if response.hovered() {
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            Stroke::new(2.0, ACCENT),
-            egui::StrokeKind::Outside,
-        );
-    }
     if response.clicked() && ep.is_some() {
         actions.push(Action::OpenAndPlay(show.id.clone()));
     }
@@ -313,7 +304,7 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
             ui.available_width(),
         );
         job.wrap.max_rows = overview_lines;
-        ui.label(job);
+        ui.add(egui::Label::new(job).show_tooltip_when_elided(false));
     }
 }
 
@@ -347,8 +338,157 @@ fn card_for(ui: &mut Ui, row: &str, show: &ShowView, actions: &mut Vec<Action>) 
         badge: theme::show_badge(show),
         progress: (fraction > 0.0).then_some(fraction),
     };
-    if widgets::card(ui, row, &card).0.clicked() {
+    let (response, image) = widgets::card(ui, row, &card);
+    if response.clicked() {
         actions.push(Action::OpenAndPlay(show.id.clone()));
+    }
+    if response.hovered() {
+        hover_preview(ui, show, image);
+    }
+    card_menu(ui, row, show, image, actions);
+}
+
+/// A ⋯ button on the card's picture (shown on hover or while open) with quick
+/// options: open, play, how much to download ahead, and remove.
+fn card_menu(ui: &Ui, row: &str, show: &ShowView, image: Rect, actions: &mut Vec<Action>) {
+    let button = Rect::from_min_size(image.right_top() + vec2(-42.0, 10.0), vec2(32.0, 32.0));
+    // The same show can sit in several rows, so the row is part of the id.
+    let id = ui.scope_id().with(("card-menu", row, &show.id));
+    let response = ui
+        .interact(button, id, Sense::click())
+        .on_hover_text("More options");
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    if !(open || ui.rect_contains_pointer(image)) {
+        return;
+    }
+    let hot = response.hovered() || open;
+    ui.painter().circle_filled(
+        button.center(),
+        16.0,
+        Color32::from_black_alpha(if hot { 210 } else { 150 }),
+    );
+    ui.painter().text(
+        button.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(Icon::Ellipsis),
+        FontId::proportional(18.0),
+        Color32::WHITE,
+    );
+
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::BOTTOM_END)
+        .width(230.0)
+        .show(|ui| {
+            if ui.button(icons::with_label(Icon::Play, "Play")).clicked() {
+                actions.push(Action::OpenAndPlay(show.id.clone()));
+            }
+            if ui
+                .button(icons::with_label(Icon::Info, "Details"))
+                .clicked()
+            {
+                actions.push(Action::Open(show.id.clone()));
+            }
+            if show.is_series {
+                ui.separator();
+                ui.label(RichText::new("Download ahead").size(12.0).color(MUTED));
+                let choices: [(Option<usize>, &str); 6] = [
+                    (None, "Default (Settings)"),
+                    (Some(1), "Next episode"),
+                    (Some(2), "Next 2 episodes"),
+                    (Some(3), "Next 3 episodes"),
+                    (Some(5), "Next 5 episodes"),
+                    (Some(usize::MAX), "Whole show"),
+                ];
+                for (lookahead, label) in choices {
+                    if ui
+                        .selectable_label(show.lookahead == lookahead, label)
+                        .clicked()
+                    {
+                        actions.push(Action::SetShowLookahead {
+                            show: show.id.clone(),
+                            lookahead,
+                        });
+                    }
+                }
+            }
+            ui.separator();
+            let remove = egui::Button::new(
+                RichText::new(icons::with_label(Icon::Trash2, "Remove from library…"))
+                    .color(theme::ERROR),
+            );
+            if ui.add(remove).clicked() {
+                actions.push(Action::ConfirmRemove(show.id.clone()));
+            }
+        });
+}
+
+/// The episode and spot to preview: somewhere already on disk, so the preview
+/// starts at once and does not pull pieces away from the real downloads. Prefers
+/// the episode up next and, there, the resume point.
+fn preview_source(show: &ShowView) -> Option<(&torrent::controller::EpisodeView, String)> {
+    let next = theme::next_episode(show);
+    let candidates = next
+        .into_iter()
+        .chain(show.episodes.iter())
+        .filter(|e| !e.deleted && !e.pieces.is_empty());
+    for ep in candidates {
+        let cells = ep.pieces.len() as f32;
+        let have = |at: f32| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "cell index"
+            )]
+            let cell = ((at * cells) as usize).min(ep.pieces.len() - 1);
+            ep.pieces[cell..].iter().take(2).all(|&p| p == u8::MAX)
+        };
+        if ep.position_secs > 30.0 && ep.duration_secs > 0.0 && !ep.watched {
+            #[expect(clippy::cast_possible_truncation, reason = "a fraction")]
+            let at = (ep.position_secs / ep.duration_secs) as f32;
+            if have(at) {
+                return Some((ep, format!("{:.0}", ep.position_secs)));
+            }
+        }
+        // Skip the opening seconds (logos, black) when that part is there.
+        if let Some(at) = [0.08, 0.15, 0.3, 0.02, 0.0, 0.5, 0.7]
+            .into_iter()
+            .find(|&at| have(at))
+        {
+            return Some((ep, format!("{:.1}%", at * 100.0)));
+        }
+    }
+    None
+}
+
+/// Plays the title muted inside its card while the pointer rests on it.
+fn hover_preview(ui: &Ui, show: &ShowView, image: Rect) {
+    let Some((ep, start)) = preview_source(show) else {
+        return;
+    };
+    let ppp = ui.ctx().pixels_per_point();
+    #[expect(clippy::cast_possible_truncation, reason = "card size in pixels")]
+    let size = [
+        (image.width() * ppp).round() as i32,
+        (image.height() * ppp).round() as i32,
+    ];
+    let texture = crate::preview::ask(
+        ui.ctx(),
+        crate::preview::Request {
+            url: ep.stream_url.clone(),
+            start,
+            size,
+        },
+    );
+    let fade = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with(("preview", &show.id)),
+        texture.is_some(),
+        0.3,
+    );
+    if let Some(texture) = texture {
+        egui::Image::new((texture, image.size()))
+            .corner_radius(widgets::RADIUS)
+            .tint(Color32::WHITE.gamma_multiply(fade))
+            .paint_at(ui, image);
     }
 }
 

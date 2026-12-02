@@ -20,7 +20,7 @@ const PRESETS: &[(&str, usize, bool)] = &[
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let lab = &snap.lab;
-    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(1100.0);
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
     ui.add_space(28.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);

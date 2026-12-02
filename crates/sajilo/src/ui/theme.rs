@@ -47,6 +47,11 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.button_padding = vec2(14.0, 7.0);
         style.spacing.item_spacing = vec2(10.0, 8.0);
         style.spacing.interact_size.y = 30.0;
+        // Slim sliders with a round knob and an accent fill, instead of the default oval.
+        v.handle_shape = egui::style::HandleShape::Circle;
+        v.slider_trailing_fill = true;
+        style.spacing.slider_rail_height = 4.0;
+        style.spacing.slider_width = 160.0;
     });
 }
 
@@ -385,6 +390,42 @@ pub fn format_time(secs: f64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
+    }
+}
+
+/// A paragraph cut to `rows` lines with a "More" link that expands it in place
+/// ("Less" folds it back). No hover tooltip repeating the text.
+pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows: usize) {
+    let id = ui.scope_id().with(("expandable", text.len(), rows));
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        egui::FontId::proportional(size),
+        color,
+        ui.available_width(),
+    );
+    if !open {
+        job.wrap.max_rows = rows;
+    }
+    let galley = ui.painter().layout_job(job);
+    let cut = galley.elided;
+    ui.add(egui::Label::new(galley).show_tooltip_when_elided(false));
+    if cut || open {
+        let link = egui::Label::new(
+            egui::RichText::new(if open { "Less" } else { "More" })
+                .size(13.5)
+                .strong()
+                .color(ACCENT),
+        )
+        .sense(egui::Sense::click());
+        if ui
+            .add(link)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_temp(id, open));
+        }
     }
 }
 
