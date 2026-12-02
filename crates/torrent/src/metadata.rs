@@ -62,13 +62,22 @@ struct SearchResult {
 ///
 /// # Errors
 /// Fails on network errors or when TMDB rejects the key.
-pub async fn lookup(api_key: &str, title: &str, year: Option<u16>, kind: Kind) -> anyhow::Result<Option<Metadata>> {
+pub async fn lookup(
+    api_key: &str,
+    title: &str,
+    year: Option<u16>,
+    kind: Kind,
+) -> anyhow::Result<Option<Metadata>> {
     let (path, year_param) = match kind {
         Kind::Movie => ("search/movie", "year"),
         Kind::Tv => ("search/tv", "first_air_date_year"),
     };
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
-    let mut request = client.get(format!("{API}/{path}")).query(&[("query", title), ("include_adult", "false")]);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let mut request = client
+        .get(format!("{API}/{path}"))
+        .query(&[("query", title), ("include_adult", "false")]);
     if let Some(year) = year {
         request = request.query(&[(year_param, year.to_string())]);
     }
@@ -81,7 +90,11 @@ pub async fn lookup(api_key: &str, title: &str, year: Option<u16>, kind: Kind) -
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         anyhow::bail!("TMDB rejected the API key; check it in Settings");
     }
-    let body: SearchResponse = response.error_for_status()?.json().await.context("reading TMDB response")?;
+    let body: SearchResponse = response
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB response")?;
     let Some(hit) = body.results.into_iter().next() else {
         return Ok(None);
     };

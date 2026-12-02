@@ -13,8 +13,7 @@ use serde_json::Value;
 const SEARCH: &str = "https://archive.org/advancedsearch.php";
 
 /// Curated Archive collections of public-domain and openly licensed video.
-const OPEN_COLLECTIONS: &str =
-    "collection:(feature_films OR Film_Noir OR SciFi_Horror OR silent_films OR Comedy_Films OR animationandcartoons OR classic_cartoons OR classic_tv)";
+const OPEN_COLLECTIONS: &str = "collection:(feature_films OR Film_Noir OR SciFi_Horror OR silent_films OR Comedy_Films OR animationandcartoons OR classic_cartoons OR classic_tv)";
 
 /// One playable item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,11 +44,17 @@ pub struct Shelf {
 /// The rows shown before the viewer searches: (heading, Archive query).
 const SHELVES: &[(&str, &str)] = &[
     ("Most watched classics", "collection:(feature_films)"),
-    ("Blender open movies", "creator:(\"Blender Foundation\") AND mediatype:(movies)"),
+    (
+        "Blender open movies",
+        "creator:(\"Blender Foundation\") AND mediatype:(movies)",
+    ),
     ("Film noir", "collection:(Film_Noir)"),
     ("Sci-fi & horror", "collection:(SciFi_Horror)"),
     ("Silent era", "collection:(silent_films)"),
-    ("Cartoons", "collection:(classic_cartoons OR animationandcartoons)"),
+    (
+        "Cartoons",
+        "collection:(classic_cartoons OR animationandcartoons)",
+    ),
     ("Classic TV", "collection:(classic_tv)"),
 ];
 
@@ -74,7 +79,7 @@ pub async fn shelves() -> anyhow::Result<Vec<Shelf>> {
                 first_error.get_or_insert(e);
             }
             Err(e) => {
-                first_error.get_or_insert(e.into());
+                first_error.get_or_insert_with(|| e.into());
             }
             Ok(_) => {}
         }
@@ -94,14 +99,22 @@ pub async fn search(text: &str) -> anyhow::Result<Vec<CatalogItem>> {
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let query = format!("({terms}) AND mediatype:(movies) AND ({OPEN_COLLECTIONS} OR creator:(\"Blender Foundation\"))");
+    let query = format!(
+        "({terms}) AND mediatype:(movies) AND ({OPEN_COLLECTIONS} OR creator:(\"Blender Foundation\"))"
+    );
     query_archive(&query, 60).await
 }
 
 /// Keeps only letters, digits and spaces so viewer input can't change the query syntax.
 fn sanitize(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -109,7 +122,9 @@ fn sanitize(text: &str) -> String {
 }
 
 async fn query_archive(query: &str, rows: usize) -> anyhow::Result<Vec<CatalogItem>> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
     let rows = rows.to_string();
     let body: Value = client
         .get(SEARCH)
@@ -146,7 +161,9 @@ fn parse_doc(doc: &Value) -> Option<CatalogItem> {
         Value::String(s) => s.get(..4)?.parse().ok(),
         _ => None,
     });
-    let description = text_field(doc.get("description")).map(|d| strip_html(&d)).unwrap_or_default();
+    let description = text_field(doc.get("description"))
+        .map(|d| strip_html(&d))
+        .unwrap_or_default();
     Some(CatalogItem {
         poster_url: format!("https://archive.org/services/img/{id}"),
         torrent_url: format!("https://archive.org/download/{id}/{id}_archive.torrent"),
@@ -180,7 +197,12 @@ fn strip_html(text: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").split_whitespace().collect::<Vec<_>>().join(" ")
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -214,7 +236,10 @@ mod tests {
                 torrent_url: "https://archive.org/download/night_of_the_living_dead/night_of_the_living_dead_archive.torrent".into(),
             })
         );
-        assert_eq!(parse_doc(&json!({"identifier": "x", "year": 1920})).and_then(|i| i.year), Some(1920));
+        assert_eq!(
+            parse_doc(&json!({"identifier": "x", "year": 1920})).and_then(|i| i.year),
+            Some(1920)
+        );
         assert_eq!(parse_doc(&json!({"title": "no id"})), None);
     }
 }

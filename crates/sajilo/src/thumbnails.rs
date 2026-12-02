@@ -31,7 +31,11 @@ impl Thumbnailer {
     pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("sajilo-thumbs-{}", std::process::id()));
         let _exists_is_fine = std::fs::create_dir_all(&dir);
-        Self { ffmpeg: find_ffmpeg(), dir, state: Arc::default() }
+        Self {
+            ffmpeg: find_ffmpeg(),
+            dir,
+            state: Arc::default(),
+        }
     }
 
     /// The preview for `secs` into `url`, if it is ready. Otherwise starts grabbing
@@ -49,9 +53,12 @@ impl Thumbnailer {
         state.busy = true;
         drop(state);
 
-        let (url, out) = (url.to_owned(), self.dir.join(format!("{:x}-{}.jpg", key.0, key.1)));
+        let (url, out) = (
+            url.to_owned(),
+            self.dir.join(format!("{:x}-{}.jpg", key.0, key.1)),
+        );
         let (shared, ctx) = (self.state.clone(), ctx.clone());
-        let at = f64::from(key.1) * BUCKET_SECS + BUCKET_SECS / 2.0;
+        let at = f64::mul_add(f64::from(key.1), BUCKET_SECS, BUCKET_SECS / 2.0);
         std::thread::spawn(move || {
             let ok = grab(&ffmpeg, &url, at, &out);
             if let Ok(mut state) = shared.lock() {
@@ -74,17 +81,32 @@ impl Drop for Thumbnailer {
     }
 }
 
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "bucket index of a non-negative time")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "bucket index of a non-negative time"
+)]
 fn key(url: &str, secs: f64) -> Key {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     url.hash(&mut hasher);
-    (hasher.finish(), (secs.max(0.0) / BUCKET_SECS).floor() as u32)
+    (
+        hasher.finish(),
+        (secs.max(0.0) / BUCKET_SECS).floor() as u32,
+    )
 }
 
 /// Seeks to the nearest keyframe before `at` (fast) and writes one small JPEG.
 fn grab(ffmpeg: &Path, url: &str, at: f64, out: &Path) -> bool {
     Command::new(ffmpeg)
-        .args(["-nostdin", "-loglevel", "error", "-ss", &format!("{at:.1}"), "-i", url])
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{at:.1}"),
+            "-i",
+            url,
+        ])
         .args(["-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-y"])
         .arg(out)
         .stdin(Stdio::null())
@@ -96,11 +118,21 @@ fn grab(ffmpeg: &Path, url: &str, at: f64, out: &Path) -> bool {
 }
 
 fn find_ffmpeg() -> Option<PathBuf> {
-    ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-        .or_else(|| std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("ffmpeg")).find(|p| p.is_file())))
+    [
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file())
+    .or_else(|| {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join("ffmpeg"))
+                .find(|p| p.is_file())
+        })
+    })
 }
 
 #[cfg(test)]

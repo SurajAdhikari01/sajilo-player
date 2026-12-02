@@ -47,7 +47,10 @@ pub async fn start(engine: Engine) -> anyhow::Result<SocketAddr> {
 #[must_use]
 pub fn url(addr: SocketAddr, torrent_id: usize, file_id: usize, path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
-    format!("http://{addr}/stream/{torrent_id}/{file_id}/{}", crate::webseed::encode_segment(name))
+    format!(
+        "http://{addr}/stream/{torrent_id}/{file_id}/{}",
+        crate::webseed::encode_segment(name)
+    )
 }
 
 async fn stream_named_file(
@@ -78,7 +81,12 @@ fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
 }
 
 fn content_type(path: &str) -> &'static str {
-    match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+    match path
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("mkv") => "video/x-matroska",
         Some("mp4" | "m4v") => "video/mp4",
         Some("webm") => "video/webm",
@@ -103,20 +111,43 @@ async fn stream_file(
     }
 }
 
-async fn serve(engine: &Engine, torrent_id: usize, file_id: usize, headers: &HeaderMap) -> anyhow::Result<Response> {
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the stream becomes the response body, so it must live to the end"
+)]
+async fn serve(
+    engine: &Engine,
+    torrent_id: usize,
+    file_id: usize,
+    headers: &HeaderMap,
+) -> anyhow::Result<Response> {
     let handle = engine.get(torrent_id).context("unknown torrent")?;
     let name = handle
-        .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.relative_filename.to_string_lossy().into_owned()))?
+        .with_metadata(|m| {
+            m.file_infos
+                .get(file_id)
+                .map(|f| f.relative_filename.to_string_lossy().into_owned())
+        })?
         .context("unknown file")?;
     let stats = Engine::stats(&handle);
     let complete = handle
         .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))?
-        .is_some_and(|len| stats.file_progress.get(file_id).is_some_and(|&have| have >= len));
+        .is_some_and(|len| {
+            stats
+                .file_progress
+                .get(file_id)
+                .is_some_and(|&have| have >= len)
+        });
     if stats.peers == 0
         && !complete
         && let Some(url) = Engine::web_seed_urls(&handle, file_id).into_iter().next()
     {
-        tracing::debug!(torrent_id, file_id, url, "no peers; streaming from web seed");
+        tracing::debug!(
+            torrent_id,
+            file_id,
+            url,
+            "no peers; streaming from web seed"
+        );
         return proxy(&url, headers).await;
     }
 
@@ -130,7 +161,10 @@ async fn serve(engine: &Engine, torrent_id: usize, file_id: usize, headers: &Hea
 
     let mut builder = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type(&name)));
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type(&name)),
+        );
 
     let (start, end) = match range {
         None => (0, len.saturating_sub(1)),
@@ -151,21 +185,41 @@ async fn serve(engine: &Engine, torrent_id: usize, file_id: usize, headers: &Hea
     let body_len = if len == 0 { 0 } else { end - start + 1 };
     stream.seek(SeekFrom::Start(start)).await?;
     engine.record_read(torrent_id, file_id, start);
-    let tracked = TrackedRead { inner: Box::pin(stream), engine: engine.clone(), torrent_id, file_id, offset: start };
-    let body = Body::from_stream(ReaderStream::with_capacity(tracked.take(body_len), 64 * 1024));
-    Ok(builder.header(header::CONTENT_LENGTH, body_len).body(body)?)
+    let tracked = TrackedRead {
+        inner: Box::pin(stream),
+        engine: engine.clone(),
+        torrent_id,
+        file_id,
+        offset: start,
+    };
+    let body = Body::from_stream(ReaderStream::with_capacity(
+        tracked.take(body_len),
+        64 * 1024,
+    ));
+    Ok(builder
+        .header(header::CONTENT_LENGTH, body_len)
+        .body(body)?)
 }
 
 /// Forwards the request (with its `Range`) to an HTTP mirror and streams the answer back.
 async fn proxy(url: &str, headers: &HeaderMap) -> anyhow::Result<Response> {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
     let mut request = CLIENT.get(url);
     if let Some(range) = headers.get(header::RANGE) {
         request = request.header(reqwest::header::RANGE, range.as_bytes());
     }
-    let upstream = request.send().await.with_context(|| format!("fetching {url}"))?;
+    let upstream = request
+        .send()
+        .await
+        .with_context(|| format!("fetching {url}"))?;
     let mut builder = Response::builder().status(StatusCode::from_u16(upstream.status().as_u16())?);
-    for name in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
         if let Some(value) = upstream.headers().get(name.as_str()) {
             builder = builder.header(name, value.as_bytes());
         }
@@ -184,13 +238,18 @@ struct TrackedRead<R> {
 }
 
 impl<R: AsyncRead> AsyncRead for TrackedRead<R> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         let before = buf.filled().len();
         let this = &mut *self;
         let result = this.inner.as_mut().poll_read(cx, buf);
         if matches!(result, Poll::Ready(Ok(()))) {
             this.offset += (buf.filled().len() - before) as u64;
-            this.engine.record_read(this.torrent_id, this.file_id, this.offset);
+            this.engine
+                .record_read(this.torrent_id, this.file_id, this.offset);
         }
         result
     }

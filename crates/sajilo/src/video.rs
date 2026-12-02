@@ -2,7 +2,10 @@
 //!
 //! mpv renders each new frame into a framebuffer we own; the framebuffer's texture
 //! is registered with egui once, so the video can be placed anywhere in the layout.
-#![expect(unsafe_code, reason = "creating and resizing the OpenGL framebuffer goes through glow, whose calls are unsafe FFI; nothing else in the app needs unsafe")]
+#![expect(
+    unsafe_code,
+    reason = "creating and resizing the OpenGL framebuffer goes through glow, whose calls are unsafe FFI; nothing else in the app needs unsafe"
+)]
 
 use std::ffi::{CStr, CString, c_void};
 use std::sync::Arc;
@@ -45,11 +48,17 @@ impl VideoSurface {
     /// Fails when the window is not using the OpenGL renderer or mpv rejects the context.
     pub fn new(cc: &eframe::CreationContext<'_>, mpv: &'static Mpv) -> anyhow::Result<Self> {
         let gl = cc.gl.clone().context("the window is not using OpenGL")?;
-        let loader = cc.get_proc_address.clone().context("no OpenGL function loader")?;
+        let loader = cc
+            .get_proc_address
+            .clone()
+            .context("no OpenGL function loader")?;
         let mut render = mpv
             .create_render_context(vec![
                 RenderParam::ApiType(RenderParamApiType::OpenGl),
-                RenderParam::InitParams(OpenGLInitParams { get_proc_address, ctx: GlLoader(loader) }),
+                RenderParam::InitParams(OpenGLInitParams {
+                    get_proc_address,
+                    ctx: GlLoader(loader),
+                }),
             ])
             .map_err(|e| anyhow::anyhow!("connecting mpv to OpenGL: {e}"))?;
         let new_frame = Arc::new(AtomicBool::new(true));
@@ -58,12 +67,21 @@ impl VideoSurface {
             flag.store(true, Ordering::Release);
             ctx.request_repaint();
         });
-        Ok(Self { gl, render, new_frame, target: None })
+        Ok(Self {
+            gl,
+            render,
+            new_frame,
+            target: None,
+        })
     }
 
     /// Renders the newest frame at `size` pixels when there is one, and returns the
     /// texture to draw. Call once per frame while something is playing.
-    pub fn texture(&mut self, frame: &mut eframe::Frame, size: [i32; 2]) -> Option<egui::TextureId> {
+    pub fn texture(
+        &mut self,
+        frame: &mut eframe::Frame,
+        size: [i32; 2],
+    ) -> Option<egui::TextureId> {
         let size = [size[0].clamp(16, 8192), size[1].clamp(16, 8192)];
         let resized = match self.ensure_target(frame, size) {
             Ok(resized) => resized,
@@ -125,15 +143,26 @@ impl VideoSurface {
                 None => gl.create_framebuffer()?,
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             (framebuffer, texture)
         };
-        let id = match &self.target {
-            Some(t) => t.id,
-            None => frame.register_native_glow_texture(texture),
-        };
-        self.target = Some(Target { framebuffer, texture, id, size });
+        let id = self
+            .target
+            .as_ref()
+            .map_or_else(|| frame.register_native_glow_texture(texture), |t| t.id);
+        self.target = Some(Target {
+            framebuffer,
+            texture,
+            id,
+            size,
+        });
         Ok(true)
     }
 }

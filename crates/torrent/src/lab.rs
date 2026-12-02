@@ -92,9 +92,19 @@ pub fn summarize(records: &[PlayRecord]) -> Vec<StrategySummary> {
                 plays: group.len(),
                 median_startup_ms: percentile(&startups, 50),
                 p90_startup_ms: percentile(&startups, 90),
-                instant_share: share(group.iter().filter(|r| r.startup_ms.is_some_and(|ms| ms <= INSTANT_MS)).count(), group.len()),
+                instant_share: share(
+                    group
+                        .iter()
+                        .filter(|r| r.startup_ms.is_some_and(|ms| ms <= INSTANT_MS))
+                        .count(),
+                    group.len(),
+                ),
                 mean_ready_fraction: mean_f32(group.iter().map(|r| r.ready_fraction)),
-                stalls_per_hour: if watched_hours > 0.0 { f64::from(stalls) / watched_hours } else { 0.0 },
+                stalls_per_hour: if watched_hours > 0.0 {
+                    f64::from(stalls) / watched_hours
+                } else {
+                    0.0
+                },
             }
         })
         .collect()
@@ -104,7 +114,13 @@ fn strategy_order(name: &str) -> (u8, usize) {
     match name {
         "On demand" => (0, 0),
         "Whole show" => (2, 0),
-        other => (1, other.trim_start_matches("Next ").parse().unwrap_or(usize::MAX)),
+        other => (
+            1,
+            other
+                .trim_start_matches("Next ")
+                .parse()
+                .unwrap_or(usize::MAX),
+        ),
     }
 }
 
@@ -119,7 +135,11 @@ fn percentile(sorted: &[u64], pct: usize) -> Option<u64> {
 
 #[expect(clippy::cast_precision_loss, reason = "counts of playbacks are small")]
 fn share(part: usize, whole: usize) -> f32 {
-    if whole == 0 { 0.0 } else { part as f32 / whole as f32 }
+    if whole == 0 {
+        0.0
+    } else {
+        part as f32 / whole as f32
+    }
 }
 
 #[expect(clippy::cast_precision_loss, reason = "counts of playbacks are small")]
@@ -134,7 +154,10 @@ fn mean_f32(values: impl Iterator<Item = f32>) -> f32 {
 /// Fails when the file exists but cannot be read.
 pub fn load(path: &Path) -> anyhow::Result<Vec<PlayRecord>> {
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()),
+        Ok(text) => Ok(text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
@@ -163,8 +186,20 @@ pub fn append(path: &Path, record: &PlayRecord) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn record(strategy: &str, startup_ms: Option<u64>, stalls: u32, watched_secs: f64) -> PlayRecord {
-        PlayRecord { strategy: strategy.into(), startup_ms, stalls, watched_secs, ready_fraction: 0.5, ..Default::default() }
+    fn record(
+        strategy: &str,
+        startup_ms: Option<u64>,
+        stalls: u32,
+        watched_secs: f64,
+    ) -> PlayRecord {
+        PlayRecord {
+            strategy: strategy.into(),
+            startup_ms,
+            stalls,
+            watched_secs,
+            ready_fraction: 0.5,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -215,7 +250,10 @@ mod tests {
         let path = dir.path().join("lab/plays.jsonl");
         append(&path, &record("Next 1", Some(10), 0, 1.0))?;
         append(&path, &record("Next 2", None, 1, 2.0))?;
-        std::fs::OpenOptions::new().append(true).open(&path)?.write_all(b"not json\n")?;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(b"not json\n")?;
         let loaded = load(&path)?;
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[1].strategy, "Next 2");
@@ -239,7 +277,14 @@ impl Measurement {
     /// `start_pos` is where playback resumes from, in seconds.
     #[must_use]
     pub const fn new(record: PlayRecord, pressed: std::time::Instant, start_pos: f64) -> Self {
-        Self { record, pressed, start_pos, last_pos: start_pos, started: false, stall_since: None }
+        Self {
+            record,
+            pressed,
+            start_pos,
+            last_pos: start_pos,
+            started: false,
+            stall_since: None,
+        }
     }
 
     /// The player showed a frame. Only the first one sets the startup time.
@@ -285,7 +330,7 @@ impl Measurement {
 
     /// Which show and episode this measures, for matching player events.
     #[must_use]
-    pub fn record(&self) -> &PlayRecord {
+    pub const fn record(&self) -> &PlayRecord {
         &self.record
     }
 }
@@ -317,7 +362,8 @@ mod measurement_tests {
     #[test]
     fn never_started_has_no_startup_time() {
         let t0 = Instant::now();
-        let r = Measurement::new(PlayRecord::default(), t0, 0.0).finish(t0 + Duration::from_secs(5));
+        let r =
+            Measurement::new(PlayRecord::default(), t0, 0.0).finish(t0 + Duration::from_secs(5));
         assert_eq!(r.startup_ms, None);
         assert_eq!(r.stalls, 0);
     }

@@ -1,7 +1,8 @@
 //! Colours, spacing and small painting helpers shared by every screen.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Image, Pos2, Rect, Stroke, Ui, Vec2, epaint::Mesh, pos2, vec2,
+    self, Color32, CornerRadius, FontId, Image, Pos2, Rect, Stroke, Ui, Vec2, epaint::Mesh, pos2,
+    vec2,
 };
 use torrent::controller::{EpisodeView, ShowView};
 
@@ -30,7 +31,12 @@ pub fn apply(ctx: &egui::Context) {
         v.window_stroke = Stroke::new(1.0, Color32::from_gray(50));
         v.selection.bg_fill = ACCENT.gamma_multiply(0.6);
         v.hyperlink_color = ACCENT;
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.noninteractive,
+        ] {
             w.corner_radius = CornerRadius::same(10);
         }
         v.widgets.inactive.weak_bg_fill = SURFACE;
@@ -47,7 +53,9 @@ pub fn apply(ctx: &egui::Context) {
 /// Two colours derived from the title, so every placeholder poster looks distinct
 /// but stays the same between runs.
 pub fn title_colors(title: &str) -> (Color32, Color32) {
-    let hash = title.bytes().fold(2_166_136_261_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+    let hash = title.bytes().fold(2_166_136_261_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(16_777_619)
+    });
     let hue = f32::from(u16::try_from(hash % 360).unwrap_or(0)) / 360.0;
     let top = egui::ecolor::Hsva::new(hue, 0.55, 0.45, 1.0);
     let bottom = egui::ecolor::Hsva::new((hue + 0.08) % 1.0, 0.7, 0.16, 1.0);
@@ -67,7 +75,15 @@ pub fn horizontal_gradient(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
 /// Corner colours in order: top-left, top-right, bottom-right, bottom-left.
 fn gradient(ui: &Ui, rect: Rect, colors: [Color32; 4]) {
     let mut mesh = Mesh::default();
-    for (pos, color) in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().zip(colors) {
+    for (pos, color) in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ]
+    .into_iter()
+    .zip(colors)
+    {
         mesh.colored_vertex(pos, color);
     }
     mesh.add_triangle(0, 1, 2);
@@ -81,12 +97,21 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
     let target = rect.width() / rect.height().max(1.0);
     let uv = if target > aspect {
         let visible = aspect / target;
-        Rect::from_min_max(pos2(0.0, (1.0 - visible) / 2.0), pos2(1.0, (1.0 + visible) / 2.0))
+        Rect::from_min_max(
+            pos2(0.0, (1.0 - visible) / 2.0),
+            pos2(1.0, f32::midpoint(1.0, visible)),
+        )
     } else {
         let visible = target / aspect;
-        Rect::from_min_max(pos2((1.0 - visible) / 2.0, 0.0), pos2((1.0 + visible) / 2.0, 1.0))
+        Rect::from_min_max(
+            pos2((1.0 - visible) / 2.0, 0.0),
+            pos2(f32::midpoint(1.0, visible), 1.0),
+        )
     };
-    Image::new(url).uv(uv).corner_radius(radius).paint_at(ui, rect);
+    Image::new(url)
+        .uv(uv)
+        .corner_radius(radius)
+        .paint_at(ui, rect);
 }
 
 /// A slow 0.35–1.0 pulse for loading placeholders; keeps the window repainting.
@@ -95,17 +120,25 @@ pub fn pulse(ui: &Ui) -> f32 {
     let t = ui.input(|i| i.time);
     #[expect(clippy::cast_possible_truncation, reason = "a brightness factor")]
     let wave = (t * 3.2).sin() as f32;
-    0.675 + 0.325 * wave
+    0.325f32.mul_add(wave, 0.675)
 }
 
 /// A rounded placeholder block that pulses while content loads.
 pub fn skeleton(ui: &Ui, rect: Rect, radius: u8) {
     let level = pulse(ui);
-    ui.painter().rect_filled(rect, radius, SURFACE_HOVER.gamma_multiply(level));
+    ui.painter()
+        .rect_filled(rect, radius, SURFACE_HOVER.gamma_multiply(level));
 }
 
 /// Draws wrapped text inside `width`, returning its height.
-pub fn paint_wrapped(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+pub fn paint_wrapped(
+    ui: &Ui,
+    pos: Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> f32 {
     let galley = ui.painter().layout(text.to_owned(), font, color, width);
     let height = galley.size().y;
     ui.painter().galley(pos, galley, color);
@@ -114,9 +147,13 @@ pub fn paint_wrapped(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color3
 
 /// A thin progress line, e.g. along the bottom of a poster.
 pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
-    ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(160));
+    ui.painter()
+        .rect_filled(rect, 0.0, Color32::from_black_alpha(160));
     if fraction > 0.0 {
-        let filled = Rect::from_min_size(rect.min, Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
+        let filled = Rect::from_min_size(
+            rect.min,
+            Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
+        );
         ui.painter().rect_filled(filled, 0.0, color);
     }
 }
@@ -124,10 +161,16 @@ pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
 /// The accent pill button for the main action on a page.
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(egui::RichText::new(text.to_uppercase()).color(Color32::WHITE).size(15.0).strong().extra_letter_spacing(0.8))
-            .fill(ACCENT)
-            .corner_radius(24)
-            .min_size(vec2(150.0, 46.0)),
+        egui::Button::new(
+            egui::RichText::new(text.to_uppercase())
+                .color(Color32::WHITE)
+                .size(15.0)
+                .strong()
+                .extra_letter_spacing(0.8),
+        )
+        .fill(ACCENT)
+        .corner_radius(24)
+        .min_size(vec2(150.0, 46.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -135,20 +178,30 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
 /// A dark pill button.
 pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(egui::RichText::new(text.to_uppercase()).size(14.0).strong().extra_letter_spacing(0.8))
-            .fill(SURFACE)
-            .corner_radius(24)
-            .min_size(vec2(0.0, 46.0)),
+        egui::Button::new(
+            egui::RichText::new(text.to_uppercase())
+                .size(14.0)
+                .strong()
+                .extra_letter_spacing(0.8),
+        )
+        .fill(SURFACE)
+        .corner_radius(24)
+        .min_size(vec2(0.0, 46.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A small rounded label painted at `pos` (top-left), e.g. `READY` on a card.
 pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
-    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), FontId::proportional(11.5), Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_uppercase(),
+        FontId::proportional(11.5),
+        Color32::WHITE,
+    );
     let rect = Rect::from_min_size(pos, galley.size() + vec2(18.0, 10.0));
     ui.painter().rect_filled(rect, 8.0, fill);
-    ui.painter().galley(rect.min + vec2(9.0, 5.0), galley, Color32::WHITE);
+    ui.painter()
+        .galley(rect.min + vec2(9.0, 5.0), galley, Color32::WHITE);
     rect
 }
 
@@ -164,7 +217,12 @@ pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
     if ep.size > 0 && ep.downloaded >= ep.size {
         return Some(("Ready".to_owned(), Color32::from_rgb(40, 150, 90)));
     }
-    ep.wanted.then(|| (format!("↓ {:.0}%", ratio(ep.downloaded, ep.size) * 100.0), Color32::from_rgb(120, 40, 140)))
+    ep.wanted.then(|| {
+        (
+            format!("↓ {:.0}%", ratio(ep.downloaded, ep.size) * 100.0),
+            Color32::from_rgb(120, 40, 140),
+        )
+    })
 }
 
 /// `2026 · 1080p · ★ 7.4 · 8 episodes`
@@ -191,7 +249,11 @@ pub fn meta_line(show: &ShowView) -> String {
 
 /// Distinct season numbers in order; unnumbered episodes count as season 1.
 pub fn seasons(show: &ShowView) -> Vec<u32> {
-    let mut seasons: Vec<u32> = show.episodes.iter().map(|e| e.season.unwrap_or(1)).collect();
+    let mut seasons: Vec<u32> = show
+        .episodes
+        .iter()
+        .map(|e| e.season.unwrap_or(1))
+        .collect();
     seasons.dedup();
     seasons.sort_unstable();
     seasons.dedup();
@@ -212,20 +274,35 @@ pub fn episode_fraction(ep: &EpisodeView) -> f32 {
     if ep.watched {
         return 1.0;
     }
-    if ep.duration_secs > 0.0 { to_f32(ep.position_secs / ep.duration_secs).clamp(0.0, 1.0) } else { 0.0 }
+    if ep.duration_secs > 0.0 {
+        to_f32(ep.position_secs / ep.duration_secs).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// The episode the main Play button starts.
 pub fn next_episode(show: &ShowView) -> Option<&EpisodeView> {
-    show.next_up.and_then(|id| show.episodes.iter().find(|e| e.file_id == id))
+    show.next_up
+        .and_then(|id| show.episodes.iter().find(|e| e.file_id == id))
 }
 
 /// "Play", "Resume", "Play S01E04" or "Resume S01E04".
 pub fn play_label(show: &ShowView) -> String {
     let play = char::from(lucide_icons::Icon::Play);
-    let Some(ep) = next_episode(show) else { return format!("{play}  Play again") };
-    let verb = if ep.position_secs > 15.0 && !ep.watched { "Resume" } else { "Play" };
-    if show.is_series { format!("{play}  {verb} {}", ep.label) } else { format!("{play}  {verb}") }
+    let Some(ep) = next_episode(show) else {
+        return format!("{play}  Play again");
+    };
+    let verb = if ep.position_secs > 15.0 && !ep.watched {
+        "Resume"
+    } else {
+        "Play"
+    };
+    if show.is_series {
+        format!("{play}  {verb} {}", ep.label)
+    } else {
+        format!("{play}  {verb}")
+    }
 }
 
 /// Download state of an episode as a short label and colour.
@@ -240,27 +317,47 @@ pub fn download_status(ep: &EpisodeView) -> (String, Color32) {
         return ("Ready".to_owned(), GOOD);
     }
     if ep.wanted {
-        return (format!("Downloading {:.0}%", ratio(ep.downloaded, ep.size) * 100.0), ACCENT);
+        return (
+            format!("Downloading {:.0}%", ratio(ep.downloaded, ep.size) * 100.0),
+            ACCENT,
+        );
     }
     ("Streams when played".to_owned(), MUTED)
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "values are 0..=1 fractions for drawing")]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "values are 0..=1 fractions for drawing"
+)]
 const fn to_f32(value: f64) -> f32 {
     value as f32
 }
 
-#[expect(clippy::cast_precision_loss, reason = "a progress bar does not need exact byte counts")]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a progress bar does not need exact byte counts"
+)]
 pub fn ratio(part: u64, whole: u64) -> f32 {
-    if whole == 0 { 0.0 } else { to_f32((part as f64 / whole as f64).clamp(0.0, 1.0)) }
+    if whole == 0 {
+        0.0
+    } else {
+        to_f32((part as f64 / whole as f64).clamp(0.0, 1.0))
+    }
 }
 
 #[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
 fn ratio_usize(part: usize, whole: usize) -> f32 {
-    if whole == 0 { 0.0 } else { to_f32(part as f64 / whole as f64) }
+    if whole == 0 {
+        0.0
+    } else {
+        to_f32(part as f64 / whole as f64)
+    }
 }
 
-#[expect(clippy::cast_precision_loss, reason = "sizes are shown rounded to one decimal")]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "sizes are shown rounded to one decimal"
+)]
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
@@ -269,14 +366,26 @@ pub fn format_bytes(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to a non-negative whole number of seconds")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to a non-negative whole number of seconds"
+)]
 pub fn format_time(secs: f64) -> String {
     let total = secs.max(0.0).round() as u64;
     let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 #[cfg(test)]

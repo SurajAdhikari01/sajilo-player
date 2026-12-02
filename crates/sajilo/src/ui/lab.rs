@@ -10,11 +10,17 @@ use super::charts;
 use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE};
 
 /// Prefetch strategies offered as one-click presets: (label, lookahead, whole show).
-const PRESETS: &[(&str, usize, bool)] = &[("On demand", 0, false), ("Next 1", 1, false), ("Next 2", 2, false), ("Next 5", 5, false), ("Whole show", 2, true)];
+const PRESETS: &[(&str, usize, bool)] = &[
+    ("On demand", 0, false),
+    ("Next 1", 1, false),
+    ("Next 2", 2, false),
+    ("Next 5", 5, false),
+    ("Whole show", 2, true),
+];
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let lab = &snap.lab;
-    let width = (ui.available_width() - 2.0 * MARGIN).min(1100.0);
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(1100.0);
     ui.add_space(28.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
@@ -118,5 +124,14 @@ fn section(ui: &mut Ui, text: &str) {
 }
 
 fn ms(value: Option<u64>) -> String {
-    value.map_or_else(|| "—".to_owned(), |v| if v >= 1000 { format!("{:.1} s", v as f64 / 1000.0) } else { format!("{v} ms") })
+    value.map_or_else(
+        || "—".to_owned(),
+        |v| {
+            if v >= 1000 {
+                format!("{:.1} s", v as f64 / 1000.0)
+            } else {
+                format!("{v} ms")
+            }
+        },
+    )
 }

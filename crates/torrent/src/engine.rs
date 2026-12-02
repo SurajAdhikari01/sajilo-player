@@ -64,8 +64,13 @@ impl Engine {
         tokio::fs::create_dir_all(&download_dir)
             .await
             .with_context(|| format!("creating {}", download_dir.display()))?;
-        let session = Session::new(download_dir).await.context("starting torrent session")?;
-        Ok(Self { session, read_heads: Arc::default() })
+        let session = Session::new(download_dir)
+            .await
+            .context("starting torrent session")?;
+        Ok(Self {
+            session,
+            read_heads: Arc::default(),
+        })
     }
 
     /// Adds a torrent from a magnet link, an http(s) URL or a local `.torrent` path.
@@ -78,10 +83,17 @@ impl Engine {
     /// # Errors
     /// Fails when the source cannot be read or parsed, or metadata never arrives.
     pub async fn add(&self, source: &str) -> anyhow::Result<TorrentHandle> {
-        let add = if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
+        let add = if source.starts_with("magnet:")
+            || source.starts_with("http://")
+            || source.starts_with("https://")
+        {
             AddTorrent::from_url(source)
         } else {
-            AddTorrent::from_bytes(tokio::fs::read(source).await.with_context(|| format!("reading {source}"))?)
+            AddTorrent::from_bytes(
+                tokio::fs::read(source)
+                    .await
+                    .with_context(|| format!("reading {source}"))?,
+            )
         };
         let opts = AddTorrentOptions {
             paused: true,
@@ -104,7 +116,9 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot remove it.
     pub async fn remove(&self, handle: &TorrentHandle, delete_files: bool) -> anyhow::Result<()> {
-        self.session.delete(TorrentIdOrHash::Id(handle.id()), delete_files).await
+        self.session
+            .delete(TorrentIdOrHash::Id(handle.id()), delete_files)
+            .await
     }
 
     /// Looks up a loaded torrent by its session id.
@@ -117,8 +131,16 @@ impl Engine {
     ///
     /// # Errors
     /// Fails when librqbit rejects the change, such as while it is still checking data.
-    pub async fn select_files(&self, handle: &TorrentHandle, files: &HashSet<usize>) -> anyhow::Result<()> {
-        let current: HashSet<usize> = handle.only_files().unwrap_or_default().into_iter().collect();
+    pub async fn select_files(
+        &self,
+        handle: &TorrentHandle,
+        files: &HashSet<usize>,
+    ) -> anyhow::Result<()> {
+        let current: HashSet<usize> = handle
+            .only_files()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         if &current != files {
             self.session.update_only_files(handle, files).await?;
         }
@@ -148,7 +170,12 @@ impl Engine {
                 .iter()
                 .enumerate()
                 .map(|(id, f)| {
-                    let path = f.relative_filename.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                    let path = f
+                        .relative_filename
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
                     (id, path, f.len)
                 })
                 .collect()
@@ -161,7 +188,11 @@ impl Engine {
     /// Fails when the file exists but cannot be removed.
     pub async fn delete_file(handle: &TorrentHandle, file_id: usize) -> anyhow::Result<()> {
         let relative = handle
-            .with_metadata(|meta| meta.file_infos.get(file_id).map(|f| f.relative_filename.clone()))?
+            .with_metadata(|meta| {
+                meta.file_infos
+                    .get(file_id)
+                    .map(|f| f.relative_filename.clone())
+            })?
             .with_context(|| format!("no file {file_id} in torrent"))?;
         let path = handle.output_folder().join(relative);
         match tokio::fs::remove_file(&path).await {
@@ -181,13 +212,22 @@ impl Engine {
     /// Where the player last read in a file, in bytes from its start.
     #[must_use]
     pub fn read_head(&self, torrent_id: usize, file_id: usize) -> Option<u64> {
-        self.read_heads.lock().ok()?.get(&(torrent_id, file_id)).copied()
+        self.read_heads
+            .lock()
+            .ok()?
+            .get(&(torrent_id, file_id))
+            .copied()
     }
 
     /// Piece maps for the given files, each squeezed into at most `cells` cells.
     /// Empty while the torrent is paused, since librqbit only tracks pieces when live.
     #[must_use]
-    pub fn piece_maps(&self, handle: &TorrentHandle, files: &[usize], cells: usize) -> HashMap<usize, PieceMap> {
+    pub fn piece_maps(
+        &self,
+        handle: &TorrentHandle,
+        files: &[usize],
+        cells: usize,
+    ) -> HashMap<usize, PieceMap> {
         let api = Api::new(self.session.clone(), None);
         let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Id(handle.id())) else {
             return HashMap::new();
@@ -200,7 +240,14 @@ impl Engine {
                     .iter()
                     .filter_map(|&id| {
                         let range = meta.file_infos.get(id)?.piece_range.clone();
-                        Some((id, PieceMap { pieces: range.len().try_into().unwrap_or(u32::MAX), piece_len, cells: bucketize(bits, range, cells) }))
+                        Some((
+                            id,
+                            PieceMap {
+                                pieces: range.len().try_into().unwrap_or(u32::MAX),
+                                piece_len,
+                                cells: bucketize(bits, range, cells),
+                            },
+                        ))
                     })
                     .collect()
             })
@@ -213,8 +260,14 @@ impl Engine {
         let name = handle.name().unwrap_or_default();
         handle
             .with_metadata(|meta| {
-                let Some(file) = meta.file_infos.get(file_id) else { return Vec::new() };
-                let path: Vec<String> = file.relative_filename.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                let Some(file) = meta.file_infos.get(file_id) else {
+                    return Vec::new();
+                };
+                let path: Vec<String> = file
+                    .relative_filename
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 let multi_file = meta.file_infos.len() > 1;
                 crate::webseed::url_list(&meta.torrent_bytes)
@@ -229,7 +282,11 @@ impl Engine {
     #[must_use]
     pub fn stats(handle: &TorrentHandle) -> TransferStats {
         let stats = handle.stats();
-        let mut out = TransferStats { file_progress: stats.file_progress, error: stats.error, ..TransferStats::default() };
+        let mut out = TransferStats {
+            file_progress: stats.file_progress,
+            error: stats.error,
+            ..TransferStats::default()
+        };
         if let Some(live) = &stats.live {
             let peers = &live.snapshot.peer_stats;
             out.down_mibps = live.download_speed.mbps;
@@ -246,7 +303,8 @@ impl Engine {
 /// Whether piece `index` is set in a most-significant-bit-first bitfield.
 fn has_piece(bits: &[u8], index: u32) -> bool {
     let index = index as usize;
-    bits.get(index / 8).is_some_and(|byte| byte & (0x80 >> (index % 8)) != 0)
+    bits.get(index / 8)
+        .is_some_and(|byte| byte & (0x80 >> (index % 8)) != 0)
 }
 
 /// Squeezes the pieces in `range` into at most `cells` cells, each holding how
@@ -262,7 +320,9 @@ fn bucketize(bits: &[u8], range: Range<u32>, cells: usize) -> Vec<u8> {
             let from = range.start as usize + total * cell / cells;
             let to = range.start as usize + total * (cell + 1) / cells;
             let span = (to - from).max(1);
-            let have = (from..to).filter(|&i| u32::try_from(i).is_ok_and(|i| has_piece(bits, i))).count();
+            let have = (from..to)
+                .filter(|&i| u32::try_from(i).is_ok_and(|i| has_piece(bits, i)))
+                .count();
             u8::try_from(have * 255 / span).unwrap_or(u8::MAX)
         })
         .collect()
@@ -291,6 +351,6 @@ mod tests {
         assert_eq!(bucketize(&bits, 6..10, 1), vec![127]);
         // More cells than pieces: one cell per piece.
         assert_eq!(bucketize(&bits, 7..9, 10), vec![255, 0]);
-        assert!(bucketize(&bits, 3..3, 10).is_empty());
+        assert_eq!(bucketize(&bits, 3..3, 10).len(), 0);
     }
 }

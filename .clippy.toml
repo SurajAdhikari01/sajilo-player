@@ -36,3 +36,6 @@ single-char-binding-names-threshold = 4
 
 # Minimum string length for suggest using a constant
 msrv = "1.88"
+
+# Product names that are not code, so doc comments need no backticks around them.
+doc-valid-idents = ["OpenSubtitles", "BitTorrent", ".."]

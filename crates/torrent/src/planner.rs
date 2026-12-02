@@ -63,7 +63,12 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
     let delete = if policy.delete_watched {
         episodes
             .iter()
-            .filter(|e| e.watched && !e.deleted && Some(e.file_id) != playing && !download.contains(&e.file_id))
+            .filter(|e| {
+                e.watched
+                    && !e.deleted
+                    && Some(e.file_id) != playing
+                    && !download.contains(&e.file_id)
+            })
             .map(|e| e.file_id)
             .collect()
     } else {
@@ -77,11 +82,18 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
 mod tests {
     use super::*;
 
-    const POLICY: Policy = Policy { lookahead: 2, delete_watched: true };
+    const POLICY: Policy = Policy {
+        lookahead: 2,
+        delete_watched: true,
+    };
 
     fn show(watched: &[usize], count: usize) -> Vec<EpisodeState> {
         (0..count)
-            .map(|file_id| EpisodeState { file_id, watched: watched.contains(&file_id), deleted: false })
+            .map(|file_id| EpisodeState {
+                file_id,
+                watched: watched.contains(&file_id),
+                deleted: false,
+            })
             .collect()
     }
 
@@ -139,7 +151,14 @@ mod tests {
 
     #[test]
     fn keeping_watched_files_when_cleanup_is_off() {
-        let p = plan(&show(&[0, 1], 5), None, Policy { lookahead: 1, delete_watched: false });
+        let p = plan(
+            &show(&[0, 1], 5),
+            None,
+            Policy {
+                lookahead: 1,
+                delete_watched: false,
+            },
+        );
         assert_eq!(p.download, set(&[2, 3]));
         assert!(p.delete.is_empty());
     }

@@ -25,7 +25,8 @@ const EPISODE_ONLY_PATTERNS: &[&str] = &[
 
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
 
-const SEASON_FOLDER_PATTERN: &str = r"(?i)(?:season|series|(?:^|[^a-z0-9])s)[ ._-]?(\d{1,2})(?:[^0-9]|$)";
+const SEASON_FOLDER_PATTERN: &str =
+    r"(?i)(?:season|series|(?:^|[^a-z0-9])s)[ ._-]?(\d{1,2})(?:[^0-9]|$)";
 const SAMPLE_PATTERN: &str = r"(?i)(?:^|[^a-z0-9])sample(?:[^a-z0-9]|$)";
 
 fn compile(patterns: &[&str]) -> Vec<Regex> {
@@ -87,12 +88,16 @@ pub fn parse_episode_number(path: &str) -> Option<EpisodeNumber> {
     let (folder, file_name) = path.rsplit_once('/').unwrap_or(("", path));
 
     for re in SEASON_EPISODE.iter() {
-        if let (Some(season), Some(episode)) = (capture_u32(re, file_name, 1), capture_u32(re, file_name, 2)) {
+        if let (Some(season), Some(episode)) =
+            (capture_u32(re, file_name, 1), capture_u32(re, file_name, 2))
+        {
             return Some(EpisodeNumber { season, episode });
         }
     }
 
-    let episode = EPISODE_ONLY.iter().find_map(|re| capture_u32(re, file_name, 1))?;
+    let episode = EPISODE_ONLY
+        .iter()
+        .find_map(|re| capture_u32(re, file_name, 1))?;
     let season = SEASON_FOLDER
         .iter()
         .find_map(|re| capture_u32(re, folder, 1))
@@ -156,8 +161,16 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 #[must_use]
 pub fn order_episodes(files: impl IntoIterator<Item = (usize, String, u64)>) -> Vec<VideoFile> {
     let mut best: std::collections::HashMap<String, VideoFile> = std::collections::HashMap::new();
-    for (file_id, path, len) in files.into_iter().filter(|(_, path, _)| is_playable_video(path)) {
-        let video = VideoFile { file_id, number: parse_episode_number(&path), path, len };
+    for (file_id, path, len) in files
+        .into_iter()
+        .filter(|(_, path, _)| is_playable_video(path))
+    {
+        let video = VideoFile {
+            file_id,
+            number: parse_episode_number(&path),
+            path,
+            len,
+        };
         let key = same_video_key(&video.path);
         if best.get(&key).is_none_or(|kept| video.len > kept.len) {
             best.insert(key, video);
@@ -185,12 +198,19 @@ pub struct SubtitleFile {
 /// Whether a path names a subtitle file.
 #[must_use]
 pub fn is_subtitle(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| SUBTITLE_EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(ext)))
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        SUBTITLE_EXTENSIONS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(ext))
+    })
 }
 
 /// Lowercase letters and digits only, so `Show - First (1080p)` matches `Show-First1080p`.
 fn squash(text: &str) -> String {
-    text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 fn stem(path: &str) -> &str {
@@ -201,20 +221,34 @@ fn stem(path: &str) -> &str {
 /// Assigns each subtitle file in the torrent to the video it belongs to: the one whose
 /// name its own name (or folder) starts with, or the only video when there is just one.
 #[must_use]
-pub fn match_subtitles(videos: &[VideoFile], files: &[(usize, String, u64)]) -> std::collections::HashMap<usize, Vec<SubtitleFile>> {
-    let mut matched: std::collections::HashMap<usize, Vec<SubtitleFile>> = std::collections::HashMap::new();
-    let keys: Vec<(usize, String)> = videos.iter().map(|v| (v.file_id, squash(stem(&v.path)))).collect();
+pub fn match_subtitles(
+    videos: &[VideoFile],
+    files: &[(usize, String, u64)],
+) -> std::collections::HashMap<usize, Vec<SubtitleFile>> {
+    let mut matched: std::collections::HashMap<usize, Vec<SubtitleFile>> =
+        std::collections::HashMap::new();
+    let keys: Vec<(usize, String)> = videos
+        .iter()
+        .map(|v| (v.file_id, squash(stem(&v.path))))
+        .collect();
     for (file_id, path, _) in files.iter().filter(|(_, path, _)| is_subtitle(path)) {
         let squashed_path = squash(path);
         let squashed_name = squash(stem(path));
         let owner = keys
             .iter()
-            .filter(|(_, key)| !key.is_empty() && (squashed_name.starts_with(key.as_str()) || squashed_path.contains(key.as_str())))
+            .filter(|(_, key)| {
+                !key.is_empty()
+                    && (squashed_name.starts_with(key.as_str())
+                        || squashed_path.contains(key.as_str()))
+            })
             .max_by_key(|(_, key)| key.len())
             .map(|(id, _)| *id)
             .or_else(|| (videos.len() == 1).then(|| videos[0].file_id));
         if let Some(owner) = owner {
-            matched.entry(owner).or_default().push(SubtitleFile { file_id: *file_id, path: path.clone() });
+            matched.entry(owner).or_default().push(SubtitleFile {
+                file_id: *file_id,
+                path: path.clone(),
+            });
         }
     }
     matched
@@ -222,10 +256,16 @@ pub fn match_subtitles(videos: &[VideoFile], files: &[(usize, String, u64)]) -> 
 
 /// Path without extension and without derivative suffixes like `_512kb`, lowercased.
 fn same_video_key(path: &str) -> String {
-    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem).to_ascii_lowercase();
+    let stem = path
+        .rsplit_once('.')
+        .map_or(path, |(stem, _)| stem)
+        .to_ascii_lowercase();
     ["_512kb", "_edit", ".ia", "_ia", ".h264", "_h264"]
         .iter()
-        .fold(stem, |stem, suffix| stem.strip_suffix(suffix).map_or_else(|| stem.clone(), str::to_owned))
+        .fold(stem, |stem, suffix| {
+            stem.strip_suffix(suffix)
+                .map_or_else(|| stem.clone(), str::to_owned)
+        })
 }
 
 #[cfg(test)]
@@ -243,8 +283,14 @@ mod tests {
         ];
         let videos = order_episodes(files.clone());
         let subs = match_subtitles(&videos, &files);
-        assert_eq!(subs[&0].iter().map(|s| s.file_id).collect::<Vec<_>>(), vec![2]);
-        assert_eq!(subs[&1].iter().map(|s| s.file_id).collect::<Vec<_>>(), vec![3]);
+        assert_eq!(
+            subs[&0].iter().map(|s| s.file_id).collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(
+            subs[&1].iter().map(|s| s.file_id).collect::<Vec<_>>(),
+            vec![3]
+        );
     }
 
     #[test]
@@ -271,6 +317,10 @@ mod tests {
         assert_eq!(ids, vec![0, 4]);
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "compared against parsed numbers, which are optional"
+    )]
     fn num(season: u32, episode: u32) -> Option<EpisodeNumber> {
         Some(EpisodeNumber { season, episode })
     }
@@ -285,12 +335,24 @@ mod tests {
 
     #[test]
     fn parses_common_naming_styles() {
-        assert_eq!(parse_episode_number("Show.S01E02.1080p.WEB.x264.mkv"), num(1, 2));
+        assert_eq!(
+            parse_episode_number("Show.S01E02.1080p.WEB.x264.mkv"),
+            num(1, 2)
+        );
         assert_eq!(parse_episode_number("show s3e10 final.mp4"), num(3, 10));
         assert_eq!(parse_episode_number("Show - 2x05 - Title.avi"), num(2, 5));
-        assert_eq!(parse_episode_number("Show Season 4 Episode 7.mkv"), num(4, 7));
-        assert_eq!(parse_episode_number("Show/Season 2/Episode 03.mkv"), num(2, 3));
-        assert_eq!(parse_episode_number("[Group] Show - 05 [1080p].mkv"), num(1, 5));
+        assert_eq!(
+            parse_episode_number("Show Season 4 Episode 7.mkv"),
+            num(4, 7)
+        );
+        assert_eq!(
+            parse_episode_number("Show/Season 2/Episode 03.mkv"),
+            num(2, 3)
+        );
+        assert_eq!(
+            parse_episode_number("[Group] Show - 05 [1080p].mkv"),
+            num(1, 5)
+        );
         assert_eq!(parse_episode_number("Show/S03/E04.mkv"), num(3, 4));
     }
 
@@ -329,8 +391,18 @@ mod tests {
 
     #[test]
     fn label_uses_number_or_file_name() {
-        let numbered = VideoFile { file_id: 0, path: "a/S01E02.mkv".into(), len: 0, number: num(1, 2) };
-        let plain = VideoFile { file_id: 0, path: "a/Movie.mkv".into(), len: 0, number: None };
+        let numbered = VideoFile {
+            file_id: 0,
+            path: "a/S01E02.mkv".into(),
+            len: 0,
+            number: num(1, 2),
+        };
+        let plain = VideoFile {
+            file_id: 0,
+            path: "a/Movie.mkv".into(),
+            len: 0,
+            number: None,
+        };
         assert_eq!(numbered.label(), "S01E02");
         assert_eq!(plain.label(), "Movie.mkv");
     }

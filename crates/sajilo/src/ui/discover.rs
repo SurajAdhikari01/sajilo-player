@@ -57,7 +57,12 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, query: &mut String, actions: &mut Vec<
         if discover.results.is_empty() && !discover.loading {
             ui.horizontal(|ui| {
                 ui.add_space(MARGIN);
-                ui.label(RichText::new("No open films match. Try a broader word, like “western” or “Chaplin”.").color(MUTED));
+                ui.label(
+                    RichText::new(
+                        "No open films match. Try a broader word, like “western” or “Chaplin”.",
+                    )
+                    .color(MUTED),
+                );
             });
         }
         ui.horizontal(|ui| {
@@ -106,21 +111,36 @@ fn heading(ui: &mut Ui, text: &str) {
 
 /// Wide card for an Archive item. Clicking plays; the plus button only adds it to the library.
 fn card(ui: &mut Ui, item: &CatalogItem, row: &str, actions: &mut Vec<Action>) {
-    let subtitle = item.year.map_or_else(|| "Internet Archive".to_owned(), |y| format!("{y} · Internet Archive"));
+    let subtitle = item.year.map_or_else(
+        || "Internet Archive".to_owned(),
+        |y| format!("{y} · Internet Archive"),
+    );
     let card = Card {
         id: &item.id,
         title: &item.title,
         subtitle: &subtitle,
-        image: CardImage { url: Some(&item.poster_url), aspect: 4.0 / 3.0 },
+        image: CardImage {
+            url: Some(&item.poster_url),
+            aspect: 4.0 / 3.0,
+        },
         badge: Some(("Open".to_owned(), Color32::from_rgb(40, 120, 90))),
         progress: None,
     };
     let (response, image) = widgets::card(ui, row, &card);
     if response.hovered() || ui.rect_contains_pointer(image) {
         let add = Rect::from_min_size(image.right_top() + vec2(-46.0, 12.0), vec2(34.0, 30.0));
-        let button = egui::Button::new(icons::sized(Icon::Plus, 16.0)).fill(Color32::from_black_alpha(180)).corner_radius(10);
-        if ui.place(add, button).on_hover_text("Add to My Library without playing").clicked() {
-            actions.push(Action::AddFromCatalog { item: item.clone(), play: false });
+        let button = egui::Button::new(icons::sized(Icon::Plus, 16.0))
+            .fill(Color32::from_black_alpha(180))
+            .corner_radius(10);
+        if ui
+            .place(add, button)
+            .on_hover_text("Add to My Library without playing")
+            .clicked()
+        {
+            actions.push(Action::AddFromCatalog {
+                item: item.clone(),
+                play: false,
+            });
             return;
         }
     }
@@ -137,7 +157,10 @@ fn card(ui: &mut Ui, item: &CatalogItem, row: &str, actions: &mut Vec<Action>) {
         actions.push(Action::HoverCatalog(item.clone()));
     }
     if response.clicked() {
-        actions.push(Action::AddFromCatalog { item: item.clone(), play: true });
+        actions.push(Action::AddFromCatalog {
+            item: item.clone(),
+            play: true,
+        });
     }
 }
 

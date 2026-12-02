@@ -11,11 +11,16 @@ pub use lucide_icons::Icon;
 /// Registers the icon font with egui.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("lucide".to_owned(), Arc::new(FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES)));
+    fonts.font_data.insert(
+        "lucide".to_owned(),
+        Arc::new(FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES)),
+    );
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        fonts.families.entry(family).or_default().push("lucide".to_owned());
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push("lucide".to_owned());
     }
     ctx.set_fonts(fonts);
 }

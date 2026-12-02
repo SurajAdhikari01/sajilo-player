@@ -5,8 +5,8 @@
 //! run. A background thread turns mpv events into [`PlayerEvent`]s for the controller.
 
 use anyhow::Context as _;
-use libmpv2::events::{Event, PropertyData};
 use libmpv2::Format;
+use libmpv2::events::{Event, PropertyData};
 use tokio::sync::mpsc;
 
 pub use libmpv2::Mpv;
@@ -93,7 +93,9 @@ impl Player {
         .map_err(|e| anyhow::anyhow!("starting libmpv: {e}"))?;
         let mpv: &'static Mpv = Box::leak(Box::new(mpv));
 
-        let client = mpv.create_client(Some("sajilo-events")).map_err(|e| anyhow::anyhow!("creating mpv client: {e}"))?;
+        let client = mpv
+            .create_client(Some("sajilo-events"))
+            .map_err(|e| anyhow::anyhow!("creating mpv client: {e}"))?;
         for (name, format, id) in OBSERVED {
             client
                 .observe_property(name, *format, *id)
@@ -117,20 +119,35 @@ impl Player {
     ///
     /// # Errors
     /// Fails when mpv rejects the command.
-    pub fn load(&self, url: &str, start_secs: f64, title: &str, subtitles: &[String], languages: &Languages<'_>) -> anyhow::Result<()> {
+    pub fn load(
+        &self,
+        url: &str,
+        start_secs: f64,
+        title: &str,
+        subtitles: &[String],
+        languages: &Languages<'_>,
+    ) -> anyhow::Result<()> {
         let mpv = self.mpv;
-        mpv.set_property("start", format!("{start_secs:.1}")).map_err(|e| anyhow::anyhow!("{e}"))?;
-        mpv.set_property("force-media-title", title).map_err(|e| anyhow::anyhow!("{e}"))?;
-        mpv.set_property("slang", languages.subtitles).map_err(|e| anyhow::anyhow!("{e}"))?;
-        mpv.set_property("alang", languages.audio).map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("start", format!("{start_secs:.1}"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("force-media-title", title)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("slang", languages.subtitles)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("alang", languages.audio)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         // `sub-files` applies to the next file loaded; `change-list ... append` takes one
         // item verbatim, so URLs with ':' are safe.
-        mpv.command("change-list", &["sub-files", "clr", ""]).map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.command("change-list", &["sub-files", "clr", ""])
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         for subtitle in subtitles {
-            mpv.command("change-list", &["sub-files", "append", subtitle]).map_err(|e| anyhow::anyhow!("{e}"))?;
+            mpv.command("change-list", &["sub-files", "append", subtitle])
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
-        mpv.command("loadfile", &[url, "replace"]).map_err(|e| anyhow::anyhow!("loading video: {e}"))?;
-        mpv.set_property("pause", false).map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.command("loadfile", &[url, "replace"])
+            .map_err(|e| anyhow::anyhow!("loading video: {e}"))?;
+        mpv.set_property("pause", false)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
     }
 
@@ -140,7 +157,9 @@ impl Player {
     /// # Errors
     /// Fails when mpv cannot read the file.
     pub fn add_subtitle(&self, path: &str) -> anyhow::Result<()> {
-        self.mpv.command("sub-add", &[path, "select"]).map_err(|e| anyhow::anyhow!("adding subtitle: {e}"))
+        self.mpv
+            .command("sub-add", &[path, "select"])
+            .map_err(|e| anyhow::anyhow!("adding subtitle: {e}"))
     }
 
     /// Stops playback and unloads the file.
@@ -148,13 +167,17 @@ impl Player {
     /// # Errors
     /// Fails when mpv rejects the command.
     pub fn stop(&self) -> anyhow::Result<()> {
-        self.mpv.command("stop", &[]).map_err(|e| anyhow::anyhow!("stopping video: {e}"))
+        self.mpv
+            .command("stop", &[])
+            .map_err(|e| anyhow::anyhow!("stopping video: {e}"))
     }
 }
 
 fn forward_events(client: &Mpv, events: &mpsc::Sender<PlayerEvent>) {
     loop {
-        let Some(result) = client.wait_event(1.0) else { continue };
+        let Some(result) = client.wait_event(1.0) else {
+            continue;
+        };
         let event = match result {
             Ok(Event::Shutdown) => {
                 let _closed_receiver_is_fine = events.blocking_send(PlayerEvent::Closed);
@@ -181,7 +204,9 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
         Event::PropertyChange { name, change, .. } => match (*name, change) {
             ("time-pos", PropertyData::Double(secs)) => Some(PlayerEvent::Position { secs: *secs }),
             ("duration", PropertyData::Double(secs)) => Some(PlayerEvent::Duration { secs: *secs }),
-            ("paused-for-cache", PropertyData::Flag(stalled)) => Some(PlayerEvent::Buffering { stalled: *stalled }),
+            ("paused-for-cache", PropertyData::Flag(stalled)) => {
+                Some(PlayerEvent::Buffering { stalled: *stalled })
+            }
             ("eof-reached", PropertyData::Flag(true)) => Some(PlayerEvent::Finished),
             ("idle-active", PropertyData::Flag(true)) => Some(PlayerEvent::Closed),
             _ => None,
@@ -195,23 +220,51 @@ mod tests {
     use super::*;
 
     fn change<'a>(name: &'a str, change: PropertyData<'a>) -> Event<'a> {
-        Event::PropertyChange { name, change, reply_userdata: 0 }
+        Event::PropertyChange {
+            name,
+            change,
+            reply_userdata: 0,
+        }
     }
 
     #[test]
     fn maps_properties() {
-        assert_eq!(map_event(&change("time-pos", PropertyData::Double(12.5))), Some(PlayerEvent::Position { secs: 12.5 }));
-        assert_eq!(map_event(&change("duration", PropertyData::Double(1500.0))), Some(PlayerEvent::Duration { secs: 1500.0 }));
-        assert_eq!(map_event(&change("paused-for-cache", PropertyData::Flag(true))), Some(PlayerEvent::Buffering { stalled: true }));
+        assert_eq!(
+            map_event(&change("time-pos", PropertyData::Double(12.5))),
+            Some(PlayerEvent::Position { secs: 12.5 })
+        );
+        assert_eq!(
+            map_event(&change("duration", PropertyData::Double(1500.0))),
+            Some(PlayerEvent::Duration { secs: 1500.0 })
+        );
+        assert_eq!(
+            map_event(&change("paused-for-cache", PropertyData::Flag(true))),
+            Some(PlayerEvent::Buffering { stalled: true })
+        );
         assert_eq!(map_event(&change("time-pos", PropertyData::None)), None);
     }
 
     #[test]
     fn end_of_file_and_idle() {
-        assert_eq!(map_event(&change("eof-reached", PropertyData::Flag(true))), Some(PlayerEvent::Finished));
-        assert_eq!(map_event(&change("eof-reached", PropertyData::Flag(false))), None);
-        assert_eq!(map_event(&change("idle-active", PropertyData::Flag(true))), Some(PlayerEvent::Closed));
-        assert_eq!(map_event(&Event::EndFile(libmpv2::mpv_end_file_reason::Eof)), None);
-        assert_eq!(map_event(&Event::PlaybackRestart), Some(PlayerEvent::Started));
+        assert_eq!(
+            map_event(&change("eof-reached", PropertyData::Flag(true))),
+            Some(PlayerEvent::Finished)
+        );
+        assert_eq!(
+            map_event(&change("eof-reached", PropertyData::Flag(false))),
+            None
+        );
+        assert_eq!(
+            map_event(&change("idle-active", PropertyData::Flag(true))),
+            Some(PlayerEvent::Closed)
+        );
+        assert_eq!(
+            map_event(&Event::EndFile(libmpv2::mpv_end_file_reason::Eof)),
+            None
+        );
+        assert_eq!(
+            map_event(&Event::PlaybackRestart),
+            Some(PlayerEvent::Started)
+        );
     }
 }

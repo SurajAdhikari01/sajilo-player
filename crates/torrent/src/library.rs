@@ -36,7 +36,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let movies = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), |home| PathBuf::from(home).join("Movies"));
+        let movies = std::env::var_os("HOME").map_or_else(
+            || PathBuf::from("."),
+            |home| PathBuf::from(home).join("Movies"),
+        );
         Self {
             download_dir: movies.join("Sajilo"),
             lookahead: 2,
@@ -87,6 +90,9 @@ pub struct Show {
     /// When it was last played, in seconds since the Unix epoch; 0 if never.
     #[serde(default)]
     pub last_watched_at: u64,
+    /// Files the viewer chose to keep from a multi-video torrent; `None` means all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<std::collections::BTreeSet<usize>>,
 }
 
 /// Seconds since the Unix epoch, for ordering shows by recency.
@@ -114,7 +120,8 @@ impl Library {
     /// Fails when the file exists but cannot be read or is not valid library JSON.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display())),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("parsing {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -129,7 +136,8 @@ impl Library {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)
+            .with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     }
@@ -154,7 +162,7 @@ mod tests {
     fn missing_file_gives_empty_library() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let lib = Library::load(&dir.path().join("none.json"))?;
-        assert!(lib.shows.is_empty());
+        assert_eq!(lib.shows.len(), 0);
         assert_eq!(lib.settings.lookahead, 2);
         Ok(())
     }
@@ -168,10 +176,17 @@ mod tests {
             id: "ab".repeat(20),
             name: "Show".into(),
             source: "magnet:?xt=urn:btih:abc".into(),
-            episodes: BTreeMap::from([(3, EpisodeProgress { watched: true, ..Default::default() })]),
+            episodes: BTreeMap::from([(
+                3,
+                EpisodeProgress {
+                    watched: true,
+                    ..Default::default()
+                },
+            )]),
             metadata: None,
             added_at: 1,
             last_watched_at: 0,
+            files: None,
         });
         lib.save(&path)?;
         assert_eq!(Library::load(&path)?, lib);
