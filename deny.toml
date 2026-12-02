@@ -1,0 +1,85 @@
+# deny.toml - cargo-deny configuration for supply chain security
+# Run: cargo deny check
+# Compatible with cargo-deny v2+
+
+[graph]
+# Rust edition for the dependency graph
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+# ============================================================
+# ADVISORIES - Check for security vulnerabilities
+# ============================================================
+[advisories]
+version = 2
+# Advisories to ignore, each with a reason. Keep this empty if you can.
+ignore = []
+
+# ============================================================
+# LICENSES - Enforce acceptable licenses (cargo-deny v2 format)
+# ============================================================
+[licenses]
+version = 2
+unused-allowed-license = "allow"
+# List of allowed licenses (SPDX identifiers)
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-DFS-2016",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "Zlib",
+  "BSL-1.0",
+  "OpenSSL",
+  "MPL-2.0",
+  "CDLA-Permissive-2.0",
+]
+# ============================================================
+# BANS - Block specific crates or versions
+# ============================================================
+[bans]
+# Deny multiple versions of the same crate
+multiple-versions = "warn"
+# Deny wildcard dependencies
+wildcards = "deny"
+# Deny workspace default members being listed explicitly
+highlight = "all"
+# Deny known problematic crates
+deny = [    # Old unmaintained openssl bindings
+    # { name = "openssl", reason = "use rustls instead" },
+
+    # Prevent domain/core crates from depending on entry-point crates.
+  # Add specific crate name pairs as the workspace grows.
+  # [[bans.deny]]
+  # Example: name = "your-crate-cli", wrappers = ["your-crate-core"]
+]
+# tracing-attributes and zerocopy-derive require Syn 2 while other proc macros use Syn 3.
+skip = [
+  { name = "syn", version = "=2.0.119" },
+]
+skip-tree = [
+  # { name = "windows-sys", version = "=0.48" }
+]
+
+# ============================================================
+# SOURCES - Restrict crate sources
+# ============================================================
+[sources]
+# Only allow crates from crates.io and git repos
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+# Allow crates from specific GitHub orgs
+github = []
+gitlab = []
+bitbucket = []

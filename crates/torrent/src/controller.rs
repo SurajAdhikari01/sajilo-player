@@ -1,0 +1,1184 @@
+//! The app's brain: one async loop that owns the torrents, the player and the library.
+//!
+//! The window sends [`Command`]s and reads the latest [`Snapshot`]. After every
+//! command, player event and once a second, the controller re-runs the
+//! [`planner`](crate::planner) for each show, so the download window follows what is
+//! being watched and finished episodes are cleaned up.
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use tokio::sync::{mpsc, watch};
+
+use crate::catalog::{self, CatalogItem, Shelf};
+use crate::engine::{Engine, PieceMap, TorrentHandle};
+use crate::lab::{self, Measurement, PlayRecord, StrategySummary};
+use crate::episode::{SubtitleFile, VideoFile, match_subtitles};
+use crate::subtitles::{self, SubtitleHit, SubtitleQuery};
+use crate::library::{Library, Settings, Show, now_secs};
+use crate::metadata::{self, Kind, Metadata};
+use crate::planner::{self, EpisodeState, Policy};
+use crate::player::{Languages, Player, PlayerEvent};
+use crate::stream_server;
+use crate::title::parse_release_name;
+
+/// A request from the window.
+#[derive(Debug, Clone)]
+pub enum Command {
+    /// Add a magnet link, http(s) torrent URL or local `.torrent` path.
+    Add(String),
+    /// Play an episode in the mpv window.
+    Play {
+        /// Show id.
+        show: String,
+        /// File index of the episode.
+        file_id: usize,
+    },
+    /// Mark an episode watched or unwatched.
+    SetWatched {
+        /// Show id.
+        show: String,
+        /// File index of the episode.
+        file_id: usize,
+        /// New value.
+        watched: bool,
+    },
+    /// Delete an episode's file now and count it as watched.
+    DeleteEpisode {
+        /// Show id.
+        show: String,
+        /// File index of the episode.
+        file_id: usize,
+    },
+    /// Remove a show from the library.
+    RemoveShow {
+        /// Show id.
+        show: String,
+        /// Also delete everything it downloaded.
+        delete_files: bool,
+    },
+    /// Replace the settings.
+    UpdateSettings(Settings),
+    /// Stop the video and close the player.
+    StopPlayback,
+    /// Add an Internet Archive item, optionally playing it once it is ready.
+    AddFromCatalog {
+        /// The item to add.
+        item: CatalogItem,
+        /// Start playing as soon as the torrent is loaded.
+        play: bool,
+    },
+    /// The viewer is hovering an Archive item: fetch its torrent and start downloading
+    /// its video in the background, without adding it to the library yet.
+    Preload(CatalogItem),
+    /// Load the Discover rows, if they are not loaded yet.
+    LoadDiscover,
+    /// Search the Internet Archive's open collections.
+    SearchCatalog(String),
+    /// Search OpenSubtitles for what is playing.
+    SearchSubtitles(SubtitleQuery),
+    /// Download a found subtitle and switch to it while the video keeps playing.
+    DownloadSubtitle(SubtitleHit),
+}
+
+/// State of the subtitle search panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubtitleSearchView {
+    /// A search or download is in flight.
+    pub loading: bool,
+    /// Results of the last search.
+    pub results: Vec<SubtitleHit>,
+    /// What went wrong, if anything.
+    pub error: Option<String>,
+    /// File id of the subtitle most recently added to the player.
+    pub added: Option<i64>,
+}
+
+/// One second of swarm activity for a torrent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SwarmSample {
+    /// Download speed in MiB/s.
+    pub down_mibps: f64,
+    /// Upload speed in MiB/s.
+    pub up_mibps: f64,
+    /// Connected peers.
+    pub peers: u32,
+    /// Connected peers that have everything.
+    pub seeders: u32,
+    /// Peers being connected to.
+    pub connecting: u32,
+}
+
+/// Seconds of swarm history kept per torrent.
+pub const HISTORY_SECS: usize = 300;
+
+/// State of the Discover page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoverView {
+    /// A request is in flight.
+    pub loading: bool,
+    /// Themed rows shown before searching.
+    pub shelves: Vec<Shelf>,
+    /// Query of the last search, empty when not searching.
+    pub query: String,
+    /// Results of the last search.
+    pub results: Vec<CatalogItem>,
+    /// Problem talking to the Archive.
+    pub error: Option<String>,
+}
+
+/// State of the Lab page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LabView {
+    /// Results per prefetch strategy.
+    pub summary: Vec<StrategySummary>,
+    /// The most recent playbacks, newest first.
+    pub recent: Vec<PlayRecord>,
+    /// Strategy active now.
+    pub current_strategy: String,
+    /// Where the records are stored.
+    pub log_path: String,
+}
+
+/// How one episode looks right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeView {
+    /// File index of the episode.
+    pub file_id: usize,
+    /// Short label such as `S01E02`.
+    pub label: String,
+    /// File name without folders.
+    pub file_name: String,
+    /// File size in bytes.
+    pub size: u64,
+    /// Bytes downloaded and verified.
+    pub downloaded: u64,
+    /// Selected for download right now.
+    pub wanted: bool,
+    /// Watched, or marked watched.
+    pub watched: bool,
+    /// File was removed after watching.
+    pub deleted: bool,
+    /// Playing in the mpv window.
+    pub playing: bool,
+    /// Last position, for resuming.
+    pub position_secs: f64,
+    /// Length, once the player has reported it.
+    pub duration_secs: f64,
+    /// Season number parsed from the file name.
+    pub season: Option<u32>,
+    /// Episode number parsed from the file name.
+    pub episode: Option<u32>,
+    /// Pieces on disk, as cells from 0 (none) to 255 (all); empty when unknown.
+    pub pieces: Vec<u8>,
+    /// Number of pieces the file spans.
+    pub piece_count: u32,
+    /// Piece size in bytes.
+    pub piece_len: u32,
+    /// Where the player last read, as a fraction (0–1) of the file.
+    pub read_head: Option<f32>,
+}
+
+/// How one show looks right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShowView {
+    /// Show id (info hash).
+    pub id: String,
+    /// Torrent name, as published.
+    pub name: String,
+    /// Where the torrent came from (magnet, URL or saved file).
+    pub source: String,
+    /// Clean title for display, from TMDB or parsed from the name.
+    pub title: String,
+    /// Release year, if known.
+    pub year: Option<u16>,
+    /// Resolution tag such as `1080p`.
+    pub quality: Option<String>,
+    /// More than one episode.
+    pub is_series: bool,
+    /// Plot summary from TMDB; empty without a key.
+    pub overview: String,
+    /// Poster image URL from TMDB.
+    pub poster_url: Option<String>,
+    /// Backdrop image URL from TMDB.
+    pub backdrop_url: Option<String>,
+    /// TMDB rating out of 10.
+    pub rating: Option<f32>,
+    /// When it was added (Unix seconds).
+    pub added_at: u64,
+    /// When it was last played (Unix seconds), 0 if never.
+    pub last_watched_at: u64,
+    /// The episode the Play button should start: the one playing, else the first unwatched.
+    pub next_up: Option<usize>,
+    /// Still being loaded or re-checked; episodes are not available yet.
+    pub loading: bool,
+    /// Download speed in MiB/s.
+    pub down_mibps: f64,
+    /// Upload speed in MiB/s.
+    pub up_mibps: f64,
+    /// Connected peers.
+    pub peers: u32,
+    /// Connected peers that have everything.
+    pub seeders: u32,
+    /// Peers being connected to.
+    pub connecting: u32,
+    /// Peers known from trackers, DHT and other peers.
+    pub seen: u32,
+    /// Swarm activity over the last few minutes, oldest first.
+    pub history: Vec<SwarmSample>,
+    /// Torrent error, if any.
+    pub error: Option<String>,
+    /// Episodes in watch order.
+    pub episodes: Vec<EpisodeView>,
+}
+
+/// Everything the window draws.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// Shows in the library.
+    pub shows: Vec<ShowView>,
+    /// Links still being resolved into torrents.
+    pub adding: Vec<String>,
+    /// Current settings.
+    pub settings: Settings,
+    /// Whether the video player started; when false, `last_error` says why.
+    pub player_ready: bool,
+    /// The show id and file id playing now.
+    pub now_playing: Option<(String, usize)>,
+    /// Most recent problem to show the viewer.
+    pub last_error: Option<String>,
+    /// Set once startup has finished.
+    pub ready: bool,
+    /// Internet Archive browsing.
+    pub discover: DiscoverView,
+    /// Prefetch experiment results.
+    pub lab: LabView,
+    /// Subtitle search results.
+    pub subtitle_search: SubtitleSearchView,
+}
+
+enum CatalogReply {
+    Shelves(anyhow::Result<Vec<Shelf>>),
+    Search(String, anyhow::Result<Vec<CatalogItem>>),
+    SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
+    SubtitleDownload(i64, anyhow::Result<PathBuf>),
+}
+
+struct Loaded {
+    handle: TorrentHandle,
+    videos: Vec<VideoFile>,
+    /// Subtitle files in the torrent, keyed by the video they belong to.
+    subtitles: HashMap<usize, Vec<SubtitleFile>>,
+}
+
+struct Added {
+    source: String,
+    result: anyhow::Result<TorrentHandle>,
+}
+
+/// Runs the controller until the command channel closes.
+///
+/// Library and saved torrents live in `data_dir`.
+///
+/// # Errors
+/// Fails when the library cannot be read, or the torrent session or stream server
+/// cannot start.
+pub async fn run(
+    data_dir: PathBuf,
+    commands: mpsc::Receiver<Command>,
+    snapshot: watch::Sender<Snapshot>,
+    player: Result<Player, String>,
+    player_rx: mpsc::Receiver<PlayerEvent>,
+) -> anyhow::Result<()> {
+    let library_path = data_dir.join("library.json");
+    let library = Library::load(&library_path)?;
+    let engine = Engine::start(library.settings.download_dir.clone()).await?;
+    let stream_addr = stream_server::start(engine.clone()).await?;
+    let (added_tx, added_rx) = mpsc::channel(16);
+    let (meta_tx, meta_rx) = mpsc::channel(16);
+    let (catalog_tx, catalog_rx) = mpsc::channel(8);
+    let lab_path = data_dir.join("lab").join("plays.jsonl");
+    let subtitles_dir = data_dir.join("subtitles");
+    let lab_records = lab::load(&lab_path).unwrap_or_default();
+
+    let mut controller = Controller {
+        engine,
+        stream_addr,
+        library,
+        library_path,
+        torrents_dir: data_dir.join("torrents"),
+        loaded: HashMap::new(),
+        loading: HashSet::new(),
+        adding: Vec::new(),
+        last_error: player.as_ref().err().map(|e| format!("Video player unavailable: {e}")),
+        player: player.ok(),
+        playing: None,
+        pending_play: None,
+        dirty: false,
+        snapshot,
+        added_tx,
+        meta_tx,
+        meta_requested: HashSet::new(),
+        catalog_tx,
+        discover: DiscoverView::default(),
+        pending_catalog: HashMap::new(),
+        history: HashMap::new(),
+        piece_cache: HashMap::new(),
+        lab_path,
+        lab_records,
+        measurement: None,
+        last_publish: Instant::now(),
+        preloading: HashSet::new(),
+        preloaded: HashMap::new(),
+        subtitles_dir,
+        subtitle_search: SubtitleSearchView::default(),
+        position_trusted: false,
+        hover_prefetched: HashSet::new(),
+    };
+    let saved: Vec<(String, String)> = controller.library.shows.iter().map(|s| (s.id.clone(), s.source.clone())).collect();
+    for (id, source) in saved {
+        controller.loading.insert(id);
+        controller.spawn_add(source);
+    }
+    controller.event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx).await;
+    controller.finish_measurement();
+    controller.save();
+    Ok(())
+}
+
+struct Controller {
+    engine: Engine,
+    stream_addr: SocketAddr,
+    library: Library,
+    library_path: PathBuf,
+    torrents_dir: PathBuf,
+    loaded: HashMap<String, Loaded>,
+    /// Shows already in the library that are being (re)loaded.
+    loading: HashSet<String>,
+    /// New links being resolved; not in the library yet.
+    adding: Vec<String>,
+    player: Option<Player>,
+    playing: Option<(String, usize)>,
+    pending_play: Option<(String, usize)>,
+    dirty: bool,
+    last_error: Option<String>,
+    snapshot: watch::Sender<Snapshot>,
+    added_tx: mpsc::Sender<Added>,
+    meta_tx: mpsc::Sender<(String, anyhow::Result<Option<Metadata>>)>,
+    meta_requested: HashSet<String>,
+    catalog_tx: mpsc::Sender<CatalogReply>,
+    discover: DiscoverView,
+    /// Archive items being added, keyed by torrent URL, with whether to play them.
+    pending_catalog: HashMap<String, (CatalogItem, bool)>,
+    history: HashMap<String, VecDeque<SwarmSample>>,
+    /// Piece maps per show, refreshed once a second.
+    piece_cache: HashMap<String, HashMap<usize, PieceMap>>,
+    lab_path: PathBuf,
+    lab_records: Vec<PlayRecord>,
+    measurement: Option<(String, usize, Measurement)>,
+    /// Archive torrents being fetched because the viewer hovered them.
+    preloading: HashSet<String>,
+    /// Hover-fetched torrents not in the library yet, with when they arrived.
+    preloaded: HashMap<String, (TorrentHandle, Instant)>,
+    /// Shows that were promoted from a hover preload, for the Lab.
+    hover_prefetched: HashSet<String>,
+    subtitles_dir: PathBuf,
+    subtitle_search: SubtitleSearchView,
+    last_publish: Instant,
+    /// The current file has shown its first frame, so positions are real (not the 0
+    /// mpv reports before jumping to the resume point).
+    position_trusted: bool,
+}
+
+impl Controller {
+    async fn event_loop(
+        &mut self,
+        mut commands: mpsc::Receiver<Command>,
+        mut player_rx: mpsc::Receiver<PlayerEvent>,
+        mut added_rx: mpsc::Receiver<Added>,
+        mut meta_rx: mpsc::Receiver<(String, anyhow::Result<Option<Metadata>>)>,
+        mut catalog_rx: mpsc::Receiver<CatalogReply>,
+    ) {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.publish();
+        loop {
+            let result = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => self.handle_command(command).await,
+                    None => break,
+                },
+                Some(event) = player_rx.recv() => self.handle_player(event).await,
+                Some(added) = added_rx.recv() => self.handle_added(added).await,
+                Some((id, found)) = meta_rx.recv() => self.handle_metadata(&id, found),
+                Some(reply) = catalog_rx.recv() => {
+                    self.handle_catalog(reply);
+                    Ok(())
+                }
+                _ = tick.tick() => self.on_tick().await,
+            };
+            if let Err(e) = result {
+                tracing::warn!(error = format!("{e:#}"), "controller");
+                self.last_error = Some(format!("{e:#}"));
+            }
+            // mpv reports the position many times a second; four snapshots a second
+            // are plenty for the window.
+            if self.last_publish.elapsed() >= Duration::from_millis(250) {
+                self.publish();
+            }
+        }
+    }
+
+    fn spawn_add(&mut self, source: String) {
+        let engine = self.engine.clone();
+        let tx = self.added_tx.clone();
+        tokio::spawn(async move {
+            let result = engine.add(&source).await;
+            let _closed_receiver_is_fine = tx.send(Added { source, result }).await;
+        });
+    }
+
+    async fn handle_command(&mut self, command: Command) -> anyhow::Result<()> {
+        match command {
+            Command::Add(source) => {
+                let source = source.trim().to_owned();
+                if source.is_empty() {
+                    return Ok(());
+                }
+                self.last_error = None;
+                self.adding.push(source.clone());
+                self.spawn_add(source);
+            }
+            Command::Play { show, file_id } => {
+                self.last_error = None;
+                self.play(&show, file_id).await?;
+            }
+            Command::SetWatched { show, file_id, watched } => {
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.watched = watched;
+                if !watched {
+                    entry.position_secs = 0.0;
+                }
+                self.dirty = true;
+                self.apply_plan(&show).await?;
+            }
+            Command::DeleteEpisode { show, file_id } => {
+                let handle = self.loaded.get(&show).context("show is still loading")?.handle.clone();
+                Engine::delete_file(&handle, file_id).await?;
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.watched = true;
+                entry.deleted = true;
+                self.dirty = true;
+                self.apply_plan(&show).await?;
+            }
+            Command::RemoveShow { show, delete_files } => self.remove_show(&show, delete_files).await?,
+            Command::StopPlayback => {
+                if let Some(player) = &self.player {
+                    player.stop()?;
+                }
+            }
+            Command::UpdateSettings(settings) => {
+                let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
+                self.library.settings = settings;
+                if key_changed {
+                    self.meta_requested.clear();
+                    let ids: Vec<String> = self.loaded.keys().cloned().collect();
+                    for id in ids {
+                        self.request_metadata(&id);
+                    }
+                }
+                self.dirty = true;
+                self.apply_all_plans().await?;
+            }
+            Command::AddFromCatalog { item, play } => {
+                self.last_error = None;
+                if let Some(show) = self.show_for_source(&item.torrent_url) {
+                    if play {
+                        let first = self.loaded.get(&show).and_then(|l| l.videos.first().map(|v| v.file_id));
+                        if let Some(file_id) = first {
+                            self.play(&show, file_id).await?;
+                        }
+                    }
+                    return Ok(());
+                }
+                let source = item.torrent_url.clone();
+                if let Some((handle, _)) = self.preloaded.remove(&source) {
+                    self.hover_prefetched.insert(handle.info_hash().as_string());
+                    self.register(&source, handle, Some((item, play))).await?;
+                    return Ok(());
+                }
+                let in_flight = self.preloading.remove(&source);
+                self.pending_catalog.insert(source.clone(), (item, play));
+                self.adding.push(source.clone());
+                if !in_flight {
+                    self.spawn_add(source);
+                }
+            }
+            Command::SearchSubtitles(query) => {
+                let key = self.library.settings.opensubtitles_api_key.trim().to_owned();
+                self.subtitle_search = SubtitleSearchView::default();
+                if key.is_empty() {
+                    self.subtitle_search.error = Some("Add a free OpenSubtitles API key in Settings to search subtitles.".to_owned());
+                    return Ok(());
+                }
+                self.subtitle_search.loading = true;
+                let tx = self.catalog_tx.clone();
+                tokio::spawn(async move {
+                    let found = subtitles::search(&key, &query).await;
+                    let _closed_receiver_is_fine = tx.send(CatalogReply::SubtitleSearch(found)).await;
+                });
+            }
+            Command::DownloadSubtitle(hit) => {
+                let key = self.library.settings.opensubtitles_api_key.trim().to_owned();
+                self.subtitle_search.loading = true;
+                self.subtitle_search.error = None;
+                let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
+                tokio::spawn(async move {
+                    let saved = subtitles::download(&key, &hit, &dir).await;
+                    let _closed_receiver_is_fine = tx.send(CatalogReply::SubtitleDownload(hit.file_id, saved)).await;
+                });
+            }
+            Command::Preload(item) => {
+                let source = item.torrent_url;
+                let known = self.show_for_source(&source).is_some()
+                    || self.preloading.contains(&source)
+                    || self.preloaded.contains_key(&source)
+                    || self.pending_catalog.contains_key(&source);
+                if !known {
+                    self.preloading.insert(source.clone());
+                    self.spawn_add(source);
+                }
+            }
+            Command::LoadDiscover => {
+                if self.discover.shelves.is_empty() && !self.discover.loading {
+                    self.discover.loading = true;
+                    self.discover.error = None;
+                    let tx = self.catalog_tx.clone();
+                    tokio::spawn(async move {
+                        let _closed_receiver_is_fine = tx.send(CatalogReply::Shelves(catalog::shelves().await)).await;
+                    });
+                }
+            }
+            Command::SearchCatalog(query) => {
+                let query = query.trim().to_owned();
+                self.discover.query.clone_from(&query);
+                self.discover.results.clear();
+                self.discover.error = None;
+                if !query.is_empty() {
+                    self.discover.loading = true;
+                    let tx = self.catalog_tx.clone();
+                    tokio::spawn(async move {
+                        let found = catalog::search(&query).await;
+                        let _closed_receiver_is_fine = tx.send(CatalogReply::Search(query, found)).await;
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn show_for_source(&self, source: &str) -> Option<String> {
+        self.library.shows.iter().find(|s| s.source == source).map(|s| s.id.clone())
+    }
+
+    fn handle_catalog(&mut self, reply: CatalogReply) {
+        self.discover.loading = false;
+        match reply {
+            CatalogReply::Shelves(Ok(shelves)) => self.discover.shelves = shelves,
+            CatalogReply::Search(query, Ok(results)) if query == self.discover.query => self.discover.results = results,
+            CatalogReply::Search(..) => {}
+            CatalogReply::Shelves(Err(e)) => self.discover.error = Some(format!("Couldn't reach the Internet Archive: {e:#}")),
+            CatalogReply::SubtitleSearch(found) => {
+                self.subtitle_search.loading = false;
+                match found {
+                    Ok(results) if results.is_empty() => self.subtitle_search.error = Some("No subtitles found. Try a shorter search or another language.".to_owned()),
+                    Ok(results) => self.subtitle_search.results = results,
+                    Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+                }
+            }
+            CatalogReply::SubtitleDownload(file_id, saved) => {
+                self.subtitle_search.loading = false;
+                let added = saved.and_then(|path| match &self.player {
+                    Some(player) => player.add_subtitle(&path.to_string_lossy()),
+                    None => Err(anyhow::anyhow!("the video player isn't running")),
+                });
+                match added {
+                    Ok(()) => self.subtitle_search.added = Some(file_id),
+                    Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+                }
+            }
+        }
+    }
+
+    async fn handle_added(&mut self, added: Added) -> anyhow::Result<()> {
+        if self.preloading.remove(&added.source) {
+            // Hover preload: keep it out of the library and start on the first video.
+            if let Ok(handle) = added.result {
+                if let Some(first) = Engine::videos(&handle)?.first() {
+                    self.engine.select_files(&handle, &HashSet::from([first.file_id])).await?;
+                }
+                self.preloaded.insert(added.source, (handle, Instant::now()));
+            }
+            return Ok(());
+        }
+        self.adding.retain(|s| s != &added.source);
+        let catalog_item = self.pending_catalog.remove(&added.source);
+        let handle = match added.result {
+            Ok(handle) => handle,
+            Err(e) => {
+                let known = self.library.shows.iter().find(|s| s.source == added.source).map(|s| s.id.clone());
+                if let Some(id) = known {
+                    self.loading.remove(&id);
+                }
+                return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
+            }
+        };
+        self.register(&added.source, handle, catalog_item).await
+    }
+
+    /// Puts a loaded torrent into the library (if new), plans its downloads and plays
+    /// it when asked to.
+    async fn register(&mut self, source: &str, handle: TorrentHandle, catalog_item: Option<(CatalogItem, bool)>) -> anyhow::Result<()> {
+        let id = handle.info_hash().as_string();
+        self.loading.remove(&id);
+        let videos = Engine::videos(&handle)?;
+        let name = handle.name().unwrap_or_else(|| id.clone());
+
+        if self.library.show(&id).is_none() {
+            let source = self.keep_source(source, &id).await?;
+            self.library.shows.push(Show {
+                id: id.clone(),
+                name,
+                source,
+                episodes: std::collections::BTreeMap::new(),
+                metadata: None,
+                added_at: now_secs(),
+                last_watched_at: 0,
+            });
+            self.dirty = true;
+        }
+        if let (Some((item, _)), Some(show)) = (&catalog_item, self.library.show_mut(&id))
+            && show.metadata.is_none()
+        {
+            show.metadata = Some(Metadata {
+                title: item.title.clone(),
+                overview: item.description.clone(),
+                poster_url: Some(item.poster_url.clone()),
+                backdrop_url: None,
+                year: item.year,
+                rating: None,
+            });
+            self.dirty = true;
+        }
+        let first_video = videos.first().map(|v| v.file_id);
+        let subtitles = match_subtitles(&videos, &Engine::files(&handle)?);
+        self.loaded.insert(id.clone(), Loaded { handle, videos, subtitles });
+        self.request_metadata(&id);
+        self.apply_plan(&id).await?;
+        if let (Some((_, true)), Some(file_id)) = (&catalog_item, first_video) {
+            self.play(&id, file_id).await?;
+        }
+
+        if let Some((show, file_id)) = self.pending_play.take() {
+            if show == id {
+                self.play(&show, file_id).await?;
+            } else {
+                self.pending_play = Some((show, file_id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Local `.torrent` files are copied into the data folder so the show still loads
+    /// after the original is moved or deleted.
+    async fn keep_source(&self, source: &str, id: &str) -> anyhow::Result<String> {
+        let path = Path::new(source);
+        if source.contains("://") || source.starts_with("magnet:") || path.starts_with(&self.torrents_dir) {
+            return Ok(source.to_owned());
+        }
+        tokio::fs::create_dir_all(&self.torrents_dir).await?;
+        let kept = self.torrents_dir.join(format!("{id}.torrent"));
+        tokio::fs::copy(path, &kept).await.with_context(|| format!("saving a copy of {source}"))?;
+        Ok(kept.to_string_lossy().into_owned())
+    }
+
+    async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
+        let Some((show, file_id)) = self.playing.clone() else {
+            return Ok(());
+        };
+        let threshold = self.library.settings.watched_threshold;
+        if let Some((m_show, m_file, m)) = self.measurement.as_mut()
+            && *m_show == show
+            && *m_file == file_id
+        {
+            match event {
+                PlayerEvent::Started => m.on_started(Instant::now()),
+                PlayerEvent::Position { secs } => m.on_position(secs),
+                PlayerEvent::Buffering { stalled } => m.on_buffering(stalled, Instant::now()),
+                _ => {}
+            }
+        }
+        match event {
+            PlayerEvent::Started => self.position_trusted = true,
+            PlayerEvent::Buffering { .. } => {}
+            PlayerEvent::Position { .. } if !self.position_trusted => {}
+            PlayerEvent::Position { secs } => {
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.position_secs = secs;
+                let crossed = entry.duration_secs > 0.0 && secs >= entry.duration_secs * threshold && !entry.watched;
+                if crossed {
+                    entry.watched = true;
+                }
+                // Saved on the next tick (at most once a second), so the spot survives restarts.
+                self.dirty = true;
+                if crossed {
+                    self.apply_plan(&show).await?;
+                }
+            }
+            PlayerEvent::Duration { secs } => {
+                self.progress_mut(&show, file_id)?.duration_secs = secs;
+                self.dirty = true;
+            }
+            PlayerEvent::Finished => {
+                self.finish_measurement();
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.watched = true;
+                entry.position_secs = 0.0;
+                self.dirty = true;
+                let next = self.loaded.get(&show).and_then(|l| {
+                    let index = l.videos.iter().position(|v| v.file_id == file_id)?;
+                    l.videos.get(index + 1).map(|v| v.file_id)
+                });
+                match next {
+                    Some(next) if self.library.settings.autoplay_next => self.play(&show, next).await?,
+                    _ => {
+                        self.playing = None;
+                        self.apply_plan(&show).await?;
+                    }
+                }
+            }
+            PlayerEvent::Closed => {
+                self.finish_measurement();
+                self.playing = None;
+                self.save();
+                self.apply_plan(&show).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_tick(&mut self) -> anyhow::Result<()> {
+        self.sample_swarms();
+        self.expire_preloads().await;
+        self.apply_all_plans().await?;
+        if self.dirty {
+            self.save();
+        }
+        self.publish();
+        Ok(())
+    }
+
+    /// Records a second of swarm stats and refreshes piece maps for every loaded torrent.
+    fn sample_swarms(&mut self) {
+        for (id, loaded) in &self.loaded {
+            let stats = Engine::stats(&loaded.handle);
+            let history = self.history.entry(id.clone()).or_default();
+            history.push_back(SwarmSample {
+                down_mibps: stats.down_mibps,
+                up_mibps: stats.up_mibps,
+                peers: stats.peers,
+                seeders: stats.seeders,
+                connecting: stats.connecting,
+            });
+            while history.len() > HISTORY_SECS {
+                history.pop_front();
+            }
+            let files: Vec<usize> = loaded.videos.iter().map(|v| v.file_id).collect();
+            self.piece_cache.insert(id.clone(), self.engine.piece_maps(&loaded.handle, &files, 240));
+        }
+        self.history.retain(|id, _| self.loaded.contains_key(id));
+        self.piece_cache.retain(|id, _| self.loaded.contains_key(id));
+    }
+
+    /// Drops hover-fetched torrents the viewer did not open within two minutes,
+    /// deleting what they downloaded.
+    async fn expire_preloads(&mut self) {
+        let expired: Vec<String> = self
+            .preloaded
+            .iter()
+            .filter(|(_, (_, at))| at.elapsed() > Duration::from_secs(120))
+            .map(|(source, _)| source.clone())
+            .collect();
+        for source in expired {
+            if let Some((handle, _)) = self.preloaded.remove(&source)
+                && let Err(e) = self.engine.remove(&handle, true).await
+            {
+                tracing::debug!(error = %e, "removing expired preload");
+            }
+        }
+    }
+
+    /// Closes the current playback measurement and logs it.
+    fn finish_measurement(&mut self) {
+        let Some((_, _, measurement)) = self.measurement.take() else { return };
+        let record = measurement.finish(Instant::now());
+        if let Err(e) = lab::append(&self.lab_path, &record) {
+            self.last_error = Some(format!("couldn't save lab record: {e:#}"));
+        }
+        self.lab_records.push(record);
+    }
+
+    fn strategy(&self) -> String {
+        lab::strategy_label(self.library.settings.lookahead, self.library.settings.prefetch_whole_show)
+    }
+
+    async fn play(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
+        if self.player.is_none() {
+            anyhow::bail!("the video player didn't start; check that mpv is installed (`brew install mpv`) and restart Sajilo");
+        }
+        if self.loading.contains(show) {
+            self.pending_play = Some((show.to_owned(), file_id));
+            return Ok(());
+        }
+        if let Some(entry) = self.library.show_mut(show) {
+            entry.last_watched_at = now_secs();
+            self.dirty = true;
+        }
+        let previous = self.playing.replace((show.to_owned(), file_id));
+        self.apply_plan(show).await?;
+        if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
+            self.apply_plan(&previous_show).await?;
+        }
+        if !self.loaded.contains_key(show) {
+            // The episode had been deleted; the torrent is being re-checked first.
+            self.pending_play = self.playing.take();
+            return Ok(());
+        }
+
+        let loaded = self.loaded.get(show).context("show is not loaded")?;
+        let video = loaded.videos.iter().find(|v| v.file_id == file_id).context("no such episode")?;
+        let torrent_id = loaded.handle.id();
+        let url = stream_server::url(self.stream_addr, torrent_id, file_id, &video.path);
+        let subtitle_urls: Vec<String> = loaded
+            .subtitles
+            .get(&file_id)
+            .map(|subs| subs.iter().map(|s| stream_server::url(self.stream_addr, torrent_id, s.file_id, &s.path)).collect())
+            .unwrap_or_default();
+        let show_entry = self.library.show(show).context("show is not in the library")?;
+        let title = format!("{} — {}", show_entry.name, video.label());
+        let start = show_entry.episodes.get(&file_id).map_or(0.0, |p| {
+            let near_end = p.duration_secs > 0.0 && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
+            if p.watched || near_end || p.position_secs < 15.0 { 0.0 } else { p.position_secs - 5.0 }
+        });
+
+        let stats = Engine::stats(&loaded.handle);
+        let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
+        let record = PlayRecord {
+            at: now_secs(),
+            title: parse_release_name(&show_entry.name).title,
+            episode: video.label(),
+            strategy: self.strategy(),
+            file_size: video.len,
+            ready_fraction: ratio(downloaded, video.len),
+            down_mibps_at_start: stats.down_mibps,
+            hover_prefetched: self.hover_prefetched.remove(show),
+            ..PlayRecord::default()
+        };
+        self.position_trusted = false;
+        let measurement = Measurement::new(record, Instant::now(), start);
+        self.finish_measurement();
+        self.measurement = Some((show.to_owned(), file_id, measurement));
+
+        if let Some(player) = &self.player {
+            let settings = &self.library.settings;
+            let languages = Languages { subtitles: &settings.subtitle_languages, audio: &settings.audio_languages };
+            player.load(&url, start, &title, &subtitle_urls, &languages)?;
+        }
+        Ok(())
+    }
+
+    /// Looks up artwork once per show, in the background, when a TMDB key is set.
+    fn request_metadata(&mut self, show_id: &str) {
+        let key = self.library.settings.tmdb_api_key.trim().to_owned();
+        let Some(show) = self.library.show(show_id) else { return };
+        if key.is_empty() || show.metadata.is_some() || !self.meta_requested.insert(show_id.to_owned()) {
+            return;
+        }
+        let info = parse_release_name(&show.name);
+        let is_series = self.loaded.get(show_id).is_some_and(|l| l.videos.len() > 1);
+        let kind = if is_series || info.season.is_some() { Kind::Tv } else { Kind::Movie };
+        let (tx, id) = (self.meta_tx.clone(), show_id.to_owned());
+        tokio::spawn(async move {
+            let mut found = metadata::lookup(&key, &info.title, info.year, kind).await;
+            if matches!(found, Ok(None)) && info.year.is_some() {
+                found = metadata::lookup(&key, &info.title, None, kind).await;
+            }
+            let _closed_receiver_is_fine = tx.send((id, found)).await;
+        });
+    }
+
+    fn handle_metadata(&mut self, show_id: &str, found: anyhow::Result<Option<Metadata>>) -> anyhow::Result<()> {
+        let found = found.with_context(|| format!("couldn't fetch artwork for {show_id}"))?;
+        if let (Some(found), Some(show)) = (found, self.library.show_mut(show_id)) {
+            show.metadata = Some(found);
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    async fn apply_all_plans(&mut self) -> anyhow::Result<()> {
+        let ids: Vec<String> = self.loaded.keys().cloned().collect();
+        let mut first_error = None;
+        for id in ids {
+            if let Err(e) = self.apply_plan(&id).await {
+                first_error.get_or_insert(e);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Selects the files the planner wants and deletes the ones it is done with.
+    async fn apply_plan(&mut self, show_id: &str) -> anyhow::Result<()> {
+        let (Some(loaded), Some(show)) = (self.loaded.get(show_id), self.library.show(show_id)) else {
+            return Ok(());
+        };
+        let states: Vec<EpisodeState> = loaded
+            .videos
+            .iter()
+            .map(|v| {
+                let p = show.episodes.get(&v.file_id);
+                EpisodeState {
+                    file_id: v.file_id,
+                    watched: p.is_some_and(|p| p.watched),
+                    deleted: p.is_some_and(|p| p.deleted),
+                }
+            })
+            .collect();
+        let playing = self.playing.as_ref().filter(|(s, _)| s == show_id).map(|(_, f)| *f);
+        let settings = &self.library.settings;
+        let lookahead = if settings.prefetch_whole_show { usize::MAX } else { settings.lookahead };
+        let plan = planner::plan(&states, playing, Policy { lookahead, delete_watched: settings.delete_watched });
+        let handle = loaded.handle.clone();
+
+        let revive: BTreeSet<usize> = states
+            .iter()
+            .filter(|s| s.deleted && plan.download.contains(&s.file_id))
+            .map(|s| s.file_id)
+            .collect();
+        if !revive.is_empty() {
+            return self.reload_show(show_id, &handle, &revive).await;
+        }
+
+        // Subtitle files are tiny; fetch them along with their episodes.
+        let mut download: HashSet<usize> = plan.download.iter().copied().collect();
+        for file_id in &plan.download {
+            if let Some(subs) = loaded.subtitles.get(file_id) {
+                download.extend(subs.iter().map(|s| s.file_id));
+            }
+        }
+        self.engine.select_files(&handle, &download).await?;
+        for file_id in plan.delete {
+            Engine::delete_file(&handle, file_id).await?;
+            tracing::info!(show = show_id, file_id, "deleted watched episode");
+            self.progress_mut(show_id, file_id)?.deleted = true;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// librqbit still believes it has a deleted file's pieces, so to download it again
+    /// the torrent is removed (keeping files) and added back, which re-checks the data.
+    async fn reload_show(&mut self, show_id: &str, handle: &TorrentHandle, revive: &BTreeSet<usize>) -> anyhow::Result<()> {
+        for &file_id in revive {
+            self.progress_mut(show_id, file_id)?.deleted = false;
+        }
+        self.dirty = true;
+        self.loaded.remove(show_id);
+        self.loading.insert(show_id.to_owned());
+        self.engine.remove(handle, false).await?;
+        let source = self.library.show(show_id).context("show is not in the library")?.source.clone();
+        self.spawn_add(source);
+        Ok(())
+    }
+
+    async fn remove_show(&mut self, show_id: &str, delete_files: bool) -> anyhow::Result<()> {
+        if self.playing.as_ref().is_some_and(|(s, _)| s == show_id) {
+            self.playing = None;
+        }
+        if let Some(loaded) = self.loaded.remove(show_id) {
+            self.engine.remove(&loaded.handle, delete_files).await?;
+        }
+        if let Some(index) = self.library.shows.iter().position(|s| s.id == show_id) {
+            let show = self.library.shows.remove(index);
+            if Path::new(&show.source).starts_with(&self.torrents_dir) {
+                let _already_gone_is_fine = tokio::fs::remove_file(&show.source).await;
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn progress_mut(&mut self, show: &str, file_id: usize) -> anyhow::Result<&mut crate::library::EpisodeProgress> {
+        Ok(self
+            .library
+            .show_mut(show)
+            .context("show is not in the library")?
+            .episodes
+            .entry(file_id)
+            .or_default())
+    }
+
+    fn save(&mut self) {
+        match self.library.save(&self.library_path) {
+            Ok(()) => self.dirty = false,
+            Err(e) => self.last_error = Some(format!("couldn't save library: {e:#}")),
+        }
+    }
+
+    fn publish(&mut self) {
+        self.last_publish = Instant::now();
+        let shows = self.library.shows.iter().map(|show| self.show_view(show)).collect();
+        let adding = self
+            .adding
+            .iter()
+            .map(|s| self.pending_catalog.get(s).map_or_else(|| shorten(s), |(item, _)| item.title.clone()))
+            .collect();
+        let lab = LabView {
+            summary: lab::summarize(&self.lab_records),
+            recent: self.lab_records.iter().rev().take(50).cloned().collect(),
+            current_strategy: self.strategy(),
+            log_path: self.lab_path.display().to_string(),
+        };
+        self.snapshot.send_replace(Snapshot {
+            shows,
+            adding,
+            settings: self.library.settings.clone(),
+            player_ready: self.player.is_some(),
+            now_playing: self.playing.clone(),
+            last_error: self.last_error.clone(),
+            ready: true,
+            discover: self.discover.clone(),
+            lab,
+            subtitle_search: self.subtitle_search.clone(),
+        });
+    }
+
+    fn show_view(&self, show: &Show) -> ShowView {
+        let info = parse_release_name(&show.name);
+        let meta = show.metadata.clone().unwrap_or_default();
+        let mut view = ShowView {
+            id: show.id.clone(),
+            name: show.name.clone(),
+            source: show.source.clone(),
+            title: if meta.title.is_empty() { info.title } else { meta.title },
+            year: meta.year.or(info.year),
+            quality: info.quality,
+            is_series: false,
+            overview: meta.overview,
+            poster_url: meta.poster_url,
+            backdrop_url: meta.backdrop_url,
+            rating: meta.rating,
+            added_at: show.added_at,
+            last_watched_at: show.last_watched_at,
+            next_up: None,
+            loading: true,
+            down_mibps: 0.0,
+            up_mibps: 0.0,
+            peers: 0,
+            seeders: 0,
+            connecting: 0,
+            seen: 0,
+            history: Vec::new(),
+            error: None,
+            episodes: Vec::new(),
+        };
+        let Some(loaded) = self.loaded.get(&show.id) else {
+            return view;
+        };
+        let stats = Engine::stats(&loaded.handle);
+        let wanted: HashSet<usize> = loaded.handle.only_files().unwrap_or_default().into_iter().collect();
+        let playing = self.playing.as_ref().filter(|(s, _)| s == &show.id).map(|(_, f)| *f);
+        let maps = self.piece_cache.get(&show.id);
+        let torrent_id = loaded.handle.id();
+        let episodes = loaded
+            .videos
+            .iter()
+            .map(|v| {
+                let p = show.episodes.get(&v.file_id).cloned().unwrap_or_default();
+                let map = maps.and_then(|m| m.get(&v.file_id)).cloned().unwrap_or_default();
+                let read_head = self.engine.read_head(torrent_id, v.file_id).map(|offset| ratio(offset, v.len));
+                EpisodeView {
+                    file_id: v.file_id,
+                    label: v.label(),
+                    file_name: v.file_name().to_owned(),
+                    size: v.len,
+                    downloaded: if p.deleted { 0 } else { stats.file_progress.get(v.file_id).copied().unwrap_or(0) },
+                    wanted: wanted.contains(&v.file_id) && !loaded.handle.is_paused(),
+                    watched: p.watched,
+                    deleted: p.deleted,
+                    playing: playing == Some(v.file_id),
+                    position_secs: p.position_secs,
+                    duration_secs: p.duration_secs,
+                    season: v.number.map(|n| n.season),
+                    episode: v.number.map(|n| n.episode),
+                    pieces: if p.deleted { Vec::new() } else { map.cells },
+                    piece_count: map.pieces,
+                    piece_len: map.piece_len,
+                    read_head,
+                }
+            })
+            .collect::<Vec<EpisodeView>>();
+        view.next_up = episodes
+            .iter()
+            .find(|e| e.playing)
+            .or_else(|| episodes.iter().find(|e| !e.watched))
+            .map(|e| e.file_id);
+        view.is_series = episodes.len() > 1;
+        view.loading = self.loading.contains(&show.id);
+        view.down_mibps = stats.down_mibps;
+        view.up_mibps = stats.up_mibps;
+        view.peers = stats.peers;
+        view.seeders = stats.seeders;
+        view.connecting = stats.connecting;
+        view.seen = stats.seen;
+        view.history = self.history.get(&show.id).map(|h| h.iter().copied().collect()).unwrap_or_default();
+        view.error = stats.error;
+        view.episodes = episodes;
+        view
+    }
+}
+
+#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a 0–1 fraction for display")]
+fn ratio(part: u64, whole: u64) -> f32 {
+    if whole == 0 { 0.0 } else { (part as f64 / whole as f64).clamp(0.0, 1.0) as f32 }
+}
+
+/// Keeps long magnet links readable in messages.
+fn shorten(source: &str) -> String {
+    if let Some(name) = source
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("dn="))
+    {
+        return name.replace(['+', '.'], " ");
+    }
+    if source.chars().count() > 60 {
+        format!("{}…", source.chars().take(60).collect::<String>())
+    } else {
+        source.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorten_prefers_magnet_display_name() {
+        assert_eq!(shorten("magnet:?xt=urn:btih:abc&dn=My.Show.S01&tr=x"), "My Show S01");
+        assert_eq!(shorten("/tmp/a.torrent"), "/tmp/a.torrent");
+        assert!(shorten(&"x".repeat(100)).ends_with('…'));
+    }
+}

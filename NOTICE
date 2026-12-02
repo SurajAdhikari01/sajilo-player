@@ -1,0 +1,4 @@
+Sajilo
+
+Project scaffolding (lint, format and dependency-policy configuration) is derived
+from rust-2026-template by d-oit, used under the MIT License (see LICENSE).

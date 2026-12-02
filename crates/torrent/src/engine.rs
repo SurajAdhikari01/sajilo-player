@@ -1,0 +1,296 @@
+//! A thin layer over librqbit: adding torrents, choosing files, reading stats.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Context as _;
+use librqbit::api::TorrentIdOrHash;
+use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
+
+use crate::episode::{VideoFile, order_episodes};
+
+/// A torrent that is loaded in the session.
+pub type TorrentHandle = Arc<ManagedTorrent>;
+
+/// Transfer numbers for one torrent at a moment in time.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TransferStats {
+    /// Bytes downloaded and verified for each file, indexed by file id.
+    pub file_progress: Vec<u64>,
+    /// Download speed in MiB/s.
+    pub down_mibps: f64,
+    /// Upload speed in MiB/s.
+    pub up_mibps: f64,
+    /// Peers currently connected.
+    pub peers: u32,
+    /// Connected peers that have the whole torrent.
+    pub seeders: u32,
+    /// Peers being connected to right now.
+    pub connecting: u32,
+    /// Peers known from trackers, DHT and other peers.
+    pub seen: u32,
+    /// Error reported by librqbit, if the torrent stopped on one.
+    pub error: Option<String>,
+}
+
+/// Which pieces of one file are on disk, squeezed into a fixed number of cells.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PieceMap {
+    /// How full each cell is, 0 (nothing) to 255 (every piece in the cell).
+    pub cells: Vec<u8>,
+    /// Number of pieces the file spans.
+    pub pieces: u32,
+    /// Size of one piece in bytes.
+    pub piece_len: u32,
+}
+
+/// The torrent session that downloads and serves everything.
+#[derive(Clone)]
+pub struct Engine {
+    session: Arc<Session>,
+    /// Latest byte offset the player read, per (torrent id, file id).
+    read_heads: Arc<Mutex<HashMap<(usize, usize), u64>>>,
+}
+
+impl Engine {
+    /// Starts a session writing into `download_dir`.
+    ///
+    /// # Errors
+    /// Fails when the folder cannot be created or the session cannot start (for
+    /// example when no port can be bound).
+    pub async fn start(download_dir: PathBuf) -> anyhow::Result<Self> {
+        tokio::fs::create_dir_all(&download_dir)
+            .await
+            .with_context(|| format!("creating {}", download_dir.display()))?;
+        let session = Session::new(download_dir).await.context("starting torrent session")?;
+        Ok(Self { session, read_heads: Arc::default() })
+    }
+
+    /// Adds a torrent from a magnet link, an http(s) URL or a local `.torrent` path.
+    ///
+    /// The torrent starts paused with nothing selected and is returned once its file
+    /// list is known and existing data has been checked, so the caller can choose
+    /// files before anything downloads. For a magnet link this waits for peers to
+    /// send the metadata.
+    ///
+    /// # Errors
+    /// Fails when the source cannot be read or parsed, or metadata never arrives.
+    pub async fn add(&self, source: &str) -> anyhow::Result<TorrentHandle> {
+        let add = if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
+            AddTorrent::from_url(source)
+        } else {
+            AddTorrent::from_bytes(tokio::fs::read(source).await.with_context(|| format!("reading {source}"))?)
+        };
+        let opts = AddTorrentOptions {
+            paused: true,
+            overwrite: true,
+            only_files: Some(Vec::new()),
+            ..Default::default()
+        };
+        let handle = self
+            .session
+            .add_torrent(add, Some(opts))
+            .await?
+            .into_handle()
+            .context("torrent was not added")?;
+        handle.wait_until_initialized().await?;
+        Ok(handle)
+    }
+
+    /// Removes a torrent from the session, optionally deleting its files.
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot remove it.
+    pub async fn remove(&self, handle: &TorrentHandle, delete_files: bool) -> anyhow::Result<()> {
+        self.session.delete(TorrentIdOrHash::Id(handle.id()), delete_files).await
+    }
+
+    /// Looks up a loaded torrent by its session id.
+    #[must_use]
+    pub fn get(&self, id: usize) -> Option<TorrentHandle> {
+        self.session.get(TorrentIdOrHash::Id(id))
+    }
+
+    /// Selects exactly `files` for download, pausing the torrent when the set is empty.
+    ///
+    /// # Errors
+    /// Fails when librqbit rejects the change, such as while it is still checking data.
+    pub async fn select_files(&self, handle: &TorrentHandle, files: &HashSet<usize>) -> anyhow::Result<()> {
+        let current: HashSet<usize> = handle.only_files().unwrap_or_default().into_iter().collect();
+        if &current != files {
+            self.session.update_only_files(handle, files).await?;
+        }
+        match (files.is_empty(), handle.is_paused()) {
+            (true, false) => self.session.pause(handle).await?,
+            (false, true) => self.session.unpause(handle).await?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Lists the torrent's playable videos in watch order.
+    ///
+    /// # Errors
+    /// Fails when the torrent's metadata is not known yet.
+    pub fn videos(handle: &TorrentHandle) -> anyhow::Result<Vec<VideoFile>> {
+        Ok(order_episodes(Self::files(handle)?))
+    }
+
+    /// Every file in the torrent as (file id, path with `/` separators, size).
+    ///
+    /// # Errors
+    /// Fails when the torrent's metadata is not known yet.
+    pub fn files(handle: &TorrentHandle) -> anyhow::Result<Vec<(usize, String, u64)>> {
+        handle.with_metadata(|meta| {
+            meta.file_infos
+                .iter()
+                .enumerate()
+                .map(|(id, f)| {
+                    let path = f.relative_filename.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                    (id, path, f.len)
+                })
+                .collect()
+        })
+    }
+
+    /// Deletes one file of a torrent from disk. A file that is already gone is fine.
+    ///
+    /// # Errors
+    /// Fails when the file exists but cannot be removed.
+    pub async fn delete_file(handle: &TorrentHandle, file_id: usize) -> anyhow::Result<()> {
+        let relative = handle
+            .with_metadata(|meta| meta.file_infos.get(file_id).map(|f| f.relative_filename.clone()))?
+            .with_context(|| format!("no file {file_id} in torrent"))?;
+        let path = handle.output_folder().join(relative);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("deleting {}", path.display())),
+        }
+    }
+
+    /// Remembers where the player last read in a file.
+    pub fn record_read(&self, torrent_id: usize, file_id: usize, offset: u64) {
+        if let Ok(mut heads) = self.read_heads.lock() {
+            heads.insert((torrent_id, file_id), offset);
+        }
+    }
+
+    /// Where the player last read in a file, in bytes from its start.
+    #[must_use]
+    pub fn read_head(&self, torrent_id: usize, file_id: usize) -> Option<u64> {
+        self.read_heads.lock().ok()?.get(&(torrent_id, file_id)).copied()
+    }
+
+    /// Piece maps for the given files, each squeezed into at most `cells` cells.
+    /// Empty while the torrent is paused, since librqbit only tracks pieces when live.
+    #[must_use]
+    pub fn piece_maps(&self, handle: &TorrentHandle, files: &[usize], cells: usize) -> HashMap<usize, PieceMap> {
+        let api = Api::new(self.session.clone(), None);
+        let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Id(handle.id())) else {
+            return HashMap::new();
+        };
+        let bits = have.as_raw_slice();
+        handle
+            .with_metadata(|meta| {
+                let piece_len = meta.info.lengths().default_piece_length();
+                files
+                    .iter()
+                    .filter_map(|&id| {
+                        let range = meta.file_infos.get(id)?.piece_range.clone();
+                        Some((id, PieceMap { pieces: range.len().try_into().unwrap_or(u32::MAX), piece_len, cells: bucketize(bits, range, cells) }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// HTTP mirrors of one file, from the torrent's web seeds (BEP 19).
+    #[must_use]
+    pub fn web_seed_urls(handle: &TorrentHandle, file_id: usize) -> Vec<String> {
+        let name = handle.name().unwrap_or_default();
+        handle
+            .with_metadata(|meta| {
+                let Some(file) = meta.file_infos.get(file_id) else { return Vec::new() };
+                let path: Vec<String> = file.relative_filename.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let multi_file = meta.file_infos.len() > 1;
+                crate::webseed::url_list(&meta.torrent_bytes)
+                    .iter()
+                    .map(|base| crate::webseed::file_url(base, &name, &path, multi_file))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Current transfer numbers for a torrent.
+    #[must_use]
+    pub fn stats(handle: &TorrentHandle) -> TransferStats {
+        let stats = handle.stats();
+        let mut out = TransferStats { file_progress: stats.file_progress, error: stats.error, ..TransferStats::default() };
+        if let Some(live) = &stats.live {
+            let peers = &live.snapshot.peer_stats;
+            out.down_mibps = live.download_speed.mbps;
+            out.up_mibps = live.upload_speed.mbps;
+            out.peers = peers.live;
+            out.seeders = peers.live_seeders;
+            out.connecting = peers.connecting;
+            out.seen = peers.seen;
+        }
+        out
+    }
+}
+
+/// Whether piece `index` is set in a most-significant-bit-first bitfield.
+fn has_piece(bits: &[u8], index: u32) -> bool {
+    let index = index as usize;
+    bits.get(index / 8).is_some_and(|byte| byte & (0x80 >> (index % 8)) != 0)
+}
+
+/// Squeezes the pieces in `range` into at most `cells` cells, each holding how
+/// many of its pieces are present, scaled to 0–255.
+fn bucketize(bits: &[u8], range: Range<u32>, cells: usize) -> Vec<u8> {
+    let total = range.len();
+    let cells = cells.min(total).max(1);
+    if total == 0 {
+        return Vec::new();
+    }
+    (0..cells)
+        .map(|cell| {
+            let from = range.start as usize + total * cell / cells;
+            let to = range.start as usize + total * (cell + 1) / cells;
+            let span = (to - from).max(1);
+            let have = (from..to).filter(|&i| u32::try_from(i).is_ok_and(|i| has_piece(bits, i))).count();
+            u8::try_from(have * 255 / span).unwrap_or(u8::MAX)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_msb_first_bits() {
+        let bits = [0b1000_0001, 0b0100_0000];
+        assert!(has_piece(&bits, 0));
+        assert!(!has_piece(&bits, 1));
+        assert!(has_piece(&bits, 7));
+        assert!(has_piece(&bits, 9));
+        assert!(!has_piece(&bits, 100));
+    }
+
+    #[test]
+    fn bucketizes_a_file_range() {
+        // Pieces 0..8 all present, 8..16 none.
+        let bits = [0xFF, 0x00];
+        assert_eq!(bucketize(&bits, 0..16, 2), vec![255, 0]);
+        assert_eq!(bucketize(&bits, 4..12, 2), vec![255, 0]);
+        assert_eq!(bucketize(&bits, 6..10, 1), vec![127]);
+        // More cells than pieces: one cell per piece.
+        assert_eq!(bucketize(&bits, 7..9, 10), vec![255, 0]);
+        assert!(bucketize(&bits, 3..3, 10).is_empty());
+    }
+}

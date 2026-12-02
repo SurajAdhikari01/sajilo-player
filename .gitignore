@@ -1,0 +1,29 @@
+# Build output
+/target/
+dist/
+
+# macOS (incl. AppleDouble files created on exFAT/FAT drives)
+.DS_Store
+._*
+
+# Editors (shared .vscode/settings.json stays tracked)
+.idea/
+*.iml
+*.swp
+*.swo
+
+# Local environment
+.env
+.env.*
+
+# Test and profiling leftovers
+.proptest-regressions/
+*.profraw
+*.profdata
+lcov.info
+coverage/
+
+# Temporary files
+*.tmp
+*.bak
+*.log

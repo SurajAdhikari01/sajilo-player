@@ -1,0 +1,300 @@
+//! Colours, spacing and small painting helpers shared by every screen.
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, Image, Pos2, Rect, Stroke, Ui, Vec2, epaint::Mesh, pos2, vec2,
+};
+use torrent::controller::{EpisodeView, ShowView};
+
+pub const BG: Color32 = Color32::from_rgb(9, 9, 11);
+pub const SURFACE: Color32 = Color32::from_rgb(24, 24, 29);
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(36, 36, 44);
+pub const TEXT: Color32 = Color32::from_rgb(244, 244, 246);
+pub const MUTED: Color32 = Color32::from_rgb(140, 140, 152);
+pub const ACCENT: Color32 = Color32::from_rgb(222, 72, 240);
+pub const GOOD: Color32 = Color32::from_rgb(110, 200, 130);
+pub const ERROR: Color32 = Color32::from_rgb(240, 100, 100);
+
+/// Page side margin.
+pub const MARGIN: f32 = 48.0;
+
+/// Dark theme with roomier controls.
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = BG;
+        v.window_fill = SURFACE;
+        v.extreme_bg_color = Color32::from_rgb(8, 8, 10);
+        v.override_text_color = Some(TEXT);
+        v.window_corner_radius = CornerRadius::same(16);
+        v.window_stroke = Stroke::new(1.0, Color32::from_gray(50));
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+        v.hyperlink_color = ACCENT;
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
+            w.corner_radius = CornerRadius::same(10);
+        }
+        v.widgets.inactive.weak_bg_fill = SURFACE;
+        v.widgets.inactive.bg_fill = SURFACE;
+        v.widgets.hovered.weak_bg_fill = SURFACE_HOVER;
+        v.widgets.hovered.bg_fill = SURFACE_HOVER;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
+        style.spacing.button_padding = vec2(14.0, 7.0);
+        style.spacing.item_spacing = vec2(10.0, 8.0);
+        style.spacing.interact_size.y = 30.0;
+    });
+}
+
+/// Two colours derived from the title, so every placeholder poster looks distinct
+/// but stays the same between runs.
+pub fn title_colors(title: &str) -> (Color32, Color32) {
+    let hash = title.bytes().fold(2_166_136_261_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+    let hue = f32::from(u16::try_from(hash % 360).unwrap_or(0)) / 360.0;
+    let top = egui::ecolor::Hsva::new(hue, 0.55, 0.45, 1.0);
+    let bottom = egui::ecolor::Hsva::new((hue + 0.08) % 1.0, 0.7, 0.16, 1.0);
+    (top.into(), bottom.into())
+}
+
+/// Fills `rect` with a gradient from `top` to `bottom`.
+pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
+    gradient(ui, rect, [top, top, bottom, bottom]);
+}
+
+/// Fills `rect` with a gradient from `left` to `right`.
+pub fn horizontal_gradient(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
+    gradient(ui, rect, [left, right, right, left]);
+}
+
+/// Corner colours in order: top-left, top-right, bottom-right, bottom-left.
+fn gradient(ui: &Ui, rect: Rect, colors: [Color32; 4]) {
+    let mut mesh = Mesh::default();
+    for (pos, color) in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().zip(colors) {
+        mesh.colored_vertex(pos, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(mesh);
+}
+
+/// Paints an image so it covers `rect`, cropping the edges like CSS `object-fit: cover`.
+/// `aspect` is the image's width / height.
+pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
+    let target = rect.width() / rect.height().max(1.0);
+    let uv = if target > aspect {
+        let visible = aspect / target;
+        Rect::from_min_max(pos2(0.0, (1.0 - visible) / 2.0), pos2(1.0, (1.0 + visible) / 2.0))
+    } else {
+        let visible = target / aspect;
+        Rect::from_min_max(pos2((1.0 - visible) / 2.0, 0.0), pos2((1.0 + visible) / 2.0, 1.0))
+    };
+    Image::new(url).uv(uv).corner_radius(radius).paint_at(ui, rect);
+}
+
+/// A slow 0.35–1.0 pulse for loading placeholders; keeps the window repainting.
+pub fn pulse(ui: &Ui) -> f32 {
+    ui.ctx().request_repaint();
+    let t = ui.input(|i| i.time);
+    #[expect(clippy::cast_possible_truncation, reason = "a brightness factor")]
+    let wave = (t * 3.2).sin() as f32;
+    0.675 + 0.325 * wave
+}
+
+/// A rounded placeholder block that pulses while content loads.
+pub fn skeleton(ui: &Ui, rect: Rect, radius: u8) {
+    let level = pulse(ui);
+    ui.painter().rect_filled(rect, radius, SURFACE_HOVER.gamma_multiply(level));
+}
+
+/// Draws wrapped text inside `width`, returning its height.
+pub fn paint_wrapped(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let galley = ui.painter().layout(text.to_owned(), font, color, width);
+    let height = galley.size().y;
+    ui.painter().galley(pos, galley, color);
+    height
+}
+
+/// A thin progress line, e.g. along the bottom of a poster.
+pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
+    ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(160));
+    if fraction > 0.0 {
+        let filled = Rect::from_min_size(rect.min, Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
+        ui.painter().rect_filled(filled, 0.0, color);
+    }
+}
+
+/// The accent pill button for the main action on a page.
+pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text.to_uppercase()).color(Color32::WHITE).size(15.0).strong().extra_letter_spacing(0.8))
+            .fill(ACCENT)
+            .corner_radius(24)
+            .min_size(vec2(150.0, 46.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A dark pill button.
+pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text.to_uppercase()).size(14.0).strong().extra_letter_spacing(0.8))
+            .fill(SURFACE)
+            .corner_radius(24)
+            .min_size(vec2(0.0, 46.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small rounded label painted at `pos` (top-left), e.g. `READY` on a card.
+pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
+    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), FontId::proportional(11.5), Color32::WHITE);
+    let rect = Rect::from_min_size(pos, galley.size() + vec2(18.0, 10.0));
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().galley(rect.min + vec2(9.0, 5.0), galley, Color32::WHITE);
+    rect
+}
+
+/// Badge text and colour for where a title stands: playing, downloading or ready.
+pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
+    if show.loading {
+        return Some(("Loading".to_owned(), Color32::from_gray(70)));
+    }
+    let ep = next_episode(show)?;
+    if ep.playing {
+        return Some(("Playing".to_owned(), ACCENT));
+    }
+    if ep.size > 0 && ep.downloaded >= ep.size {
+        return Some(("Ready".to_owned(), Color32::from_rgb(40, 150, 90)));
+    }
+    ep.wanted.then(|| (format!("↓ {:.0}%", ratio(ep.downloaded, ep.size) * 100.0), Color32::from_rgb(120, 40, 140)))
+}
+
+/// `2026 · 1080p · ★ 7.4 · 8 episodes`
+pub fn meta_line(show: &ShowView) -> String {
+    let mut parts = Vec::new();
+    if let Some(year) = show.year {
+        parts.push(year.to_string());
+    }
+    if let Some(quality) = &show.quality {
+        parts.push(quality.clone());
+    }
+    if let Some(rating) = show.rating {
+        parts.push(format!("★ {rating:.1}"));
+    }
+    if show.is_series {
+        let seasons = seasons(show).len();
+        if seasons > 1 {
+            parts.push(format!("{seasons} seasons"));
+        }
+        parts.push(format!("{} episodes", show.episodes.len()));
+    }
+    parts.join("  ·  ")
+}
+
+/// Distinct season numbers in order; unnumbered episodes count as season 1.
+pub fn seasons(show: &ShowView) -> Vec<u32> {
+    let mut seasons: Vec<u32> = show.episodes.iter().map(|e| e.season.unwrap_or(1)).collect();
+    seasons.dedup();
+    seasons.sort_unstable();
+    seasons.dedup();
+    seasons
+}
+
+/// How far through the show or movie the viewer is, for progress bars.
+pub fn watch_fraction(show: &ShowView) -> f32 {
+    if show.is_series {
+        let watched = show.episodes.iter().filter(|e| e.watched).count();
+        ratio_usize(watched, show.episodes.len())
+    } else {
+        show.episodes.first().map_or(0.0, episode_fraction)
+    }
+}
+
+pub fn episode_fraction(ep: &EpisodeView) -> f32 {
+    if ep.watched {
+        return 1.0;
+    }
+    if ep.duration_secs > 0.0 { to_f32(ep.position_secs / ep.duration_secs).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// The episode the main Play button starts.
+pub fn next_episode(show: &ShowView) -> Option<&EpisodeView> {
+    show.next_up.and_then(|id| show.episodes.iter().find(|e| e.file_id == id))
+}
+
+/// "Play", "Resume", "Play S01E04" or "Resume S01E04".
+pub fn play_label(show: &ShowView) -> String {
+    let play = char::from(lucide_icons::Icon::Play);
+    let Some(ep) = next_episode(show) else { return format!("{play}  Play again") };
+    let verb = if ep.position_secs > 15.0 && !ep.watched { "Resume" } else { "Play" };
+    if show.is_series { format!("{play}  {verb} {}", ep.label) } else { format!("{play}  {verb}") }
+}
+
+/// Download state of an episode as a short label and colour.
+pub fn download_status(ep: &EpisodeView) -> (String, Color32) {
+    if ep.playing {
+        return ("Playing".to_owned(), GOOD);
+    }
+    if ep.deleted {
+        return ("Watched · cleaned up".to_owned(), MUTED);
+    }
+    if ep.size > 0 && ep.downloaded >= ep.size {
+        return ("Ready".to_owned(), GOOD);
+    }
+    if ep.wanted {
+        return (format!("Downloading {:.0}%", ratio(ep.downloaded, ep.size) * 100.0), ACCENT);
+    }
+    ("Streams when played".to_owned(), MUTED)
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "values are 0..=1 fractions for drawing")]
+const fn to_f32(value: f64) -> f32 {
+    value as f32
+}
+
+#[expect(clippy::cast_precision_loss, reason = "a progress bar does not need exact byte counts")]
+pub fn ratio(part: u64, whole: u64) -> f32 {
+    if whole == 0 { 0.0 } else { to_f32((part as f64 / whole as f64).clamp(0.0, 1.0)) }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
+fn ratio_usize(part: usize, whole: usize) -> f32 {
+    if whole == 0 { 0.0 } else { to_f32(part as f64 / whole as f64) }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "sizes are shown rounded to one decimal")]
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to a non-negative whole number of seconds")]
+pub fn format_time(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_sizes_and_times() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_time(65.4), "1:05");
+        assert_eq!(format_time(3725.0), "1:02:05");
+        assert_eq!(format_time(-3.0), "0:00");
+    }
+
+    #[test]
+    fn placeholder_colours_are_stable() {
+        assert_eq!(title_colors("Sintel"), title_colors("Sintel"));
+        assert_ne!(title_colors("Sintel"), title_colors("Cosmos Laundromat"));
+    }
+}

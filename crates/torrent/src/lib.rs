@@ -1,0 +1,29 @@
+//! Core of Sajilo, a desktop player that streams video from torrents.
+//!
+//! - [`episode`] finds the episodes in a torrent and orders them.
+//! - [`planner`] decides which episodes to download ahead and which to delete.
+//! - [`engine`] wraps the librqbit torrent session.
+//! - [`stream_server`] serves files over local HTTP while they download.
+//! - [`player`] plays video through embedded libmpv.
+//! - [`webseed`] reads HTTP mirrors (BEP 19) for torrents with no peers.
+//! - [`title`] cleans release names into titles.
+//! - [`metadata`] fetches optional posters and descriptions from TMDB.
+//! - [`catalog`] browses openly licensed films on the Internet Archive.
+//! - [`lab`] records prefetch experiments and summarises them.
+//! - [`subtitles`] searches and downloads subtitles from OpenSubtitles.
+//! - [`library`] saves shows, progress and settings.
+//! - [`controller`] runs it all and publishes snapshots for the window.
+
+pub mod catalog;
+pub mod controller;
+pub mod engine;
+pub mod episode;
+pub mod lab;
+pub mod library;
+pub mod metadata;
+pub mod planner;
+pub mod player;
+pub mod stream_server;
+pub mod subtitles;
+pub mod title;
+pub mod webseed;

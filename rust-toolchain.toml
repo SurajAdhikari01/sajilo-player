@@ -1,0 +1,4 @@
+[toolchain]
+# Current stable for development; the minimum supported version is in Cargo.toml.
+channel = "stable"
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]

@@ -1,0 +1,3 @@
+# Wait three days before using newly published crates (supply-chain safety).
+[registry]
+global-min-publish-age = "3 days"
