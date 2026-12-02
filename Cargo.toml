@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 authors = ["Sajilo contributors"]
-repository = "https://github.com/OWNER/sajilo"
+repository = "https://github.com/SurajAdhikari01/sajilo-player"
 
 # Crates: `torrent` (core library) <- `sajilo` (desktop app).
 
