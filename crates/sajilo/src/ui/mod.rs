@@ -221,6 +221,23 @@ enum Screen {
     Settings,
 }
 
+impl Screen {
+    /// The page's scroll id: one per page, and per title for title pages.
+    fn scroll_key(&self) -> String {
+        match self {
+            Self::Home => "home".to_owned(),
+            Self::Title(id) => format!("title:{id}"),
+            Self::Detail(id) => format!("detail:{id}"),
+            Self::Pending(item) => format!("pending:{}", item.torrent_url),
+            Self::Discover => "discover".to_owned(),
+            Self::Search => "search".to_owned(),
+            Self::Library => "library".to_owned(),
+            Self::Lab => "lab".to_owned(),
+            Self::Settings => "settings".to_owned(),
+        }
+    }
+}
+
 pub struct SajiloApp {
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
@@ -238,6 +255,8 @@ pub struct SajiloApp {
     look: Option<(f32, bool)>,
     /// The app icon, for the top bar.
     logo: Option<egui::TextureHandle>,
+    /// The picture fit last given to mpv.
+    applied_fit: Option<torrent::library::VideoFit>,
     expanded: std::collections::HashSet<String>,
     add_open: bool,
     link: String,
@@ -289,6 +308,7 @@ impl SajiloApp {
             detail_focus: None,
             look: None,
             logo: None,
+            applied_fit: None,
             expanded: std::collections::HashSet::new(),
             add_open: false,
             link: String::new(),
@@ -390,6 +410,19 @@ impl SajiloApp {
                 let query = subtitle_query_for(snap);
                 self.send(Command::SearchSubtitles(query.clone()));
                 self.subtitle_query = Some(query);
+            }
+            Action::Video(PlayerAction::PlayEpisode(file_id)) => {
+                if let Some((show, _)) = &snap.now_playing {
+                    self.send(Command::Play {
+                        show: show.clone(),
+                        file_id,
+                    });
+                }
+            }
+            Action::Video(PlayerAction::SetFit(fit)) => {
+                let mut settings = snap.settings.clone();
+                settings.video_fit = fit;
+                self.send(Command::UpdateSettings(settings));
             }
             Action::Video(PlayerAction::NextEpisode) => {
                 if let Some((show, file_id)) = next_episode(snap) {
@@ -1202,7 +1235,11 @@ impl SajiloApp {
                                     &hit.release
                                 };
                                 ui.add(egui::Label::new(name).truncate());
-                                let mut details = format!("{} downloads", hit.downloads);
+                                let mut details = if hit.url.is_some() {
+                                    format!("from {}", hit.source)
+                                } else {
+                                    format!("{} downloads · OpenSubtitles", hit.downloads)
+                                };
                                 if hit.hearing_impaired {
                                     details.push_str(" · hearing impaired");
                                 }
@@ -1524,6 +1561,14 @@ impl eframe::App for SajiloApp {
             .map(|e| e.pieces.clone())
             .unwrap_or_default();
         let has_next = next_episode(&snap).is_some();
+        let drawer = drawer_episodes(&snap);
+        let fit = snap.settings.video_fit;
+        if let Some(mpv) = self.mpv
+            && self.applied_fit != Some(fit)
+        {
+            self.applied_fit = Some(fit);
+            player_view::apply_fit(mpv, fit);
+        }
         // Video is on for a torrent episode or a direct stream.
         let active = (playing.is_some() || snap.now_playing_direct.is_some()).then_some(());
         let texture = match (&mut self.video, &active) {
@@ -1592,7 +1637,10 @@ impl eframe::App for SajiloApp {
                     let settings_draft = &mut self.settings_draft;
                     let updater = &mut self.updater;
                     let detail_focus = &mut self.detail_focus;
+                    // Each page keeps its own scroll position, so going back lands
+                    // where you were.
                     ScrollArea::vertical()
+                        .id_salt(self.screen.scroll_key())
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.screen {
                             Screen::Home => home::show(ui, &snap, search, expanded, &mut actions),
@@ -1629,6 +1677,8 @@ impl eframe::App for SajiloApp {
                                             thumbnails,
                                             pieces: &playing_pieces,
                                             has_next,
+                                            episodes: &drawer,
+                                            fit,
                                             slot: &slot,
                                             floating,
                                             moving,
@@ -1673,6 +1723,8 @@ impl eframe::App for SajiloApp {
                 thumbnails: &self.thumbnails,
                 pieces: &playing_pieces,
                 has_next,
+                episodes: &drawer,
+                fit,
                 slot: &unused,
                 floating: false,
                 moving,
@@ -1734,6 +1786,27 @@ impl eframe::App for SajiloApp {
 }
 
 /// The episode after the one playing, in watch order.
+/// The playing series' episodes, for the player's episode list.
+fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
+    let Some((show_id, file_id)) = &snap.now_playing else {
+        return Vec::new();
+    };
+    let Some(show) = snap.shows.iter().find(|s| &s.id == show_id) else {
+        return Vec::new();
+    };
+    show.episodes
+        .iter()
+        .map(|e| player_view::DrawerEpisode {
+            file_id: e.file_id,
+            label: e.label.clone(),
+            title: e.title.clone(),
+            watched: e.watched,
+            playing: e.file_id == *file_id,
+            ready: e.size > 0 && e.downloaded >= e.size,
+        })
+        .collect()
+}
+
 fn next_episode(snap: &Snapshot) -> Option<(String, usize)> {
     let (show_id, file_id) = snap.now_playing.as_ref()?;
     let show = snap.shows.iter().find(|s| &s.id == show_id)?;

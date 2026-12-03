@@ -73,6 +73,23 @@ pub struct Settings {
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
     pub compact: bool,
+    /// How the picture fills the player.
+    pub video_fit: VideoFit,
+    /// Play a muted clip in a card while the pointer rests on it.
+    pub hover_previews: bool,
+}
+
+/// How the picture fills the player when their shapes differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoFit {
+    /// The whole picture, with black bars.
+    #[default]
+    Fit,
+    /// Fill the player, cropping the edges.
+    Fill,
+    /// Fill the player, stretching the picture.
+    Stretch,
 }
 
 /// The user's home folder: `HOME`, or `USERPROFILE` on Windows, else the current folder.
@@ -103,6 +120,8 @@ impl Default for Settings {
             cache_limit_gb: 0,
             ui_scale: 1.0,
             compact: false,
+            video_fit: VideoFit::Fit,
+            hover_previews: false,
         }
     }
 }
@@ -210,6 +229,10 @@ pub struct Title {
     pub lookahead: Option<usize>,
     /// Never clean up its downloaded files.
     pub keep_downloaded: bool,
+    /// On the viewer's Watchlist.
+    pub watchlist: bool,
+    /// One of the viewer's Favorites.
+    pub favorite: bool,
 }
 
 /// One torrent downloaded for a title.

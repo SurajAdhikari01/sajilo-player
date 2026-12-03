@@ -131,6 +131,16 @@ pub enum Command {
         /// New value.
         watched: bool,
     },
+    /// Put a title on the Watchlist or Favorites, or take it off. A title not yet in
+    /// the library (the open title page's) is added.
+    SetTitleList {
+        /// Title id.
+        title: String,
+        /// Which list.
+        list: TitleList,
+        /// On or off.
+        on: bool,
+    },
     /// Remove a title and all its downloads from the library.
     RemoveTitle {
         /// Title id.
@@ -514,6 +524,15 @@ pub struct ShowView {
     pub lookahead: Option<usize>,
 }
 
+/// The viewer's own title lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleList {
+    /// To watch later.
+    Watchlist,
+    /// Loved.
+    Favorites,
+}
+
 /// One film or episode of a library title, for Home rows.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VideoRef {
@@ -556,6 +575,10 @@ pub struct TitleView {
     pub last_watched_at: u64,
     /// Protected from cleanup.
     pub keep_downloaded: bool,
+    /// On the Watchlist.
+    pub watchlist: bool,
+    /// One of the Favorites.
+    pub favorite: bool,
     /// Its newest download, whose page plays from disk.
     pub download: Option<String>,
     /// Bytes its downloads take on disk.
@@ -632,7 +655,8 @@ enum CatalogReply {
     Shelves(anyhow::Result<Vec<Shelf>>),
     Search(String, anyhow::Result<Vec<CatalogItem>>),
     SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
-    SubtitleDownload(i64, anyhow::Result<PathBuf>),
+    /// A subtitle ready to load: a saved file's path or a checked link.
+    SubtitleDownload(i64, anyhow::Result<String>),
 }
 
 struct Loaded {
@@ -1040,6 +1064,7 @@ impl Controller {
                 title,
                 delete_files,
             } => self.remove_title(&title, delete_files).await?,
+            Command::SetTitleList { title, list, on } => self.set_title_list(&title, list, on),
             Command::OpenTitle(card) => self.open_title(&card),
             Command::PlayStream { request, candidate } => {
                 self.last_error = None;
@@ -1093,9 +1118,23 @@ impl Controller {
                     .trim()
                     .to_owned();
                 self.subtitle_search = SubtitleSearchView::default();
-                if key.is_empty() {
+                // Add-ons that serve subtitles for what is playing are asked too.
+                let addon_ask = self.playing_video().map(|(kind, video_id)| {
+                    let addons: Vec<subtitles::AddonSource> = self
+                        .addons
+                        .serving("subtitles", kind.stremio(), &video_id)
+                        .map(|a| subtitles::AddonSource {
+                            name: a.manifest.name.clone(),
+                            base: a.base(),
+                            allow_local: a.allow_local,
+                        })
+                        .collect();
+                    (kind, video_id, addons)
+                });
+                let has_addons = addon_ask.as_ref().is_some_and(|(_, _, a)| !a.is_empty());
+                if key.is_empty() && !has_addons {
                     self.subtitle_search.error = Some(
-                        "Add a free OpenSubtitles API key in Settings to search subtitles."
+                        "Add a free OpenSubtitles API key in Settings, or install a subtitles add-on, to search subtitles."
                             .to_owned(),
                     );
                     return Ok(());
@@ -1103,7 +1142,38 @@ impl Controller {
                 self.subtitle_search.loading = true;
                 let tx = self.catalog_tx.clone();
                 tokio::spawn(async move {
-                    let found = subtitles::search(&key, &query).await;
+                    let online = async {
+                        if key.is_empty() {
+                            Ok(Vec::new())
+                        } else {
+                            subtitles::search(&key, &query).await
+                        }
+                    };
+                    let from_addons = async {
+                        match addon_ask {
+                            Some((kind, video_id, addons)) if !addons.is_empty() => {
+                                subtitles::from_addons(
+                                    addons,
+                                    kind.stremio(),
+                                    &video_id,
+                                    &query.languages,
+                                )
+                                .await
+                            }
+                            _ => Vec::new(),
+                        }
+                    };
+                    let (online, from_addons) = tokio::join!(online, from_addons);
+                    // OpenSubtitles first (sorted by downloads), then add-ons; an
+                    // OpenSubtitles failure only matters when add-ons found nothing.
+                    let found = match online {
+                        Ok(mut hits) => {
+                            hits.extend(from_addons);
+                            Ok(hits)
+                        }
+                        Err(_) if !from_addons.is_empty() => Ok(from_addons),
+                        Err(e) => Err(e),
+                    };
                     let _closed_receiver_is_fine =
                         tx.send(CatalogReply::SubtitleSearch(found)).await;
                 });
@@ -1117,9 +1187,28 @@ impl Controller {
                     .to_owned();
                 self.subtitle_search.loading = true;
                 self.subtitle_search.error = None;
+                let allow_local = hit.url.is_some()
+                    && self
+                        .addons
+                        .addons
+                        .iter()
+                        .any(|a| a.allow_local && a.manifest.name == hit.source);
                 let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
                 tokio::spawn(async move {
-                    let saved = subtitles::download(&key, &hit, &dir).await;
+                    let saved = match &hit.url {
+                        // An add-on's subtitle: mpv fetches the link itself, once it is
+                        // known to point somewhere allowed.
+                        Some(url) => match reqwest::Url::parse(url) {
+                            Ok(parsed) => crate::indexer::guard::check(&parsed, allow_local)
+                                .await
+                                .map(|_| url.clone())
+                                .map_err(|e| anyhow::anyhow!("won't open that subtitle: {e}")),
+                            Err(_) => Err(anyhow::anyhow!("the subtitle's link isn't valid")),
+                        },
+                        None => subtitles::download(&key, &hit, &dir)
+                            .await
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    };
                     let _closed_receiver_is_fine = tx
                         .send(CatalogReply::SubtitleDownload(hit.file_id, saved))
                         .await;
@@ -1635,6 +1724,8 @@ impl Controller {
             title.progress.clone_from(&saved.progress);
             title.last_watched_at = saved.last_watched_at;
             title.keep_downloaded = saved.keep_downloaded;
+            title.watchlist = saved.watchlist;
+            title.favorite = saved.favorite;
             view.in_library = true;
         }
         view
@@ -1961,7 +2052,7 @@ impl Controller {
                 let added = saved.and_then(|path| {
                     self.player.as_ref().map_or_else(
                         || Err(anyhow::anyhow!("the video player isn't running")),
-                        |player| player.add_subtitle(&path.to_string_lossy()),
+                        |player| player.add_subtitle(&path),
                     )
                 });
                 match added {
@@ -2682,6 +2773,58 @@ impl Controller {
         Ok(())
     }
 
+    /// What is playing, as a Stremio video id (`tt…` or `tt…:1:2`), when its title
+    /// has an `IMDb` id.
+    fn playing_video(&self) -> Option<(crate::library::TitleKind, String)> {
+        let (title, key) = if let Some((download, file)) = &self.playing {
+            let key = self.library.download(download)?.video_key(*file);
+            (self.library.title_of(download)?, key)
+        } else {
+            let (title, key) = self.playing_direct.as_ref()?;
+            (self.library.title(title)?, key.clone())
+        };
+        let imdb = title
+            .imdb_id
+            .clone()
+            .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()))?;
+        let video_id = match crate::library::parse_episode_key(&key) {
+            Some((season, episode)) => format!("{imdb}:{season}:{episode}"),
+            None => imdb,
+        };
+        Some((title.kind, video_id))
+    }
+
+    fn set_title_list(&mut self, title_id: &str, list: TitleList, on: bool) {
+        if on
+            && self.library.title(title_id).is_none()
+            && let Some(title) = self
+                .detail
+                .title
+                .as_ref()
+                .filter(|_| self.detail.id == title_id)
+        {
+            let mut title = title.clone();
+            title.added_at = now_secs();
+            self.library.add_title(title);
+        }
+        let Some(title) = self.library.title_mut(title_id) else {
+            return;
+        };
+        match list {
+            TitleList::Watchlist => title.watchlist = on,
+            TitleList::Favorites => title.favorite = on,
+        }
+        // A title kept only for a list leaves the library with it.
+        let unused = !title.watchlist
+            && !title.favorite
+            && title.progress.is_empty()
+            && self.library.downloads_of(title_id).next().is_none();
+        if unused {
+            self.library.remove_title(title_id);
+        }
+        self.dirty = true;
+    }
+
     async fn remove_title(&mut self, title_id: &str, delete_files: bool) -> anyhow::Result<()> {
         let ids: Vec<String> = self
             .library
@@ -2813,6 +2956,8 @@ impl Controller {
                     added_at: title.added_at,
                     last_watched_at: title.last_watched_at,
                     keep_downloaded: title.keep_downloaded,
+                    watchlist: title.watchlist,
+                    favorite: title.favorite,
                     download: downloads
                         .iter()
                         .max_by_key(|d| d.added_at)

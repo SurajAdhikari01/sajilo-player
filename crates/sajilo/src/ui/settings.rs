@@ -50,6 +50,10 @@ pub fn show(
                 row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
                     switch(ui, &mut draft.compact);
                 });
+                divider(ui);
+                row(ui, "Preview on hover", "Play a muted clip in a card while the pointer rests on it.", |ui| {
+                    switch(ui, &mut draft.hover_previews);
+                });
             });
 
             section(ui, width, Icon::Play, "Playback", |ui| {

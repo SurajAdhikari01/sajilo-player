@@ -30,7 +30,7 @@ pub fn show(
         });
         return;
     };
-    header(ui, title, detail.in_library, detail.loading);
+    header(ui, title, detail.in_library, detail.loading, actions);
     if let Some(error) = &detail.error {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
@@ -131,7 +131,7 @@ fn picker(
     ui.spinner();
 }
 
-fn header(ui: &mut Ui, title: &Title, in_library: bool, loading: bool) {
+fn header(ui: &mut Ui, title: &Title, in_library: bool, loading: bool, actions: &mut Vec<Action>) {
     let meta = title.metadata.clone().unwrap_or_default();
     let full = ui.available_width();
     let height = (ui.ctx().content_rect().height() * 0.36).clamp(260.0, 420.0);
@@ -191,6 +191,35 @@ fn header(ui: &mut Ui, title: &Title, in_library: bool, loading: bool) {
         }
         if loading {
             ui.spinner();
+        }
+    });
+    child.add_space(4.0);
+    child.horizontal(|ui| {
+        use torrent::controller::{Command, TitleList};
+        for (list, on, icon, off_text, on_text) in [
+            (
+                TitleList::Watchlist,
+                title.watchlist,
+                Icon::Bookmark,
+                "Watchlist",
+                "On your Watchlist",
+            ),
+            (
+                TitleList::Favorites,
+                title.favorite,
+                Icon::Heart,
+                "Favorite",
+                "Favorite",
+            ),
+        ] {
+            let text = icons::with_label(icon, if on { on_text } else { off_text });
+            if theme::pill(ui, &text, on).clicked() {
+                actions.push(Action::Send(Command::SetTitleList {
+                    title: title.id.clone(),
+                    list,
+                    on: !on,
+                }));
+            }
         }
     });
     child.add_space(6.0);

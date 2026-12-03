@@ -20,6 +20,7 @@ pub fn show(
     expanded: &mut HashSet<String>,
     actions: &mut Vec<Action>,
 ) {
+    ui.data_mut(|d| d.insert_temp(previews_id(), snap.settings.hover_previews));
     let query = search.trim().to_lowercase();
     if !query.is_empty() {
         let hits: Vec<&ShowView> = snap
@@ -56,6 +57,13 @@ pub fn show(
         .collect();
     next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
     up_next_row(ui, "Next up", &next, actions);
+    let mut watchlist: Vec<&TitleView> = snap
+        .titles
+        .iter()
+        .filter(|t| t.watchlist && (t.total == 0 || t.watched < t.total))
+        .collect();
+    watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
+    poster_row(ui, "Your watchlist", &watchlist, actions);
 
     let ready: Vec<&ShowView> = snap
         .shows
@@ -343,7 +351,7 @@ fn card_for(ui: &mut Ui, row: &str, show: &ShowView, actions: &mut Vec<Action>) 
     if response.clicked() {
         actions.push(Action::OpenAndPlay(show.id.clone()));
     }
-    if response.hovered() {
+    if response.hovered() && ui.data_mut(|d| d.get_temp(previews_id()).unwrap_or(false)) {
         hover_preview(ui, show, image);
     }
     card_menu(ui, row, show, image, actions);
@@ -459,6 +467,11 @@ fn preview_source(show: &ShowView) -> Option<(&torrent::controller::EpisodeView,
         }
     }
     None
+}
+
+/// Where Home keeps the "Preview on hover" setting for its cards this frame.
+fn previews_id() -> egui::Id {
+    egui::Id::NULL.with("home-hover-previews")
 }
 
 /// Plays the title muted inside its card while the pointer rests on it.
@@ -665,4 +678,29 @@ fn up_next_card(ui: &mut Ui, row: &str, title: &TitleView, actions: &mut Vec<Act
     if response.clicked() {
         actions.push(Action::ResumeTitle(title.id.clone()));
     }
+}
+
+/// A row of library titles as posters.
+fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
+    if titles.is_empty() {
+        return;
+    }
+    widgets::section_header(ui, heading, None);
+    ScrollArea::horizontal()
+        .id_salt(heading)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                ui.add_space(MARGIN - 20.0);
+                for title in titles {
+                    let card = super::library::card_of(title);
+                    if super::posters::card(ui, heading, &card).clicked() {
+                        actions.push(Action::OpenLibraryTitle(title.id.clone()));
+                    }
+                }
+                ui.add_space(MARGIN);
+            });
+        });
+    ui.add_space(28.0);
 }

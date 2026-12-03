@@ -11,6 +11,31 @@ use super::{Action, posters};
 
 const GAP: f32 = 22.0;
 
+/// Which titles the grid shows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Shelf {
+    #[default]
+    All,
+    Watchlist,
+    Favorites,
+}
+
+impl Shelf {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::All, "All"),
+        (Self::Watchlist, "Watchlist"),
+        (Self::Favorites, "Favorites"),
+    ];
+
+    const fn keeps(self, title: &TitleView) -> bool {
+        match self {
+            Self::All => true,
+            Self::Watchlist => title.watchlist,
+            Self::Favorites => title.favorite,
+        }
+    }
+}
+
 /// How the grid is ordered.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Sort {
@@ -74,7 +99,9 @@ pub fn card_of(title: &TitleView) -> TitleCard {
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let id = ui.scope_id().with("library-sort");
     let mut sort: Sort = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-    let mut titles: Vec<&TitleView> = snap.titles.iter().collect();
+    let shelf_id = id.with("shelf");
+    let mut shelf: Shelf = ui.data_mut(|d| d.get_temp(shelf_id)).unwrap_or_default();
+    let mut titles: Vec<&TitleView> = snap.titles.iter().filter(|t| shelf.keeps(t)).collect();
 
     ui.add_space(28.0);
     ui.horizontal(|ui| {
@@ -113,13 +140,25 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.add_space(14.0);
     ui.horizontal_wrapped(|ui| {
         ui.add_space(MARGIN);
+        for (option, name) in Shelf::ALL {
+            let count = snap.titles.iter().filter(|t| option.keeps(t)).count();
+            if theme::pill(ui, &format!("{name}  {count}"), shelf == option).clicked() {
+                shelf = option;
+            }
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(8.0);
         for (option, name) in Sort::ALL {
             if theme::pill(ui, name, sort == option).clicked() {
                 sort = option;
             }
         }
     });
-    ui.data_mut(|d| d.insert_temp(id, sort));
+    ui.data_mut(|d| {
+        d.insert_temp(id, sort);
+        d.insert_temp(shelf_id, shelf);
+    });
     ui.add_space(20.0);
 
     sort.apply(&mut titles);
@@ -127,10 +166,17 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new(if snap.titles.is_empty() {
-                    "Nothing saved yet. Titles you play from Search or Discover show up here."
-                } else {
-                    "Nothing downloaded right now."
+                RichText::new(match (snap.titles.is_empty(), shelf, sort) {
+                    (true, _, _) => {
+                        "Nothing saved yet. Titles you play from Search or Discover show up here."
+                    }
+                    (_, Shelf::Watchlist, _) => {
+                        "Your Watchlist is empty. Add titles from their page in Search."
+                    }
+                    (_, Shelf::Favorites, _) => {
+                        "No favorites yet. Use the heart on a title's page."
+                    }
+                    (_, Shelf::All, _) => "Nothing downloaded right now.",
                 })
                 .color(MUTED),
             );

@@ -1,4 +1,5 @@
-//! Searching and downloading subtitles from OpenSubtitles (opensubtitles.com).
+//! Searching and downloading subtitles from OpenSubtitles (opensubtitles.com), and
+//! gathering the ones the viewer's Stremio add-ons offer.
 //!
 //! Needs the viewer's own free API key. Requests identify the app generically
 //! (`Sajilo v0.1`) and carry no personal details.
@@ -13,7 +14,7 @@ const API: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = concat!("Sajilo v", env!("CARGO_PKG_VERSION"));
 
 /// One subtitle found by a search.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubtitleHit {
     /// OpenSubtitles file id, used to download it.
     pub file_id: i64,
@@ -27,6 +28,91 @@ pub struct SubtitleHit {
     pub downloads: u64,
     /// Includes descriptions of sounds for the hard of hearing.
     pub hearing_impaired: bool,
+    /// Where it came from: OpenSubtitles, or an add-on's name.
+    pub source: String,
+    /// A direct link, for an add-on's subtitle; OpenSubtitles ones are downloaded by id.
+    pub url: Option<String>,
+}
+
+/// An add-on to ask for subtitles.
+#[derive(Debug, Clone)]
+pub struct AddonSource {
+    /// Name shown as the source.
+    pub name: String,
+    /// Base URL.
+    pub base: String,
+    /// May be on the local network.
+    pub allow_local: bool,
+}
+
+/// Subtitles from every add-on for one video (`tt…` or `tt…:1:2`).
+///
+/// Keeps only `languages` (comma separated, two- or three-letter codes; empty keeps all).
+/// Add-ons that fail are skipped. Hits get negative ids so they never clash with
+/// OpenSubtitles file ids.
+pub async fn from_addons(
+    addons: Vec<AddonSource>,
+    kind: &str,
+    video_id: &str,
+    languages: &str,
+) -> Vec<SubtitleHit> {
+    let mut jobs: tokio::task::JoinSet<Vec<(String, crate::addon::Subtitle)>> =
+        tokio::task::JoinSet::new();
+    for addon in addons {
+        let (kind, video_id) = (kind.to_owned(), video_id.to_owned());
+        jobs.spawn(async move {
+            let target = crate::addon::client::Target {
+                base: &addon.base,
+                allow_local: addon.allow_local,
+            };
+            let asked = target.subtitles(&kind, &video_id, &[]);
+            match tokio::time::timeout(Duration::from_secs(15), asked).await {
+                Ok(Ok(found)) => found.into_iter().map(|s| (addon.name.clone(), s)).collect(),
+                Ok(Err(e)) => {
+                    tracing::warn!(addon = %addon.name, error = %e, "add-on subtitles");
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            }
+        });
+    }
+    let mut found = Vec::new();
+    while let Some(done) = jobs.join_next().await {
+        found.extend(done.unwrap_or_default());
+    }
+    let mut seen = std::collections::HashSet::new();
+    found
+        .into_iter()
+        .filter(|(_, s)| wanted_language(&s.lang, languages) && seen.insert(s.url.clone()))
+        .zip(1i64..)
+        .map(|((source, s), n)| SubtitleHit {
+            file_id: -n,
+            file_name: format!("{source} {}", s.lang),
+            release: s.id.clone(),
+            language: s.lang.clone(),
+            downloads: 0,
+            hearing_impaired: false,
+            source,
+            url: Some(s.url),
+        })
+        .collect()
+}
+
+/// Whether a subtitle in `lang` (`en`, `eng`, `pt-BR`) matches the viewer's list.
+fn wanted_language(lang: &str, languages: &str) -> bool {
+    let wanted: Vec<String> = languages
+        .split(',')
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return true;
+    }
+    let lang = lang.to_ascii_lowercase();
+    let prefix = |s: &str| s.get(..2).map(str::to_owned).unwrap_or_default();
+    wanted
+        .iter()
+        .any(|w| *w == lang || prefix(w) == prefix(&lang))
 }
 
 /// What to search for.
@@ -158,6 +244,8 @@ fn parse_results(body: &Value) -> Vec<SubtitleHit> {
                     .get("hearing_impaired")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                source: "OpenSubtitles".to_owned(),
+                url: None,
             })
         })
         .collect()
@@ -217,6 +305,14 @@ mod tests {
         assert_eq!(hits[0].file_id, 42);
         assert_eq!(hits[0].downloads, 1200);
         assert_eq!(hits[0].language, "en");
+    }
+
+    #[test]
+    fn matches_two_and_three_letter_languages() {
+        assert!(wanted_language("eng", "en,es"));
+        assert!(wanted_language("pt-BR", "pt"));
+        assert!(!wanted_language("fre", "en,es"));
+        assert!(wanted_language("fre", ""));
     }
 
     #[test]

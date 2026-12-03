@@ -19,6 +19,10 @@ pub enum PlayerAction {
     SearchSubtitles,
     /// Play the next episode of the series.
     NextEpisode,
+    /// Play another episode of the series, by file id.
+    PlayEpisode(usize),
+    /// Change how the picture fills the player.
+    SetFit(torrent::library::VideoFit),
     /// Leave the video page (or full screen) while it keeps playing.
     Back,
 }
@@ -34,12 +38,29 @@ pub struct VideoFrame<'a> {
     pub pieces: &'a [u8],
     /// A next episode exists, so show the skip button.
     pub has_next: bool,
+    /// The series' episodes, for the episode list; empty for a film.
+    pub episodes: &'a [DrawerEpisode],
+    /// How the picture fills the player.
+    pub fit: torrent::library::VideoFit,
     /// Where the layout put the video this frame.
     pub slot: &'a std::cell::Cell<Option<Rect>>,
     /// Only reserve the space: the app draws the video on top while it animates.
     pub floating: bool,
     /// The video is moving between places; keep the controls out of the way.
     pub moving: bool,
+}
+
+/// One episode in the player's episode list.
+pub struct DrawerEpisode {
+    pub file_id: usize,
+    /// `S01E02`.
+    pub label: String,
+    /// Episode name, when known.
+    pub title: Option<String>,
+    pub watched: bool,
+    pub playing: bool,
+    /// On disk, so it starts straight away.
+    pub ready: bool,
 }
 
 /// Playback state read from mpv each frame.
@@ -322,8 +343,10 @@ fn full_controls(
         Color32::WHITE,
     );
 
-    // Right group, laid out from the right edge: full screen, subtitles, audio, speed, screenshot.
-    let slots: f32 = 5.0;
+    // Right group, laid out from the right edge: full screen, subtitles, audio,
+    // picture fit, speed, screenshot, and episodes for a series.
+    let has_episodes = video.episodes.len() > 1;
+    let slots: f32 = if has_episodes { 7.0 } else { 6.0 };
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-44.0, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(44.0, 8.0), row),
@@ -406,8 +429,27 @@ fn full_controls(
                 .show(ui, |ui| track_menu(ui, mpv, "audio", "Audio"));
         });
 
+    let fit = icon_button(ui, slot(3.0), Icon::Scaling, "Picture size");
+    egui::Popup::menu(&fit)
+        .align(egui::RectAlign::TOP)
+        .width(190.0)
+        .show(|ui| {
+            use torrent::library::VideoFit;
+            menu_style(ui);
+            menu_heading(ui, "Picture");
+            for (option, name, detail) in [
+                (VideoFit::Fit, "Fit", "Whole picture"),
+                (VideoFit::Fill, "Fill", "Crop the edges"),
+                (VideoFit::Stretch, "Stretch", "Fill the screen"),
+            ] {
+                if menu_row(ui, video.fit == option, None, name, detail).clicked() {
+                    actions.push(PlayerAction::SetFit(option));
+                }
+            }
+        });
+
     let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-    let speed_rect = slot(3.0);
+    let speed_rect = slot(4.0);
     let speed_button = ui
         .interact(speed_rect, ui.scope_id().with("speed"), Sense::click())
         .on_hover_text("Playback speed ([ and ])")
@@ -441,8 +483,44 @@ fn full_controls(
             }
         });
 
-    if icon_button(ui, slot(4.0), Icon::Camera, "Screenshot to Pictures/Sajilo").clicked() {
+    if icon_button(ui, slot(5.0), Icon::Camera, "Screenshot to Pictures/Sajilo").clicked() {
         screenshot(mpv);
+    }
+
+    if has_episodes {
+        let list = icon_button(ui, slot(6.0), Icon::ListVideo, "Episodes");
+        egui::Popup::menu(&list)
+            .align(egui::RectAlign::TOP_END)
+            .width(MENU_WIDTH + 40.0)
+            .show(|ui| {
+                menu_style(ui);
+                menu_heading(ui, "Episodes");
+                egui::ScrollArea::vertical()
+                    .max_height(menu_height)
+                    .show(ui, |ui| episode_list(ui, video.episodes, actions));
+            });
+    }
+}
+
+/// The series' episodes; the one playing is marked, and clicking another plays it.
+fn episode_list(ui: &mut Ui, episodes: &[DrawerEpisode], actions: &mut Vec<PlayerAction>) {
+    for episode in episodes {
+        let mut detail = String::new();
+        if episode.watched {
+            detail.push_str("Watched");
+        } else if episode.ready {
+            detail.push_str("Ready");
+        }
+        let name = episode.title.as_deref().map_or_else(
+            || episode.label.clone(),
+            |t| format!("{}  {t}", episode.label),
+        );
+        let icon = episode.playing.then_some(Icon::Play);
+        let row = menu_row(ui, episode.playing, icon, &name, &detail);
+        if !episode.playing && row.clicked() {
+            actions.push(PlayerAction::PlayEpisode(episode.file_id));
+            ui.close();
+        }
     }
 }
 
@@ -1269,6 +1347,18 @@ fn round_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         Color32::WHITE,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Gives mpv the picture fit: whole picture, cropped to fill, or stretched.
+pub fn apply_fit(mpv: &Mpv, fit: torrent::library::VideoFit) {
+    use torrent::library::VideoFit;
+    let (keep_aspect, panscan) = match fit {
+        VideoFit::Fit => ("yes", 0.0),
+        VideoFit::Fill => ("yes", 1.0),
+        VideoFit::Stretch => ("no", 0.0),
+    };
+    let _ignored = mpv.set_property("keepaspect", keep_aspect);
+    let _ignored = mpv.set_property("panscan", panscan);
 }
 
 pub fn toggle_pause(mpv: &Mpv, paused: bool) {
