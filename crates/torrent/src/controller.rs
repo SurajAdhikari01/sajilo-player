@@ -18,7 +18,7 @@ use crate::engine::{Engine, PieceMap, TorrentHandle};
 use crate::episode::{SubtitleFile, VideoFile, match_subtitles};
 use crate::indexer;
 use crate::lab::{self, Measurement, PlayRecord, StrategySummary};
-use crate::library::{Library, Settings, Show, now_secs};
+use crate::library::{Download, Library, Settings, now_secs};
 use crate::metadata::{self, Kind, Metadata};
 use crate::planner::{self, EpisodeState, Policy};
 use crate::player::{Languages, Player, PlayerEvent};
@@ -492,7 +492,11 @@ pub async fn run(
     player_rx: mpsc::Receiver<PlayerEvent>,
 ) -> anyhow::Result<()> {
     let library_path = data_dir.join("library.json");
-    let library = Library::load(&library_path)?;
+    let loaded = Library::load(&library_path)?;
+    if let Some(report) = &loaded.migrated {
+        tracing::info!("library migrated to version 2:\n{report}");
+    }
+    let library = loaded.library;
     let engine = Engine::start(library.settings.download_dir.clone()).await?;
     let stream_addr = stream_server::start(engine.clone()).await?;
     let (added_tx, added_rx) = mpsc::channel(16);
@@ -559,7 +563,7 @@ pub async fn run(
     controller.sync_server().await;
     let saved: Vec<(String, String)> = controller
         .library
-        .shows
+        .downloads
         .iter()
         .map(|s| (s.id.clone(), s.source.clone()))
         .collect();
@@ -728,6 +732,7 @@ impl Controller {
             } => {
                 let entry = self.progress_mut(&show, file_id)?;
                 entry.watched = watched;
+                entry.last_watched_at = now_secs();
                 if !watched {
                     entry.position_secs = 0.0;
                 }
@@ -744,7 +749,10 @@ impl Controller {
                 Engine::delete_file(&handle, file_id).await?;
                 let entry = self.progress_mut(&show, file_id)?;
                 entry.watched = true;
-                entry.deleted = true;
+                entry.last_watched_at = now_secs();
+                if let Some(download) = self.library.download_mut(&show) {
+                    download.deleted.insert(file_id);
+                }
                 self.dirty = true;
                 self.apply_plan(&show).await?;
             }
@@ -757,8 +765,8 @@ impl Controller {
                 }
             }
             Command::SetShowLookahead { show, lookahead } => {
-                if let Some(entry) = self.library.show_mut(&show) {
-                    entry.lookahead = lookahead;
+                if let Some(title) = self.library.title_of_mut(&show) {
+                    title.lookahead = lookahead;
                     self.dirty = true;
                 }
                 self.apply_plan(&show).await?;
@@ -1116,9 +1124,18 @@ impl Controller {
         }
     }
 
+    /// The title's name, else the torrent's.
+    fn display_name(&self, download_id: &str) -> Option<String> {
+        self.library
+            .title_of(download_id)
+            .map(|t| t.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| self.library.download(download_id).map(|d| d.name.clone()))
+    }
+
     fn show_for_source(&self, source: &str) -> Option<String> {
         self.library
-            .shows
+            .downloads
             .iter()
             .find(|s| s.source == source)
             .map(|s| s.id.clone())
@@ -1241,7 +1258,7 @@ impl Controller {
             Err(e) => {
                 let known = self
                     .library
-                    .shows
+                    .downloads
                     .iter()
                     .find(|s| s.source == added.source)
                     .map(|s| s.id.clone());
@@ -1256,7 +1273,7 @@ impl Controller {
             let videos = Engine::videos(&handle)?;
             if videos.len() > 1 {
                 let id = handle.info_hash().as_string();
-                let kept = self.library.show(&id).and_then(|s| s.files.clone());
+                let kept = self.library.download(&id).and_then(|s| s.files.clone());
                 let choice = FileChoice {
                     source: added.source.clone(),
                     name: handle.name().unwrap_or_else(|| id.clone()),
@@ -1286,7 +1303,7 @@ impl Controller {
     /// Removes a torrent that was only loaded to look inside, unless something else uses it.
     async fn drop_unused(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
         let id = handle.info_hash().as_string();
-        let in_use = self.library.show(&id).is_some()
+        let in_use = self.library.download(&id).is_some()
             || self
                 .preloaded
                 .values()
@@ -1315,46 +1332,52 @@ impl Controller {
 
         // Magnets need peers just to learn the file list; keep a .torrent instead so
         // the show loads instantly on the next start, even with nobody online.
-        if let Some(show) = self.library.show(&id)
-            && show.source.starts_with("magnet:")
-            && let Some(kept) = self.cache_magnet(&show.source.clone(), &handle, &id).await
+        if let Some(download) = self.library.download(&id)
+            && download.source.starts_with("magnet:")
+            && let Some(kept) = self
+                .cache_magnet(&download.source.clone(), &handle, &id)
+                .await
         {
-            if let Some(show) = self.library.show_mut(&id) {
-                show.source = kept;
+            if let Some(download) = self.library.download_mut(&id) {
+                download.source = kept;
             }
             self.dirty = true;
         }
-        if self.library.show(&id).is_none() {
+        if self.library.download(&id).is_none() {
             let mut source = self.keep_source(source, &id).await?;
             if source.starts_with("magnet:")
                 && let Some(kept) = self.cache_magnet(&source, &handle, &id).await
             {
                 source = kept;
             }
-            self.library.shows.push(Show {
-                id: id.clone(),
-                name,
-                source,
-                episodes: std::collections::BTreeMap::new(),
-                metadata: None,
-                added_at: now_secs(),
-                last_watched_at: 0,
-                files: None,
-                lookahead: None,
-            });
+            self.library.add_download(
+                Download {
+                    id: id.clone(),
+                    name,
+                    source,
+                    added_at: now_secs(),
+                    ..Download::default()
+                },
+                None,
+            );
             self.dirty = true;
         }
-        if let (Some(files), Some(show)) = (files, self.library.show_mut(&id)) {
-            show.files = Some(files);
+        if let (Some(files), Some(download)) = (files, self.library.download_mut(&id)) {
+            download.files = Some(files);
             self.dirty = true;
         }
-        if let Some(keep) = self.library.show(&id).and_then(|s| s.files.as_ref()) {
+        // Which episode each file is, from all its videos (also moves progress an
+        // older library kept by file index).
+        if self.library.map_files(&id, &videos) {
+            self.dirty = true;
+        }
+        if let Some(keep) = self.library.download(&id).and_then(|d| d.files.as_ref()) {
             videos.retain(|v| keep.contains(&v.file_id));
         }
-        if let (Some((item, _)), Some(show)) = (&catalog_item, self.library.show_mut(&id))
-            && show.metadata.is_none()
+        if let (Some((item, _)), Some(title)) = (&catalog_item, self.library.title_of_mut(&id))
+            && title.metadata.is_none()
         {
-            show.metadata = Some(Metadata {
+            title.metadata = Some(Metadata {
                 title: item.title.clone(),
                 overview: item.description.clone(),
                 poster_url: Some(item.poster_url.clone()),
@@ -1362,6 +1385,7 @@ impl Controller {
                 year: item.year,
                 ..Metadata::default()
             });
+            item.title.clone_into(&mut title.name);
             self.dirty = true;
         }
         let first_video = videos.first().map(|v| v.file_id);
@@ -1443,14 +1467,9 @@ impl Controller {
             PlayerEvent::Buffering { .. } => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
-                let entry = self.progress_mut(&show, file_id)?;
-                entry.position_secs = secs;
-                let crossed = entry.duration_secs > 0.0
-                    && secs >= entry.duration_secs * threshold
-                    && !entry.watched;
-                if crossed {
-                    entry.watched = true;
-                }
+                let crossed =
+                    self.progress_mut(&show, file_id)?
+                        .record_position(secs, threshold, now_secs());
                 // Saved on the next tick (at most once a second), so the spot survives restarts.
                 self.dirty = true;
                 if crossed {
@@ -1466,6 +1485,7 @@ impl Controller {
                 let entry = self.progress_mut(&show, file_id)?;
                 entry.watched = true;
                 entry.position_secs = 0.0;
+                entry.last_watched_at = now_secs();
                 self.dirty = true;
                 let next = self.loaded.get(&show).and_then(|l| {
                     let index = l.videos.iter().position(|v| v.file_id == file_id)?;
@@ -1575,15 +1595,15 @@ impl Controller {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
         }
-        if let Some(entry) = self.library.show_mut(show) {
-            entry.last_watched_at = now_secs();
+        let now = now_secs();
+        if let Some(download) = self.library.download_mut(show) {
+            download.last_used_at = now;
+        }
+        if let Some(title) = self.library.title_of_mut(show) {
+            title.last_watched_at = now;
             self.dirty = true;
         }
-        let was_deleted = self
-            .library
-            .show(show)
-            .and_then(|s| s.episodes.get(&file_id))
-            .is_some_and(|p| p.deleted);
+        let was_deleted = self.library.is_deleted(show, file_id);
         if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
             // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
             if let Some(player) = &self.player {
@@ -1626,12 +1646,11 @@ impl Controller {
                     .collect()
             })
             .unwrap_or_default();
-        let show_entry = self
-            .library
-            .show(show)
+        let name = self
+            .display_name(show)
             .context("show is not in the library")?;
-        let title = format!("{} — {}", show_entry.name, video.label());
-        let start = show_entry.episodes.get(&file_id).map_or(0.0, |p| {
+        let title = format!("{name} — {}", video.label());
+        let start = self.library.progress(show, file_id).map_or(0.0, |p| {
             let near_end = p.duration_secs > 0.0
                 && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
             if p.watched || near_end || p.position_secs < 15.0 {
@@ -1645,7 +1664,7 @@ impl Controller {
         let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
         let record = PlayRecord {
             at: now_secs(),
-            title: parse_release_name(&show_entry.name).title,
+            title: name,
             episode: video.label(),
             strategy: self.strategy(),
             file_size: video.len,
@@ -1675,17 +1694,20 @@ impl Controller {
     /// Wikipedia. Details found without TMDB are looked up again once a key exists.
     fn request_metadata(&mut self, show_id: &str) {
         let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
-        let Some(show) = self.library.show(show_id) else {
+        let (Some(show), Some(title)) = (
+            self.library.download(show_id),
+            self.library.title_of(show_id),
+        ) else {
             return;
         };
-        let complete = show
+        let complete = title
             .metadata
             .as_ref()
-            .is_some_and(|m| key.is_none() || m.tmdb_id.is_some());
+            .is_some_and(|m| key.is_none() || (m.tmdb_id.is_some() && m.imdb_id.is_some()));
         if complete || !self.meta_requested.insert(show_id.to_owned()) {
             return;
         }
-        let previous = show.metadata.clone();
+        let previous = title.metadata.clone();
         let info = parse_release_name(&show.name);
         let is_series = self
             .loaded
@@ -1726,9 +1748,26 @@ impl Controller {
         found: anyhow::Result<Option<Metadata>>,
     ) -> anyhow::Result<()> {
         let found = found.with_context(|| format!("couldn't fetch artwork for {show_id}"))?;
-        if let (Some(found), Some(show)) = (found, self.library.show_mut(show_id)) {
-            show.metadata = Some(found);
+        let Some(found) = found else {
+            return Ok(());
+        };
+        let tmdb_id = found.tmdb_id;
+        if let Some(title) = self.library.title_of_mut(show_id) {
+            if !found.title.is_empty() {
+                found.title.clone_into(&mut title.name);
+            }
+            if found.imdb_id.is_some() {
+                title.imdb_id.clone_from(&found.imdb_id);
+            }
+            title.metadata = Some(found);
             self.dirty = true;
+        }
+        // Identified: give the title its canonical id, joining other torrents of it.
+        if let (Some(tmdb_id), Some(kind)) =
+            (tmdb_id, self.library.title_of(show_id).map(|t| t.kind))
+        {
+            self.library
+                .rekey_title(show_id, &format!("tmdb:{}:{tmdb_id}", kind.tmdb()), kind);
         }
         Ok(())
     }
@@ -1746,20 +1785,21 @@ impl Controller {
 
     /// Selects the files the planner wants and deletes the ones it is done with.
     async fn apply_plan(&mut self, show_id: &str) -> anyhow::Result<()> {
-        let (Some(loaded), Some(show)) = (self.loaded.get(show_id), self.library.show(show_id))
+        let (Some(loaded), Some(title)) =
+            (self.loaded.get(show_id), self.library.title_of(show_id))
         else {
             return Ok(());
         };
         let states: Vec<EpisodeState> = loaded
             .videos
             .iter()
-            .map(|v| {
-                let p = show.episodes.get(&v.file_id);
-                EpisodeState {
-                    file_id: v.file_id,
-                    watched: p.is_some_and(|p| p.watched),
-                    deleted: p.is_some_and(|p| p.deleted),
-                }
+            .map(|v| EpisodeState {
+                file_id: v.file_id,
+                watched: self
+                    .library
+                    .progress(show_id, v.file_id)
+                    .is_some_and(|p| p.watched),
+                deleted: self.library.is_deleted(show_id, v.file_id),
             })
             .collect();
         // An episode waiting to play (its torrent is reloading) counts as playing, so
@@ -1771,7 +1811,7 @@ impl Controller {
             .filter(|(s, _)| s == show_id)
             .map(|(_, f)| *f);
         let settings = &self.library.settings;
-        let lookahead = show.lookahead.unwrap_or(if settings.prefetch_whole_show {
+        let lookahead = title.lookahead.unwrap_or(if settings.prefetch_whole_show {
             usize::MAX
         } else {
             settings.lookahead
@@ -1781,7 +1821,7 @@ impl Controller {
             playing,
             Policy {
                 lookahead,
-                delete_watched: settings.delete_watched,
+                delete_watched: settings.delete_watched && !title.keep_downloaded,
             },
         );
         let handle = loaded.handle.clone();
@@ -1810,7 +1850,9 @@ impl Controller {
         for file_id in plan.delete {
             Engine::delete_file(&handle, file_id).await?;
             tracing::info!(show = show_id, file_id, "deleted watched episode");
-            self.progress_mut(show_id, file_id)?.deleted = true;
+            if let Some(download) = self.library.download_mut(show_id) {
+                download.deleted.insert(file_id);
+            }
             self.dirty = true;
         }
         Ok(())
@@ -1824,8 +1866,10 @@ impl Controller {
         handle: &TorrentHandle,
         revive: &BTreeSet<usize>,
     ) -> anyhow::Result<()> {
-        for &file_id in revive {
-            self.progress_mut(show_id, file_id)?.deleted = false;
+        if let Some(download) = self.library.download_mut(show_id) {
+            for file_id in revive {
+                download.deleted.remove(file_id);
+            }
         }
         self.dirty = true;
         self.loaded.remove(show_id);
@@ -1833,7 +1877,7 @@ impl Controller {
         self.engine.remove(handle, false).await?;
         let source = self
             .library
-            .show(show_id)
+            .download(show_id)
             .context("show is not in the library")?
             .source
             .clone();
@@ -1848,11 +1892,10 @@ impl Controller {
         if let Some(loaded) = self.loaded.remove(show_id) {
             self.engine.remove(&loaded.handle, delete_files).await?;
         }
-        if let Some(index) = self.library.shows.iter().position(|s| s.id == show_id) {
-            let show = self.library.shows.remove(index);
-            if Path::new(&show.source).starts_with(&self.torrents_dir) {
-                let _already_gone_is_fine = tokio::fs::remove_file(&show.source).await;
-            }
+        if let Some(show) = self.library.remove_download(show_id)
+            && Path::new(&show.source).starts_with(&self.torrents_dir)
+        {
+            let _already_gone_is_fine = tokio::fs::remove_file(&show.source).await;
         }
         self.dirty = true;
         Ok(())
@@ -1862,14 +1905,10 @@ impl Controller {
         &mut self,
         show: &str,
         file_id: usize,
-    ) -> anyhow::Result<&mut crate::library::EpisodeProgress> {
-        Ok(self
-            .library
-            .show_mut(show)
-            .context("show is not in the library")?
-            .episodes
-            .entry(file_id)
-            .or_default())
+    ) -> anyhow::Result<&mut crate::library::Progress> {
+        self.library
+            .progress_mut(show, file_id)
+            .context("show is not in the library")
     }
 
     fn save(&mut self) {
@@ -1883,7 +1922,7 @@ impl Controller {
         self.last_publish = Instant::now();
         let shows = self
             .library
-            .shows
+            .downloads
             .iter()
             .map(|show| self.show_view(show))
             .collect();
@@ -1924,11 +1963,12 @@ impl Controller {
         clippy::too_many_lines,
         reason = "builds one view struct field by field"
     )]
-    fn show_view(&self, show: &Show) -> ShowView {
+    fn show_view(&self, show: &Download) -> ShowView {
         let info = parse_release_name(&show.name);
-        let meta = show.metadata.clone().unwrap_or_default();
+        let title = self.library.title(&show.title_id);
+        let meta = title.and_then(|t| t.metadata.clone()).unwrap_or_default();
         let mut view = ShowView {
-            lookahead: show.lookahead,
+            lookahead: title.and_then(|t| t.lookahead),
             id: show.id.clone(),
             name: show.name.clone(),
             source: show.source.clone(),
@@ -1945,7 +1985,7 @@ impl Controller {
             backdrop_url: meta.backdrop_url,
             rating: meta.rating,
             added_at: show.added_at,
-            last_watched_at: show.last_watched_at,
+            last_watched_at: title.map_or(show.last_used_at, |t| t.last_watched_at),
             next_up: None,
             loading: true,
             down_mibps: 0.0,
@@ -1979,14 +2019,19 @@ impl Controller {
             .videos
             .iter()
             .map(|v| {
-                let p = show.episodes.get(&v.file_id).cloned().unwrap_or_default();
+                let p = self
+                    .library
+                    .progress(&show.id, v.file_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let deleted = show.deleted.contains(&v.file_id);
                 let map = maps
                     .and_then(|m| m.get(&v.file_id))
                     .cloned()
                     .unwrap_or_default();
                 let episode_meta = v
                     .number
-                    .and_then(|n| show.metadata.as_ref()?.episode(n.season, n.episode));
+                    .and_then(|n| title?.metadata.as_ref()?.episode(n.season, n.episode));
                 let read_head = self
                     .engine
                     .read_head(torrent_id, v.file_id)
@@ -1996,20 +2041,20 @@ impl Controller {
                     label: v.label(),
                     file_name: v.file_name().to_owned(),
                     size: v.len,
-                    downloaded: if p.deleted {
+                    downloaded: if deleted {
                         0
                     } else {
                         stats.file_progress.get(v.file_id).copied().unwrap_or(0)
                     },
                     wanted: wanted.contains(&v.file_id) && !loaded.handle.is_paused(),
                     watched: p.watched,
-                    deleted: p.deleted,
+                    deleted,
                     playing: playing == Some(v.file_id),
                     position_secs: p.position_secs,
                     duration_secs: p.duration_secs,
                     season: v.number.map(|n| n.season),
                     episode: v.number.map(|n| n.episode),
-                    pieces: if p.deleted { Vec::new() } else { map.cells },
+                    pieces: if deleted { Vec::new() } else { map.cells },
                     piece_count: map.pieces,
                     piece_len: map.piece_len,
                     read_head,
@@ -2102,6 +2147,12 @@ async fn find_metadata(
         }
         match found {
             Ok(Some(mut meta)) => {
+                if let Some(id) = meta.tmdb_id {
+                    match metadata::lookup_imdb_id(key, kind, id).await {
+                        Ok(imdb) => meta.imdb_id = imdb,
+                        Err(e) => tracing::warn!(error = %e, "TMDB external ids"),
+                    }
+                }
                 if let (Kind::Tv, Some(id)) = (kind, meta.tmdb_id) {
                     match metadata::lookup_episodes(key, id, seasons).await {
                         Ok(episodes) => meta.episodes = episodes,

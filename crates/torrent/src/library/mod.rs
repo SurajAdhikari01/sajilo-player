@@ -1,0 +1,777 @@
+//! The viewer's library, saved as `library.json`: titles (films and series, keyed
+//! by a canonical id), the torrents downloaded for them, watch progress per video,
+//! and settings.
+//!
+//! - A **title** is keyed by its `IMDb` or TMDB id (`tt0944947`, `tmdb:tv:37680`), or
+//!   `local:{info hash}` until one is known. Its progress is keyed by a video key
+//!   that doesn't include the title id (`1:2` for season 1 episode 2, `movie` for a
+//!   film, `f32` for a file with no episode number), so a title can get a better id
+//!   later without touching its progress. The Stremio video id is the title's `IMDb`
+//!   id followed by `:1:2`.
+//! - A **download** is one torrent, linked to a title, with its file-to-episode map
+//!   (worked out from file names, plus manual overrides that always win).
+//!
+//! Saving writes a temporary file, flushes it to disk and renames it over the old
+//! one, so a crash mid-save leaves the previous library intact. Files from older
+//! versions are migrated on load (see [`v1`]), after a one-time backup.
+
+pub mod torrent_files;
+pub mod v1;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use serde::{Deserialize, Serialize};
+
+use crate::episode::VideoFile;
+use crate::metadata::Metadata;
+
+/// The format version this build writes.
+pub const VERSION: u32 = 2;
+
+/// User-adjustable behaviour.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off preferences saved as plain JSON fields"
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Where torrent data is written. Takes effect on the next start.
+    pub download_dir: PathBuf,
+    /// Number of upcoming episodes to download while watching.
+    pub lookahead: usize,
+    /// Download every remaining episode instead of only the next few.
+    pub prefetch_whole_show: bool,
+    /// Delete an episode from disk once it has been watched.
+    pub delete_watched: bool,
+    /// Fraction of an episode (0.5–1.0) after which it counts as watched.
+    pub watched_threshold: f64,
+    /// Start the next episode automatically when one ends.
+    pub autoplay_next: bool,
+    /// Optional TMDB API key for posters and descriptions. Empty means off.
+    pub tmdb_api_key: String,
+    /// Preferred subtitle languages in order, comma separated (e.g. `en,eng`).
+    pub subtitle_languages: String,
+    /// Preferred audio languages, comma separated; empty keeps the original audio.
+    pub audio_languages: String,
+    /// Optional OpenSubtitles API key for subtitle search. Empty means off.
+    pub opensubtitles_api_key: String,
+    /// Look for a new version on start and offer to install it.
+    pub check_updates: bool,
+    /// The viewer's own indexers for the Search page. None by default.
+    pub indexers: Vec<crate::indexer::Indexer>,
+    /// Sajilo's own Torznab API for other apps; off by default.
+    pub torznab_server: crate::torznab_server::ServerSettings,
+}
+
+/// The user's home folder: `HOME`, or `USERPROFILE` on Windows, else the current folder.
+#[must_use]
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let movies = home_dir().join(if cfg!(windows) { "Videos" } else { "Movies" });
+        Self {
+            download_dir: movies.join("Sajilo"),
+            lookahead: 2,
+            prefetch_whole_show: false,
+            delete_watched: true,
+            watched_threshold: 0.9,
+            autoplay_next: true,
+            tmdb_api_key: String::new(),
+            subtitle_languages: "en,eng,english".to_owned(),
+            audio_languages: String::new(),
+            opensubtitles_api_key: String::new(),
+            check_updates: true,
+            indexers: Vec::new(),
+            torznab_server: crate::torznab_server::ServerSettings::default(),
+        }
+    }
+}
+
+/// Film or series.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleKind {
+    /// A single film.
+    Movie,
+    /// A series with episodes.
+    #[default]
+    Series,
+}
+
+impl TitleKind {
+    /// The Stremio type: `movie` or `series`.
+    #[must_use]
+    pub const fn stremio(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+        }
+    }
+
+    /// The TMDB type: `movie` or `tv`.
+    #[must_use]
+    pub const fn tmdb(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "tv",
+        }
+    }
+}
+
+/// Watch progress for one episode or film.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    /// Finished, or marked as watched.
+    pub watched: bool,
+    /// Last playback position, used to resume.
+    pub position_secs: f64,
+    /// Length reported by the player, once known.
+    pub duration_secs: f64,
+    /// When it was last played, in seconds since the Unix epoch; 0 if never.
+    pub last_watched_at: u64,
+}
+
+impl Progress {
+    /// Records a playback position, marking it watched once it passes `threshold`
+    /// (a fraction such as 0.9) of the length; returns true when that just happened.
+    pub fn record_position(&mut self, secs: f64, threshold: f64, now: u64) -> bool {
+        self.position_secs = secs;
+        self.last_watched_at = now;
+        let crossed =
+            !self.watched && self.duration_secs > 0.0 && secs >= self.duration_secs * threshold;
+        if crossed {
+            self.watched = true;
+        }
+        crossed
+    }
+
+    /// Started but not finished: what "Continue watching" shows.
+    #[must_use]
+    pub fn in_progress(&self) -> bool {
+        !self.watched && self.position_secs >= 15.0
+    }
+
+    /// Keeps whichever of the two was played more recently.
+    const fn merge(&mut self, other: Self) {
+        if other.last_watched_at > self.last_watched_at
+            || (other.last_watched_at == self.last_watched_at && other.watched && !self.watched)
+        {
+            *self = other;
+        }
+    }
+}
+
+/// A film or series in the library.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Title {
+    /// Canonical id: `tt…`, `tmdb:{movie|tv}:{id}`, or `local:{info hash}`.
+    pub id: String,
+    /// Film or series.
+    pub kind: TitleKind,
+    /// Display name.
+    pub name: String,
+    /// The `IMDb` id, used to ask add-ons for streams.
+    pub imdb_id: Option<String>,
+    /// Artwork, description and episode names, once looked up.
+    pub metadata: Option<Metadata>,
+    /// When it was added, in seconds since the Unix epoch.
+    pub added_at: u64,
+    /// When something in it was last played; 0 if never.
+    pub last_watched_at: u64,
+    /// Progress by video key (`1:2`, `movie`, `f32`).
+    pub progress: BTreeMap<String, Progress>,
+    /// Audio language to pick for this title, overriding Settings.
+    pub preferred_audio_lang: Option<String>,
+    /// Subtitle language to pick for this title, overriding Settings.
+    pub preferred_subtitle_lang: Option<String>,
+    /// Episodes to download ahead, overriding Settings; `usize::MAX` for all.
+    pub lookahead: Option<usize>,
+    /// Never clean up its downloaded files.
+    pub keep_downloaded: bool,
+}
+
+/// One torrent downloaded for a title.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Download {
+    /// Info hash as 40 hex characters.
+    pub id: String,
+    /// The torrent's name.
+    pub name: String,
+    /// What to re-add on start: a magnet or http(s) link, or a saved `.torrent` path.
+    pub source: String,
+    /// The title it belongs to.
+    pub title_id: String,
+    /// When it was added.
+    pub added_at: u64,
+    /// When one of its files was last played.
+    pub last_used_at: u64,
+    /// Videos the viewer chose to keep; `None` means all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<BTreeSet<usize>>,
+    /// Video key of each file, worked out from its name.
+    pub episodes: BTreeMap<usize, String>,
+    /// Video keys the viewer set by hand; these win over `episodes`.
+    pub overrides: BTreeMap<usize, String>,
+    /// Files removed from disk after watching.
+    pub deleted: BTreeSet<usize>,
+    /// Progress carried over from an older library by file index, waiting for the
+    /// file list to know which episode each file is.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending: BTreeMap<usize, Progress>,
+}
+
+impl Download {
+    /// The video key of `file_id`: a manual override, else the detected episode,
+    /// else `f{file_id}`.
+    #[must_use]
+    pub fn video_key(&self, file_id: usize) -> String {
+        self.overrides
+            .get(&file_id)
+            .or_else(|| self.episodes.get(&file_id))
+            .cloned()
+            .unwrap_or_else(|| file_key(file_id))
+    }
+
+    /// The file holding `key`, if any.
+    #[must_use]
+    pub fn file_for(&self, key: &str) -> Option<usize> {
+        self.overrides
+            .iter()
+            .find(|(_, k)| *k == key)
+            .or_else(|| {
+                self.episodes
+                    .iter()
+                    .find(|(f, k)| *k == key && !self.overrides.contains_key(f))
+            })
+            .map(|(f, _)| *f)
+    }
+}
+
+/// The key for a file with no episode number.
+#[must_use]
+pub fn file_key(file_id: usize) -> String {
+    format!("f{file_id}")
+}
+
+/// The key for an episode.
+#[must_use]
+pub fn episode_key(season: u32, episode: u32) -> String {
+    format!("{season}:{episode}")
+}
+
+/// The key for a film.
+pub const MOVIE_KEY: &str = "movie";
+
+/// Season and episode of a key like `1:2`.
+#[must_use]
+pub fn parse_episode_key(key: &str) -> Option<(u32, u32)> {
+    let (season, episode) = key.split_once(':')?;
+    Some((season.parse().ok()?, episode.parse().ok()?))
+}
+
+/// Film or series, judged from the files: one video without an episode number is
+/// a film.
+#[must_use]
+pub fn kind_of(videos: &[VideoFile]) -> TitleKind {
+    if videos.len() == 1 && videos.iter().all(|v| v.number.is_none()) {
+        TitleKind::Movie
+    } else {
+        TitleKind::Series
+    }
+}
+
+/// The detected video key of each file.
+#[must_use]
+pub fn detect_keys(videos: &[VideoFile], kind: TitleKind) -> BTreeMap<usize, String> {
+    videos
+        .iter()
+        .map(|v| {
+            let key = match (kind, v.number) {
+                (TitleKind::Movie, _) if videos.len() == 1 => MOVIE_KEY.to_owned(),
+                (_, Some(n)) => episode_key(n.season, n.episode),
+                _ => file_key(v.file_id),
+            };
+            (v.file_id, key)
+        })
+        .collect()
+}
+
+/// Seconds since the Unix epoch, for ordering shows by recency.
+#[must_use]
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Everything persisted between runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    /// Format version; see [`VERSION`].
+    pub version: u32,
+    /// User settings.
+    pub settings: Settings,
+    /// Titles in the order they were added.
+    pub titles: Vec<Title>,
+    /// Torrents in the order they were added.
+    pub downloads: Vec<Download>,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            settings: Settings::default(),
+            titles: Vec::new(),
+            downloads: Vec::new(),
+        }
+    }
+}
+
+/// What loading found.
+#[derive(Debug)]
+pub struct Loaded {
+    /// The library.
+    pub library: Library,
+    /// What a migration did, when the file was from an older version.
+    pub migrated: Option<v1::Report>,
+}
+
+impl Library {
+    /// Reads the library from `path`, migrating an older file. An empty library
+    /// when the file does not exist.
+    ///
+    /// A migrated library is saved straight away, after the original was copied to
+    /// `library.v1.json` (only if no such backup exists yet).
+    ///
+    /// # Errors
+    /// Fails when the file exists but can't be read or parsed, or the backup or the
+    /// migrated library can't be written.
+    pub fn load(path: &Path) -> anyhow::Result<Loaded> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Loaded {
+                    library: Self::default(),
+                    migrated: None,
+                });
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let (library, report) = Self::parse(&bytes, torrent_files::from_source)
+            .with_context(|| format!("parsing {}", path.display()))?;
+        if let Some(report) = &report {
+            let backup = path.with_file_name("library.v1.json");
+            if backup.exists() {
+                tracing::info!(backup = %backup.display(), "keeping the existing backup");
+            } else {
+                write_atomically(&backup, &bytes)?;
+            }
+            library.save(path)?;
+            tracing::info!(%report, "migrated the library");
+        }
+        Ok(Loaded {
+            library,
+            migrated: report,
+        })
+    }
+
+    /// Reads library JSON of any version; an older one is migrated, using
+    /// `files_of` to read the file list of a saved torrent.
+    ///
+    /// # Errors
+    /// Fails when it isn't library JSON.
+    pub fn parse(
+        bytes: &[u8],
+        files_of: impl Fn(&str) -> Option<Vec<(usize, String, u64)>>,
+    ) -> anyhow::Result<(Self, Option<v1::Report>)> {
+        let value: serde_json::Value = serde_json::from_slice(bytes)?;
+        let version = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        if version >= u64::from(VERSION) {
+            if version > u64::from(VERSION) {
+                tracing::warn!(
+                    version,
+                    "library is from a newer Sajilo; unknown parts are ignored"
+                );
+            }
+            let mut library: Self = serde_json::from_value(value)?;
+            library.version = VERSION;
+            return Ok((library, None));
+        }
+        let old: v1::Library = serde_json::from_value(value)?;
+        let (library, report) = v1::migrate(old, files_of);
+        Ok((library, Some(report)))
+    }
+
+    /// Writes the library to `path` atomically.
+    ///
+    /// # Errors
+    /// Fails when the folder can't be created or the file can't be written.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        write_atomically(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// A title by id.
+    #[must_use]
+    pub fn title(&self, id: &str) -> Option<&Title> {
+        self.titles.iter().find(|t| t.id == id)
+    }
+
+    /// A title by id, for changing it.
+    pub fn title_mut(&mut self, id: &str) -> Option<&mut Title> {
+        self.titles.iter_mut().find(|t| t.id == id)
+    }
+
+    /// A download by info hash.
+    #[must_use]
+    pub fn download(&self, id: &str) -> Option<&Download> {
+        self.downloads.iter().find(|d| d.id == id)
+    }
+
+    /// A download by info hash, for changing it.
+    pub fn download_mut(&mut self, id: &str) -> Option<&mut Download> {
+        self.downloads.iter_mut().find(|d| d.id == id)
+    }
+
+    /// The title a download belongs to.
+    #[must_use]
+    pub fn title_of(&self, download_id: &str) -> Option<&Title> {
+        self.title(&self.download(download_id)?.title_id)
+    }
+
+    /// The title a download belongs to, for changing it.
+    pub fn title_of_mut(&mut self, download_id: &str) -> Option<&mut Title> {
+        let title_id = self.download(download_id)?.title_id.clone();
+        self.title_mut(&title_id)
+    }
+
+    /// Progress of a file of a download.
+    #[must_use]
+    pub fn progress(&self, download_id: &str, file_id: usize) -> Option<&Progress> {
+        let download = self.download(download_id)?;
+        self.title(&download.title_id)?
+            .progress
+            .get(&download.video_key(file_id))
+    }
+
+    /// Progress of a file of a download, created when missing.
+    pub fn progress_mut(&mut self, download_id: &str, file_id: usize) -> Option<&mut Progress> {
+        let download = self.download(download_id)?;
+        let key = download.video_key(file_id);
+        let title_id = download.title_id.clone();
+        Some(self.title_mut(&title_id)?.progress.entry(key).or_default())
+    }
+
+    /// Whether a file was removed from disk.
+    #[must_use]
+    pub fn is_deleted(&self, download_id: &str, file_id: usize) -> bool {
+        self.download(download_id)
+            .is_some_and(|d| d.deleted.contains(&file_id))
+    }
+
+    /// Adds a new torrent, under a new `local:` title unless it belongs to `title`.
+    pub fn add_download(&mut self, download: Download, title: Option<Title>) {
+        let title = title.unwrap_or_else(|| Title {
+            id: format!("local:{}", download.id),
+            name: download.name.clone(),
+            added_at: download.added_at,
+            ..Title::default()
+        });
+        let mut download = download;
+        download.title_id.clone_from(&title.id);
+        if self.title(&title.id).is_none() {
+            self.titles.push(title);
+        }
+        self.downloads.push(download);
+    }
+
+    /// Records which episode each file of a download is, now that its files are
+    /// known, and moves progress carried over by file index onto those episodes.
+    /// Returns true when something changed.
+    pub fn map_files(&mut self, download_id: &str, videos: &[VideoFile]) -> bool {
+        let Some(title_id) = self.download(download_id).map(|d| d.title_id.clone()) else {
+            return false;
+        };
+        let kind = if title_id.starts_with("local:") {
+            kind_of(videos)
+        } else {
+            self.title(&title_id)
+                .map_or_else(|| kind_of(videos), |t| t.kind)
+        };
+        let keys = detect_keys(videos, kind);
+        let Some(download) = self.download_mut(download_id) else {
+            return false;
+        };
+        let pending = std::mem::take(&mut download.pending);
+        let changed = download.episodes != keys || !pending.is_empty();
+        download.episodes = keys;
+        let moved: Vec<(String, Progress)> = pending
+            .into_iter()
+            .map(|(file_id, progress)| (download.video_key(file_id), progress))
+            .collect();
+        if let Some(title) = self.title_mut(&title_id) {
+            if title_id.starts_with("local:") {
+                title.kind = kind;
+            }
+            for (key, progress) in moved {
+                title.progress.entry(key).or_default().merge(progress);
+            }
+        }
+        changed
+    }
+
+    /// Moves a download's title to `new_id` (e.g. once TMDB knows it), merging into
+    /// a title that already has that id. Returns the title id now in use.
+    pub fn rekey_title(
+        &mut self,
+        download_id: &str,
+        new_id: &str,
+        kind: TitleKind,
+    ) -> Option<String> {
+        let old_id = self.download(download_id)?.title_id.clone();
+        if old_id == new_id {
+            return Some(old_id);
+        }
+        let index = self.titles.iter().position(|t| t.id == old_id)?;
+        if let Some(target) = self.titles.iter().position(|t| t.id == new_id) {
+            // Another torrent of the same title: fold this one into it.
+            let old = self.titles.remove(index);
+            let target = if target > index { target - 1 } else { target };
+            let merged = &mut self.titles[target];
+            for (key, progress) in old.progress {
+                merged.progress.entry(key).or_default().merge(progress);
+            }
+            merged.last_watched_at = merged.last_watched_at.max(old.last_watched_at);
+            merged.added_at = merged.added_at.min(old.added_at);
+            if merged.metadata.is_none() {
+                merged.metadata = old.metadata;
+            }
+        } else {
+            let title = &mut self.titles[index];
+            new_id.clone_into(&mut title.id);
+            title.kind = kind;
+        }
+        for download in &mut self.downloads {
+            if download.title_id == old_id {
+                new_id.clone_into(&mut download.title_id);
+            }
+        }
+        Some(new_id.to_owned())
+    }
+
+    /// Removes a download; its title goes too when no other download is left.
+    /// Returns the removed download.
+    pub fn remove_download(&mut self, download_id: &str) -> Option<Download> {
+        let index = self.downloads.iter().position(|d| d.id == download_id)?;
+        let download = self.downloads.remove(index);
+        if !self
+            .downloads
+            .iter()
+            .any(|d| d.title_id == download.title_id)
+        {
+            self.titles.retain(|t| t.id != download.title_id);
+        }
+        Some(download)
+    }
+}
+
+/// Writes `bytes` to `path` without ever leaving a half-written file: a temporary
+/// file next to it is written, flushed to disk, then renamed over `path`.
+///
+/// # Errors
+/// Fails when the folder can't be created or the file can't be written.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut file =
+        std::fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    drop(file);
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::episode::order_episodes;
+
+    fn videos(names: &[&str]) -> Vec<VideoFile> {
+        order_episodes(
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i + 10, (*n).to_owned(), 1_000)),
+        )
+    }
+
+    fn library_with(download: &str) -> Library {
+        let mut library = Library::default();
+        library.add_download(
+            Download {
+                id: download.to_owned(),
+                name: "Show.S01.1080p".to_owned(),
+                added_at: 5,
+                ..Download::default()
+            },
+            None,
+        );
+        library
+    }
+
+    #[test]
+    fn missing_file_gives_empty_library() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let loaded = Library::load(&dir.path().join("none.json"))?;
+        assert_eq!(loaded.library.titles.len(), 0);
+        assert!(loaded.migrated.is_none());
+        assert_eq!(loaded.library.settings.lookahead, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn saves_atomically_and_round_trips() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("nested/library.json");
+        let mut library = library_with("ab");
+        library.map_files("ab", &videos(&["Show.S01E01.mkv", "Show.S01E02.mkv"]));
+        library.save(&path)?;
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "no temporary file left"
+        );
+        let loaded = Library::load(&path)?;
+        assert_eq!(loaded.library, library);
+        assert!(loaded.migrated.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn maps_files_to_episodes_with_overrides() {
+        let mut library = library_with("ab");
+        assert!(library.map_files(
+            "ab",
+            &videos(&["Show - 01.mkv", "Show.S01E02.mkv", "Extras.mkv"])
+        ));
+        let download = library.download("ab").cloned().unwrap_or_default();
+        assert_eq!(download.video_key(11), "1:2");
+        assert_eq!(
+            library.title_of("ab").map(|t| t.kind),
+            Some(TitleKind::Series)
+        );
+
+        // A messy name fixed by hand, without another migration.
+        if let Some(d) = library.download_mut("ab") {
+            d.overrides.insert(12, episode_key(1, 3));
+        }
+        let download = library.download("ab").cloned().unwrap_or_default();
+        assert_eq!(download.video_key(12), "1:3");
+        assert_eq!(download.file_for("1:3"), Some(12));
+        assert!(!library.map_files(
+            "ab",
+            &videos(&["Show - 01.mkv", "Show.S01E02.mkv", "Extras.mkv"])
+        ));
+        assert_eq!(
+            library.download("ab").map(|d| d.video_key(12)).as_deref(),
+            Some("1:3"),
+            "overrides survive"
+        );
+    }
+
+    #[test]
+    fn single_files_are_films() {
+        let mut library = library_with("cd");
+        library.map_files("cd", &videos(&["Some.Film.2019.1080p.mkv"]));
+        assert_eq!(
+            library.download("cd").map(|d| d.video_key(10)).as_deref(),
+            Some(MOVIE_KEY)
+        );
+        assert_eq!(
+            library.title_of("cd").map(|t| t.kind),
+            Some(TitleKind::Movie)
+        );
+    }
+
+    #[test]
+    fn marks_watched_near_the_end_and_tracks_time() {
+        let mut progress = Progress {
+            duration_secs: 100.0,
+            ..Progress::default()
+        };
+        assert!(!progress.record_position(50.0, 0.9, 7));
+        assert!(progress.in_progress());
+        assert_eq!(progress.last_watched_at, 7);
+        assert!(progress.record_position(91.0, 0.9, 8));
+        assert!(progress.watched && !progress.in_progress());
+        assert!(!progress.record_position(95.0, 0.9, 9), "only once");
+    }
+
+    #[test]
+    fn merges_titles_when_a_second_torrent_is_identified() {
+        let mut library = library_with("one");
+        library.add_download(
+            Download {
+                id: "two".to_owned(),
+                name: "Show.S02".to_owned(),
+                ..Download::default()
+            },
+            None,
+        );
+        library.map_files("one", &videos(&["Show.S01E01.mkv", "Show.S01E02.mkv"]));
+        library.map_files("two", &videos(&["Show.S02E01.mkv", "Show.S02E02.mkv"]));
+        if let Some(p) = library.progress_mut("one", 10) {
+            p.watched = true;
+            p.last_watched_at = 3;
+        }
+        if let Some(p) = library.progress_mut("two", 10) {
+            p.position_secs = 120.0;
+            p.last_watched_at = 9;
+        }
+        library.rekey_title("one", "tmdb:tv:1", TitleKind::Series);
+        library.rekey_title("two", "tmdb:tv:1", TitleKind::Series);
+        assert_eq!(library.titles.len(), 1);
+        let title = &library.titles[0];
+        assert_eq!(title.id, "tmdb:tv:1");
+        assert!(title.progress.get("1:1").is_some_and(|p| p.watched));
+        assert!(
+            title
+                .progress
+                .get("2:1")
+                .is_some_and(|p| p.position_secs > 100.0)
+        );
+        assert!(library.downloads.iter().all(|d| d.title_id == "tmdb:tv:1"));
+
+        library.remove_download("one");
+        assert_eq!(library.titles.len(), 1, "the other torrent keeps the title");
+        library.remove_download("two");
+        assert_eq!(library.titles.len(), 0);
+    }
+
+    #[test]
+    fn reads_newer_versions_without_failing() -> anyhow::Result<()> {
+        let json = br#"{"version": 3, "titles": [], "downloads": [], "future": {"x": 1}}"#;
+        let (library, report) = Library::parse(json, |_| None)?;
+        assert!(report.is_none());
+        assert_eq!(library.version, VERSION);
+        Ok(())
+    }
+}

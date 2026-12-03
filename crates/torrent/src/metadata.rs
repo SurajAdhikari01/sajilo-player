@@ -47,6 +47,9 @@ pub struct Metadata {
     /// TMDB id, when the details came from TMDB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tmdb_id: Option<u64>,
+    /// The `IMDb` id TMDB links it to, used to ask add-ons for streams.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imdb_id: Option<String>,
     /// Names and stills of a series' episodes, from TMDB.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub episodes: Vec<EpisodeMeta>,
@@ -154,8 +157,45 @@ pub async fn lookup(
         year: date.get(..4).and_then(|y| y.parse().ok()),
         rating: hit.vote_average.filter(|r| *r > 0.0),
         tmdb_id: Some(hit.id),
+        imdb_id: None,
         episodes: Vec::new(),
     }))
+}
+
+#[derive(Deserialize)]
+struct ExternalIds {
+    imdb_id: Option<String>,
+}
+
+/// The `IMDb` id TMDB links a film or series to, if any.
+///
+/// # Errors
+/// Fails on network errors or when TMDB rejects the key.
+pub async fn lookup_imdb_id(
+    api_key: &str,
+    kind: Kind,
+    tmdb_id: u64,
+) -> anyhow::Result<Option<String>> {
+    let kind = match kind {
+        Kind::Movie => "movie",
+        Kind::Tv => "tv",
+    };
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let request = client.get(format!("{API}/{kind}/{tmdb_id}/external_ids"));
+    let ids: ExternalIds = authorize(request, api_key)
+        .send()
+        .await
+        .context("contacting TMDB")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB response")?;
+    Ok(ids
+        .imdb_id
+        .filter(|id| id.starts_with("tt") && id[2..].chars().all(|c| c.is_ascii_digit())))
 }
 
 /// Adds the key: a v3 API key as a query parameter, a v4 token as a bearer header.
