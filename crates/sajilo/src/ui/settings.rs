@@ -4,7 +4,9 @@
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, RichText, Sense, TextEdit, Ui, pos2, vec2,
 };
-use torrent::controller::ServerStatus;
+use torrent::controller::{AddonView, AddonsView, Command, ServerStatus, Snapshot};
+
+use super::Action;
 use torrent::indexer::{Indexer, Kind};
 use torrent::library::Settings;
 use torrent::torznab_server::ServerSettings;
@@ -18,9 +20,11 @@ const MAX_WIDTH: f32 = 920.0;
 pub fn show(
     ui: &mut Ui,
     draft: &mut Settings,
-    server_status: &ServerStatus,
+    snap: &Snapshot,
     updater: &mut crate::updater::Updater,
+    actions: &mut Vec<Action>,
 ) {
+    let server_status = &snap.server;
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(MAX_WIDTH);
     ui.add_space(28.0);
     // Centred on wide windows.
@@ -99,6 +103,9 @@ pub fn show(
             });
             section(ui, width, Icon::ServerCog, "Indexers", |ui| {
                 indexers(ui, &mut draft.indexers);
+            });
+            section(ui, width, Icon::Puzzle, "Add-ons", |ui| {
+                addons(ui, &snap.addons, actions);
             });
             section(ui, width, Icon::Radio, "Torznab server", |ui| {
                 server(ui, &mut draft.torznab_server, server_status);
@@ -335,6 +342,211 @@ fn pairs(
         .clicked()
     {
         list.push(torrent::indexer::json::Pair::default());
+    }
+}
+
+/// Stremio add-ons: install by manifest URL, then switch on and off, configure,
+/// test, update or remove each one.
+fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
+    ui.add_space(14.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust.",
+            )
+            .size(12.5)
+            .color(MUTED),
+        )
+        .wrap(),
+    );
+    ui.add_space(10.0);
+    let id = ui.scope_id().with("addon-install");
+    let (mut url, mut allow_local) = ui
+        .data_mut(|d| d.get_temp::<(String, bool)>(id))
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 130.0).max(240.0);
+        sized_field(
+            ui,
+            &mut url,
+            "https://…/manifest.json or stremio://…",
+            false,
+            width,
+        );
+        let ready = !view.installing && !url.trim().is_empty();
+        if ui
+            .add_enabled(
+                ready,
+                egui::Button::new(icons::with_label(Icon::Download, "Install"))
+                    .min_size(vec2(110.0, 36.0)),
+            )
+            .clicked()
+        {
+            actions.push(Action::Send(Command::InstallAddon {
+                url: url.clone(),
+                allow_local,
+            }));
+        }
+    });
+    ui.checkbox(
+        &mut allow_local,
+        "It runs on this computer or my local network",
+    )
+    .on_hover_text("Off by default, so a pasted URL can't reach private services.");
+    if view.installing {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+                RichText::new("Loading the manifest…")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+        });
+    } else if let Some((ok, message)) = &view.message {
+        let (icon, color) = if *ok {
+            (Icon::Check, GOOD)
+        } else {
+            (Icon::TriangleAlert, theme::ERROR)
+        };
+        ui.label(
+            RichText::new(icons::with_label(icon, message))
+                .size(12.5)
+                .color(color),
+        );
+        if *ok {
+            url.clear();
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, (url, allow_local)));
+    ui.add_space(10.0);
+    for addon in &view.installed {
+        egui::Frame::new()
+            .fill(Color32::from_white_alpha(5))
+            .corner_radius(12)
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                addon_card(ui, addon, view.busy.contains(&addon.id), actions);
+            });
+        ui.add_space(8.0);
+    }
+    ui.add_space(6.0);
+}
+
+fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.label(icons::sized(Icon::Puzzle, 22.0).color(ACCENT));
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&addon.name).size(15.0).strong());
+                ui.label(RichText::new(format!("v{}", addon.version)).size(12.0).color(MUTED));
+            });
+            ui.label(RichText::new(&addon.host).size(11.5).color(MUTED))
+                .on_hover_text("The full URL is kept private: it can hold the add-on's settings.");
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if step_button(ui, Icon::Trash2, !busy)
+                .on_hover_text("Uninstall")
+                .clicked()
+            {
+                actions.push(Action::Send(Command::RemoveAddon(addon.id.clone())));
+            }
+            ui.add_space(6.0);
+            let mut enabled = addon.enabled;
+            switch(ui, &mut enabled);
+            if enabled != addon.enabled {
+                actions.push(Action::Send(Command::SetAddonEnabled {
+                    id: addon.id.clone(),
+                    enabled,
+                }));
+            }
+            ui.add_space(8.0);
+            if ui
+                .add_enabled(!busy, egui::Button::new(icons::with_label(Icon::RefreshCw, "Update")))
+                .clicked()
+            {
+                actions.push(Action::Send(Command::UpdateAddon(addon.id.clone())));
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new(icons::with_label(Icon::PlugZap, "Test")))
+                .clicked()
+            {
+                actions.push(Action::Send(Command::TestAddon(addon.id.clone())));
+            }
+            if let Some(url) = &addon.configure_url
+                && ui
+                    .button(icons::with_label(Icon::Settings2, "Configure"))
+                    .on_hover_text("Opens the add-on's settings page in your browser. After saving there, install the new URL it gives you.")
+                    .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        });
+    });
+    if !addon.description.trim().is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(addon.description.trim())
+                    .size(12.5)
+                    .color(MUTED),
+            )
+            .wrap(),
+        );
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for resource in &addon.resources {
+            chip(ui, resource, ACCENT);
+        }
+        for kind in &addon.types {
+            chip(ui, kind, MUTED);
+        }
+        if addon.catalogs > 0 {
+            chip(ui, &format!("{} catalogs", addon.catalogs), MUTED);
+        }
+        if addon.p2p {
+            chip(ui, "torrent streams", MUTED);
+        }
+        if addon.adult {
+            chip(ui, "adult", theme::ERROR);
+        }
+        if addon.allow_local {
+            chip(ui, "local network", MUTED);
+        }
+    });
+    if addon.configuration_required {
+        ui.label(
+            RichText::new(icons::with_label(
+                Icon::TriangleAlert,
+                "Needs configuring first: use Configure, then install the URL it gives you.",
+            ))
+            .size(12.0)
+            .color(Color32::from_rgb(240, 180, 80)),
+        );
+    }
+    if busy {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Working…").size(12.5).color(MUTED));
+        });
+    } else {
+        match &addon.test {
+            Some(Ok(what)) => {
+                ui.label(
+                    RichText::new(icons::with_label(Icon::Check, what))
+                        .size(12.5)
+                        .color(GOOD),
+                );
+            }
+            Some(Err(why)) => {
+                ui.label(
+                    RichText::new(icons::with_label(Icon::TriangleAlert, why))
+                        .size(12.5)
+                        .color(theme::ERROR),
+                );
+            }
+            None => {}
+        }
     }
 }
 

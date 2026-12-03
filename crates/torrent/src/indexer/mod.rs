@@ -438,7 +438,7 @@ fn client() -> Result<reqwest::Client, SourceError> {
 
 /// Sends a request and returns the body of a successful answer, read up to
 /// [`MAX_RESPONSE_BYTES`].
-async fn fetch(request: reqwest::RequestBuilder) -> Result<String, SourceError> {
+pub(crate) async fn fetch(request: reqwest::RequestBuilder) -> Result<String, SourceError> {
     let mut response = request.send().await?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {

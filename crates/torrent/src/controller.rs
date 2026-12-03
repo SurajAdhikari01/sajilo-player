@@ -113,6 +113,26 @@ pub enum Command {
         /// Start playing its first video (the one picked, for several) once loaded.
         play: bool,
     },
+    /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
+    InstallAddon {
+        /// What the viewer pasted.
+        url: String,
+        /// Allow it to be on this computer or the local network.
+        allow_local: bool,
+    },
+    /// Fetch an add-on's manifest again, picking up new versions and settings.
+    UpdateAddon(String),
+    /// Uninstall an add-on by id.
+    RemoveAddon(String),
+    /// Switch an add-on on or off.
+    SetAddonEnabled {
+        /// Add-on id.
+        id: String,
+        /// New state.
+        enabled: bool,
+    },
+    /// Check that an add-on answers.
+    TestAddon(String),
     /// Search OpenSubtitles for what is playing.
     SearchSubtitles(SubtitleQuery),
     /// Download a found subtitle and switch to it while the video keeps playing.
@@ -212,6 +232,61 @@ pub struct SearchView {
     pub answered: usize,
     /// Links being fetched to be added.
     pub resolving: Vec<String>,
+}
+
+/// An installed add-on as the window shows it. The manifest URL isn't included:
+/// it can hold the add-on's settings and tokens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags shown as separate badges"
+)]
+pub struct AddonView {
+    /// Manifest id.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// Description.
+    pub description: String,
+    /// Logo URL.
+    pub logo: Option<String>,
+    /// Where it is hosted.
+    pub host: String,
+    /// Resources it serves.
+    pub resources: Vec<String>,
+    /// Content types it handles.
+    pub types: Vec<String>,
+    /// Number of catalogs.
+    pub catalogs: usize,
+    /// Switched on.
+    pub enabled: bool,
+    /// May be on the local network.
+    pub allow_local: bool,
+    /// Its settings page.
+    pub configure_url: Option<String>,
+    /// It needs configuring before it works.
+    pub configuration_required: bool,
+    /// It returns torrent streams.
+    pub p2p: bool,
+    /// Its content is for adults.
+    pub adult: bool,
+    /// Result of the last test.
+    pub test: Option<Result<String, String>>,
+}
+
+/// State of the add-on list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddonsView {
+    /// Installed add-ons.
+    pub installed: Vec<AddonView>,
+    /// An install is in flight.
+    pub installing: bool,
+    /// Ids being updated or tested.
+    pub busy: Vec<String>,
+    /// Outcome of the last install or update: success, and what to say.
+    pub message: Option<(bool, String)>,
 }
 
 /// State of Sajilo's own Torznab API.
@@ -363,6 +438,8 @@ pub struct Snapshot {
     pub search: SearchView,
     /// Sajilo's own Torznab API.
     pub server: ServerStatus,
+    /// Installed Stremio add-ons.
+    pub addons: AddonsView,
     /// Prefetch experiment results.
     pub lab: LabView,
     /// Subtitle search results.
@@ -372,6 +449,14 @@ pub struct Snapshot {
 }
 
 enum CatalogReply {
+    /// An add-on manifest fetched to install (`None`) or update (`Some(id)`).
+    AddonManifest {
+        url: String,
+        allow_local: bool,
+        updating: Option<String>,
+        result: Result<crate::addon::Manifest, String>,
+    },
+    AddonTested(String, Result<String, String>),
     Indexers(String, u32, indexer::aggregate::Combined),
     Resolved(String, bool, anyhow::Result<indexer::Resolved>),
     Shelves(anyhow::Result<Vec<Shelf>>),
@@ -457,6 +542,16 @@ pub async fn run(
         hover_prefetched: HashSet::new(),
         inspecting: HashSet::new(),
         choosing: Vec::new(),
+        addons: crate::addon::store::AddonStore::load(&data_dir.join("addons.json"))
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "couldn't read the add-on list; starting empty");
+                crate::addon::store::AddonStore::default()
+            }),
+        addons_path: data_dir.join("addons.json"),
+        addon_install: false,
+        addon_busy: Vec::new(),
+        addon_message: None,
+        addon_tests: HashMap::new(),
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
@@ -481,6 +576,12 @@ pub async fn run(
 }
 
 struct Controller {
+    addons: crate::addon::store::AddonStore,
+    addons_path: PathBuf,
+    addon_install: bool,
+    addon_busy: Vec<String>,
+    addon_message: Option<(bool, String)>,
+    addon_tests: HashMap<String, Result<String, String>>,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -704,6 +805,44 @@ impl Controller {
                     self.spawn_add(source);
                 }
             }
+            Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
+                Ok(url) => {
+                    self.addon_install = true;
+                    self.addon_message = None;
+                    self.fetch_manifest(url, allow_local, None);
+                }
+                Err(why) => self.addon_message = Some((false, why)),
+            },
+            Command::UpdateAddon(id) => {
+                if let Some(addon) = self.addons.get(&id) {
+                    let (url, allow_local) = (addon.manifest_url.clone(), addon.allow_local);
+                    self.addon_busy.push(id.clone());
+                    self.fetch_manifest(url, allow_local, Some(id));
+                }
+            }
+            Command::RemoveAddon(id) => {
+                if self.addons.remove(&id) {
+                    self.addon_tests.remove(&id);
+                    self.save_addons();
+                }
+            }
+            Command::SetAddonEnabled { id, enabled } => {
+                if let Some(addon) = self.addons.get_mut(&id) {
+                    addon.enabled = enabled;
+                    self.save_addons();
+                }
+            }
+            Command::TestAddon(id) => {
+                if let Some(addon) = self.addons.get(&id).cloned() {
+                    self.addon_busy.push(id.clone());
+                    let tx = self.catalog_tx.clone();
+                    tokio::spawn(async move {
+                        let result = test_addon(&addon).await;
+                        let _closed_receiver_is_fine =
+                            tx.send(CatalogReply::AddonTested(id, result)).await;
+                    });
+                }
+            }
             Command::SearchSubtitles(query) => {
                 let key = self
                     .library
@@ -874,6 +1013,109 @@ impl Controller {
         }
     }
 
+    fn fetch_manifest(&self, url: String, allow_local: bool, updating: Option<String>) {
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let result = crate::addon::client::manifest(&url, allow_local)
+                .await
+                .map_err(|e| e.to_string());
+            let _closed_receiver_is_fine = tx
+                .send(CatalogReply::AddonManifest {
+                    url,
+                    allow_local,
+                    updating,
+                    result,
+                })
+                .await;
+        });
+    }
+
+    fn addon_finished_manifest(
+        &mut self,
+        url: String,
+        allow_local: bool,
+        updating: Option<String>,
+        result: Result<crate::addon::Manifest, String>,
+    ) {
+        if let Some(id) = &updating {
+            self.addon_busy.retain(|b| b != id);
+        } else {
+            self.addon_install = false;
+        }
+        let manifest = match result {
+            Ok(manifest) => manifest,
+            Err(why) => {
+                tracing::warn!(error = %why, "add-on manifest");
+                self.addon_message = Some((false, format!("Couldn't load the add-on: {why}")));
+                return;
+            }
+        };
+        if let Some(id) = updating.filter(|id| *id != manifest.id) {
+            self.addon_message = Some((
+                false,
+                format!(
+                    "That URL now serves a different add-on ({}), not {id}.",
+                    manifest.id
+                ),
+            ));
+            return;
+        }
+        let name = manifest.name.clone();
+        let version = manifest.version.clone();
+        let replaced = self.addons.upsert(crate::addon::store::InstalledAddon {
+            manifest_url: url,
+            manifest,
+            enabled: true,
+            allow_local,
+        });
+        self.addon_message = Some((
+            true,
+            if replaced {
+                format!("{name} is up to date ({version}).")
+            } else {
+                format!("Installed {name} {version}.")
+            },
+        ));
+        self.save_addons();
+    }
+
+    fn save_addons(&mut self) {
+        if let Err(e) = self.addons.save(&self.addons_path) {
+            self.last_error = Some(format!("couldn't save the add-on list: {e:#}"));
+        }
+    }
+
+    fn addons_view(&self) -> AddonsView {
+        AddonsView {
+            installed: self
+                .addons
+                .addons
+                .iter()
+                .map(|a| AddonView {
+                    id: a.manifest.id.clone(),
+                    name: a.manifest.name.clone(),
+                    version: a.manifest.version.clone(),
+                    description: a.manifest.description.clone(),
+                    logo: a.manifest.logo.clone(),
+                    host: a.host(),
+                    resources: a.manifest.resource_names(),
+                    types: a.manifest.types.clone(),
+                    catalogs: a.manifest.catalogs.len(),
+                    enabled: a.enabled,
+                    allow_local: a.allow_local,
+                    configure_url: a.configure_url(),
+                    configuration_required: a.manifest.behavior_hints.configuration_required,
+                    p2p: a.manifest.behavior_hints.p2p,
+                    adult: a.manifest.behavior_hints.adult,
+                    test: self.addon_tests.get(&a.manifest.id).cloned(),
+                })
+                .collect(),
+            installing: self.addon_install,
+            busy: self.addon_busy.clone(),
+            message: self.addon_message.clone(),
+        }
+    }
+
     fn show_for_source(&self, source: &str) -> Option<String> {
         self.library
             .shows
@@ -884,6 +1126,20 @@ impl Controller {
 
     async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
+            CatalogReply::AddonManifest {
+                url,
+                allow_local,
+                updating,
+                result,
+            } => {
+                self.addon_finished_manifest(url, allow_local, updating, result);
+                return Ok(());
+            }
+            CatalogReply::AddonTested(id, result) => {
+                self.addon_busy.retain(|b| *b != id);
+                self.addon_tests.insert(id, result);
+                return Ok(());
+            }
             CatalogReply::Indexers(query, offset, combined) => {
                 if query == self.search.query && offset == self.search.offset {
                     self.search.loading = false;
@@ -955,7 +1211,11 @@ impl Controller {
                 }
             }
             // Handled above, or a search that is no longer current.
-            CatalogReply::Search(..) | CatalogReply::Indexers(..) | CatalogReply::Resolved(..) => {}
+            CatalogReply::Search(..)
+            | CatalogReply::Indexers(..)
+            | CatalogReply::Resolved(..)
+            | CatalogReply::AddonManifest { .. }
+            | CatalogReply::AddonTested(..) => {}
         }
         Ok(())
     }
@@ -1653,6 +1913,7 @@ impl Controller {
             discover: self.discover.clone(),
             search: self.search.clone(),
             server: self.server_status.clone(),
+            addons: self.addons_view(),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
@@ -1854,6 +2115,37 @@ async fn find_metadata(
         }
     }
     metadata::lookup_free(title, year, kind).await
+}
+
+/// Checks that an add-on still answers: its manifest, then its first browsable
+/// catalog if it has one.
+async fn test_addon(addon: &crate::addon::store::InstalledAddon) -> Result<String, String> {
+    let manifest = crate::addon::client::manifest(&addon.manifest_url, addon.allow_local)
+        .await
+        .map_err(|e| e.to_string())?;
+    let resources = manifest.resource_names().join(", ");
+    let Some(catalog) = manifest.catalogs.iter().find(|c| c.browsable()) else {
+        return Ok(format!("Manifest OK · serves {resources}"));
+    };
+    let base = addon.base();
+    let target = crate::addon::client::Target {
+        base: &base,
+        allow_local: addon.allow_local,
+    };
+    let titles = target
+        .catalog(&catalog.kind, &catalog.id, &[])
+        .await
+        .map_err(|e| {
+            format!(
+                "manifest OK, but the “{}” catalog failed: {e}",
+                catalog.name
+            )
+        })?;
+    Ok(format!(
+        "OK · serves {resources} · “{}” has {} titles",
+        catalog.name,
+        titles.len()
+    ))
 }
 
 #[cfg(test)]

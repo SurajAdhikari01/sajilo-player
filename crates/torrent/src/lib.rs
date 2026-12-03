@@ -14,6 +14,7 @@
 //! - [`library`] saves shows, progress and settings.
 //! - [`controller`] runs it all and publishes snapshots for the window.
 
+pub mod addon;
 pub mod catalog;
 pub mod controller;
 pub mod engine;

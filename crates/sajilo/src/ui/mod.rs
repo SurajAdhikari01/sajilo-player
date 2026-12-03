@@ -33,6 +33,8 @@ use theme::{ACCENT, BG, ERROR, MARGIN, MUTED};
 
 /// Something the viewer did this frame, applied after drawing.
 pub enum Action {
+    /// Send a command to the controller as it is.
+    Send(Command),
     Home,
     Open(String),
     /// Open the title page and start playing its next episode.
@@ -440,6 +442,7 @@ impl SajiloApp {
                 self.toast = Some((message.to_owned(), Instant::now()));
             }
             Action::OpenSettings => self.go(Screen::Settings),
+            Action::Send(command) => self.send(command),
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
         }
     }
@@ -1511,7 +1514,7 @@ impl eframe::App for SajiloApp {
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
                                     let before = draft.clone();
-                                    settings::show(ui, draft, &snap.server, updater);
+                                    settings::show(ui, draft, &snap, updater, &mut actions);
                                     if *draft != before {
                                         actions.push(Action::UpdateSettings(draft.clone()));
                                     }
