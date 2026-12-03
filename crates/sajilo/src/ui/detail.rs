@@ -15,7 +15,13 @@ use super::theme::{self, ACCENT, BG, GOOD, MARGIN, MUTED, SURFACE, TEXT};
 
 const STILL: egui::Vec2 = egui::vec2(160.0, 90.0);
 
-pub fn show(ui: &mut Ui, snap: &Snapshot, id: &str, actions: &mut Vec<Action>) {
+pub fn show(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    id: &str,
+    focus: &mut Option<(String, String)>,
+    actions: &mut Vec<Action>,
+) {
     let detail = &snap.detail;
     let Some(title) = detail.title.as_ref().filter(|_| detail.id == id) else {
         ui.add_space(80.0);
@@ -39,6 +45,11 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, id: &str, actions: &mut Vec<Action>) {
 
     let selected_id = ui.scope_id().with(("selected-video", id));
     let mut selected: Option<String> = ui.data_mut(|d| d.get_temp(selected_id));
+    // Opened from Continue watching or Next up: jump to that video.
+    let jump = focus.as_ref().is_some_and(|(t, _)| t == id);
+    if jump && let Some((_, key)) = focus.take() {
+        selected = Some(key);
+    }
     // A film has one video: look for its streams straight away.
     if title.kind == TitleKind::Movie && selected.is_none() {
         selected = Some(MOVIE_KEY.to_owned());
@@ -52,7 +63,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, id: &str, actions: &mut Vec<Action>) {
             let list_width = if side_by_side { width * 0.48 } else { width };
             ui.allocate_ui(vec2(list_width, 0.0), |ui| {
                 ui.set_width(list_width);
-                ui.vertical(|ui| episodes(ui, title, id, &mut selected, actions));
+                ui.vertical(|ui| episodes(ui, title, id, &mut selected, jump, actions));
             });
             if side_by_side {
                 ui.add_space(24.0);
@@ -199,6 +210,7 @@ fn episodes(
     title: &Title,
     id: &str,
     selected: &mut Option<String>,
+    jump: bool,
     actions: &mut Vec<Action>,
 ) {
     let meta = title.metadata.clone().unwrap_or_default();
@@ -215,15 +227,22 @@ fn episodes(
         return;
     }
     let season_id = ui.scope_id().with(("season", id));
-    let mut season: u32 = ui.data_mut(|d| d.get_temp(season_id)).unwrap_or_else(|| {
-        // Start on the season of the episode watched last.
-        title
-            .progress
-            .iter()
-            .max_by_key(|(_, p)| p.last_watched_at)
-            .and_then(|(k, _)| torrent::library::parse_episode_key(k))
-            .map_or(seasons[0], |(s, _)| s)
-    });
+    let jumped_to = selected
+        .as_deref()
+        .and_then(torrent::library::parse_episode_key)
+        .filter(|_| jump)
+        .map(|(s, _)| s);
+    let mut season: u32 = jumped_to
+        .or_else(|| ui.data_mut(|d| d.get_temp(season_id)))
+        .unwrap_or_else(|| {
+            // Start on the season of the episode watched last.
+            title
+                .progress
+                .iter()
+                .max_by_key(|(_, p)| p.last_watched_at)
+                .and_then(|(k, _)| torrent::library::parse_episode_key(k))
+                .map_or(seasons[0], |(s, _)| s)
+        });
     if !seasons.contains(&season) {
         season = seasons[0];
     }

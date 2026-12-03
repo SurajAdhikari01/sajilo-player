@@ -61,6 +61,19 @@ pub fn show(
                     switch(ui, &mut draft.delete_watched);
                 });
                 divider(ui);
+                row(ui, "Space limit", "When downloads pass this, the ones you used least recently are deleted. Titles marked Keep downloaded (right-click in Library) are never touched; progress is always kept.", |ui| {
+                    let was_limited = draft.cache_limit_gb > 0;
+                    let mut limited = was_limited;
+                    switch(ui, &mut limited);
+                    if limited != was_limited {
+                        draft.cache_limit_gb = if limited { 100 } else { 0 };
+                    }
+                    if limited {
+                        ui.label(RichText::new(format!("{} GB", draft.cache_limit_gb)).size(14.0).strong());
+                        ui.add(egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000).logarithmic(true).show_value(false));
+                    }
+                });
+                divider(ui);
                 row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
                     if ui.button(icons::with_label(Icon::FolderOpen, "Change…")).clicked()
                         && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()

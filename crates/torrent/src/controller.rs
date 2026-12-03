@@ -18,7 +18,7 @@ use crate::engine::{Engine, PieceMap, TorrentHandle};
 use crate::episode::{SubtitleFile, VideoFile, match_subtitles};
 use crate::indexer;
 use crate::lab::{self, Measurement, PlayRecord, StrategySummary};
-use crate::library::{Download, Library, Settings, now_secs};
+use crate::library::{Download, Library, Settings, now_secs, watch as titles};
 use crate::metadata::{self, Kind, Metadata};
 use crate::planner::{self, EpisodeState, Policy};
 use crate::player::{Languages, Player, PlayerEvent};
@@ -115,6 +115,29 @@ pub enum Command {
     },
     /// Search titles on TMDB and in add-on catalogs.
     SearchTitles(String),
+    /// Protect a title's downloads from cleanup, or stop protecting them.
+    SetKeepDownloaded {
+        /// Title id.
+        title: String,
+        /// New value.
+        keep: bool,
+    },
+    /// Mark one video of a title watched or unwatched; `None` marks every known one.
+    SetVideoWatched {
+        /// Title id.
+        title: String,
+        /// Video key (`1:2`, `movie`), or `None` for the whole title.
+        video_key: Option<String>,
+        /// New value.
+        watched: bool,
+    },
+    /// Remove a title and all its downloads from the library.
+    RemoveTitle {
+        /// Title id.
+        title: String,
+        /// Also delete the downloaded files.
+        delete_files: bool,
+    },
     /// Open a title's page, loading its details and episodes.
     OpenTitle(Box<crate::discovery::TitleCard>),
     /// Look for ways to watch a film or episode: streams from add-ons and releases
@@ -491,9 +514,65 @@ pub struct ShowView {
     pub lookahead: Option<usize>,
 }
 
+/// One film or episode of a library title, for Home rows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VideoRef {
+    /// Video key (`1:2`, `movie`, `f3`).
+    pub key: String,
+    /// `S01E02`, or empty for a film.
+    pub label: String,
+    /// Episode name, when known.
+    pub name: Option<String>,
+    /// Episode still, when known.
+    pub still_url: Option<String>,
+    /// Where playback stopped.
+    pub position_secs: f64,
+    /// Length, once known.
+    pub duration_secs: f64,
+    /// Resume this one (rather than start it).
+    pub resume: bool,
+}
+
+/// A title in the library, for Home and the Library page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleView {
+    /// Title id.
+    pub id: String,
+    /// Film or series.
+    pub kind: crate::library::TitleKind,
+    /// Display name.
+    pub name: String,
+    /// Year.
+    pub year: Option<u16>,
+    /// Description.
+    pub overview: String,
+    /// Poster image.
+    pub poster_url: Option<String>,
+    /// Backdrop image.
+    pub backdrop_url: Option<String>,
+    /// When it was added.
+    pub added_at: u64,
+    /// When something in it was last played; 0 if never.
+    pub last_watched_at: u64,
+    /// Protected from cleanup.
+    pub keep_downloaded: bool,
+    /// Its newest download, whose page plays from disk.
+    pub download: Option<String>,
+    /// Bytes its downloads take on disk.
+    pub bytes_on_disk: u64,
+    /// What to resume or play next.
+    pub up_next: Option<VideoRef>,
+    /// Videos watched, of `total`.
+    pub watched: usize,
+    /// Videos known.
+    pub total: usize,
+}
+
 /// Everything the window draws.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
+    /// Titles in the library.
+    pub titles: Vec<TitleView>,
     /// Shows in the library.
     pub shows: Vec<ShowView>,
     /// Links still being resolved into torrents.
@@ -629,6 +708,7 @@ pub async fn run(
         lab_records,
         measurement: None,
         last_publish: Instant::now(),
+        last_cleanup: Instant::now(),
         preloading: HashSet::new(),
         preloaded: HashMap::new(),
         subtitles_dir,
@@ -743,6 +823,8 @@ struct Controller {
     subtitles_dir: PathBuf,
     subtitle_search: SubtitleSearchView,
     last_publish: Instant,
+    /// When the download cache was last trimmed to its size limit.
+    last_cleanup: Instant,
     /// Links the viewer added by hand, whose videos they get to pick once loaded.
     inspecting: HashSet<String>,
     /// Loaded torrents waiting on that pick.
@@ -932,6 +1014,32 @@ impl Controller {
             }
             Command::FindStreams(request) => self.find_streams(*request),
             Command::SearchTitles(query) => self.search_titles(&query),
+            Command::SetKeepDownloaded { title, keep } => {
+                if let Some(t) = self.library.title_mut(&title) {
+                    t.keep_downloaded = keep;
+                    self.dirty = true;
+                }
+                let ids: Vec<String> = self
+                    .library
+                    .downloads_of(&title)
+                    .map(|d| d.id.clone())
+                    .collect();
+                for id in ids {
+                    self.apply_plan(&id).await?;
+                }
+            }
+            Command::SetVideoWatched {
+                title,
+                video_key,
+                watched,
+            } => {
+                self.set_video_watched(&title, video_key.as_deref(), watched)
+                    .await?;
+            }
+            Command::RemoveTitle {
+                title,
+                delete_files,
+            } => self.remove_title(&title, delete_files).await?,
             Command::OpenTitle(card) => self.open_title(&card),
             Command::PlayStream { request, candidate } => {
                 self.last_error = None;
@@ -1692,10 +1800,14 @@ impl Controller {
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.position_trusted = false;
         self.streams.message = None;
+        // A streamed title joins the library so its progress is kept.
+        let mut saved = title.clone();
+        saved.added_at = now_secs();
+        self.library.add_title(saved);
         if let Some(title) = self.library.title_mut(&title.id) {
             title.last_watched_at = now_secs();
-            self.dirty = true;
         }
+        self.dirty = true;
         Ok(())
     }
 
@@ -2155,6 +2267,10 @@ impl Controller {
         self.sample_swarms();
         self.expire_preloads().await;
         self.apply_all_plans().await?;
+        if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
+            self.last_cleanup = Instant::now();
+            self.clean_cache().await?;
+        }
         if self.dirty {
             self.save();
         }
@@ -2530,6 +2646,186 @@ impl Controller {
         Ok(())
     }
 
+    /// Marks one video, or every known one, watched or unwatched.
+    async fn set_video_watched(
+        &mut self,
+        title_id: &str,
+        video_key: Option<&str>,
+        watched: bool,
+    ) -> anyhow::Result<()> {
+        let Some(title) = self.library.title(title_id) else {
+            return Ok(());
+        };
+        let keys = video_key.map_or_else(
+            || titles::watch_order(title, self.library.downloads_of(title_id)),
+            |k| vec![k.to_owned()],
+        );
+        let now = now_secs();
+        if let Some(title) = self.library.title_mut(title_id) {
+            for key in keys {
+                let entry = title.progress.entry(key).or_default();
+                entry.watched = watched;
+                entry.position_secs = 0.0;
+                entry.last_watched_at = now;
+            }
+            title.last_watched_at = now;
+        }
+        self.dirty = true;
+        let ids: Vec<String> = self
+            .library
+            .downloads_of(title_id)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in ids {
+            self.apply_plan(&id).await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_title(&mut self, title_id: &str, delete_files: bool) -> anyhow::Result<()> {
+        let ids: Vec<String> = self
+            .library
+            .downloads_of(title_id)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in ids {
+            self.remove_show(&id, delete_files).await?;
+        }
+        self.library.remove_title(title_id);
+        if self
+            .playing_direct
+            .as_ref()
+            .is_some_and(|(t, _)| t == title_id)
+        {
+            self.playing_direct = None;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Bytes a download's videos take on disk now.
+    fn bytes_on_disk(&self, download_id: &str) -> u64 {
+        let Some(loaded) = self.loaded.get(download_id) else {
+            return 0;
+        };
+        let stats = Engine::stats(&loaded.handle);
+        loaded
+            .videos
+            .iter()
+            .filter(|v| !self.library.is_deleted(download_id, v.file_id))
+            .map(|v| stats.file_progress.get(v.file_id).copied().unwrap_or(0))
+            .sum()
+    }
+
+    /// Deletes the least recently used downloads once they pass the size limit in
+    /// Settings. A title keeps its progress; only its files go.
+    async fn clean_cache(&mut self) -> anyhow::Result<()> {
+        let limit_gb = self.library.settings.cache_limit_gb;
+        if limit_gb == 0 {
+            return Ok(());
+        }
+        let busy: HashSet<&str> = self
+            .playing
+            .iter()
+            .chain(self.pending_play.iter())
+            .map(|(s, _)| s.as_str())
+            .chain(self.loading.iter().map(String::as_str))
+            .collect();
+        let cached: Vec<planner::Cached<'_>> = self
+            .library
+            .downloads
+            .iter()
+            .map(|d| {
+                let title = self.library.title(&d.title_id);
+                planner::Cached {
+                    id: &d.id,
+                    bytes: self.bytes_on_disk(&d.id),
+                    last_used_at: d
+                        .last_used_at
+                        .max(d.added_at)
+                        .max(title.map_or(0, |t| t.last_watched_at)),
+                    pinned: busy.contains(d.id.as_str())
+                        || title.is_some_and(|t| t.keep_downloaded),
+                }
+            })
+            .collect();
+        let gone: Vec<String> = planner::evict(&cached, u64::from(limit_gb) * 1_000_000_000)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for id in gone {
+            tracing::info!(download = %id, "cache over its limit; deleting the least recently used download");
+            if let Some(loaded) = self.loaded.remove(&id) {
+                self.engine.remove(&loaded.handle, true).await?;
+            }
+            if let Some(download) = self.library.evict_download(&id)
+                && Path::new(&download.source).starts_with(&self.torrents_dir)
+            {
+                let _already_gone_is_fine = tokio::fs::remove_file(&download.source).await;
+            }
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Library titles for Home and the Library page.
+    fn title_views(&self) -> Vec<TitleView> {
+        self.library
+            .titles
+            .iter()
+            .map(|title| {
+                let downloads: Vec<&Download> = self.library.downloads_of(&title.id).collect();
+                let order = titles::watch_order(title, downloads.iter().copied());
+                let meta = title.metadata.clone().unwrap_or_default();
+                let up_next = titles::up_next(title, &order).map(|next| {
+                    let key = next.key().to_owned();
+                    let progress = title.progress.get(&key).cloned().unwrap_or_default();
+                    let episode = crate::library::parse_episode_key(&key)
+                        .and_then(|(s, e)| meta.episode(s, e));
+                    VideoRef {
+                        label: if title.kind == crate::library::TitleKind::Movie {
+                            String::new()
+                        } else {
+                            episode_label(&key)
+                        },
+                        name: episode
+                            .map(|e| e.name.clone())
+                            .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
+                        still_url: episode.and_then(|e| e.still_url.clone()),
+                        position_secs: progress.position_secs,
+                        duration_secs: progress.duration_secs,
+                        resume: matches!(next, titles::UpNext::Resume(_)),
+                        key,
+                    }
+                });
+                TitleView {
+                    id: title.id.clone(),
+                    kind: title.kind,
+                    name: if meta.title.is_empty() {
+                        title.name.clone()
+                    } else {
+                        meta.title.clone()
+                    },
+                    year: meta.year,
+                    overview: meta.overview.clone(),
+                    poster_url: meta.poster_url.clone(),
+                    backdrop_url: meta.backdrop_url,
+                    added_at: title.added_at,
+                    last_watched_at: title.last_watched_at,
+                    keep_downloaded: title.keep_downloaded,
+                    download: downloads
+                        .iter()
+                        .max_by_key(|d| d.added_at)
+                        .map(|d| d.id.clone()),
+                    bytes_on_disk: downloads.iter().map(|d| self.bytes_on_disk(&d.id)).sum(),
+                    up_next,
+                    watched: titles::watched_count(title, &order),
+                    total: order.len(),
+                }
+            })
+            .collect()
+    }
+
     async fn remove_show(&mut self, show_id: &str, delete_files: bool) -> anyhow::Result<()> {
         if self.playing.as_ref().is_some_and(|(s, _)| s == show_id) {
             self.playing = None;
@@ -2586,7 +2882,9 @@ impl Controller {
             current_strategy: self.strategy(),
             log_path: self.lab_path.display().to_string(),
         };
+        let titles = self.title_views();
         self.snapshot.send_replace(Snapshot {
+            titles,
             shows,
             adding,
             settings: self.library.settings.clone(),

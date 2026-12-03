@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             } else {
                 format!("{name} {count}")
             };
-            if pill(ui, &text, filter == option).clicked() {
+            if theme::pill(ui, &text, filter == option).clicked() {
                 filter = option;
             }
         }
@@ -146,22 +146,6 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         };
         ui.label(RichText::new(hint).color(MUTED));
     }
-}
-
-fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
-    let (fill, color) = if selected {
-        (ACCENT.gamma_multiply(0.9), Color32::WHITE)
-    } else {
-        (SURFACE, TEXT)
-    };
-    ui.add(
-        egui::Button::new(RichText::new(text).size(12.5).color(color))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(14)
-            .min_size(vec2(0.0, 28.0)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn row(

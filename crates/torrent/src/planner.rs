@@ -78,6 +78,42 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
     Plan { download, delete }
 }
 
+/// One download, as the cache cleanup sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cached<'a> {
+    /// Download id.
+    pub id: &'a str,
+    /// Bytes it takes on disk.
+    pub bytes: u64,
+    /// When it was last added or played (Unix seconds).
+    pub last_used_at: u64,
+    /// Never removed: kept by the viewer, playing, or still loading.
+    pub pinned: bool,
+}
+
+/// Which downloads to delete so everything fits in `limit` bytes.
+///
+/// The least recently used go first, never a pinned one. Empty when it already fits, and it
+/// may still not fit when the pinned downloads alone are over the limit.
+#[must_use]
+pub fn evict<'a>(downloads: &[Cached<'a>], limit: u64) -> Vec<&'a str> {
+    let mut total: u64 = downloads.iter().map(|d| d.bytes).sum();
+    let mut candidates: Vec<&Cached<'a>> = downloads
+        .iter()
+        .filter(|d| !d.pinned && d.bytes > 0)
+        .collect();
+    candidates.sort_by_key(|d| (d.last_used_at, d.id));
+    let mut gone = Vec::new();
+    for d in candidates {
+        if total <= limit {
+            break;
+        }
+        total = total.saturating_sub(d.bytes);
+        gone.push(d.id);
+    }
+    gone
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +224,37 @@ mod tests {
             }
             proptest::prop_assert!(p.download.len() <= lookahead + 1);
         }
+    }
+
+    fn cached(id: &str, bytes: u64, last_used_at: u64, pinned: bool) -> Cached<'_> {
+        Cached {
+            id,
+            bytes,
+            last_used_at,
+            pinned,
+        }
+    }
+
+    #[test]
+    fn nothing_is_evicted_under_the_limit() {
+        let all = [cached("a", 40, 1, false), cached("b", 50, 2, false)];
+        assert_eq!(evict(&all, 100), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn least_recently_used_go_first_until_it_fits() {
+        let all = [
+            cached("new", 50, 30, false),
+            cached("old", 50, 10, false),
+            cached("mid", 50, 20, false),
+        ];
+        assert_eq!(evict(&all, 100), ["old"]);
+        assert_eq!(evict(&all, 40), ["old", "mid", "new"]);
+    }
+
+    #[test]
+    fn pinned_downloads_are_never_evicted() {
+        let all = [cached("kept", 500, 1, true), cached("other", 50, 2, false)];
+        assert_eq!(evict(&all, 100), ["other"]);
     }
 }

@@ -17,6 +17,7 @@
 
 pub mod torrent_files;
 pub mod v1;
+pub mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -65,6 +66,9 @@ pub struct Settings {
     pub indexers: Vec<crate::indexer::Indexer>,
     /// Sajilo's own Torznab API for other apps; off by default.
     pub torznab_server: crate::torznab_server::ServerSettings,
+    /// Most space downloads may take, in GB; 0 for no limit. Past it, the least
+    /// recently used downloads are deleted, except titles marked Keep downloaded.
+    pub cache_limit_gb: u32,
 }
 
 /// The user's home folder: `HOME`, or `USERPROFILE` on Windows, else the current folder.
@@ -92,6 +96,7 @@ impl Default for Settings {
             check_updates: true,
             indexers: Vec::new(),
             torznab_server: crate::torznab_server::ServerSettings::default(),
+            cache_limit_gb: 0,
         }
     }
 }
@@ -575,6 +580,39 @@ impl Library {
         Some(new_id.to_owned())
     }
 
+    /// Adds a title with nothing downloaded, such as one streamed from an add-on;
+    /// returns false when it is already in the library.
+    pub fn add_title(&mut self, title: Title) -> bool {
+        if self.title(&title.id).is_some() {
+            return false;
+        }
+        self.titles.push(title);
+        true
+    }
+
+    /// The downloads of a title.
+    pub fn downloads_of<'a>(&'a self, title_id: &'a str) -> impl Iterator<Item = &'a Download> {
+        self.downloads
+            .iter()
+            .filter(move |d| d.title_id == title_id)
+    }
+
+    /// Removes a download but keeps its title and progress, for a cache cleanup.
+    pub fn evict_download(&mut self, download_id: &str) -> Option<Download> {
+        let index = self.downloads.iter().position(|d| d.id == download_id)?;
+        Some(self.downloads.remove(index))
+    }
+
+    /// Removes a title with all its downloads; returns the downloads.
+    pub fn remove_title(&mut self, title_id: &str) -> Vec<Download> {
+        self.titles.retain(|t| t.id != title_id);
+        let (gone, kept) = std::mem::take(&mut self.downloads)
+            .into_iter()
+            .partition(|d| d.title_id == title_id);
+        self.downloads = kept;
+        gone
+    }
+
     /// Removes a download; its title goes too when no other download is left.
     /// Returns the removed download.
     pub fn remove_download(&mut self, download_id: &str) -> Option<Download> {
@@ -773,5 +811,28 @@ mod tests {
         assert!(report.is_none());
         assert_eq!(library.version, VERSION);
         Ok(())
+    }
+
+    #[test]
+    fn eviction_keeps_the_title_and_removal_drops_everything() {
+        let mut library = library_with("aa");
+        let title_id = library.downloads[0].title_id.clone();
+        library.add_download(
+            Download {
+                id: "bb".to_owned(),
+                ..Download::default()
+            },
+            library.title(&title_id).cloned(),
+        );
+        assert!(library.evict_download("aa").is_some());
+        assert!(library.title(&title_id).is_some());
+        assert_eq!(library.downloads_of(&title_id).count(), 1);
+        assert!(!library.add_title(Title {
+            id: title_id.clone(),
+            ..Title::default()
+        }));
+        assert_eq!(library.remove_title(&title_id).len(), 1);
+        assert!(library.title(&title_id).is_none());
+        assert_eq!(library.downloads.len(), 0);
     }
 }

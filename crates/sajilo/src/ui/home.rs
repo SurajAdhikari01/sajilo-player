@@ -1,11 +1,12 @@
 //! Home screen: a split banner (big title left, preview card right), then card rows.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2,
 };
-use torrent::controller::{ShowView, Snapshot};
+use torrent::controller::{ShowView, Snapshot, TitleView};
 
 use super::Action;
 use super::icons::{self, Icon};
@@ -41,13 +42,20 @@ pub fn show(
         hero(ui, featured, actions);
     }
 
-    let mut recent: Vec<&ShowView> = snap
-        .shows
+    let mut resume: Vec<&TitleView> = snap
+        .titles
         .iter()
-        .filter(|s| s.last_watched_at > 0 && !s.loading && s.next_up.is_some())
+        .filter(|t| t.up_next.as_ref().is_some_and(|n| n.resume))
         .collect();
-    recent.sort_by_key(|s| std::cmp::Reverse(s.last_watched_at));
-    row(ui, "Continue watching", &recent, expanded, actions);
+    resume.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
+    up_next_row(ui, "Continue watching", &resume, actions);
+    let mut next: Vec<&TitleView> = snap
+        .titles
+        .iter()
+        .filter(|t| t.up_next.as_ref().is_some_and(|n| !n.resume))
+        .collect();
+    next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
+    up_next_row(ui, "Next up", &next, actions);
 
     let ready: Vec<&ShowView> = snap
         .shows
@@ -93,7 +101,12 @@ fn indented<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// Big uppercase title and actions on the left; a 16:9 preview of what plays next on the right.
 fn hero(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
     let total = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let preview_width = (total * 0.46).clamp(360.0, 760.0);
+    // The banner never takes more than about a third of the window, so the rows
+    // below it stay in view.
+    let max_height = ui.ctx().content_rect().height() * 0.36;
+    let preview_width = (total * 0.46)
+        .clamp(320.0, 760.0)
+        .min(max_height * 16.0 / 9.0);
     let text_width = total - preview_width - 48.0;
     let preview_height = preview_width * 9.0 / 16.0;
     ui.add_space(24.0);
@@ -549,4 +562,114 @@ fn grid(ui: &mut Ui, row: &str, shows: &[&ShowView], actions: &mut Vec<Action>) 
             }
         });
     });
+}
+
+const UP_NEXT_WIDTH: f32 = 300.0;
+
+/// A row of 16:9 cards for titles to resume or continue.
+fn up_next_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
+    if titles.is_empty() {
+        return;
+    }
+    widgets::section_header(ui, heading, None);
+    ScrollArea::horizontal()
+        .id_salt(heading)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                ui.add_space(MARGIN - 20.0);
+                for title in titles {
+                    up_next_card(ui, heading, title, actions);
+                }
+                ui.add_space(MARGIN);
+            });
+        });
+    ui.add_space(28.0);
+}
+
+fn up_next_card(ui: &mut Ui, row: &str, title: &TitleView, actions: &mut Vec<Action>) {
+    let Some(next) = &title.up_next else {
+        return;
+    };
+    let size = vec2(UP_NEXT_WIDTH, UP_NEXT_WIDTH * 9.0 / 16.0);
+    let (outer, response) = ui.allocate_exact_size(size + vec2(0.0, 48.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with((row, &title.id)),
+        response.hovered(),
+        0.14,
+    );
+    let image = Rect::from_min_size(outer.min, size);
+    let radius = 10;
+    let (top, bottom) = theme::title_colors(&title.name);
+    ui.painter().rect_filled(image, radius, bottom);
+    match (&next.still_url, &title.backdrop_url, &title.poster_url) {
+        (Some(url), _, _) | (None, Some(url), _) => {
+            theme::paint_cover(ui, url, image, 16.0 / 9.0, radius);
+        }
+        (None, None, Some(url)) => theme::paint_cover(ui, url, image, 2.0 / 3.0, radius),
+        (None, None, None) => {
+            theme::vertical_gradient(ui, image.shrink(f32::from(radius)), top, bottom);
+        }
+    }
+    // A play button fades in on hover; the progress sits along the bottom edge.
+    ui.painter().rect_filled(
+        image,
+        radius,
+        Color32::from_black_alpha(60).lerp_to_gamma(Color32::from_black_alpha(120), hover),
+    );
+    let center = image.center();
+    ui.painter().circle_filled(
+        center,
+        24.0,
+        Color32::from_black_alpha(150).lerp_to_gamma(ACCENT, hover),
+    );
+    ui.painter().text(
+        center + vec2(2.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(Icon::Play),
+        FontId::proportional(20.0),
+        Color32::WHITE,
+    );
+    if next.resume && next.duration_secs > 0.0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a 0–1 fraction for display"
+        )]
+        let fraction = (next.position_secs / next.duration_secs).clamp(0.0, 1.0) as f32;
+        let line = Rect::from_min_max(
+            pos2(image.left(), image.bottom() - 4.0),
+            pos2(image.right(), image.bottom()),
+        );
+        theme::progress_line(ui, line, fraction, ACCENT);
+    }
+
+    let text = Rect::from_min_size(
+        pos2(outer.left(), image.bottom() + 8.0),
+        vec2(UP_NEXT_WIDTH, 40.0),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    child.add(Label::new(RichText::new(&title.name).size(14.0).strong()).truncate());
+    let mut line = next.label.clone();
+    if let Some(name) = &next.name {
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(name);
+    }
+    if next.resume && next.duration_secs > 0.0 {
+        let left = ((next.duration_secs - next.position_secs) / 60.0)
+            .ceil()
+            .max(1.0);
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        let _ = write!(line, "{left:.0} min left");
+    }
+    child.add(Label::new(RichText::new(line).size(12.5).color(MUTED)).truncate());
+
+    if response.clicked() {
+        actions.push(Action::ResumeTitle(title.id.clone()));
+    }
 }

@@ -6,6 +6,7 @@ mod discover;
 mod home;
 pub mod icons;
 mod lab;
+mod library;
 mod player_view;
 mod posters;
 mod search;
@@ -47,6 +48,10 @@ pub enum Action {
     },
     Home,
     Open(String),
+    /// Open a library title: its download's page, else its title page.
+    OpenLibraryTitle(String),
+    /// Resume or continue a library title from Home.
+    ResumeTitle(String),
     /// Open the title page and start playing its next episode.
     OpenAndPlay(String),
     Video(PlayerAction),
@@ -211,6 +216,7 @@ enum Screen {
     Pending(CatalogItem),
     Discover,
     Search,
+    Library,
     Lab,
     Settings,
 }
@@ -226,6 +232,8 @@ pub struct SajiloApp {
     indexer_search: search::State,
     /// When a search result was sent to play: its title page opens when it starts.
     awaiting_play: Option<Instant>,
+    /// A title page to open on a given video (title id, video key).
+    detail_focus: Option<(String, String)>,
     expanded: std::collections::HashSet<String>,
     add_open: bool,
     link: String,
@@ -274,6 +282,7 @@ impl SajiloApp {
             discover_query: String::new(),
             indexer_search: search::State::default(),
             awaiting_play: None,
+            detail_focus: None,
             expanded: std::collections::HashSet::new(),
             add_open: false,
             link: String::new(),
@@ -457,6 +466,34 @@ impl SajiloApp {
             }
             Action::OpenSettings => self.go(Screen::Settings),
             Action::Send(command) => self.send(command),
+            Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
+            Action::ResumeTitle(id) => {
+                let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                let key = view.up_next.as_ref().map(|n| n.key.clone());
+                let local = key.as_deref().and_then(|key| {
+                    let show = snap
+                        .shows
+                        .iter()
+                        .find(|s| Some(&s.id) == view.download.as_ref())?;
+                    show.episodes
+                        .iter()
+                        .find(|e| local_key_matches(e, key, show.episodes.len()))
+                        .filter(|e| !e.deleted)
+                        .map(|e| (show.id.clone(), e.file_id))
+                });
+                if let Some((show, file_id)) = local {
+                    self.send(Command::Play {
+                        show: show.clone(),
+                        file_id,
+                    });
+                    self.screen = Screen::Title(show);
+                    self.season = None;
+                } else {
+                    self.open_library_title(snap, &id, key);
+                }
+            }
             Action::OpenTitle(card) => {
                 self.screen = Screen::Detail(card.id.clone());
                 self.send(Command::OpenTitle(card));
@@ -468,6 +505,25 @@ impl SajiloApp {
             }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
         }
+    }
+
+    /// Opens a library title on its download's page when that is loaded, else on
+    /// its title page (where streams are found), focused on `key` when given.
+    fn open_library_title(&mut self, snap: &Snapshot, id: &str, key: Option<String>) {
+        let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if key.is_none()
+            && let Some(download) = &view.download
+            && snap.shows.iter().any(|s| &s.id == download)
+        {
+            self.screen = Screen::Title(download.clone());
+            self.season = None;
+            return;
+        }
+        self.detail_focus = key.map(|k| (id.to_owned(), k));
+        self.screen = Screen::Detail(id.to_owned());
+        self.send(Command::OpenTitle(Box::new(library::card_of(view))));
     }
 
     fn add_link(&mut self, link: &str) {
@@ -545,6 +601,7 @@ impl SajiloApp {
                 ("HOME", Screen::Home),
                 ("DISCOVER", Screen::Discover),
                 ("SEARCH", Screen::Search),
+                ("LIBRARY", Screen::Library),
                 ("LAB", Screen::Lab),
             ] {
                 let active = self.screen == screen
@@ -1525,6 +1582,7 @@ impl eframe::App for SajiloApp {
                     let thumbnails = &self.thumbnails;
                     let settings_draft = &mut self.settings_draft;
                     let updater = &mut self.updater;
+                    let detail_focus = &mut self.detail_focus;
                     ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.screen {
@@ -1536,7 +1594,10 @@ impl eframe::App for SajiloApp {
                                 search::show(ui, &snap, indexer_search, &mut actions);
                             }
                             Screen::Lab => lab::show(ui, &snap, &mut actions),
-                            Screen::Detail(id) => detail::show(ui, &snap, id, &mut actions),
+                            Screen::Detail(id) => {
+                                detail::show(ui, &snap, id, detail_focus, &mut actions);
+                            }
+                            Screen::Library => library::show(ui, &snap, &mut actions),
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
                                     let before = draft.clone();
@@ -1698,5 +1759,16 @@ fn subtitle_query_for(snap: &Snapshot) -> SubtitleQuery {
         },
         season: playing.and_then(|(show, ep)| ep.season.filter(|_| show.is_series)),
         episode: playing.and_then(|(show, ep)| ep.episode.filter(|_| show.is_series)),
+    }
+}
+
+/// Whether a downloaded episode is the video with library `key`.
+fn local_key_matches(episode: &torrent::controller::EpisodeView, key: &str, videos: usize) -> bool {
+    if let Some((season, number)) = torrent::library::parse_episode_key(key) {
+        episode.season == Some(season) && episode.episode == Some(number)
+    } else if key == torrent::library::MOVIE_KEY {
+        videos == 1
+    } else {
+        key.strip_prefix('f').and_then(|n| n.parse::<usize>().ok()) == Some(episode.file_id)
     }
 }

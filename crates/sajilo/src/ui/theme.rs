@@ -164,6 +164,23 @@ pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
 }
 
 /// The accent pill button for the main action on a page.
+/// A rounded filter or sort chip; filled with the accent when selected.
+pub fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let (fill, color) = if selected {
+        (ACCENT, Color32::WHITE)
+    } else {
+        (SURFACE, TEXT)
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).size(12.5).color(color))
+            .fill(fill)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(14)
+            .min_size(egui::vec2(0.0, 28.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(
