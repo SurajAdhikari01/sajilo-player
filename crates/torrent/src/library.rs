@@ -34,12 +34,17 @@ pub struct Settings {
     pub opensubtitles_api_key: String,
 }
 
+/// The user's home folder: `HOME`, or `USERPROFILE` on Windows, else the current folder.
+#[must_use]
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        let movies = std::env::var_os("HOME").map_or_else(
-            || PathBuf::from("."),
-            |home| PathBuf::from(home).join("Movies"),
-        );
+        let movies = home_dir().join(if cfg!(windows) { "Videos" } else { "Movies" });
         Self {
             download_dir: movies.join("Sajilo"),
             lookahead: 2,

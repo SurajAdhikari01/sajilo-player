@@ -853,9 +853,7 @@ fn compact_controls(
 
 /// Saves the current frame (without subtitles) to `~/Pictures/Sajilo`.
 fn screenshot(mpv: &Mpv) {
-    let home = std::env::var_os("HOME")
-        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
-    let dir = home.join("Pictures").join("Sajilo");
+    let dir = torrent::library::home_dir().join("Pictures").join("Sajilo");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -1109,7 +1107,7 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
             .rev()
             .find(|(t, _)| *t <= at)
             .map(|(_, title)| title.as_str())
-            .filter(|t| !t.is_empty());
+            .filter(|t| meaningful_chapter(t));
         let loaded = is_loaded(along, at, status, video.pieces);
         let thumbnail = if loaded {
             mpv.get_property::<String>("path")
@@ -1128,6 +1126,20 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
             chapter,
         );
     }
+}
+
+/// Whether a chapter title says something: many files name chapters by their
+/// start time ("00:13:35.231") or just number them, which only repeats the clock.
+fn meaningful_chapter(title: &str) -> bool {
+    let title = title.trim();
+    let numbered = title
+        .strip_prefix("Chapter")
+        .is_some_and(|rest| rest.trim().chars().all(|c| c.is_ascii_digit()));
+    !title.is_empty()
+        && !numbered
+        && !title
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | ' '))
 }
 
 /// The floating preview above the seek bar: the chapter name, a white-framed
@@ -1152,9 +1164,19 @@ fn preview(
         let frame = Rect::from_min_size(pos2(left, pill_top - SIZE.y - 10.0), SIZE);
         painter.rect_filled(frame, 10, Color32::from_gray(18));
         if let Some(path) = thumbnail {
-            egui::Image::new(format!("file://{}", path.display()))
-                .corner_radius(10)
-                .paint_at(ui, frame);
+            // Paint on the preview's own layer: the controls' layer sits below it, so
+            // an image drawn there was hidden behind the dark frame.
+            let texture = egui::Image::new(format!("file://{}", path.display()))
+                .load_for_size(ui.ctx(), frame.size())
+                .ok()
+                .and_then(|poll| poll.texture_id());
+            if let Some(texture) = texture {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                painter.add(
+                    egui::epaint::RectShape::filled(frame, 10, Color32::WHITE)
+                        .with_texture(texture, uv),
+                );
+            }
         } else {
             painter.circle_stroke(
                 frame.center(),
@@ -1379,45 +1401,54 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> bool {
     if ctx.egui_wants_keyboard_input() {
         return false;
     }
-    ctx.input(|i| {
-        if i.key_pressed(egui::Key::Space) {
-            toggle_pause(mpv, mpv.get_property("pause").unwrap_or(false));
+    // Read the keys first and act after: calling into egui (or mpv, whose callbacks
+    // ask egui to repaint) while `ctx.input` holds its lock deadlocked the app.
+    let (now, keys) = ctx.input(|i| {
+        let keys: Vec<egui::Key> = egui::Key::ALL
+            .iter()
+            .copied()
+            .filter(|&k| i.key_pressed(k))
+            .collect();
+        (i.time, keys)
+    });
+    let pressed = |key: egui::Key| keys.contains(&key);
+    if pressed(egui::Key::Space) {
+        toggle_pause(mpv, mpv.get_property("pause").unwrap_or(false));
+    }
+    for (key, forward) in [(egui::Key::ArrowLeft, false), (egui::Key::ArrowRight, true)] {
+        if pressed(key) {
+            seek_relative(mpv, if forward { SKIP_SECS } else { -SKIP_SECS });
+            note_skip(ctx, forward, now);
         }
-        for (key, forward) in [(egui::Key::ArrowLeft, false), (egui::Key::ArrowRight, true)] {
-            if i.key_pressed(key) {
-                seek_relative(mpv, if forward { SKIP_SECS } else { -SKIP_SECS });
-                note_skip(ctx, forward, i.time);
-            }
-        }
-        if i.key_pressed(egui::Key::ArrowUp) {
-            let _ignored = mpv.command("add", &["volume", "5"]);
-        }
-        if i.key_pressed(egui::Key::ArrowDown) {
-            let _ignored = mpv.command("add", &["volume", "-5"]);
-        }
-        if i.key_pressed(egui::Key::Comma) {
-            let _ignored = mpv.command("frame-back-step", &[]);
-        }
-        if i.key_pressed(egui::Key::Period) {
-            let _ignored = mpv.command("frame-step", &[]);
-        }
-        if i.key_pressed(egui::Key::OpenBracket) {
-            let _ignored = mpv.command("multiply", &["speed", "0.9"]);
-        }
-        if i.key_pressed(egui::Key::CloseBracket) {
-            let _ignored = mpv.command("multiply", &["speed", "1.1111"]);
-        }
-        if i.key_pressed(egui::Key::Z) {
-            let _ignored = mpv.command("add", &["sub-delay", "-0.1"]);
-        }
-        if i.key_pressed(egui::Key::X) {
-            let _ignored = mpv.command("add", &["sub-delay", "0.1"]);
-        }
-        if i.key_pressed(egui::Key::M) {
-            let _ignored = mpv.command("cycle", &["mute"]);
-        }
-        i.key_pressed(egui::Key::F)
-    })
+    }
+    if pressed(egui::Key::ArrowUp) {
+        let _ignored = mpv.command("add", &["volume", "5"]);
+    }
+    if pressed(egui::Key::ArrowDown) {
+        let _ignored = mpv.command("add", &["volume", "-5"]);
+    }
+    if pressed(egui::Key::Comma) {
+        let _ignored = mpv.command("frame-back-step", &[]);
+    }
+    if pressed(egui::Key::Period) {
+        let _ignored = mpv.command("frame-step", &[]);
+    }
+    if pressed(egui::Key::OpenBracket) {
+        let _ignored = mpv.command("multiply", &["speed", "0.9"]);
+    }
+    if pressed(egui::Key::CloseBracket) {
+        let _ignored = mpv.command("multiply", &["speed", "1.1111"]);
+    }
+    if pressed(egui::Key::Z) {
+        let _ignored = mpv.command("add", &["sub-delay", "-0.1"]);
+    }
+    if pressed(egui::Key::X) {
+        let _ignored = mpv.command("add", &["sub-delay", "0.1"]);
+    }
+    if pressed(egui::Key::M) {
+        let _ignored = mpv.command("cycle", &["mute"]);
+    }
+    pressed(egui::Key::F)
 }
 
 #[expect(
@@ -1557,6 +1588,14 @@ mod tests {
             external,
             selected: false,
         }
+    }
+
+    #[test]
+    fn hides_clock_like_chapter_titles() {
+        assert!(!meaningful_chapter("00:13:35.231"));
+        assert!(!meaningful_chapter("Chapter 03"));
+        assert!(!meaningful_chapter(""));
+        assert!(meaningful_chapter("Opening Credits"));
     }
 
     #[test]

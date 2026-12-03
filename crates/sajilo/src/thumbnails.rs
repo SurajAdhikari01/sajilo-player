@@ -129,7 +129,7 @@ fn find_ffmpeg() -> Option<PathBuf> {
     .or_else(|| {
         std::env::var_os("PATH").and_then(|paths| {
             std::env::split_paths(&paths)
-                .map(|d| d.join("ffmpeg"))
+                .map(|d| d.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)))
                 .find(|p| p.is_file())
         })
     })

@@ -1,5 +1,7 @@
 //! Sajilo: a desktop player that streams shows from torrents into an mpv window,
 //! downloading the next episodes ahead and deleting the ones you have watched.
+// Release builds on Windows open no console window next to the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![expect(
     clippy::cast_precision_loss,
     reason = "screen geometry and chart values are far below where f32/f64 lose precision"
@@ -35,8 +37,12 @@ struct Args {
 }
 
 fn default_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    if cfg!(target_os = "macos") {
+    let home = torrent::library::home_dir();
+    if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map_or_else(|| home.join("AppData/Roaming"), PathBuf::from)
+            .join("Sajilo")
+    } else if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Sajilo")
     } else {
         std::env::var_os("XDG_DATA_HOME")

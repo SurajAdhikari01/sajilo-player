@@ -1,0 +1,138 @@
+name: Release
+
+# Pushing a version tag (v0.1.0, …) builds Sajilo for macOS, Windows and Linux and
+# publishes the packages as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Windows libmpv (shinchiro's builds); bump together with its checksum-free URL.
+  MPV_WINDOWS_DEV: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+
+jobs:
+  macos:
+    name: macOS (Apple silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - run: brew install mpv dylibbundler
+      - run: cargo build --release --locked -p sajilo
+      - name: Package Sajilo.app with mpv bundled
+        run: |
+          app=dist/Sajilo.app/Contents
+          mkdir -p "$app/MacOS" "$app/libs"
+          cp target/release/sajilo "$app/MacOS/sajilo"
+          cat > "$app/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Sajilo</string>
+            <key>CFBundleIdentifier</key><string>com.github.sajilo-player</string>
+            <key>CFBundleExecutable</key><string>sajilo</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+          dylibbundler -od -b -x "$app/MacOS/sajilo" -d "$app/libs" -p @executable_path/../libs/
+          codesign --force --deep --sign - dist/Sajilo.app
+          cd dist && ditto -c -k --keepParent Sajilo.app "Sajilo-${GITHUB_REF_NAME}-macos-arm64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: macos
+          path: dist/*.zip
+
+  windows:
+    name: Windows (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 p7zip-full
+      - name: Fetch libmpv for Windows
+        run: |
+          mkdir -p mpv && curl -fsSL -o mpv.7z "$MPV_WINDOWS_DEV" && 7z x -ompv mpv.7z
+      - name: Build
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+          CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
+          CXX_x86_64_pc_windows_gnu: x86_64-w64-mingw32-g++
+          AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+          RUSTFLAGS: -L ${{ github.workspace }}/mpv
+        run: cargo build --release --locked -p sajilo --target x86_64-pc-windows-gnu
+      - name: Package
+        run: |
+          dir="Sajilo-${GITHUB_REF_NAME}-windows-x64"
+          mkdir -p "dist/$dir"
+          cp target/x86_64-pc-windows-gnu/release/sajilo.exe mpv/libmpv-2.dll "dist/$dir/"
+          cp README.md LICENSE* "dist/$dir/" 2>/dev/null || true
+          cd dist && zip -r "$dir.zip" "$dir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: windows
+          path: dist/*.zip
+
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
+      - run: cargo build --release --locked -p sajilo
+      - name: Package
+        run: |
+          dir="Sajilo-${GITHUB_REF_NAME}-linux-x64"
+          mkdir -p "dist/$dir"
+          cp target/release/sajilo "dist/$dir/"
+          cp README.md LICENSE* "dist/$dir/" 2>/dev/null || true
+          tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: linux
+          path: dist/*.tar.gz
+
+  publish:
+    name: Publish release
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          ## Downloads
+
+          - **macOS (Apple silicon):** `Sajilo-*-macos-arm64.zip` — unzip and move Sajilo to Applications. It is not notarized, so the first time right-click it and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Sajilo.app`).
+          - **Windows (x64):** `Sajilo-*-windows-x64.zip` — unzip and run `sajilo.exe`; keep `libmpv-2.dll` next to it. SmartScreen may warn because the app is unsigned: choose **More info → Run anyway**.
+          - **Linux (x64):** `Sajilo-*-linux-x64.tar.gz` — needs libmpv (`sudo apt install libmpv2` or your distro's mpv package).
+
+          Seek-bar thumbnails need `ffmpeg` on your PATH.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Sajilo $GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            --generate-notes

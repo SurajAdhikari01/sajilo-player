@@ -56,7 +56,7 @@ pub fn show(ui: &mut Ui, draft: &mut Settings) {
                         draft.download_dir = dir;
                     }
                     let path = draft.download_dir.display().to_string();
-                    let home = std::env::var("HOME").unwrap_or_default();
+                    let home = torrent::library::home_dir().display().to_string();
                     let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
                     ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
                 });
