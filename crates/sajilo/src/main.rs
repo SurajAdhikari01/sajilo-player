@@ -14,6 +14,7 @@
 mod preview;
 mod thumbnails;
 mod ui;
+mod updater;
 mod video;
 
 use std::path::PathBuf;
@@ -79,6 +80,7 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
+    torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
 
@@ -155,5 +157,9 @@ fn main() -> anyhow::Result<()> {
     runtime.block_on(async {
         let _timed_out_is_fine = tokio::time::timeout(Duration::from_secs(5), controller).await;
     });
+    // An update was installed: start the new version now that the library is saved.
+    if let Some(installed) = updater::RELAUNCH.get() {
+        installed.relaunch()?;
+    }
     Ok(())
 }

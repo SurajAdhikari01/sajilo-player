@@ -12,6 +12,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Built into the app so posters and episode names work without setup. Set it as
+  # a repository secret; builds without it fall back to TVmaze and Wikipedia.
+  SAJILO_TMDB_KEY: ${{ secrets.TMDB_API_KEY }}
   # Windows libmpv (shinchiro's builds); bump together with its checksum-free URL.
   MPV_WINDOWS_DEV: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
 

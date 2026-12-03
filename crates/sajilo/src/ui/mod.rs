@@ -6,6 +6,7 @@ mod home;
 pub mod icons;
 mod lab;
 mod player_view;
+mod search;
 mod settings;
 pub mod theme;
 mod title_page;
@@ -63,6 +64,18 @@ pub enum Action {
     /// The pointer is over an Archive card this frame.
     HoverCatalog(CatalogItem),
     SearchCatalog(String),
+    /// Search the viewer's indexers, from result `offset`.
+    SearchIndexers {
+        query: String,
+        category: torrent::indexer::Category,
+        offset: u32,
+    },
+    /// Add an indexer result by its link, playing it once loaded when `play` is set.
+    AddFromIndexer {
+        link: String,
+        play: bool,
+    },
+    OpenSettings,
     UpdateSettings(Settings),
 }
 
@@ -183,6 +196,7 @@ enum Screen {
     /// An Archive title that was just clicked; its torrent is still loading.
     Pending(CatalogItem),
     Discover,
+    Search,
     Lab,
     Settings,
 }
@@ -194,6 +208,10 @@ pub struct SajiloApp {
     season: Option<u32>,
     search: String,
     discover_query: String,
+    /// Text in the Search page's field.
+    indexer_search: search::State,
+    /// When a search result was sent to play: its title page opens when it starts.
+    awaiting_play: Option<Instant>,
     expanded: std::collections::HashSet<String>,
     add_open: bool,
     link: String,
@@ -220,6 +238,7 @@ pub struct SajiloApp {
     window_made_fullscreen: bool,
     /// Muted player for card hover previews.
     preview: Option<crate::preview::Preview>,
+    updater: crate::updater::Updater,
 }
 
 impl SajiloApp {
@@ -232,12 +251,15 @@ impl SajiloApp {
     ) -> Self {
         Self {
             preview,
+            updater: crate::updater::Updater::new(),
             commands,
             snapshot,
             screen: Screen::Home,
             season: None,
             search: String::new(),
             discover_query: String::new(),
+            indexer_search: search::State::default(),
+            awaiting_play: None,
             expanded: std::collections::HashSet::new(),
             add_open: false,
             link: String::new(),
@@ -394,6 +416,30 @@ impl SajiloApp {
                 }
             }
             Action::SearchCatalog(query) => self.send(Command::SearchCatalog(query)),
+            Action::SearchIndexers {
+                query,
+                category,
+                offset,
+            } => {
+                self.send(Command::SearchIndexers {
+                    query,
+                    category,
+                    offset,
+                });
+            }
+            Action::AddFromIndexer { link, play } => {
+                self.send(Command::AddFromIndexer { link, play });
+                if play {
+                    self.awaiting_play = Some(Instant::now());
+                }
+                let message = if play {
+                    "Loading… it starts playing as soon as the first pieces arrive."
+                } else {
+                    "Adding to your library… it appears on Home when ready."
+                };
+                self.toast = Some((message.to_owned(), Instant::now()));
+            }
+            Action::OpenSettings => self.go(Screen::Settings),
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
         }
     }
@@ -472,6 +518,7 @@ impl SajiloApp {
             for (label, screen) in [
                 ("HOME", Screen::Home),
                 ("DISCOVER", Screen::Discover),
+                ("SEARCH", Screen::Search),
                 ("LAB", Screen::Lab),
             ] {
                 let active = self.screen == screen
@@ -1166,6 +1213,120 @@ impl SajiloApp {
         }
     }
 
+    /// Checks for a new version once on start, offers it in a card at the bottom
+    /// left, and closes the app once it is installed so the new version can start.
+    fn update_banner(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        use crate::updater::{State, Updater, VERSION};
+        if !self.updater.auto_checked && snap.ready {
+            self.updater.auto_checked = true;
+            if snap.settings.check_updates && Updater::auto_check_allowed() {
+                self.updater.check(ctx);
+            }
+        }
+        let state = self.updater.state();
+        if state == State::Ready {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        let shown = match &state {
+            State::Available(_) => !self.updater.dismissed,
+            State::Installing(_) => true,
+            State::Failed { page_url, .. } => page_url.is_some() && !self.updater.dismissed,
+            _ => false,
+        };
+        if !shown {
+            return;
+        }
+        let mut install = None;
+        egui::Area::new(egui::Id::NULL.with("sajilo-update"))
+            .anchor(Align2::LEFT_BOTTOM, [20.0, -20.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .corner_radius(16)
+                    .inner_margin(18)
+                    .stroke((1.0, Color32::from_white_alpha(18)))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 28,
+                        spread: 0,
+                        color: Color32::from_black_alpha(120),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(340.0);
+                        ui.horizontal(|ui| {
+                            ui.label(icons::sized(Icon::Sparkles, 20.0).color(ACCENT));
+                            ui.vertical(|ui| match &state {
+                                State::Available(release) => {
+                                    ui.label(
+                                        RichText::new(format!("Sajilo {} is available", release.version))
+                                            .size(15.5)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("You have {VERSION}. Updating takes a minute and restarts the app."))
+                                            .size(12.5)
+                                            .color(MUTED),
+                                    );
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        let update = egui::Button::new(
+                                            RichText::new("Update & restart").strong().color(Color32::WHITE),
+                                        )
+                                        .fill(ACCENT)
+                                        .corner_radius(16)
+                                        .min_size(vec2(0.0, 32.0));
+                                        if ui.add(update).clicked() {
+                                            install = Some(release.clone());
+                                        }
+                                        if ui.button("Later").clicked() {
+                                            self.updater.dismissed = true;
+                                        }
+                                        ui.hyperlink_to(RichText::new("What's new").size(13.0), &release.page_url);
+                                    });
+                                }
+                                State::Installing(release) => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new(format!("Installing Sajilo {}…", release.version))
+                                                .size(15.0)
+                                                .strong(),
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new("Sajilo will restart when it's ready.")
+                                            .size(12.5)
+                                            .color(MUTED),
+                                    );
+                                }
+                                State::Failed { message, page_url } => {
+                                    ui.label(RichText::new("Update failed").size(15.0).strong());
+                                    ui.add(
+                                        egui::Label::new(RichText::new(message).size(12.5).color(MUTED))
+                                            .wrap(),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        if let Some(url) = page_url {
+                                            ui.hyperlink_to("Download it yourself", url);
+                                        }
+                                        if ui.button("Close").clicked() {
+                                            self.updater.dismissed = true;
+                                        }
+                                    });
+                                }
+                                _ => {}
+                            });
+                        });
+                    });
+            });
+        if let Some(release) = install {
+            self.updater.install(ctx, release);
+        }
+    }
+
     fn toasts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         if snap.last_error != self.last_error_seen {
             self.last_error_seen.clone_from(&snap.last_error);
@@ -1243,6 +1404,16 @@ impl eframe::App for SajiloApp {
         if snap.now_playing != self.last_playing {
             if snap.now_playing.is_none() {
                 self.set_fullscreen(&ctx, false);
+            }
+            // A result played from Search: show it on its title page.
+            if let Some((show, _)) = &snap.now_playing
+                && self
+                    .awaiting_play
+                    .take()
+                    .is_some_and(|sent| sent.elapsed() < Duration::from_secs(600))
+            {
+                self.screen = Screen::Title(show.clone());
+                self.season = None;
             }
             self.last_playing.clone_from(&snap.now_playing);
         }
@@ -1322,8 +1493,10 @@ impl eframe::App for SajiloApp {
                     let search = &self.search;
                     let expanded = &mut self.expanded;
                     let discover_query = &mut self.discover_query;
+                    let indexer_search = &mut self.indexer_search;
                     let thumbnails = &self.thumbnails;
                     let settings_draft = &mut self.settings_draft;
+                    let updater = &mut self.updater;
                     ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.screen {
@@ -1331,11 +1504,14 @@ impl eframe::App for SajiloApp {
                             Screen::Discover => {
                                 discover::show(ui, &snap, discover_query, &mut actions);
                             }
+                            Screen::Search => {
+                                search::show(ui, &snap, indexer_search, &mut actions);
+                            }
                             Screen::Lab => lab::show(ui, &snap, &mut actions),
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
                                     let before = draft.clone();
-                                    settings::show(ui, draft);
+                                    settings::show(ui, draft, &snap.server, updater);
                                     if *draft != before {
                                         actions.push(Action::UpdateSettings(draft.clone()));
                                     }
@@ -1454,6 +1630,7 @@ impl eframe::App for SajiloApp {
         self.remove_dialog(&ctx, &snap);
         self.subtitle_window(&ctx, &snap);
         self.toasts(&ctx, &snap);
+        self.update_banner(&ctx, &snap);
     }
 }
 

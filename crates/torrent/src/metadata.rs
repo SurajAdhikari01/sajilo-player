@@ -1,8 +1,10 @@
 //! Posters, backdrops and descriptions for titles.
 //!
-//! With the viewer's own free TMDB key (themoviedb.org) in Settings, TMDB is used.
-//! Without one, series come from TVmaze and films from Wikipedia, neither of which
-//! needs a key. Results are stored in the library so each title is looked up once.
+//! TMDB (themoviedb.org) is used with the viewer's own key from Settings, or else
+//! the key built into release builds (`SAJILO_TMDB_KEY` at compile time). For a
+//! series it also gives each episode's name and still. Without any key, or when
+//! TMDB finds nothing, series come from TVmaze and films from Wikipedia. Results
+//! are stored in the library so each title is looked up once.
 
 use std::time::Duration;
 
@@ -11,6 +13,20 @@ use serde::{Deserialize, Serialize};
 
 const API: &str = "https://api.themoviedb.org/3";
 const IMAGES: &str = "https://image.tmdb.org/t/p";
+
+/// TMDB key compiled into release builds; kept out of the source tree.
+const BUILT_IN_TMDB_KEY: Option<&str> = option_env!("SAJILO_TMDB_KEY");
+
+/// The TMDB key to use: the viewer's own when set, else the built-in one.
+#[must_use]
+pub fn tmdb_key(user_key: &str) -> Option<String> {
+    [Some(user_key), BUILT_IN_TMDB_KEY]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|k| !k.is_empty())
+        .map(str::to_owned)
+}
 
 /// Artwork and description for one title.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +44,36 @@ pub struct Metadata {
     pub year: Option<u16>,
     /// Average rating out of 10.
     pub rating: Option<f32>,
+    /// TMDB id, when the details came from TMDB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<u64>,
+    /// Names and stills of a series' episodes, from TMDB.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub episodes: Vec<EpisodeMeta>,
+}
+
+impl Metadata {
+    /// The details of one episode, when known.
+    #[must_use]
+    pub fn episode(&self, season: u32, episode: u32) -> Option<&EpisodeMeta> {
+        self.episodes
+            .iter()
+            .find(|e| e.season == season && e.episode == episode)
+    }
+}
+
+/// One episode of a series, from TMDB.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EpisodeMeta {
+    /// Season number.
+    pub season: u32,
+    /// Episode number within the season.
+    pub episode: u32,
+    /// The episode's title.
+    pub name: String,
+    /// A frame from the episode, 16:9.
+    pub still_url: Option<String>,
 }
 
 /// Whether to search movies or TV shows.
@@ -46,6 +92,7 @@ struct SearchResponse {
 
 #[derive(Deserialize)]
 struct SearchResult {
+    id: u64,
     title: Option<String>,
     name: Option<String>,
     #[serde(default)]
@@ -74,6 +121,7 @@ pub async fn lookup(
         Kind::Tv => ("search/tv", "first_air_date_year"),
     };
     let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(10))
         .build()?;
     let mut request = client
@@ -82,12 +130,10 @@ pub async fn lookup(
     if let Some(year) = year {
         request = request.query(&[(year_param, year.to_string())]);
     }
-    request = if api_key.len() > 40 {
-        request.bearer_auth(api_key)
-    } else {
-        request.query(&[("api_key", api_key)])
-    };
-    let response = request.send().await.context("contacting TMDB")?;
+    let response = authorize(request, api_key)
+        .send()
+        .await
+        .context("contacting TMDB")?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         anyhow::bail!("TMDB rejected the API key; check it in Settings");
     }
@@ -107,7 +153,72 @@ pub async fn lookup(
         backdrop_url: hit.backdrop_path.map(|p| format!("{IMAGES}/w1280{p}")),
         year: date.get(..4).and_then(|y| y.parse().ok()),
         rating: hit.vote_average.filter(|r| *r > 0.0),
+        tmdb_id: Some(hit.id),
+        episodes: Vec::new(),
     }))
+}
+
+/// Adds the key: a v3 API key as a query parameter, a v4 token as a bearer header.
+fn authorize(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
+    if api_key.len() > 40 {
+        request.bearer_auth(api_key)
+    } else {
+        request.query(&[("api_key", api_key)])
+    }
+}
+
+#[derive(Deserialize)]
+struct SeasonResponse {
+    #[serde(default)]
+    episodes: Vec<SeasonEpisode>,
+}
+
+#[derive(Deserialize)]
+struct SeasonEpisode {
+    season_number: u32,
+    episode_number: u32,
+    #[serde(default)]
+    name: String,
+    still_path: Option<String>,
+}
+
+/// Names and stills for the episodes of `seasons` of the TMDB series `tv_id`.
+/// Seasons TMDB does not know are skipped.
+///
+/// # Errors
+/// Fails on network errors or when TMDB rejects the key.
+pub async fn lookup_episodes(
+    api_key: &str,
+    tv_id: u64,
+    seasons: &[u32],
+) -> anyhow::Result<Vec<EpisodeMeta>> {
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let mut episodes = Vec::new();
+    for season in seasons {
+        let request = client.get(format!("{API}/tv/{tv_id}/season/{season}"));
+        let response = authorize(request, api_key)
+            .send()
+            .await
+            .context("contacting TMDB")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        let body: SeasonResponse = response
+            .error_for_status()?
+            .json()
+            .await
+            .context("reading TMDB season")?;
+        episodes.extend(body.episodes.into_iter().map(|e| EpisodeMeta {
+            season: e.season_number,
+            episode: e.episode_number,
+            name: e.name,
+            still_url: e.still_path.map(|p| format!("{IMAGES}/w500{p}")),
+        }));
+    }
+    Ok(episodes)
 }
 
 const USER_AGENT: &str = concat!("Sajilo/", env!("CARGO_PKG_VERSION"));
@@ -188,6 +299,7 @@ fn parse_tvmaze(body: &serde_json::Value) -> Option<Metadata> {
             .pointer("/rating/average")
             .and_then(serde_json::Value::as_f64)
             .map(|r| r as f32),
+        ..Metadata::default()
     })
 }
 
@@ -249,6 +361,7 @@ fn parse_wikipedia(body: &serde_json::Value, year: Option<u16>) -> Option<Metada
                 .and_then(|y| y.parse().ok())
         }),
         rating: None,
+        ..Metadata::default()
     })
 }
 
@@ -269,6 +382,30 @@ fn strip_tags(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefers_the_viewers_own_tmdb_key() {
+        assert_eq!(tmdb_key("  mine ").as_deref(), Some("mine"));
+        assert_eq!(tmdb_key("   "), BUILT_IN_TMDB_KEY.map(str::to_owned));
+    }
+
+    #[test]
+    fn finds_episode_details() {
+        let meta = Metadata {
+            episodes: vec![EpisodeMeta {
+                season: 3,
+                episode: 7,
+                name: "Moment of Truth".into(),
+                still_url: None,
+            }],
+            ..Metadata::default()
+        };
+        assert_eq!(
+            meta.episode(3, 7).map(|e| e.name.as_str()),
+            Some("Moment of Truth")
+        );
+        assert!(meta.episode(3, 8).is_none());
+    }
     use serde_json::json;
 
     #[test]

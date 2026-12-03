@@ -488,10 +488,13 @@ fn episode_card(
     // Still frame once the start is downloaded, else the show's artwork, else its colours.
     let thumb = Rect::from_min_size(rect.min, vec2(THUMB_WIDTH, ROW_HEIGHT)).shrink(6.0);
     let (top, bottom) = theme::title_colors(&show.title);
-    let still = start_downloaded(&ep.pieces)
-        .then(|| thumbs.request(&ep.stream_url, STILL_AT_SECS, ui.ctx()))
-        .flatten()
-        .map(|path| format!("file://{}", path.display()));
+    // TMDB's still when there is one; else a frame grabbed from the downloaded start.
+    let still = ep.still_url.clone().or_else(|| {
+        start_downloaded(&ep.pieces)
+            .then(|| thumbs.request(&ep.stream_url, STILL_AT_SECS, ui.ctx()))
+            .flatten()
+            .map(|path| format!("file://{}", path.display()))
+    });
     let radius = RADIUS - 4;
     if let Some(url) = still
         .as_ref()
@@ -564,9 +567,11 @@ fn episode_card(
             .layout(Layout::top_down(Align::Min)),
     );
     text.spacing_mut().item_spacing.y = 6.0;
-    let heading = ep
-        .episode
-        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
+    // The episode's own name when TMDB has it; its number is on the thumbnail.
+    let heading = ep.title.clone().unwrap_or_else(|| {
+        ep.episode
+            .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"))
+    });
     text.add(Label::new(RichText::new(heading).size(16.0).strong()).truncate());
     let (status, color) = theme::download_status(ep);
     text.horizontal(|ui| {

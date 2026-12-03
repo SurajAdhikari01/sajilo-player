@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::{self, CatalogItem, Shelf};
 use crate::engine::{Engine, PieceMap, TorrentHandle};
 use crate::episode::{SubtitleFile, VideoFile, match_subtitles};
+use crate::indexer;
 use crate::lab::{self, Measurement, PlayRecord, StrategySummary};
 use crate::library::{Library, Settings, Show, now_secs};
 use crate::metadata::{self, Kind, Metadata};
@@ -96,6 +97,22 @@ pub enum Command {
     LoadDiscover,
     /// Search the Internet Archive's open collections.
     SearchCatalog(String),
+    /// Search the viewer's indexers.
+    SearchIndexers {
+        /// What to look for.
+        query: String,
+        /// What kind of release.
+        category: indexer::Category,
+        /// Results to skip: 0 for the first page.
+        offset: u32,
+    },
+    /// Add a search result by its link (magnet or `.torrent` URL).
+    AddFromIndexer {
+        /// The result's link.
+        link: String,
+        /// Start playing its first video (the one picked, for several) once loaded.
+        play: bool,
+    },
     /// Search OpenSubtitles for what is playing.
     SearchSubtitles(SubtitleQuery),
     /// Download a found subtitle and switch to it while the video keeps playing.
@@ -174,6 +191,38 @@ pub struct DiscoverView {
     pub error: Option<String>,
 }
 
+/// State of the Search page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchView {
+    /// Query of the last search.
+    pub query: String,
+    /// Category of the last search.
+    pub category: indexer::Category,
+    /// Results skipped: where this page starts.
+    pub offset: u32,
+    /// Whether an indexer has results past this page.
+    pub more: bool,
+    /// A search is in flight.
+    pub loading: bool,
+    /// Results from every indexer, duplicates merged, by relevance.
+    pub results: Vec<indexer::SearchResult>,
+    /// Indexers that failed, with why.
+    pub failures: Vec<(String, String)>,
+    /// Number of indexers that answered.
+    pub answered: usize,
+    /// Links being fetched to be added.
+    pub resolving: Vec<String>,
+}
+
+/// State of Sajilo's own Torznab API.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerStatus {
+    /// The URL it serves, while running.
+    pub listening: Option<String>,
+    /// Why it couldn't start.
+    pub error: Option<String>,
+}
+
 /// State of the Lab page.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LabView {
@@ -230,6 +279,10 @@ pub struct EpisodeView {
     pub read_head: Option<f32>,
     /// Local HTTP address of the video, for preview frames.
     pub stream_url: String,
+    /// The episode's name, from TMDB.
+    pub title: Option<String>,
+    /// A frame from the episode, from TMDB.
+    pub still_url: Option<String>,
 }
 
 /// How one show looks right now.
@@ -306,6 +359,10 @@ pub struct Snapshot {
     pub ready: bool,
     /// Internet Archive browsing.
     pub discover: DiscoverView,
+    /// Indexer search.
+    pub search: SearchView,
+    /// Sajilo's own Torznab API.
+    pub server: ServerStatus,
     /// Prefetch experiment results.
     pub lab: LabView,
     /// Subtitle search results.
@@ -315,6 +372,8 @@ pub struct Snapshot {
 }
 
 enum CatalogReply {
+    Indexers(String, u32, indexer::aggregate::Combined),
+    Resolved(String, bool, anyhow::Result<indexer::Resolved>),
     Shelves(anyhow::Result<Vec<Shelf>>),
     Search(String, anyhow::Result<Vec<CatalogItem>>),
     SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
@@ -381,7 +440,9 @@ pub async fn run(
         meta_requested: HashSet::new(),
         catalog_tx,
         discover: DiscoverView::default(),
+        search: SearchView::default(),
         pending_catalog: HashMap::new(),
+        play_sources: HashSet::new(),
         history: HashMap::new(),
         piece_cache: HashMap::new(),
         lab_path,
@@ -396,7 +457,11 @@ pub async fn run(
         hover_prefetched: HashSet::new(),
         inspecting: HashSet::new(),
         choosing: Vec::new(),
+        server: None,
+        server_config: watch::Sender::new(crate::torznab_server::Config::default()),
+        server_status: ServerStatus::default(),
     };
+    controller.sync_server().await;
     let saved: Vec<(String, String)> = controller
         .library
         .shows
@@ -416,6 +481,11 @@ pub async fn run(
 }
 
 struct Controller {
+    /// Sajilo's Torznab API while it runs.
+    server: Option<crate::torznab_server::Running>,
+    /// What the API searches with; follows Settings.
+    server_config: watch::Sender<crate::torznab_server::Config>,
+    server_status: ServerStatus,
     engine: Engine,
     stream_addr: SocketAddr,
     library: Library,
@@ -437,8 +507,11 @@ struct Controller {
     meta_requested: HashSet<String>,
     catalog_tx: mpsc::Sender<CatalogReply>,
     discover: DiscoverView,
+    search: SearchView,
     /// Archive items being added, keyed by torrent URL, with whether to play them.
     pending_catalog: HashMap<String, (CatalogItem, bool)>,
+    /// Sources added from search with Play: played as soon as they are registered.
+    play_sources: HashSet<String>,
     history: HashMap<String, VecDeque<SwarmSample>>,
     /// Piece maps per show, refreshed once a second.
     piece_cache: HashMap<String, HashMap<usize, PieceMap>>,
@@ -484,10 +557,7 @@ impl Controller {
                 Some(event) = player_rx.recv() => self.handle_player(event).await,
                 Some(added) = added_rx.recv() => self.handle_added(added).await,
                 Some((id, found)) = meta_rx.recv() => self.handle_metadata(&id, found),
-                Some(reply) = catalog_rx.recv() => {
-                    self.handle_catalog(reply);
-                    Ok(())
-                }
+                Some(reply) = catalog_rx.recv() => self.handle_catalog(reply).await,
                 _ = tick.tick() => self.on_tick().await,
             };
             if let Err(e) = result {
@@ -533,12 +603,14 @@ impl Controller {
                 };
                 let (_, handle) = self.choosing.remove(index);
                 if files.is_empty() {
+                    self.play_sources.remove(&source);
                     return self.drop_unused(&handle).await;
                 }
                 self.register(&source, handle, None, Some(files.into_iter().collect()))
                     .await?;
             }
             Command::CancelAdd(source) => {
+                self.play_sources.remove(&source);
                 if let Some(index) = self.choosing.iter().position(|(c, _)| c.source == source) {
                     let (_, handle) = self.choosing.remove(index);
                     self.drop_unused(&handle).await?;
@@ -601,6 +673,7 @@ impl Controller {
                     }
                 }
                 self.dirty = true;
+                self.sync_server().await;
                 self.apply_all_plans().await?;
             }
             Command::AddFromCatalog { item, play } => {
@@ -694,6 +767,56 @@ impl Controller {
                     });
                 }
             }
+            Command::SearchIndexers {
+                query,
+                category,
+                offset,
+            } => {
+                let query = query.trim().to_owned();
+                self.search = SearchView {
+                    query: query.clone(),
+                    category,
+                    offset,
+                    loading: !query.is_empty(),
+                    resolving: std::mem::take(&mut self.search.resolving),
+                    ..SearchView::default()
+                };
+                if !query.is_empty() {
+                    let (tx, indexers) = (
+                        self.catalog_tx.clone(),
+                        self.library.settings.indexers.clone(),
+                    );
+                    tokio::spawn(async move {
+                        let request = indexer::Query {
+                            offset,
+                            ..indexer::Query::new(&query, category.ids())
+                        };
+                        let answers = indexer::search(
+                            indexer::sources(&indexers),
+                            &request,
+                            indexer::SOURCE_TIMEOUT,
+                        )
+                        .await;
+                        let combined =
+                            indexer::aggregate::combine(answers, &query, offset, request.limit);
+                        let _closed_receiver_is_fine = tx
+                            .send(CatalogReply::Indexers(query, offset, combined))
+                            .await;
+                    });
+                }
+            }
+            Command::AddFromIndexer { link, play } => {
+                if !self.search.resolving.contains(&link) {
+                    self.last_error = None;
+                    self.search.resolving.push(link.clone());
+                    let tx = self.catalog_tx.clone();
+                    tokio::spawn(async move {
+                        let resolved = indexer::resolve(&link).await;
+                        let _closed_receiver_is_fine =
+                            tx.send(CatalogReply::Resolved(link, play, resolved)).await;
+                    });
+                }
+            }
             Command::SearchCatalog(query) => {
                 let query = query.trim().to_owned();
                 self.discover.query.clone_from(&query);
@@ -713,6 +836,44 @@ impl Controller {
         Ok(())
     }
 
+    /// Starts, stops or restarts Sajilo's Torznab API to match Settings, and hands it
+    /// the current indexers.
+    async fn sync_server(&mut self) {
+        let wanted = self.library.settings.torznab_server.clone();
+        if wanted.enabled && wanted.api_key.is_empty() {
+            self.library.settings.torznab_server.api_key = crate::torznab_server::new_api_key();
+            self.dirty = true;
+        }
+        let wanted = self.library.settings.torznab_server.clone();
+        self.server_config
+            .send_replace(crate::torznab_server::Config {
+                indexers: self.library.settings.indexers.clone(),
+                api_key: wanted.api_key.clone(),
+                port: wanted.port,
+            });
+        let running_port = self.server.as_ref().map(|s| s.addr.port());
+        if wanted.enabled && running_port == Some(wanted.port) {
+            return;
+        }
+        if let Some(server) = self.server.take() {
+            server.stop();
+        }
+        self.server_status = ServerStatus::default();
+        if !wanted.enabled {
+            return;
+        }
+        match crate::torznab_server::start(wanted.port, self.server_config.subscribe()).await {
+            Ok(server) => {
+                self.server_status.listening = Some(wanted.url());
+                self.server = Some(server);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Torznab server");
+                self.server_status.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
     fn show_for_source(&self, source: &str) -> Option<String> {
         self.library
             .shows
@@ -721,14 +882,49 @@ impl Controller {
             .map(|s| s.id.clone())
     }
 
-    fn handle_catalog(&mut self, reply: CatalogReply) {
+    async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
+        match reply {
+            CatalogReply::Indexers(query, offset, combined) => {
+                if query == self.search.query && offset == self.search.offset {
+                    self.search.loading = false;
+                    self.search.answered = combined.answered;
+                    self.search.results = combined.results;
+                    self.search.failures = combined.failures;
+                    self.search.more = combined.more;
+                }
+                return Ok(());
+            }
+            CatalogReply::Resolved(link, play, resolved) => {
+                self.search.resolving.retain(|l| *l != link);
+                let source = match resolved {
+                    Ok(indexer::Resolved::Magnet(magnet)) => magnet,
+                    Ok(indexer::Resolved::Torrent(bytes)) => {
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        std::hash::Hash::hash(&bytes, &mut hasher);
+                        let id = std::hash::Hasher::finish(&hasher);
+                        tokio::fs::create_dir_all(&self.torrents_dir).await?;
+                        let path = self.torrents_dir.join(format!("search-{id:016x}.torrent"));
+                        tokio::fs::write(&path, bytes).await?;
+                        path.to_string_lossy().into_owned()
+                    }
+                    Err(e) => {
+                        self.last_error = Some(format!("Couldn't add that result: {e:#}"));
+                        return Ok(());
+                    }
+                };
+                if play {
+                    self.play_sources.insert(source.clone());
+                }
+                return self.handle_command(Command::Add(source)).await;
+            }
+            _ => {}
+        }
         self.discover.loading = false;
         match reply {
             CatalogReply::Shelves(Ok(shelves)) => self.discover.shelves = shelves,
             CatalogReply::Search(query, Ok(results)) if query == self.discover.query => {
                 self.discover.results = results;
             }
-            CatalogReply::Search(..) => {}
             CatalogReply::Shelves(Err(e)) => {
                 self.discover.error = Some(format!("Couldn't reach the Internet Archive: {e:#}"));
             }
@@ -758,7 +954,10 @@ impl Controller {
                     Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
                 }
             }
+            // Handled above, or a search that is no longer current.
+            CatalogReply::Search(..) | CatalogReply::Indexers(..) | CatalogReply::Resolved(..) => {}
         }
+        Ok(())
     }
 
     async fn handle_added(&mut self, added: Added) -> anyhow::Result<()> {
@@ -789,6 +988,7 @@ impl Controller {
                 if let Some(id) = known {
                     self.loading.remove(&id);
                 }
+                self.play_sources.remove(&added.source);
                 return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
             }
         };
@@ -900,7 +1100,7 @@ impl Controller {
                 poster_url: Some(item.poster_url.clone()),
                 backdrop_url: None,
                 year: item.year,
-                rating: None,
+                ..Metadata::default()
             });
             self.dirty = true;
         }
@@ -916,7 +1116,8 @@ impl Controller {
         );
         self.request_metadata(&id);
         self.apply_plan(&id).await?;
-        if let (Some((_, true)), Some(file_id)) = (&catalog_item, first_video) {
+        let play_now = matches!(catalog_item, Some((_, true))) | self.play_sources.remove(source);
+        if let (true, Some(file_id)) = (play_now, first_video) {
             self.play(&id, file_id).await?;
         }
 
@@ -1209,15 +1410,22 @@ impl Controller {
         Ok(())
     }
 
-    /// Looks up artwork once per show, in the background, when a TMDB key is set.
+    /// Looks up artwork once per show, in the background: TMDB when a key is
+    /// available (with episode names and stills for a series), else TVmaze or
+    /// Wikipedia. Details found without TMDB are looked up again once a key exists.
     fn request_metadata(&mut self, show_id: &str) {
-        let key = self.library.settings.tmdb_api_key.trim().to_owned();
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
         let Some(show) = self.library.show(show_id) else {
             return;
         };
-        if show.metadata.is_some() || !self.meta_requested.insert(show_id.to_owned()) {
+        let complete = show
+            .metadata
+            .as_ref()
+            .is_some_and(|m| key.is_none() || m.tmdb_id.is_some());
+        if complete || !self.meta_requested.insert(show_id.to_owned()) {
             return;
         }
+        let previous = show.metadata.clone();
         let info = parse_release_name(&show.name);
         let is_series = self
             .loaded
@@ -1228,17 +1436,26 @@ impl Controller {
         } else {
             Kind::Movie
         };
+        let mut seasons: Vec<u32> = self
+            .loaded
+            .get(show_id)
+            .map(|l| {
+                l.videos
+                    .iter()
+                    .filter_map(|v| v.number.map(|n| n.season))
+                    .collect()
+            })
+            .unwrap_or_default();
+        seasons.sort_unstable();
+        seasons.dedup();
         let (tx, id) = (self.meta_tx.clone(), show_id.to_owned());
         tokio::spawn(async move {
-            // Without a TMDB key, use the key-free sources (TVmaze, Wikipedia).
-            let mut found = if key.is_empty() {
-                metadata::lookup_free(&info.title, info.year, kind).await
-            } else {
-                metadata::lookup(&key, &info.title, info.year, kind).await
+            let found = find_metadata(key.as_deref(), &info.title, info.year, kind, &seasons).await;
+            // Keep what was already known when a fresh TMDB lookup finds nothing.
+            let found = match found {
+                Ok(None) => Ok(previous),
+                other => other,
             };
-            if matches!(found, Ok(None)) && info.year.is_some() && !key.is_empty() {
-                found = metadata::lookup(&key, &info.title, None, kind).await;
-            }
             let _closed_receiver_is_fine = tx.send((id, found)).await;
         });
     }
@@ -1434,6 +1651,8 @@ impl Controller {
             last_error: self.last_error.clone(),
             ready: true,
             discover: self.discover.clone(),
+            search: self.search.clone(),
+            server: self.server_status.clone(),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
@@ -1504,6 +1723,9 @@ impl Controller {
                     .and_then(|m| m.get(&v.file_id))
                     .cloned()
                     .unwrap_or_default();
+                let episode_meta = v
+                    .number
+                    .and_then(|n| show.metadata.as_ref()?.episode(n.season, n.episode));
                 let read_head = self
                     .engine
                     .read_head(torrent_id, v.file_id)
@@ -1536,6 +1758,10 @@ impl Controller {
                         v.file_id,
                         &v.path,
                     ),
+                    title: episode_meta
+                        .map(|e| e.name.clone())
+                        .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
+                    still_url: episode_meta.and_then(|e| e.still_url.clone()),
                 }
             })
             .collect::<Vec<EpisodeView>>();
@@ -1591,6 +1817,43 @@ fn shorten(source: &str) -> String {
     } else {
         source.to_owned()
     }
+}
+
+/// TMDB names episodes it has no title for "Episode 7"; that adds nothing.
+fn is_placeholder_name(name: &str) -> bool {
+    name.strip_prefix("Episode ")
+        .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// TMDB first when there is a key (retrying without the year, then adding episode
+/// names for a series), falling back to the key-free sources.
+async fn find_metadata(
+    key: Option<&str>,
+    title: &str,
+    year: Option<u16>,
+    kind: Kind,
+    seasons: &[u32],
+) -> anyhow::Result<Option<Metadata>> {
+    if let Some(key) = key {
+        let mut found = metadata::lookup(key, title, year, kind).await;
+        if matches!(found, Ok(None)) && year.is_some() {
+            found = metadata::lookup(key, title, None, kind).await;
+        }
+        match found {
+            Ok(Some(mut meta)) => {
+                if let (Kind::Tv, Some(id)) = (kind, meta.tmdb_id) {
+                    match metadata::lookup_episodes(key, id, seasons).await {
+                        Ok(episodes) => meta.episodes = episodes,
+                        Err(e) => tracing::warn!(error = %e, "TMDB episode names"),
+                    }
+                }
+                return Ok(Some(meta));
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "TMDB lookup failed; trying TVmaze/Wikipedia"),
+        }
+    }
+    metadata::lookup_free(title, year, kind).await
 }
 
 #[cfg(test)]

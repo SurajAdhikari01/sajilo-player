@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::metadata::Metadata;
 
 /// User-adjustable behaviour.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off preferences saved as plain JSON fields"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -32,6 +36,12 @@ pub struct Settings {
     pub audio_languages: String,
     /// Optional OpenSubtitles API key for subtitle search. Empty means off.
     pub opensubtitles_api_key: String,
+    /// Look for a new version on start and offer to install it.
+    pub check_updates: bool,
+    /// The viewer's own indexers for the Search page. None by default.
+    pub indexers: Vec<crate::indexer::Indexer>,
+    /// Sajilo's own Torznab API for other apps; off by default.
+    pub torznab_server: crate::torznab_server::ServerSettings,
 }
 
 /// The user's home folder: `HOME`, or `USERPROFILE` on Windows, else the current folder.
@@ -56,6 +66,9 @@ impl Default for Settings {
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),
             opensubtitles_api_key: String::new(),
+            check_updates: true,
+            indexers: Vec::new(),
+            torznab_server: crate::torznab_server::ServerSettings::default(),
         }
     }
 }
