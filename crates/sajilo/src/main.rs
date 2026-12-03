@@ -11,6 +11,7 @@
     reason = "egui layout code is long but linear; splitting it scatters one screen across functions"
 )]
 
+mod app_icon;
 mod preview;
 mod thumbnails;
 mod ui;
@@ -122,7 +123,8 @@ fn main() -> anyhow::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Sajilo")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size([900.0, 560.0])
+            .with_icon(std::sync::Arc::new(app_icon::icon_data())),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -132,7 +134,7 @@ fn main() -> anyhow::Result<()> {
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             ui::icons::install(&cc.egui_ctx);
-            ui::theme::apply(&cc.egui_ctx);
+            ui::theme::apply(&cc.egui_ctx, false);
             let video = mpv.and_then(|mpv| {
                 video::VideoSurface::new(cc, mpv)
                     .inspect_err(|e| tracing::error!(error = format!("{e:#}"), "video surface"))

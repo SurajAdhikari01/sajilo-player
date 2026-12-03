@@ -51,6 +51,8 @@ struct Status {
     volume: f64,
     muted: bool,
     waiting: bool,
+    /// Playback speed, 1.0 normally.
+    speed: f64,
 }
 
 impl Status {
@@ -66,6 +68,7 @@ impl Status {
                     .unwrap_or(0.0),
             volume: mpv.get_property("volume").unwrap_or(100.0),
             muted: mpv.get_property("mute").unwrap_or(false),
+            speed: mpv.get_property("speed").unwrap_or(1.0),
             waiting: mpv.get_property("paused-for-cache").unwrap_or(false)
                 || mpv.get_property::<f64>("time-pos").is_err(),
         }
@@ -298,11 +301,16 @@ fn full_controls(
     x = volume.right() + 8.0;
 
     // Time.
-    let time = format!(
+    // Elapsed / total, then the clock time it ends at the current speed.
+    let mut time = format!(
         "{} / {}",
         theme::format_time(status.position),
         theme::format_time(status.duration)
     );
+    if let Some(ends) = ends_at(status.duration - status.position, status.speed) {
+        time.push_str("   ·   Ends at ");
+        time.push_str(&ends);
+    }
     let galley = ui
         .painter()
         .layout_no_wrap(time, FontId::proportional(15.0), Color32::WHITE);
@@ -1162,7 +1170,7 @@ fn preview(
     let pill_top = track.top() - 52.0;
     let top = if loaded {
         let frame = Rect::from_min_size(pos2(left, pill_top - SIZE.y - 10.0), SIZE);
-        painter.rect_filled(frame, 10, Color32::from_gray(18));
+        painter.rect_filled(frame, 10, theme::BG);
         if let Some(path) = thumbnail {
             // Paint on the preview's own layer: the controls' layer sits below it, so
             // an image drawn there was hidden behind the dark frame.
@@ -1573,6 +1581,18 @@ fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, amount: f32) {
         )]
         let _ignored = mpv.set_property("sub-margin-y", margin as i64);
     }
+}
+
+/// The local clock time `remaining` seconds of video at `speed` finish, like
+/// `9:42 PM`; `None` when the length isn't known yet.
+fn ends_at(remaining: f64, speed: f64) -> Option<String> {
+    if !(remaining.is_finite() && remaining > 0.0) {
+        return None;
+    }
+    let speed = if speed > 0.0 { speed } else { 1.0 };
+    let span = jiff::SignedDuration::try_from_secs_f64(remaining / speed).ok()?;
+    let end = jiff::ZonedDateTime::now().checked_add(span).ok()?;
+    Some(end.strftime("%-I:%M %p").to_string())
 }
 
 #[cfg(test)]

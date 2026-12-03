@@ -15,7 +15,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, query: &mut String, actions: &mut Vec<
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
         ui.vertical(|ui| {
-            ui.label(RichText::new("DISCOVER OPEN FILMS").size(48.0).strong().extra_letter_spacing(0.5));
+            ui.label(RichText::new("Discover").size(40.0).strong());
             ui.label(
                 RichText::new("Public-domain and openly licensed films from the Internet Archive. Press play and they stream over BitTorrent.")
                     .size(15.0)
@@ -153,7 +153,7 @@ fn card(ui: &mut Ui, item: &CatalogItem, row: &str, actions: &mut Vec<Action>) {
             url: Some(&item.poster_url),
             aspect: 4.0 / 3.0,
         },
-        badge: Some(("Open".to_owned(), Color32::from_rgb(40, 120, 90))),
+        badge: Some(("Open".to_owned(), theme::GOOD_DEEP)),
         progress: None,
     };
     let (response, image) = widgets::card(ui, row, &card);

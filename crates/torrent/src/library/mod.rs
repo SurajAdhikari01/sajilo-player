@@ -69,6 +69,10 @@ pub struct Settings {
     /// Most space downloads may take, in GB; 0 for no limit. Past it, the least
     /// recently used downloads are deleted, except titles marked Keep downloaded.
     pub cache_limit_gb: u32,
+    /// Size of everything on screen, 0.75–1.75.
+    pub ui_scale: f32,
+    /// Tighter spacing, to fit more on screen.
+    pub compact: bool,
 }
 
 /// The user's home folder: `HOME`, or `USERPROFILE` on Windows, else the current folder.
@@ -97,6 +101,8 @@ impl Default for Settings {
             indexers: Vec::new(),
             torznab_server: crate::torznab_server::ServerSettings::default(),
             cache_limit_gb: 0,
+            ui_scale: 1.0,
+            compact: false,
         }
     }
 }

@@ -152,7 +152,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
 }
 
 /// Colour for upload figures.
-const UPLOAD: Color32 = Color32::from_rgb(120, 170, 255);
+const UPLOAD: Color32 = theme::INFO;
 
 /// A rounded surface with padding; `add` gets the inner width.
 fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
@@ -246,7 +246,7 @@ pub fn pending(
             egui::Align2::CENTER_CENTER,
             status,
             FontId::proportional(15.0),
-            Color32::from_gray(220),
+            theme::TEXT_SOFT,
         );
     });
     ui.add_space(18.0);
@@ -254,7 +254,7 @@ pub fn pending(
         ui.add_space(MARGIN);
         ui.vertical(|ui| {
             ui.set_max_width(available);
-            ui.add(Label::new(RichText::new(item.title.to_uppercase()).size(34.0).strong()).wrap());
+            ui.add(Label::new(RichText::new(&item.title).size(34.0).strong()).wrap());
             let meta = item.year.map_or_else(
                 || "Internet Archive".to_owned(),
                 |y| format!("{y}  ·  Internet Archive"),
@@ -270,7 +270,7 @@ pub fn pending(
                     theme::skeleton(ui, line, 6);
                 }
             } else {
-                theme::expandable_text(ui, &item.description, 15.0, Color32::from_gray(215), 4);
+                theme::expandable_text(ui, &item.description, 15.0, theme::TEXT_SOFT, 4);
             }
             if let Some(error) = snap.last_error.as_ref().filter(|_| !still_adding) {
                 ui.add_space(8.0);
@@ -320,8 +320,8 @@ fn playing_header(
                 .find(|e| e.playing)
                 .filter(|_| show.is_series);
             let heading = playing.map_or_else(
-                || show.title.to_uppercase(),
-                |ep| format!("{}  ·  {}", show.title.to_uppercase(), ep.label),
+                || show.title.clone(),
+                |ep| format!("{}  ·  {}", show.title, ep.label),
             );
             ui.add(Label::new(RichText::new(heading).size(34.0).strong()).wrap());
             let meta = theme::meta_line(show);
@@ -330,7 +330,7 @@ fn playing_header(
             }
             if !show.overview.is_empty() {
                 ui.add_space(6.0);
-                theme::expandable_text(ui, &show.overview, 15.0, Color32::from_gray(215), 3);
+                theme::expandable_text(ui, &show.overview, 15.0, theme::TEXT_SOFT, 3);
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {

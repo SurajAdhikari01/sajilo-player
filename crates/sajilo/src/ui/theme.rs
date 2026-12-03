@@ -6,47 +6,102 @@ use eframe::egui::{
 };
 use torrent::controller::{EpisodeView, ShowView};
 
-pub const BG: Color32 = Color32::from_rgb(9, 9, 11);
-pub const SURFACE: Color32 = Color32::from_rgb(24, 24, 29);
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(36, 36, 44);
-pub const TEXT: Color32 = Color32::from_rgb(244, 244, 246);
-pub const MUTED: Color32 = Color32::from_rgb(140, 140, 152);
-pub const ACCENT: Color32 = Color32::from_rgb(222, 72, 240);
-pub const GOOD: Color32 = Color32::from_rgb(110, 200, 130);
-pub const ERROR: Color32 = Color32::from_rgb(240, 100, 100);
+// Obsidian: near-black blue-grey surfaces, one crimson accent, emerald for "ready".
+/// The window background.
+pub const BG: Color32 = Color32::from_rgb(14, 16, 19);
+/// Cards, rows and controls.
+pub const SURFACE: Color32 = Color32::from_rgb(22, 26, 34);
+/// A surface under the pointer.
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(31, 37, 48);
+/// Text fields and wells, set into the page.
+pub const SUNKEN: Color32 = Color32::from_rgb(10, 12, 15);
+/// Hairlines around cards and controls.
+pub const BORDER: Color32 = Color32::from_rgb(39, 45, 55);
+pub const TEXT: Color32 = Color32::from_rgb(236, 238, 242);
+/// Body copy such as descriptions: a step below headings.
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(195, 200, 209);
+pub const MUTED: Color32 = Color32::from_rgb(139, 147, 161);
+pub const ACCENT: Color32 = Color32::from_rgb(229, 72, 77);
+/// The accent, darkened for fills behind white text.
+pub const ACCENT_DEEP: Color32 = Color32::from_rgb(170, 40, 48);
+pub const GOOD: Color32 = Color32::from_rgb(52, 211, 153);
+/// Emerald, darkened for fills behind white text.
+pub const GOOD_DEEP: Color32 = Color32::from_rgb(16, 122, 87);
+pub const WARN: Color32 = Color32::from_rgb(245, 184, 74);
+pub const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
+/// Upload and other secondary data.
+pub const INFO: Color32 = Color32::from_rgb(122, 167, 255);
 
 /// Page side margin.
 pub const MARGIN: f32 = 48.0;
 
-/// Dark theme with roomier controls.
-pub fn apply(ctx: &egui::Context) {
+/// The obsidian dark theme: flat surfaces with hairline borders, crimson only for
+/// what matters. `compact` tightens spacing.
+pub fn apply(ctx: &egui::Context, compact: bool) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
         v.panel_fill = BG;
         v.window_fill = SURFACE;
-        v.extreme_bg_color = Color32::from_rgb(8, 8, 10);
+        v.extreme_bg_color = SUNKEN;
+        v.faint_bg_color = SURFACE;
+        v.code_bg_color = SUNKEN;
         v.override_text_color = Some(TEXT);
-        v.window_corner_radius = CornerRadius::same(16);
-        v.window_stroke = Stroke::new(1.0, Color32::from_gray(50));
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+        v.window_corner_radius = CornerRadius::same(14);
+        v.menu_corner_radius = CornerRadius::same(10);
+        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.window_shadow = egui::epaint::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        };
+        v.popup_shadow = egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        };
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+        v.selection.stroke = Stroke::new(1.0, ACCENT);
         v.hyperlink_color = ACCENT;
+        v.warn_fg_color = WARN;
+        v.error_fg_color = ERROR;
         for w in [
             &mut v.widgets.inactive,
             &mut v.widgets.hovered,
             &mut v.widgets.active,
+            &mut v.widgets.open,
             &mut v.widgets.noninteractive,
         ] {
-            w.corner_radius = CornerRadius::same(10);
+            w.corner_radius = CornerRadius::same(8);
+            w.expansion = 0.0;
         }
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+        v.widgets.noninteractive.weak_bg_fill = SURFACE;
         v.widgets.inactive.weak_bg_fill = SURFACE;
-        v.widgets.inactive.bg_fill = SURFACE;
+        v.widgets.inactive.bg_fill = SURFACE_HOVER;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_SOFT);
         v.widgets.hovered.weak_bg_fill = SURFACE_HOVER;
         v.widgets.hovered.bg_fill = SURFACE_HOVER;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
-        style.spacing.button_padding = vec2(14.0, 7.0);
-        style.spacing.item_spacing = vec2(10.0, 8.0);
-        style.spacing.interact_size.y = 30.0;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(62, 70, 84));
+        v.widgets.hovered.fg_stroke = Stroke::new(1.5, TEXT);
+        v.widgets.active.weak_bg_fill = SURFACE_HOVER;
+        v.widgets.active.bg_fill = ACCENT;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        v.widgets.open.weak_bg_fill = SURFACE_HOVER;
+        v.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
+        if compact {
+            style.spacing.button_padding = vec2(10.0, 4.0);
+            style.spacing.item_spacing = vec2(8.0, 5.0);
+            style.spacing.interact_size.y = 26.0;
+        } else {
+            style.spacing.button_padding = vec2(14.0, 7.0);
+            style.spacing.item_spacing = vec2(10.0, 8.0);
+            style.spacing.interact_size.y = 30.0;
+        }
+        style.spacing.menu_margin = egui::Margin::same(8);
         // Slim sliders with a round knob and an accent fill, instead of the default oval.
         v.handle_shape = egui::style::HandleShape::Circle;
         v.slider_trailing_fill = true;
@@ -184,15 +239,15 @@ pub fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(
-            egui::RichText::new(text.to_uppercase())
+            egui::RichText::new(text)
                 .color(Color32::WHITE)
                 .size(15.0)
-                .strong()
-                .extra_letter_spacing(0.8),
+                .strong(),
         )
         .fill(ACCENT)
-        .corner_radius(24)
-        .min_size(vec2(150.0, 46.0)),
+        .stroke(Stroke::NONE)
+        .corner_radius(10)
+        .min_size(vec2(140.0, 44.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -200,15 +255,11 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
 /// A dark pill button.
 pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(
-            egui::RichText::new(text.to_uppercase())
-                .size(14.0)
-                .strong()
-                .extra_letter_spacing(0.8),
-        )
-        .fill(SURFACE)
-        .corner_radius(24)
-        .min_size(vec2(0.0, 46.0)),
+        egui::Button::new(egui::RichText::new(text).size(14.5).strong())
+            .fill(SURFACE_HOVER)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(10)
+            .min_size(vec2(0.0, 44.0)),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -230,19 +281,19 @@ pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
 /// Badge text and colour for where a title stands: playing, downloading or ready.
 pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
     if show.loading {
-        return Some(("Loading".to_owned(), Color32::from_gray(70)));
+        return Some(("Loading".to_owned(), SURFACE_HOVER));
     }
     let ep = next_episode(show)?;
     if ep.playing {
         return Some(("Playing".to_owned(), ACCENT));
     }
     if ep.size > 0 && ep.downloaded >= ep.size {
-        return Some(("Ready".to_owned(), Color32::from_rgb(40, 150, 90)));
+        return Some(("Ready".to_owned(), GOOD_DEEP));
     }
     ep.wanted.then(|| {
         (
             format!("↓ {:.0}%", ratio(ep.downloaded, ep.size) * 100.0),
-            Color32::from_rgb(120, 40, 140),
+            ACCENT_DEEP,
         )
     })
 }

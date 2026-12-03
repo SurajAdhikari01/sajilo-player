@@ -288,32 +288,20 @@ pub fn backdrop(ui: &Ui, show: &ShowView, rect: Rect) {
     theme::vertical_gradient(ui, fade, Color32::TRANSPARENT, BG);
 }
 
-/// Uppercase display title, details line and description.
+/// Display title, details line and description.
 pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_size: f32) {
-    ui.add(
-        Label::new(
-            RichText::new(show.title.to_uppercase())
-                .size(title_size)
-                .strong()
-                .extra_letter_spacing(0.5),
-        )
-        .wrap(),
-    );
+    ui.add(Label::new(RichText::new(&show.title).size(title_size).strong()).wrap());
     let meta = theme::meta_line(show);
     if !meta.is_empty() {
         ui.add_space(4.0);
-        ui.label(
-            RichText::new(meta)
-                .size(15.0)
-                .color(Color32::from_gray(200)),
-        );
+        ui.label(RichText::new(meta).size(15.0).color(theme::TEXT_SOFT));
     }
     if !show.overview.is_empty() {
         ui.add_space(10.0);
         let mut job = egui::text::LayoutJob::simple(
             show.overview.clone(),
             FontId::proportional(16.0),
-            Color32::from_gray(225),
+            theme::TEXT_SOFT,
             ui.available_width(),
         );
         job.wrap.max_rows = overview_lines;
@@ -649,7 +637,12 @@ fn up_next_card(ui: &mut Ui, row: &str, title: &TitleView, actions: &mut Vec<Act
         pos2(outer.left(), image.bottom() + 8.0),
         vec2(UP_NEXT_WIDTH, 40.0),
     );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.spacing_mut().item_spacing.y = 2.0;
     child.add(Label::new(RichText::new(&title.name).size(14.0).strong()).truncate());
     let mut line = next.label.clone();
     if let Some(name) = &next.name {

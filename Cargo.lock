@@ -4876,6 +4876,7 @@ dependencies = [
  "egui_extras",
  "glow",
  "image",
+ "jiff 1.0.3",
  "libmpv2",
  "lucide-icons",
  "rfd",

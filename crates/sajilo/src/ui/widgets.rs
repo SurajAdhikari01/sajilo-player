@@ -60,7 +60,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
         theme::paint_wrapped(
             ui,
             image.left_bottom() + vec2(18.0, -58.0),
-            &card.title.to_uppercase(),
+            card.title,
             FontId::proportional(24.0),
             Color32::from_white_alpha(230),
             image.width() - 36.0,

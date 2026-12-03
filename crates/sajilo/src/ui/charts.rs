@@ -12,7 +12,7 @@ pub struct Series<'a> {
 }
 
 /// Colour of a piece that is not downloaded.
-pub const EMPTY: Color32 = Color32::from_rgb(44, 44, 52);
+pub const EMPTY: Color32 = super::theme::BORDER;
 
 /// A line chart with soft area fills and a shared y axis starting at zero.
 /// `capacity` is how many samples fit across, so a short history grows in from the right.
@@ -239,7 +239,8 @@ pub fn bar_chart(ui: &mut Ui, bars: &[(String, Option<f64>)], unit: &str, width:
                 egui::Label::new(egui::RichText::new(label).size(13.0)),
             );
             let (rect, _) = ui.allocate_exact_size(vec2(width - 220.0, 18.0), Sense::hover());
-            ui.painter().rect_filled(rect, 4.0, Color32::from_gray(35));
+            ui.painter()
+                .rect_filled(rect, 4.0, super::theme::SURFACE_HOVER);
             if let Some(v) = value {
                 let filled = Rect::from_min_size(
                     rect.min,

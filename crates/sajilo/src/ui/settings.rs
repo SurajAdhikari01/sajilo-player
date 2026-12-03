@@ -37,6 +37,21 @@ pub fn show(
             ui.label(RichText::new("Changes are saved as you make them.").size(14.0).color(MUTED));
             ui.add_space(24.0);
 
+            section(ui, width, Icon::Palette, "Appearance", |ui| {
+                row(ui, "Interface size", "Scales text, posters and controls together.", |ui| {
+                    for scale in [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75] {
+                        let text = format!("{:.0}%", scale * 100.0);
+                        if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
+                            draft.ui_scale = scale;
+                        }
+                    }
+                });
+                divider(ui);
+                row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
+                    switch(ui, &mut draft.compact);
+                });
+            });
+
             section(ui, width, Icon::Play, "Playback", |ui| {
                 row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
                     switch(ui, &mut draft.autoplay_next);
@@ -285,7 +300,7 @@ fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
         ui.label(
             RichText::new(icons::with_label(Icon::TriangleAlert, &problem))
                 .size(12.0)
-                .color(Color32::from_rgb(240, 180, 80)),
+                .color(theme::WARN),
         );
     }
 }
@@ -534,7 +549,7 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
                 "Needs configuring first: use Configure, then install the URL it gives you.",
             ))
             .size(12.0)
-            .color(Color32::from_rgb(240, 180, 80)),
+            .color(theme::WARN),
         );
     }
     if busy {
@@ -974,7 +989,7 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
 /// A dark rounded text field of a given width.
 fn sized_field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool, width: f32) {
     egui::Frame::new()
-        .fill(Color32::from_rgb(14, 14, 18))
+        .fill(theme::SUNKEN)
         .corner_radius(10)
         .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(16)))
         .inner_margin(egui::Margin::symmetric(12, 8))
@@ -1034,13 +1049,7 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
 fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.label(icons::sized(icon, 15.0).color(ACCENT));
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .size(12.5)
-                .strong()
-                .extra_letter_spacing(1.0)
-                .color(MUTED),
-        );
+        ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
     });
     ui.add_space(8.0);
     egui::Frame::new()
@@ -1173,7 +1182,7 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 
 fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     egui::Frame::new()
-        .fill(Color32::from_rgb(14, 14, 18))
+        .fill(theme::SUNKEN)
         .corner_radius(10)
         .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(16)))
         .inner_margin(egui::Margin::symmetric(12, 8))

@@ -177,7 +177,7 @@ fn row(
         vec2(52.0, 24.0),
     );
     let badge_color = match quality {
-        "4K" => Color32::from_rgb(240, 190, 90),
+        "4K" => theme::WARN,
         "1080p" => ACCENT,
         _ => MUTED,
     };

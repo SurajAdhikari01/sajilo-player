@@ -33,7 +33,7 @@ use torrent::controller::{Command, Snapshot};
 use torrent::library::Settings;
 use torrent::subtitles::SubtitleQuery;
 
-use theme::{ACCENT, BG, ERROR, MARGIN, MUTED};
+use theme::{ACCENT, BG, ERROR, MARGIN, MUTED, TEXT};
 
 /// Something the viewer did this frame, applied after drawing.
 pub enum Action {
@@ -234,6 +234,10 @@ pub struct SajiloApp {
     awaiting_play: Option<Instant>,
     /// A title page to open on a given video (title id, video key).
     detail_focus: Option<(String, String)>,
+    /// The UI scale and density last applied.
+    look: Option<(f32, bool)>,
+    /// The app icon, for the top bar.
+    logo: Option<egui::TextureHandle>,
     expanded: std::collections::HashSet<String>,
     add_open: bool,
     link: String,
@@ -283,6 +287,8 @@ impl SajiloApp {
             indexer_search: search::State::default(),
             awaiting_play: None,
             detail_focus: None,
+            look: None,
+            logo: None,
             expanded: std::collections::HashSet::new(),
             add_open: false,
             link: String::new(),
@@ -568,72 +574,49 @@ impl SajiloApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            // Logo: accent tile with a play glyph, then the wordmark.
-            let (tile, tile_response) =
-                ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::click());
-            ui.painter().rect_filled(tile, 10.0, ACCENT);
-            ui.painter().text(
-                tile.center(),
-                Align2::CENTER_CENTER,
-                icons::icon(Icon::Play),
-                egui::FontId::proportional(20.0),
-                Color32::WHITE,
-            );
-            let word = ui.add(
-                egui::Label::new(
-                    RichText::new("SAJILO")
-                        .size(24.0)
-                        .strong()
-                        .extra_letter_spacing(2.0),
+            ui.add_space(MARGIN - 8.0);
+            // Logo: the app icon, then the wordmark.
+            let logo = self.logo.get_or_insert_with(|| {
+                ui.ctx().load_texture(
+                    "sajilo-logo",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [96, 96],
+                        &crate::app_icon::rgba(96, 0.0),
+                    ),
+                    egui::TextureOptions::LINEAR,
                 )
-                .sense(egui::Sense::click()),
+            });
+            let (tile, tile_response) =
+                ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::click());
+            egui::Image::new((logo.id(), tile.size())).paint_at(ui, tile);
+            ui.add_space(2.0);
+            let word = ui.add(
+                egui::Label::new(RichText::new("Sajilo").size(19.0).strong().color(TEXT))
+                    .sense(egui::Sense::click()),
             );
-            if tile_response.clicked()
+            if tile_response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
                 || word
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
             {
                 self.go(Screen::Home);
             }
-            ui.add_space(44.0);
+            ui.add_space(28.0);
             for (label, screen) in [
-                ("HOME", Screen::Home),
-                ("DISCOVER", Screen::Discover),
-                ("SEARCH", Screen::Search),
-                ("LIBRARY", Screen::Library),
-                ("LAB", Screen::Lab),
+                ("Home", Screen::Home),
+                ("Discover", Screen::Discover),
+                ("Search", Screen::Search),
+                ("Library", Screen::Library),
+                ("Lab", Screen::Lab),
             ] {
                 let active = self.screen == screen
-                    || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
-                let color = if active { Color32::WHITE } else { MUTED };
-                let link = ui.add(
-                    egui::Label::new(
-                        RichText::new(label)
-                            .size(14.5)
-                            .strong()
-                            .extra_letter_spacing(1.0)
-                            .color(color),
-                    )
-                    .sense(egui::Sense::click()),
-                );
-                if active {
-                    let r = link.rect;
-                    ui.painter().line_segment(
-                        [
-                            r.left_bottom() + vec2(0.0, 6.0),
-                            r.right_bottom() + vec2(0.0, 6.0),
-                        ],
-                        (2.0, ACCENT),
-                    );
-                }
-                if link
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                    || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)))
+                    || (screen == Screen::Search && matches!(self.screen, Screen::Detail(_)));
+                if nav_link(ui, label, active).clicked() {
                     self.go(screen);
                 }
-                ui.add_space(22.0);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -641,31 +624,47 @@ impl SajiloApp {
                 if self.settings_button(ui).clicked() {
                     self.go(Screen::Settings);
                 }
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 let add = egui::Button::new(
-                    RichText::new(icons::with_label(Icon::Plus, "ADD"))
-                        .size(14.0)
+                    RichText::new(icons::with_label(Icon::Plus, "Add"))
+                        .size(13.5)
                         .strong()
-                        .extra_letter_spacing(1.0)
                         .color(Color32::WHITE),
                 )
                 .fill(ACCENT)
-                .corner_radius(20)
-                .min_size(vec2(96.0, 40.0));
-                if ui.add(add).clicked() {
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(8)
+                .min_size(vec2(0.0, 34.0));
+                if ui
+                    .add(add)
+                    .on_hover_text("Add a magnet link, torrent URL or .torrent file")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     self.add_open = true;
                 }
-                ui.add_space(12.0);
-                let search_width = (ui.available_width() - 40.0).clamp(200.0, 520.0);
+                ui.add_space(10.0);
+                let search_width = (ui.available_width() - 24.0).clamp(180.0, 380.0);
+                let search_id = ui.make_persistent_id("library-search");
+                // "/" jumps to the search field from anywhere.
+                let typing = ui.ctx().memory(|m| m.focused().is_some());
+                if !typing && ui.input(|i| i.key_pressed(egui::Key::Slash)) {
+                    ui.ctx().memory_mut(|m| m.request_focus(search_id));
+                }
                 let search = ui.add(
                     TextEdit::singleline(&mut self.search)
-                        .hint_text(icons::with_label(Icon::Search, " Search"))
+                        .id(search_id)
+                        .hint_text(icons::with_label(Icon::Search, "Search your library    /"))
                         .desired_width(search_width)
-                        .margin(vec2(16.0, 11.0))
-                        .background_color(theme::SURFACE),
+                        .margin(vec2(12.0, 8.0))
+                        .background_color(theme::SUNKEN),
                 );
                 if search.changed() && !self.search.is_empty() {
                     self.screen = Screen::Home;
+                }
+                if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.search.clear();
+                    search.surrender_focus();
                 }
             });
         });
@@ -673,7 +672,7 @@ impl SajiloApp {
 
     /// A round gear button, lit while the Settings page is open.
     fn settings_button(&self, ui: &mut egui::Ui) -> egui::Response {
-        let (rect, response) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::click());
         let active = self.screen == Screen::Settings;
         let hover = ui
             .ctx()
@@ -681,14 +680,14 @@ impl SajiloApp {
         let fill = if active {
             ACCENT.gamma_multiply(0.22)
         } else {
-            theme::SURFACE.lerp_to_gamma(Color32::from_rgb(58, 58, 66), hover)
+            theme::SURFACE.lerp_to_gamma(theme::BORDER, hover)
         };
-        ui.painter().circle_filled(rect.center(), 20.0, fill);
+        ui.painter().rect_filled(rect, 8, fill);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
             icons::icon(Icon::Settings),
-            egui::FontId::proportional(19.0),
+            egui::FontId::proportional(17.0),
             if active { ACCENT } else { Color32::WHITE },
         );
         response
@@ -813,7 +812,7 @@ impl SajiloApp {
                 };
                 let mut entered = false;
                 Frame::new()
-                    .fill(Color32::from_rgb(14, 14, 18))
+                    .fill(theme::SUNKEN)
                     .corner_radius(12)
                     .stroke(egui::Stroke::new(1.0, border))
                     .inner_margin(egui::Margin::symmetric(14, 0))
@@ -1434,7 +1433,7 @@ impl SajiloApp {
             .anchor(Align2::RIGHT_BOTTOM, [-20.0, -20.0])
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(Color32::from_rgb(45, 30, 32))
+                    .fill(Color32::from_rgb(52, 24, 27))
                     .corner_radius(10)
                     .inner_margin(12)
                     .stroke((1.0, ERROR))
@@ -1464,6 +1463,16 @@ impl eframe::App for SajiloApp {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(500));
         let snap = self.snapshot.borrow().clone();
+        // Appearance from Settings: density, and UI scale through egui's zoom.
+        let look = (
+            snap.settings.ui_scale.clamp(0.75, 1.75),
+            snap.settings.compact,
+        );
+        if snap.ready && self.look != Some(look) {
+            self.look = Some(look);
+            theme::apply(&ctx, look.1);
+            ctx.set_zoom_factor(look.0);
+        }
         if let Some(preview) = &mut self.preview {
             preview.begin_frame(&ctx, frame);
         }
@@ -1771,4 +1780,35 @@ fn local_key_matches(episode: &torrent::controller::EpisodeView, key: &str, vide
     } else {
         key.strip_prefix('f').and_then(|n| n.parse::<usize>().ok()) == Some(episode.file_id)
     }
+}
+
+/// A top-bar link: muted text, with a soft pill behind the page you are on.
+fn nav_link(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), egui::FontId::proportional(14.0), TEXT);
+    let size = galley.size() + vec2(24.0, 14.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    if active {
+        ui.painter().rect_filled(rect, 8, theme::SURFACE_HOVER);
+    } else if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 8, theme::SURFACE.gamma_multiply(hover));
+    }
+    let color = if active {
+        TEXT
+    } else {
+        MUTED.lerp_to_gamma(theme::TEXT_SOFT, hover)
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        color,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
