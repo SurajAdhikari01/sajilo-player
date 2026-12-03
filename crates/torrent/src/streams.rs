@@ -1,0 +1,610 @@
+//! Finding ways to watch one film or episode.
+//!
+//! For a [`Target`] (a title, and for a series one episode), Sajilo asks every
+//! enabled add-on that serves streams and every enabled indexer at the same time:
+//!
+//! - add-ons get the Stremio video id (`tt1632701` or `tt1632701:4:2`);
+//! - indexers get text searches: `Name Year` for a film, and for an episode both
+//!   `Name S04E02` and `Name S04` (season packs).
+//!
+//! Answers become [`Candidate`]s: a direct HTTP(S) link, or a torrent (magnet or
+//! `.torrent` link, with the file index and trackers an add-on gave). Indexer
+//! releases for another episode or another show are dropped; season packs are
+//! kept and marked, and the episode's file is found once the torrent's file list
+//! is known. Duplicates are merged by info hash, keeping every source, and the
+//! list is ranked: already downloaded first, then quality, seeders and size.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::addon::Stream;
+use crate::indexer::{self, Category, Query, SearchResult, aggregate};
+use crate::library::TitleKind;
+use crate::title::parse_release_name;
+
+/// How long add-ons and indexers get to answer.
+pub const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What to find streams for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// Film or series.
+    pub kind: TitleKind,
+    /// The title's name, for indexer searches.
+    pub name: String,
+    /// Release year, for film searches.
+    pub year: Option<u16>,
+    /// `IMDb` id, needed for add-ons.
+    pub imdb_id: Option<String>,
+    /// Season and episode, for a series.
+    pub episode: Option<(u32, u32)>,
+}
+
+impl Target {
+    /// The Stremio video id, when the `IMDb` id is known.
+    #[must_use]
+    pub fn video_id(&self) -> Option<String> {
+        let imdb = self.imdb_id.as_ref()?;
+        Some(match self.episode {
+            Some((season, episode)) => format!("{imdb}:{season}:{episode}"),
+            None => imdb.clone(),
+        })
+    }
+
+    /// The text searches to send indexers.
+    #[must_use]
+    pub fn queries(&self) -> Vec<String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Vec::new();
+        }
+        match (self.kind, self.episode) {
+            (TitleKind::Series, Some((season, episode))) => vec![
+                format!("{name} S{season:02}E{episode:02}"),
+                format!("{name} S{season:02}"),
+            ],
+            _ => vec![
+                self.year
+                    .map_or_else(|| name.to_owned(), |y| format!("{name} {y}")),
+            ],
+        }
+    }
+
+    const fn category(&self) -> Category {
+        match self.kind {
+            TitleKind::Movie => Category::Movies,
+            TitleKind::Series => Category::Tv,
+        }
+    }
+}
+
+/// How to play a candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A direct link mpv opens itself.
+    Http {
+        /// The URL (http or https).
+        url: String,
+    },
+    /// A torrent.
+    Torrent {
+        /// Info hash, when known.
+        infohash: Option<String>,
+        /// What to add: a magnet (with trackers) or a `.torrent` link.
+        link: String,
+        /// The file to play, when the source said.
+        file_idx: Option<usize>,
+        /// Trackers the source named.
+        trackers: Vec<String>,
+        /// A whole season rather than one episode: the file is found by name.
+        season_pack: bool,
+    },
+}
+
+/// One way to watch, as shown in the stream picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// Release or stream name.
+    pub title: String,
+    /// Extra detail from the source (an add-on's description).
+    pub detail: String,
+    /// Add-ons and indexers that offered it.
+    pub sources: Vec<String>,
+    /// How to play it.
+    pub source: Source,
+    /// `2160p`, `1080p`, `720p` or `480p`, when the name says.
+    pub quality: Option<String>,
+    /// Size in bytes, when known.
+    pub size: Option<u64>,
+    /// Seeders, when known.
+    pub seeders: Option<u32>,
+    /// Already in the library and downloaded.
+    pub local: bool,
+}
+
+impl Candidate {
+    fn infohash(&self) -> Option<&str> {
+        match &self.source {
+            Source::Torrent { infohash, .. } => infohash.as_deref(),
+            Source::Http { .. } => None,
+        }
+    }
+}
+
+/// A magnet link for `infohash`, named `name`, announcing to `trackers`.
+#[must_use]
+pub fn magnet(infohash: &str, name: &str, trackers: &[String]) -> String {
+    let mut link = format!("magnet:?xt=urn:btih:{infohash}");
+    if !name.is_empty() {
+        link.push_str("&dn=");
+        link.push_str(&crate::addon::encode_component(name));
+    }
+    for tracker in trackers {
+        link.push_str("&tr=");
+        link.push_str(&crate::addon::encode_component(tracker));
+    }
+    link
+}
+
+/// The quality tag in a release name, normalised (`4k` → `2160p`).
+#[must_use]
+pub fn quality_of(name: &str) -> Option<String> {
+    parse_release_name(name).quality.map(|q| {
+        if q.eq_ignore_ascii_case("4k") {
+            "2160p".to_owned()
+        } else {
+            q.to_ascii_lowercase()
+        }
+    })
+}
+
+/// An add-on's streams as candidates. Links that aren't http(s), magnets or info
+/// hashes (`ytId`, `externalUrl`, `file:`) are skipped.
+#[must_use]
+pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
+    streams
+        .into_iter()
+        .filter_map(|stream| {
+            let name = stream.name.clone().unwrap_or_default();
+            let detail = stream.description.clone().unwrap_or_default();
+            let filename = stream.behavior_hints.filename.clone();
+            let label_source = format!("{name} {detail} {}", filename.as_deref().unwrap_or(""));
+            let title = filename
+                .clone()
+                .or_else(|| detail.lines().next().map(str::to_owned))
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| name.replace('\n', " "));
+            let source = if let Some(hash) = stream
+                .info_hash
+                .as_deref()
+                .and_then(aggregate::normalize_infohash)
+            {
+                let trackers = stream.trackers();
+                Source::Torrent {
+                    link: magnet(&hash, filename.as_deref().unwrap_or(&title), &trackers),
+                    infohash: Some(hash),
+                    file_idx: stream.file_idx,
+                    trackers,
+                    season_pack: false,
+                }
+            } else {
+                let url = stream
+                    .url
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+                Source::Http { url }
+            };
+            Some(Candidate {
+                title,
+                detail,
+                sources: vec![addon.to_owned()],
+                source,
+                quality: quality_of(&label_source),
+                size: stream.behavior_hints.video_size,
+                seeders: seeders_in(&label_source),
+                local: false,
+            })
+        })
+        .collect()
+}
+
+/// "👤 42" or "Seeders: 42" in an add-on's text, which is how many add-ons give it.
+fn seeders_in(text: &str) -> Option<u32> {
+    let after = text
+        .find('👤')
+        .map(|i| &text[i + '👤'.len_utf8()..])
+        .or_else(|| {
+            let lower = text.to_ascii_lowercase();
+            lower
+                .find("seeders:")
+                .map(|i| &text[i + "seeders:".len()..])
+        })?;
+    let digits: String = after
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Whether a release name fits the target: the show's words are in it, and for an
+/// episode it is that episode or a pack of its season. Returns `Some(is_pack)`.
+#[must_use]
+pub fn fits(release: &str, target: &Target) -> Option<bool> {
+    let name_words = aggregate::words(&target.name);
+    let release_words = aggregate::words(release);
+    if !name_words.iter().all(|w| release_words.contains(w)) {
+        return None;
+    }
+    let Some((season, episode)) = target.episode else {
+        return Some(false);
+    };
+    let tags: Vec<(u32, Option<u32>)> = release_words
+        .iter()
+        .filter_map(|w| season_episode(w))
+        .collect();
+    if tags.iter().any(|&(s, e)| s == season && e == Some(episode)) {
+        return Some(false);
+    }
+    // A season pack names the season without episodes ("S04", "Season 4").
+    let pack = tags.iter().any(|&(s, e)| s == season && e.is_none())
+        || (tags.is_empty() && parse_release_name(release).season == Some(season));
+    pack.then_some(true)
+}
+
+/// `s04e02` → (4, Some(2)), `s04` → (4, None).
+fn season_episode(word: &str) -> Option<(u32, Option<u32>)> {
+    let rest = word.strip_prefix('s')?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    let season = digits.parse().ok()?;
+    let after = &rest[digits.len()..];
+    if after.is_empty() {
+        return Some((season, None));
+    }
+    let episode = after.strip_prefix('e')?;
+    (episode.chars().all(|c| c.is_ascii_digit()) && !episode.is_empty())
+        .then(|| (season, episode.parse().ok()))
+}
+
+/// Indexer results as candidates, keeping only releases that fit the target.
+#[must_use]
+pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candidate> {
+    results
+        .into_iter()
+        .filter_map(|r| {
+            let season_pack = fits(&r.title, target)?;
+            let infohash = r.infohash.clone().or_else(|| aggregate::infohash(&r.link));
+            let sources = if r.origins.is_empty() {
+                vec![r.indexer.clone()]
+            } else {
+                r.origins.iter().map(|o| o.indexer.clone()).collect()
+            };
+            Some(Candidate {
+                quality: quality_of(&r.title),
+                title: r.title,
+                detail: String::new(),
+                sources,
+                source: Source::Torrent {
+                    infohash,
+                    link: r.link,
+                    file_idx: None,
+                    trackers: Vec::new(),
+                    season_pack,
+                },
+                size: r.size,
+                seeders: r.seeders,
+                local: false,
+            })
+        })
+        .collect()
+}
+
+/// Folds duplicates together (same info hash, or same direct URL), keeping every
+/// source, the highest seeder count, and the details an add-on gave (file index,
+/// trackers), which an indexer result lacks.
+#[must_use]
+pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut merged: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        let same = merged
+            .iter_mut()
+            .find(|m| match (&m.source, &candidate.source) {
+                (Source::Http { url: a }, Source::Http { url: b }) => a == b,
+                _ => m.infohash().is_some() && m.infohash() == candidate.infohash(),
+            });
+        let Some(kept) = same else {
+            merged.push(candidate);
+            continue;
+        };
+        for source in candidate.sources {
+            if !kept.sources.contains(&source) {
+                kept.sources.push(source);
+            }
+        }
+        kept.seeders = kept.seeders.max(candidate.seeders);
+        kept.size = kept.size.or(candidate.size);
+        kept.quality = kept.quality.take().or(candidate.quality);
+        if let (
+            Source::Torrent {
+                file_idx,
+                trackers,
+                season_pack,
+                ..
+            },
+            Source::Torrent {
+                file_idx: other_idx,
+                trackers: other_trackers,
+                season_pack: other_pack,
+                ..
+            },
+        ) = (&mut kept.source, candidate.source)
+        {
+            *file_idx = file_idx.or(other_idx);
+            *season_pack = *season_pack && other_pack;
+            for tracker in other_trackers {
+                if !trackers.contains(&tracker) {
+                    trackers.push(tracker);
+                }
+            }
+        }
+    }
+    merged
+}
+
+fn quality_rank(quality: Option<&str>) -> u8 {
+    match quality {
+        Some("2160p") => 4,
+        Some("1080p") => 3,
+        Some("720p") => 2,
+        Some("480p") => 1,
+        _ => 0,
+    }
+}
+
+/// Best first: downloaded already, then quality, then seeders (direct links count
+/// as well seeded), then single episodes over packs, then smaller files.
+pub fn rank(candidates: &mut [Candidate]) {
+    candidates.sort_by_key(|c| {
+        let (seeders, pack) = match &c.source {
+            Source::Http { .. } => (u32::MAX, false),
+            Source::Torrent { season_pack, .. } => (c.seeders.unwrap_or(0), *season_pack),
+        };
+        (
+            std::cmp::Reverse(c.local),
+            std::cmp::Reverse(quality_rank(c.quality.as_deref())),
+            std::cmp::Reverse(seeders.min(1000) / 10),
+            pack,
+            c.size.unwrap_or(u64::MAX),
+        )
+    });
+}
+
+/// An add-on to ask: name, base URL and whether it may be local.
+#[derive(Debug, Clone)]
+pub struct AddonTarget {
+    /// Name shown as the source.
+    pub name: String,
+    /// Base URL.
+    pub base: String,
+    /// May be on the local network.
+    pub allow_local: bool,
+}
+
+/// What a search found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Ranked candidates.
+    pub candidates: Vec<Candidate>,
+    /// Sources that failed, with why.
+    pub failures: Vec<(String, String)>,
+}
+
+/// Asks every add-on and indexer at once and returns the merged, ranked list.
+pub async fn find(
+    target: &Target,
+    addons: Vec<AddonTarget>,
+    indexers: Vec<Arc<dyn indexer::Source>>,
+) -> Found {
+    let mut jobs: tokio::task::JoinSet<(String, Result<Vec<Candidate>, String>)> =
+        tokio::task::JoinSet::new();
+    if let Some(video_id) = target.video_id() {
+        let kind = target.kind.stremio();
+        for addon in addons {
+            let video_id = video_id.clone();
+            jobs.spawn(async move {
+                let ask = crate::addon::client::Target {
+                    base: &addon.base,
+                    allow_local: addon.allow_local,
+                };
+                let answer = tokio::time::timeout(TIMEOUT, ask.streams(kind, &video_id))
+                    .await
+                    .unwrap_or(Err(indexer::SourceError::TimedOut));
+                let result = answer
+                    .map(|streams| from_addon(streams, &addon.name))
+                    .map_err(|e| e.to_string());
+                (addon.name, result)
+            });
+        }
+    }
+    let mut found = Found::default();
+    if !indexers.is_empty() {
+        for text in target.queries() {
+            let query = Query::new(&text, target.category().ids());
+            let answers = indexer::search(indexers.clone(), &query, TIMEOUT).await;
+            let combined = aggregate::combine(answers, &text, 0, query.limit);
+            for failure in combined.failures {
+                if !found.failures.contains(&failure) {
+                    found.failures.push(failure);
+                }
+            }
+            found
+                .candidates
+                .extend(from_indexers(combined.results, target));
+        }
+    }
+    while let Some(joined) = jobs.join_next().await {
+        match joined {
+            Ok((_, Ok(candidates))) => found.candidates.extend(candidates),
+            Ok((name, Err(why))) => {
+                tracing::warn!(addon = %name, error = %why, "add-on streams failed");
+                found.failures.push((name, why));
+            }
+            Err(e) => tracing::error!(error = %e, "stream search task failed"),
+        }
+    }
+    found.candidates = merge(found.candidates);
+    rank(&mut found.candidates);
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn episode() -> Target {
+        Target {
+            kind: TitleKind::Series,
+            name: "Suits".to_owned(),
+            year: Some(2011),
+            imdb_id: Some("tt1632701".to_owned()),
+            episode: Some((4, 2)),
+        }
+    }
+
+    #[test]
+    fn builds_ids_and_queries() {
+        let target = episode();
+        assert_eq!(target.video_id().as_deref(), Some("tt1632701:4:2"));
+        assert_eq!(target.queries(), ["Suits S04E02", "Suits S04"]);
+        let film = Target {
+            kind: TitleKind::Movie,
+            name: "Sintel".to_owned(),
+            year: Some(2010),
+            imdb_id: None,
+            episode: None,
+        };
+        assert_eq!(film.video_id(), None, "add-ons need an IMDb id");
+        assert_eq!(film.queries(), ["Sintel 2010"]);
+    }
+
+    #[test]
+    fn keeps_releases_of_the_episode_or_its_season() {
+        let target = episode();
+        assert_eq!(fits("Suits.S04E02.1080p.WEB", &target), Some(false));
+        assert_eq!(fits("Suits S04 Complete 720p", &target), Some(true));
+        assert_eq!(fits("Suits.Season.4.1080p", &target), Some(true));
+        assert_eq!(fits("Suits.S04E03.1080p", &target), None, "another episode");
+        assert_eq!(fits("Suits.S05.1080p", &target), None, "another season");
+        assert_eq!(fits("Lawsuits.S04E02", &target), None, "another show");
+        assert_eq!(
+            fits("Suits.S01-S09.Complete", &target),
+            None,
+            "multi-season packs need care"
+        );
+    }
+
+    #[test]
+    fn reads_addon_streams() {
+        let streams: Vec<Stream> = serde_json::from_str(
+            r#"[
+                {"name": "Example\n1080p", "title": "Suits.S04E02.1080p.BluRay\n👤 37 💾 1.2 GB",
+                 "infoHash": "ABCDEF0123456789ABCDEF0123456789ABCDEF01", "fileIdx": 5,
+                 "sources": ["tracker:udp://tracker.example.org:1337/announce"]},
+                {"name": "Direct 720p", "url": "https://cdn.example.org/s04e02.mp4",
+                 "behaviorHints": {"videoSize": 900, "filename": "Suits.S04E02.720p.mp4"}},
+                {"name": "File", "url": "file:///etc/passwd"},
+                {"name": "Trailer", "ytId": "abc"}
+            ]"#,
+        )
+        .unwrap_or_default();
+        let candidates = from_addon(streams, "Example");
+        assert_eq!(candidates.len(), 2, "file: and YouTube streams are skipped");
+        let torrent = &candidates[0];
+        assert_eq!(torrent.title, "Suits.S04E02.1080p.BluRay");
+        assert_eq!(torrent.seeders, Some(37));
+        assert_eq!(torrent.quality.as_deref(), Some("1080p"));
+        let Source::Torrent {
+            link,
+            file_idx,
+            trackers,
+            ..
+        } = &torrent.source
+        else {
+            unreachable!("a torrent");
+        };
+        assert_eq!(*file_idx, Some(5));
+        assert_eq!(trackers, &["udp://tracker.example.org:1337/announce"]);
+        assert!(
+            link.starts_with("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&dn=")
+        );
+        assert!(link.contains("&tr=udp%3A%2F%2Ftracker.example.org%3A1337%2Fannounce"));
+        let direct = &candidates[1];
+        assert_eq!(direct.title, "Suits.S04E02.720p.mp4");
+        assert_eq!(direct.size, Some(900));
+    }
+
+    #[test]
+    fn merges_addon_and_indexer_copies_and_ranks() {
+        let target = episode();
+        let addon = from_addon(
+            serde_json::from_str(
+                r#"[{"name": "A", "title": "Suits.S04E02.720p", "infoHash": "abcdef0123456789abcdef0123456789abcdef01", "fileIdx": 2,
+                     "sources": ["tracker:udp://t.example.org:1/announce"]}]"#,
+            )
+            .unwrap_or_default(),
+            "Addon",
+        );
+        let indexer = from_indexers(
+            vec![
+                SearchResult {
+                    title: "Suits.S04E02.720p.HDTV".to_owned(),
+                    indexer: "Mine".to_owned(),
+                    link: "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01".to_owned(),
+                    seeders: Some(80),
+                    ..SearchResult::default()
+                },
+                SearchResult {
+                    title: "Suits.S04.1080p.BluRay".to_owned(),
+                    indexer: "Mine".to_owned(),
+                    link: "https://indexer.example/pack.torrent".to_owned(),
+                    seeders: Some(5),
+                    ..SearchResult::default()
+                },
+                SearchResult {
+                    title: "Suits.S04E09.1080p".to_owned(),
+                    indexer: "Mine".to_owned(),
+                    link: "https://indexer.example/e9.torrent".to_owned(),
+                    ..SearchResult::default()
+                },
+            ],
+            &target,
+        );
+        assert_eq!(indexer.len(), 2, "the wrong episode is dropped");
+        let mut all = merge([addon, indexer].concat());
+        rank(&mut all);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].title, "Suits.S04.1080p.BluRay", "quality first");
+        assert!(matches!(
+            all[0].source,
+            Source::Torrent {
+                season_pack: true,
+                ..
+            }
+        ));
+        let merged = &all[1];
+        assert_eq!(merged.sources, ["Addon", "Mine"]);
+        assert_eq!(merged.seeders, Some(80));
+        assert!(
+            matches!(&merged.source, Source::Torrent { file_idx: Some(2), trackers, .. } if trackers.len() == 1)
+        );
+    }
+
+    #[test]
+    fn finds_seeders_in_addon_text() {
+        assert_eq!(seeders_in("👤 12 💾 3 GB"), Some(12));
+        assert_eq!(seeders_in("Seeders: 7"), Some(7));
+        assert_eq!(seeders_in("nothing"), None);
+    }
+}

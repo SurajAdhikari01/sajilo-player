@@ -26,6 +26,7 @@ pub mod metadata;
 pub mod planner;
 pub mod player;
 pub mod stream_server;
+pub mod streams;
 pub mod subtitles;
 pub mod title;
 pub mod torznab_server;

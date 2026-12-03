@@ -113,6 +113,16 @@ pub enum Command {
         /// Start playing its first video (the one picked, for several) once loaded.
         play: bool,
     },
+    /// Look for ways to watch a film or episode: streams from add-ons and releases
+    /// from indexers, merged into `Snapshot::streams`.
+    FindStreams(Box<StreamRequest>),
+    /// Play one of the found streams.
+    PlayStream {
+        /// The film or episode.
+        request: Box<StreamRequest>,
+        /// The chosen stream.
+        candidate: Box<crate::streams::Candidate>,
+    },
     /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
     InstallAddon {
         /// What the viewer pasted.
@@ -232,6 +242,40 @@ pub struct SearchView {
     pub answered: usize,
     /// Links being fetched to be added.
     pub resolving: Vec<String>,
+}
+
+/// A film or episode to find streams for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamRequest {
+    /// The title: added to the library when something is played, if it isn't yet.
+    pub title: crate::library::Title,
+    /// `movie`, or `season:episode` such as `4:2`.
+    pub video_key: String,
+}
+
+/// State of the stream picker.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamsView {
+    /// The title searched.
+    pub title_id: String,
+    /// The video searched.
+    pub video_key: String,
+    /// A search is in flight.
+    pub loading: bool,
+    /// Ways to watch, best first.
+    pub candidates: Vec<crate::streams::Candidate>,
+    /// Add-ons and indexers that failed, with why.
+    pub failures: Vec<(String, String)>,
+    /// What's happening with the chosen stream, or why it can't play.
+    pub message: Option<String>,
+}
+
+/// A stream being added: which title and episode it is for.
+#[derive(Debug, Clone)]
+struct StreamTarget {
+    title: crate::library::Title,
+    video_key: String,
+    file_idx: Option<usize>,
 }
 
 /// An installed add-on as the window shows it. The manifest URL isn't included:
@@ -440,6 +484,10 @@ pub struct Snapshot {
     pub server: ServerStatus,
     /// Installed Stremio add-ons.
     pub addons: AddonsView,
+    /// The stream picker.
+    pub streams: StreamsView,
+    /// Title id and video key of a direct (HTTP) stream playing now.
+    pub now_playing_direct: Option<(String, String)>,
     /// Prefetch experiment results.
     pub lab: LabView,
     /// Subtitle search results.
@@ -457,6 +505,8 @@ enum CatalogReply {
         result: Result<crate::addon::Manifest, String>,
     },
     AddonTested(String, Result<String, String>),
+    Streams(String, String, crate::streams::Found),
+    StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
     Indexers(String, u32, indexer::aggregate::Combined),
     Resolved(String, bool, anyhow::Result<indexer::Resolved>),
     Shelves(anyhow::Result<Vec<Shelf>>),
@@ -552,6 +602,9 @@ pub async fn run(
                 crate::addon::store::AddonStore::default()
             }),
         addons_path: data_dir.join("addons.json"),
+        streams: StreamsView::default(),
+        stream_targets: HashMap::new(),
+        playing_direct: None,
         addon_install: false,
         addon_busy: Vec::new(),
         addon_message: None,
@@ -580,6 +633,11 @@ pub async fn run(
 }
 
 struct Controller {
+    streams: StreamsView,
+    /// Stream torrents being added, by source.
+    stream_targets: HashMap<String, StreamTarget>,
+    /// Title id and video key of a direct stream playing now.
+    playing_direct: Option<(String, String)>,
     addons: crate::addon::store::AddonStore,
     addons_path: PathBuf,
     addon_install: bool,
@@ -709,13 +767,19 @@ impl Controller {
                 let (_, handle) = self.choosing.remove(index);
                 if files.is_empty() {
                     self.play_sources.remove(&source);
+                    self.stream_targets.remove(&source);
                     return self.drop_unused(&handle).await;
+                }
+                // Picked by hand for a stream: that file is the episode.
+                if let Some(target) = self.stream_targets.get_mut(&source) {
+                    target.file_idx = files.first().copied();
                 }
                 self.register(&source, handle, None, Some(files.into_iter().collect()))
                     .await?;
             }
             Command::CancelAdd(source) => {
                 self.play_sources.remove(&source);
+                self.stream_targets.remove(&source);
                 if let Some(index) = self.choosing.iter().position(|(c, _)| c.source == source) {
                     let (_, handle) = self.choosing.remove(index);
                     self.drop_unused(&handle).await?;
@@ -812,6 +876,11 @@ impl Controller {
                 if !in_flight {
                     self.spawn_add(source);
                 }
+            }
+            Command::FindStreams(request) => self.find_streams(*request),
+            Command::PlayStream { request, candidate } => {
+                self.last_error = None;
+                self.play_stream(*request, *candidate).await?;
             }
             Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
                 Ok(url) => {
@@ -1124,6 +1193,369 @@ impl Controller {
         }
     }
 
+    /// Subtitle and audio languages for a title: its own choice, else Settings.
+    fn languages_for(&self, title: Option<&crate::library::Title>) -> (String, String) {
+        let settings = &self.library.settings;
+        let pick = |own: Option<&String>, fallback: &String| {
+            own.filter(|l| !l.trim().is_empty())
+                .unwrap_or(fallback)
+                .clone()
+        };
+        (
+            pick(
+                title.and_then(|t| t.preferred_subtitle_lang.as_ref()),
+                &settings.subtitle_languages,
+            ),
+            pick(
+                title.and_then(|t| t.preferred_audio_lang.as_ref()),
+                &settings.audio_languages,
+            ),
+        )
+    }
+
+    fn find_streams(&mut self, request: StreamRequest) {
+        let title = self
+            .library
+            .title(&request.title.id)
+            .cloned()
+            .unwrap_or(request.title);
+        let imdb_id = title
+            .imdb_id
+            .clone()
+            .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()));
+        let target = crate::streams::Target {
+            kind: title.kind,
+            name: title.name.clone(),
+            year: title.metadata.as_ref().and_then(|m| m.year),
+            imdb_id,
+            episode: crate::library::parse_episode_key(&request.video_key),
+        };
+        let video_id = target.video_id().unwrap_or_default();
+        let addons: Vec<crate::streams::AddonTarget> = self
+            .addons
+            .serving("stream", title.kind.stremio(), &video_id)
+            .map(|a| crate::streams::AddonTarget {
+                name: a.manifest.name.clone(),
+                base: a.base(),
+                allow_local: a.allow_local,
+            })
+            .collect();
+        let indexers = indexer::sources(&self.library.settings.indexers);
+        self.streams = StreamsView {
+            title_id: title.id.clone(),
+            video_key: request.video_key.clone(),
+            loading: true,
+            candidates: self.local_candidates(&title.id, &request.video_key),
+            ..StreamsView::default()
+        };
+        let (tx, title_id, key) = (self.catalog_tx.clone(), title.id, request.video_key);
+        tokio::spawn(async move {
+            let found = crate::streams::find(&target, addons, indexers).await;
+            let _closed_receiver_is_fine =
+                tx.send(CatalogReply::Streams(title_id, key, found)).await;
+        });
+    }
+
+    /// Torrents already in the library that hold this video.
+    fn local_candidates(&self, title_id: &str, video_key: &str) -> Vec<crate::streams::Candidate> {
+        self.library
+            .downloads
+            .iter()
+            .filter(|d| d.title_id == title_id)
+            .filter_map(|d| {
+                let file = d.file_for(video_key)?;
+                (!d.deleted.contains(&file)).then(|| crate::streams::Candidate {
+                    title: d.name.clone(),
+                    detail: String::new(),
+                    sources: vec!["My Library".to_owned()],
+                    source: crate::streams::Source::Torrent {
+                        infohash: Some(d.id.clone()),
+                        link: d.source.clone(),
+                        file_idx: Some(file),
+                        trackers: Vec::new(),
+                        season_pack: false,
+                    },
+                    quality: crate::streams::quality_of(&d.name),
+                    size: None,
+                    seeders: None,
+                    local: true,
+                })
+            })
+            .collect()
+    }
+
+    async fn play_stream(
+        &mut self,
+        request: StreamRequest,
+        candidate: crate::streams::Candidate,
+    ) -> anyhow::Result<()> {
+        if self.library.title(&request.title.id).is_none() {
+            self.library.titles.push(crate::library::Title {
+                added_at: now_secs(),
+                ..request.title.clone()
+            });
+            self.dirty = true;
+        }
+        let title = self
+            .library
+            .title(&request.title.id)
+            .cloned()
+            .unwrap_or_else(|| request.title.clone());
+        match candidate.source {
+            crate::streams::Source::Http { url } => {
+                let allow_local = self
+                    .addons
+                    .addons
+                    .iter()
+                    .any(|a| a.allow_local && candidate.sources.contains(&a.manifest.name));
+                self.play_direct(&title, &request.video_key, &url, allow_local)
+                    .await
+            }
+            crate::streams::Source::Torrent {
+                infohash,
+                link,
+                file_idx,
+                ..
+            } => {
+                let target = StreamTarget {
+                    title,
+                    video_key: request.video_key,
+                    file_idx,
+                };
+                self.streams.message = Some("Loading the torrent…".to_owned());
+                // Already in the library: play from it.
+                if let Some(hash) = infohash
+                    && let Some(download) = self.library.download(&hash)
+                {
+                    let source = download.source.clone();
+                    if self.loaded.contains_key(&hash) {
+                        return self.finish_stream(&hash, &source, target).await;
+                    }
+                    self.stream_targets.insert(source, target);
+                    return Ok(());
+                }
+                if link.starts_with("magnet:") {
+                    self.add_stream_source(link, target);
+                } else {
+                    let tx = self.catalog_tx.clone();
+                    tokio::spawn(async move {
+                        let resolved = indexer::resolve(&link).await;
+                        let _closed_receiver_is_fine = tx
+                            .send(CatalogReply::StreamLink(Box::new(target), resolved))
+                            .await;
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Adds a stream's torrent; once it loads, `register` hands it to
+    /// `finish_stream`.
+    /// Adds a stream's torrent once its link has been followed.
+    async fn stream_link(
+        &mut self,
+        target: StreamTarget,
+        resolved: anyhow::Result<indexer::Resolved>,
+    ) -> anyhow::Result<()> {
+        let source = match resolved {
+            Ok(indexer::Resolved::Magnet(magnet)) => magnet,
+            Ok(indexer::Resolved::Torrent(bytes)) => self.save_torrent(&bytes).await?,
+            Err(e) => {
+                self.streams.message = Some(format!("Couldn't load that stream: {e:#}"));
+                return Ok(());
+            }
+        };
+        self.add_stream_source(source, target);
+        Ok(())
+    }
+
+    /// Shows what a stream search found, with the library's own copies first.
+    fn streams_found(&mut self, title_id: &str, video_key: &str, found: crate::streams::Found) {
+        if self.streams.title_id != title_id || self.streams.video_key != video_key {
+            return;
+        }
+        let mut candidates = self.local_candidates(title_id, video_key);
+        candidates.extend(found.candidates);
+        let mut candidates = crate::streams::merge(candidates);
+        crate::streams::rank(&mut candidates);
+        self.streams.candidates = candidates;
+        self.streams.failures = found.failures;
+        self.streams.loading = false;
+    }
+
+    fn add_stream_source(&mut self, source: String, target: StreamTarget) {
+        let known = self.show_for_source(&source).is_some();
+        self.stream_targets.insert(source.clone(), target);
+        if !known {
+            self.adding.push(source.clone());
+            self.spawn_add(source);
+        }
+    }
+
+    /// Saves a downloaded `.torrent` in the data folder and returns its path.
+    async fn save_torrent(&self, bytes: &[u8]) -> anyhow::Result<String> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(bytes, &mut hasher);
+        let id = std::hash::Hasher::finish(&hasher);
+        tokio::fs::create_dir_all(&self.torrents_dir).await?;
+        let path = self.torrents_dir.join(format!("search-{id:016x}.torrent"));
+        tokio::fs::write(&path, bytes).await?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Plays the stream's video from a loaded torrent: the file the source named,
+    /// else the one whose name matches the episode, else the viewer picks it. The
+    /// choice is remembered as the file's episode.
+    async fn finish_stream(
+        &mut self,
+        download_id: &str,
+        source: &str,
+        target: StreamTarget,
+    ) -> anyhow::Result<()> {
+        let Some(handle) = self.loaded.get(download_id).map(|l| l.handle.clone()) else {
+            return Ok(());
+        };
+        let all = Engine::videos(&handle)?;
+        let file = target
+            .file_idx
+            .filter(|f| all.iter().any(|v| v.file_id == *f))
+            .or_else(|| {
+                self.library
+                    .download(download_id)
+                    .and_then(|d| d.file_for(&target.video_key))
+            });
+        let Some(file) = file else {
+            // Messy names: ask which file it is.
+            self.streams.message = Some(format!(
+                "Couldn't tell which file is {}; pick it.",
+                episode_label(&target.video_key)
+            ));
+            let choice = FileChoice {
+                source: source.to_owned(),
+                name: handle.name().unwrap_or_else(|| download_id.to_owned()),
+                preselected: Vec::new(),
+                files: all
+                    .iter()
+                    .map(|v| ChoiceFile {
+                        file_id: v.file_id,
+                        path: v.path.clone(),
+                        episode: v.number.map(|_| v.label()),
+                        len: v.len,
+                    })
+                    .collect(),
+            };
+            self.choosing.retain(|(c, _)| c.source != source);
+            self.choosing.push((choice, handle));
+            self.stream_targets.insert(source.to_owned(), target);
+            return Ok(());
+        };
+        if let Some(download) = self.library.download_mut(download_id) {
+            if download.video_key(file) != target.video_key {
+                download.overrides.insert(file, target.video_key.clone());
+            }
+            if let Some(kept) = download.files.as_mut() {
+                kept.insert(file);
+            }
+            self.dirty = true;
+        }
+        // The kept videos may have changed.
+        let kept = self
+            .library
+            .download(download_id)
+            .and_then(|d| d.files.clone());
+        if let Some(loaded) = self.loaded.get_mut(download_id) {
+            loaded.videos = all
+                .into_iter()
+                .filter(|v| kept.as_ref().is_none_or(|k| k.contains(&v.file_id)))
+                .collect();
+        }
+        self.streams.message = None;
+        self.play(download_id, file).await
+    }
+
+    async fn play_direct(
+        &mut self,
+        title: &crate::library::Title,
+        video_key: &str,
+        url: &str,
+        allow_local: bool,
+    ) -> anyhow::Result<()> {
+        let parsed = reqwest::Url::parse(url).context("the stream's link isn't valid")?;
+        // Only http(s) to an allowed address, never a local file; mpv follows the
+        // redirects that CDNs and debrid links use.
+        crate::indexer::guard::check(&parsed, allow_local)
+            .await
+            .map_err(|e| anyhow::anyhow!("won't open that stream: {e}"))?;
+        let Some(player) = &self.player else {
+            anyhow::bail!("the video player didn't start; check that mpv is installed");
+        };
+        let start = title.progress.get(video_key).map_or(0.0, |p| {
+            if p.watched || p.position_secs < 15.0 {
+                0.0
+            } else {
+                p.position_secs - 5.0
+            }
+        });
+        let label = format!("{} — {}", title.name, episode_label(video_key));
+        let (subtitles, audio) = self.languages_for(Some(title));
+        player.load(
+            url,
+            start,
+            &label,
+            &[],
+            &Languages {
+                subtitles: &subtitles,
+                audio: &audio,
+            },
+        )?;
+        self.finish_measurement();
+        self.playing = None;
+        self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
+        self.position_trusted = false;
+        self.streams.message = None;
+        if let Some(title) = self.library.title_mut(&title.id) {
+            title.last_watched_at = now_secs();
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Progress for a direct stream goes straight onto its title's episode.
+    fn handle_direct_player(&mut self, event: &PlayerEvent) {
+        let Some((title_id, key)) = self.playing_direct.clone() else {
+            return;
+        };
+        if matches!(event, PlayerEvent::Started) {
+            self.position_trusted = true;
+            return;
+        }
+        let threshold = self.library.settings.watched_threshold;
+        let trusted = self.position_trusted;
+        let Some(title) = self.library.title_mut(&title_id) else {
+            return;
+        };
+        let progress = title.progress.entry(key).or_default();
+        match *event {
+            PlayerEvent::Position { secs } if trusted => {
+                progress.record_position(secs, threshold, now_secs());
+                self.dirty = true;
+            }
+            PlayerEvent::Duration { secs } => {
+                progress.duration_secs = secs;
+                self.dirty = true;
+            }
+            PlayerEvent::Finished => {
+                progress.watched = true;
+                progress.position_secs = 0.0;
+                progress.last_watched_at = now_secs();
+                self.playing_direct = None;
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
     /// The title's name, else the torrent's.
     fn display_name(&self, download_id: &str) -> Option<String> {
         self.library
@@ -1152,6 +1584,13 @@ impl Controller {
                 self.addon_finished_manifest(url, allow_local, updating, result);
                 return Ok(());
             }
+            CatalogReply::Streams(title_id, video_key, found) => {
+                self.streams_found(&title_id, &video_key, found);
+                return Ok(());
+            }
+            CatalogReply::StreamLink(target, resolved) => {
+                return self.stream_link(*target, resolved).await;
+            }
             CatalogReply::AddonTested(id, result) => {
                 self.addon_busy.retain(|b| *b != id);
                 self.addon_tests.insert(id, result);
@@ -1171,15 +1610,7 @@ impl Controller {
                 self.search.resolving.retain(|l| *l != link);
                 let source = match resolved {
                     Ok(indexer::Resolved::Magnet(magnet)) => magnet,
-                    Ok(indexer::Resolved::Torrent(bytes)) => {
-                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        std::hash::Hash::hash(&bytes, &mut hasher);
-                        let id = std::hash::Hasher::finish(&hasher);
-                        tokio::fs::create_dir_all(&self.torrents_dir).await?;
-                        let path = self.torrents_dir.join(format!("search-{id:016x}.torrent"));
-                        tokio::fs::write(&path, bytes).await?;
-                        path.to_string_lossy().into_owned()
-                    }
+                    Ok(indexer::Resolved::Torrent(bytes)) => self.save_torrent(&bytes).await?,
                     Err(e) => {
                         self.last_error = Some(format!("Couldn't add that result: {e:#}"));
                         return Ok(());
@@ -1232,7 +1663,9 @@ impl Controller {
             | CatalogReply::Indexers(..)
             | CatalogReply::Resolved(..)
             | CatalogReply::AddonManifest { .. }
-            | CatalogReply::AddonTested(..) => {}
+            | CatalogReply::AddonTested(..)
+            | CatalogReply::Streams(..)
+            | CatalogReply::StreamLink(..) => {}
         }
         Ok(())
     }
@@ -1344,6 +1777,7 @@ impl Controller {
             self.dirty = true;
         }
         if self.library.download(&id).is_none() {
+            let title = self.stream_targets.get(source).map(|t| t.title.clone());
             let mut source = self.keep_source(source, &id).await?;
             if source.starts_with("magnet:")
                 && let Some(kept) = self.cache_magnet(&source, &handle, &id).await
@@ -1358,7 +1792,7 @@ impl Controller {
                     added_at: now_secs(),
                     ..Download::default()
                 },
-                None,
+                title,
             );
             self.dirty = true;
         }
@@ -1400,6 +1834,9 @@ impl Controller {
         );
         self.request_metadata(&id);
         self.apply_plan(&id).await?;
+        if let Some(target) = self.stream_targets.remove(source) {
+            return self.finish_stream(&id, source, target).await;
+        }
         let play_now = matches!(catalog_item, Some((_, true))) | self.play_sources.remove(source);
         if let (true, Some(file_id)) = (play_now, first_video) {
             self.play(&id, file_id).await?;
@@ -1448,6 +1885,7 @@ impl Controller {
 
     async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
         let Some((show, file_id)) = self.playing.clone() else {
+            self.handle_direct_player(&event);
             return Ok(());
         };
         let threshold = self.library.settings.watched_threshold;
@@ -1615,6 +2053,7 @@ impl Controller {
                 .reload_show(show, &handle, &BTreeSet::from([file_id]))
                 .await;
         }
+        self.playing_direct = None;
         let previous = self.playing.replace((show.to_owned(), file_id));
         self.apply_plan(show).await?;
         if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
@@ -1678,11 +2117,11 @@ impl Controller {
         self.finish_measurement();
         self.measurement = Some((show.to_owned(), file_id, measurement));
 
+        let (subtitles, audio) = self.languages_for(self.library.title_of(show));
         if let Some(player) = &self.player {
-            let settings = &self.library.settings;
             let languages = Languages {
-                subtitles: &settings.subtitle_languages,
-                audio: &settings.audio_languages,
+                subtitles: &subtitles,
+                audio: &audio,
             };
             player.load(&url, start, &title, &subtitle_urls, &languages)?;
         }
@@ -1763,9 +2202,13 @@ impl Controller {
             self.dirty = true;
         }
         // Identified: give the title its canonical id, joining other torrents of it.
-        if let (Some(tmdb_id), Some(kind)) =
-            (tmdb_id, self.library.title_of(show_id).map(|t| t.kind))
-        {
+        // Only titles still known by their torrent: an IMDb id from an add-on stays.
+        let local = self
+            .library
+            .title_of(show_id)
+            .filter(|t| t.id.starts_with("local:"))
+            .map(|t| t.kind);
+        if let (Some(tmdb_id), Some(kind)) = (tmdb_id, local) {
             self.library
                 .rekey_title(show_id, &format!("tmdb:{}:{tmdb_id}", kind.tmdb()), kind);
         }
@@ -1953,6 +2396,8 @@ impl Controller {
             search: self.search.clone(),
             server: self.server_status.clone(),
             addons: self.addons_view(),
+            streams: self.streams.clone(),
+            now_playing_direct: self.playing_direct.clone(),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
@@ -2197,6 +2642,20 @@ async fn test_addon(addon: &crate::addon::store::InstalledAddon) -> Result<Strin
         catalog.name,
         titles.len()
     ))
+}
+
+/// `4:2` → `S04E02`; `movie` → `the film`; anything else as is.
+fn episode_label(video_key: &str) -> String {
+    crate::library::parse_episode_key(video_key).map_or_else(
+        || {
+            if video_key == crate::library::MOVIE_KEY {
+                "the film".to_owned()
+            } else {
+                video_key.to_owned()
+            }
+        },
+        |(season, episode)| format!("S{season:02}E{episode:02}"),
+    )
 }
 
 #[cfg(test)]
