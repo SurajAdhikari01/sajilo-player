@@ -1,0 +1,320 @@
+//! The stream picker: every way to watch one film or episode, from add-ons and
+//! indexers in one list, with copies already downloaded pinned first.
+
+use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Ui, pos2, vec2};
+use torrent::controller::{Snapshot, StreamRequest};
+use torrent::streams::{Candidate, Source};
+
+use super::Action;
+use super::icons::{self, Icon};
+use super::theme::{self, ACCENT, GOOD, MUTED, SURFACE, TEXT};
+
+const ROW_HEIGHT: f32 = 62.0;
+
+/// Which streams to show.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Filter {
+    #[default]
+    All,
+    Uhd,
+    FullHd,
+    Hd,
+    Cached,
+    Addons,
+    Indexers,
+}
+
+impl Filter {
+    const ALL: [(Self, &'static str); 7] = [
+        (Self::All, "All"),
+        (Self::Uhd, "4K"),
+        (Self::FullHd, "1080p"),
+        (Self::Hd, "720p"),
+        (Self::Cached, "Cached"),
+        (Self::Addons, "Add-ons"),
+        (Self::Indexers, "Indexers"),
+    ];
+
+    fn keeps(self, c: &Candidate) -> bool {
+        match self {
+            Self::All => true,
+            Self::Uhd => c.quality.as_deref() == Some("2160p"),
+            Self::FullHd => c.quality.as_deref() == Some("1080p"),
+            Self::Hd => c.quality.as_deref() == Some("720p"),
+            Self::Cached => c.local,
+            Self::Addons => c.from_addon,
+            Self::Indexers => c.from_indexer,
+        }
+    }
+}
+
+/// The picker for `request`, once a search for it has started.
+pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut Vec<Action>) {
+    let streams = &snap.streams;
+    let label = episode_label(&request.video_key);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("Streams for {label}"))
+                .size(18.0)
+                .strong(),
+        );
+        if streams.loading {
+            ui.spinner();
+            ui.label(
+                RichText::new("Asking add-ons and indexers…")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+        } else {
+            ui.label(
+                RichText::new(format!("{} found", streams.candidates.len()))
+                    .size(12.5)
+                    .color(MUTED),
+            );
+        }
+        if !streams.failures.is_empty() {
+            let names: Vec<&str> = streams.failures.iter().map(|(n, _)| n.as_str()).collect();
+            let why: Vec<String> = streams
+                .failures
+                .iter()
+                .map(|(n, w)| format!("{n}: {w}"))
+                .collect();
+            ui.label(
+                RichText::new(icons::with_label(
+                    Icon::TriangleAlert,
+                    &format!("{} didn't answer", names.join(", ")),
+                ))
+                .size(12.5)
+                .color(theme::ERROR),
+            )
+            .on_hover_text(why.join("\n"));
+        }
+    });
+    if let Some(message) = &streams.message {
+        ui.label(
+            RichText::new(icons::with_label(Icon::Info, message))
+                .size(13.0)
+                .color(ACCENT),
+        );
+    }
+    ui.add_space(8.0);
+
+    let id = ui.scope_id().with("stream-filter");
+    let mut filter: Filter = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        for (option, name) in Filter::ALL {
+            let count = streams
+                .candidates
+                .iter()
+                .filter(|c| option.keeps(c))
+                .count();
+            let text = if option == Filter::All {
+                name.to_owned()
+            } else {
+                format!("{name} {count}")
+            };
+            if pill(ui, &text, filter == option).clicked() {
+                filter = option;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, filter));
+    ui.add_space(8.0);
+
+    let width = ui.available_width();
+    let shown: Vec<&Candidate> = streams
+        .candidates
+        .iter()
+        .filter(|c| filter.keeps(c))
+        .collect();
+    for (index, candidate) in shown.iter().enumerate() {
+        row(ui, request, candidate, index, width, actions);
+        ui.add_space(6.0);
+    }
+    if shown.is_empty() && !streams.loading {
+        ui.add_space(12.0);
+        let hint = if snap.addons.installed.iter().any(|a| a.enabled)
+            || snap
+                .settings
+                .indexers
+                .iter()
+                .any(torrent::indexer::Indexer::usable)
+        {
+            "Nothing here. Try another filter, or check your add-ons and indexers in Settings."
+        } else {
+            "Install a stream add-on or add an indexer in Settings to find streams."
+        };
+        ui.label(RichText::new(hint).color(MUTED));
+    }
+}
+
+fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let (fill, color) = if selected {
+        (ACCENT.gamma_multiply(0.9), Color32::WHITE)
+    } else {
+        (SURFACE, TEXT)
+    };
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.5).color(color))
+            .fill(fill)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(14)
+            .min_size(vec2(0.0, 28.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn row(
+    ui: &mut Ui,
+    request: &StreamRequest,
+    candidate: &Candidate,
+    index: usize,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+    let hover = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with(("stream", index)),
+        response.hovered(),
+        0.12,
+    );
+    ui.painter()
+        .rect_filled(rect, 10, SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, hover));
+
+    // Quality badge.
+    let quality = candidate.quality.as_deref().map_or("SD", |q| match q {
+        "2160p" => "4K",
+        "1080p" => "1080p",
+        "720p" => "720p",
+        _ => "SD",
+    });
+    let badge = Rect::from_min_size(
+        pos2(rect.left() + 12.0, rect.center().y - 12.0),
+        vec2(52.0, 24.0),
+    );
+    let badge_color = match quality {
+        "4K" => Color32::from_rgb(240, 190, 90),
+        "1080p" => ACCENT,
+        _ => MUTED,
+    };
+    ui.painter()
+        .rect_filled(badge, 6, badge_color.gamma_multiply(0.22));
+    ui.painter().text(
+        badge.center(),
+        egui::Align2::CENTER_CENTER,
+        quality,
+        FontId::proportional(12.0),
+        badge_color,
+    );
+
+    // Play button.
+    let play = Rect::from_min_size(
+        pos2(rect.right() - 92.0, rect.center().y - 17.0),
+        vec2(80.0, 34.0),
+    );
+    let stats_right = play.left() - 16.0;
+    let text_left = badge.right() + 12.0;
+    let text_right = stats_right - 190.0;
+
+    let title_rect = Rect::from_min_max(
+        pos2(text_left, rect.top() + 9.0),
+        pos2(text_right, rect.top() + 30.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(title_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child
+        .add(egui::Label::new(RichText::new(&candidate.title).size(13.5)).truncate())
+        .on_hover_text(if candidate.detail.is_empty() {
+            candidate.title.clone()
+        } else {
+            format!("{}\n\n{}", candidate.title, candidate.detail)
+        });
+    let mut tags = vec![candidate.sources.join(", ")];
+    if candidate.local {
+        tags.insert(0, "Cached".to_owned());
+    }
+    if matches!(
+        candidate.source,
+        Source::Torrent {
+            season_pack: true,
+            ..
+        }
+    ) {
+        tags.push("Season pack".to_owned());
+    }
+    ui.painter().text(
+        pos2(text_left, rect.bottom() - 11.0),
+        egui::Align2::LEFT_BOTTOM,
+        tags.join("  ·  "),
+        FontId::proportional(11.5),
+        if candidate.local { GOOD } else { MUTED },
+    );
+
+    // Size and seeders, or "Direct" for an HTTP link.
+    let size = candidate.size.map_or_else(String::new, theme::format_bytes);
+    ui.painter().text(
+        pos2(stats_right - 90.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        size,
+        FontId::proportional(13.0),
+        TEXT,
+    );
+    let (swarm, swarm_color) = match (&candidate.source, candidate.seeders) {
+        (Source::Http { .. }, _) => (icons::with_label(Icon::Zap, "Direct"), GOOD),
+        (_, Some(0)) => (format!("{} 0", icons::icon(Icon::ArrowUp)), theme::ERROR),
+        (_, Some(n)) => (
+            format!("{} {n}", icons::icon(Icon::ArrowUp)),
+            if n >= 10 { GOOD } else { TEXT },
+        ),
+        (_, None) if candidate.local => (icons::with_label(Icon::HardDrive, "On disk"), GOOD),
+        (_, None) => ("—".to_owned(), MUTED),
+    };
+    ui.painter().text(
+        pos2(stats_right, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        swarm,
+        FontId::proportional(13.0),
+        swarm_color,
+    );
+
+    let button = ui
+        .interact(
+            play,
+            ui.scope_id().with(("play-stream", index)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().rect_filled(
+        play,
+        17,
+        if button.hovered() {
+            ACCENT
+        } else {
+            ACCENT.gamma_multiply(0.85)
+        },
+    );
+    ui.painter().text(
+        play.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::with_label(Icon::Play, "Play"),
+        FontId::proportional(13.5),
+        Color32::WHITE,
+    );
+    if button.clicked() {
+        actions.push(Action::PlayStream {
+            request: Box::new(request.clone()),
+            candidate: Box::new(candidate.clone()),
+        });
+    }
+}
+
+/// `4:2` → `S04E02`; a film's key reads as "this film".
+pub fn episode_label(video_key: &str) -> String {
+    torrent::library::parse_episode_key(video_key).map_or_else(
+        || "this film".to_owned(),
+        |(season, episode)| format!("S{season:02}E{episode:02}"),
+    )
+}

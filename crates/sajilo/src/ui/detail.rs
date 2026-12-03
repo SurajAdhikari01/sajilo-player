@@ -1,0 +1,345 @@
+//! A title's page for anything found through search or an add-on: backdrop,
+//! poster and details, then the episodes (or the film) with the stream picker.
+//!
+//! Unwatched episode stills are veiled so they don't give the plot away; hovering
+//! one shows it.
+
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
+use torrent::controller::{Command, Snapshot, StreamRequest};
+use torrent::library::{MOVIE_KEY, Title, TitleKind, episode_key};
+
+use super::Action;
+use super::icons::{self, Icon};
+use super::stream_picker;
+use super::theme::{self, ACCENT, BG, GOOD, MARGIN, MUTED, SURFACE, TEXT};
+
+const STILL: egui::Vec2 = egui::vec2(160.0, 90.0);
+
+pub fn show(ui: &mut Ui, snap: &Snapshot, id: &str, actions: &mut Vec<Action>) {
+    let detail = &snap.detail;
+    let Some(title) = detail.title.as_ref().filter(|_| detail.id == id) else {
+        ui.add_space(80.0);
+        ui.vertical_centered(|ui| {
+            ui.spinner();
+        });
+        return;
+    };
+    header(ui, title, detail.in_library, detail.loading);
+    if let Some(error) = &detail.error {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.label(
+                RichText::new(format!("Couldn't load all details: {error}"))
+                    .size(12.5)
+                    .color(MUTED),
+            );
+        });
+    }
+    ui.add_space(18.0);
+
+    let selected_id = ui.scope_id().with(("selected-video", id));
+    let mut selected: Option<String> = ui.data_mut(|d| d.get_temp(selected_id));
+    // A film has one video: look for its streams straight away.
+    if title.kind == TitleKind::Movie && selected.is_none() {
+        selected = Some(MOVIE_KEY.to_owned());
+    }
+
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
+    let side_by_side = width > 1150.0 && title.kind == TitleKind::Series;
+    ui.horizontal_top(|ui| {
+        ui.add_space(MARGIN);
+        if title.kind == TitleKind::Series {
+            let list_width = if side_by_side { width * 0.48 } else { width };
+            ui.allocate_ui(vec2(list_width, 0.0), |ui| {
+                ui.set_width(list_width);
+                ui.vertical(|ui| episodes(ui, title, id, &mut selected, actions));
+            });
+            if side_by_side {
+                ui.add_space(24.0);
+                let picker_width = width - list_width - 24.0;
+                ui.allocate_ui(vec2(picker_width, 0.0), |ui| {
+                    ui.set_width(picker_width);
+                    ui.vertical(|ui| picker(ui, snap, title, selected.as_deref(), actions));
+                });
+            }
+        } else {
+            ui.allocate_ui(vec2(width, 0.0), |ui| {
+                ui.set_width(width);
+                ui.vertical(|ui| picker(ui, snap, title, selected.as_deref(), actions));
+            });
+        }
+    });
+    if title.kind == TitleKind::Series && !side_by_side && selected.is_some() {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.allocate_ui(vec2(width, 0.0), |ui| {
+                ui.set_width(width);
+                ui.vertical(|ui| picker(ui, snap, title, selected.as_deref(), actions));
+            });
+        });
+    }
+    ui.data_mut(|d| d.insert_temp(selected_id, selected));
+    ui.add_space(48.0);
+}
+
+fn find(title: &Title, key: &str) -> Action {
+    Action::Send(Command::FindStreams(Box::new(StreamRequest {
+        title: title.clone(),
+        video_key: key.to_owned(),
+    })))
+}
+
+fn picker(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    title: &Title,
+    selected: Option<&str>,
+    actions: &mut Vec<Action>,
+) {
+    let Some(key) = selected else {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Pick an episode to see where to watch it.").color(MUTED));
+        return;
+    };
+    let request = StreamRequest {
+        title: title.clone(),
+        video_key: key.to_owned(),
+    };
+    if snap.streams.title_id == title.id && snap.streams.video_key == key {
+        stream_picker::show(ui, snap, &request, actions);
+        return;
+    }
+    // Showing another video's streams (e.g. after coming back): ask once.
+    let asked_id = ui.scope_id().with("asked");
+    let wanted = (title.id.clone(), key.to_owned());
+    if ui.data_mut(|d| d.get_temp::<(String, String)>(asked_id)) != Some(wanted.clone()) {
+        ui.data_mut(|d| d.insert_temp(asked_id, wanted));
+        actions.push(find(title, key));
+    }
+    ui.spinner();
+}
+
+fn header(ui: &mut Ui, title: &Title, in_library: bool, loading: bool) {
+    let meta = title.metadata.clone().unwrap_or_default();
+    let full = ui.available_width();
+    let height = (ui.ctx().content_rect().height() * 0.36).clamp(260.0, 420.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(full, height), Sense::hover());
+    if let Some(url) = meta.backdrop_url.as_deref().or(meta.poster_url.as_deref()) {
+        theme::paint_cover(ui, url, rect, 16.0 / 9.0, 0);
+    } else {
+        let (top, bottom) = theme::title_colors(&title.name);
+        theme::vertical_gradient(ui, rect, top, bottom);
+    }
+    // Fade the picture into the page.
+    theme::vertical_gradient(ui, rect, Color32::from_black_alpha(60), BG);
+    theme::horizontal_gradient(
+        ui,
+        Rect::from_min_size(rect.min, vec2(rect.width() * 0.6, rect.height())),
+        BG.gamma_multiply(0.9),
+        Color32::TRANSPARENT,
+    );
+
+    let poster = Rect::from_min_size(
+        pos2(rect.left() + MARGIN, rect.bottom() - 220.0),
+        vec2(140.0, 210.0),
+    );
+    if let Some(url) = &meta.poster_url {
+        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 8);
+    }
+    let text_left = if meta.poster_url.is_some() {
+        poster.right() + 24.0
+    } else {
+        rect.left() + MARGIN
+    };
+    let text = Rect::from_min_max(
+        pos2(text_left, poster.top()),
+        pos2(rect.right() - MARGIN, rect.bottom() - 8.0),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    child.label(RichText::new(&title.name).size(34.0).strong().color(TEXT));
+    let mut line = Vec::new();
+    if let Some(year) = meta.year {
+        line.push(year.to_string());
+    }
+    line.push(match title.kind {
+        TitleKind::Movie => "Film".to_owned(),
+        TitleKind::Series => "Series".to_owned(),
+    });
+    if let Some(rating) = meta.rating {
+        line.push(format!("★ {rating:.1}"));
+    }
+    child.horizontal(|ui| {
+        ui.label(RichText::new(line.join("  ·  ")).size(14.0).color(MUTED));
+        if in_library {
+            ui.label(
+                RichText::new(icons::with_label(Icon::Check, "In your library"))
+                    .size(13.0)
+                    .color(GOOD),
+            );
+        }
+        if loading {
+            ui.spinner();
+        }
+    });
+    child.add_space(6.0);
+    if !meta.overview.is_empty() {
+        theme::expandable_text(
+            &mut child,
+            &meta.overview,
+            14.0,
+            TEXT.gamma_multiply(0.85),
+            3,
+        );
+    }
+}
+
+fn episodes(
+    ui: &mut Ui,
+    title: &Title,
+    id: &str,
+    selected: &mut Option<String>,
+    actions: &mut Vec<Action>,
+) {
+    let meta = title.metadata.clone().unwrap_or_default();
+    let mut seasons: Vec<u32> = meta.episodes.iter().map(|e| e.season).collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+    if seasons.is_empty() {
+        ui.label(
+            RichText::new(
+                "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
+            )
+            .color(MUTED),
+        );
+        return;
+    }
+    let season_id = ui.scope_id().with(("season", id));
+    let mut season: u32 = ui.data_mut(|d| d.get_temp(season_id)).unwrap_or_else(|| {
+        // Start on the season of the episode watched last.
+        title
+            .progress
+            .iter()
+            .max_by_key(|(_, p)| p.last_watched_at)
+            .and_then(|(k, _)| torrent::library::parse_episode_key(k))
+            .map_or(seasons[0], |(s, _)| s)
+    });
+    if !seasons.contains(&season) {
+        season = seasons[0];
+    }
+    ui.horizontal_wrapped(|ui| {
+        for s in &seasons {
+            let text = RichText::new(format!("Season {s}")).size(13.5);
+            if ui.selectable_label(season == *s, text).clicked() {
+                season = *s;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(season_id, season));
+    ui.add_space(10.0);
+    for episode in meta.episodes.iter().filter(|e| e.season == season) {
+        let key = episode_key(episode.season, episode.episode);
+        let progress = title.progress.get(&key);
+        let is_selected = selected.as_deref() == Some(key.as_str());
+        let row = episode_row(ui, episode, progress, is_selected);
+        if row.clicked() {
+            *selected = Some(key.clone());
+            actions.push(find(title, &key));
+        }
+        ui.add_space(6.0);
+    }
+}
+
+fn episode_row(
+    ui: &mut Ui,
+    episode: &torrent::metadata::EpisodeMeta,
+    progress: Option<&torrent::library::Progress>,
+    selected: bool,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, STILL.y + 16.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if selected {
+        ACCENT.gamma_multiply(0.18)
+    } else if response.hovered() {
+        theme::SURFACE_HOVER
+    } else {
+        SURFACE
+    };
+    ui.painter().rect_filled(rect, 10, fill);
+    let still = Rect::from_min_size(rect.min + vec2(8.0, 8.0), STILL);
+    let watched = progress.is_some_and(|p| p.watched);
+    ui.painter()
+        .rect_filled(still, 6, Color32::from_black_alpha(120));
+    if let Some(url) = &episode.still_url {
+        theme::paint_cover(ui, url, still, 16.0 / 9.0, 6);
+        // Spoiler veil on unwatched episodes; hover to peek.
+        if !watched && !response.hovered() {
+            ui.painter()
+                .rect_filled(still, 6, Color32::from_rgba_unmultiplied(14, 16, 19, 225));
+            ui.painter().text(
+                still.center(),
+                egui::Align2::CENTER_CENTER,
+                icons::icon(Icon::EyeOff),
+                FontId::proportional(16.0),
+                MUTED,
+            );
+        }
+    }
+    if let Some(p) =
+        progress.filter(|p| p.duration_secs > 0.0 && !p.watched && p.position_secs > 0.0)
+    {
+        #[expect(clippy::cast_possible_truncation, reason = "a 0–1 fraction")]
+        let fraction = (p.position_secs / p.duration_secs).clamp(0.0, 1.0) as f32;
+        let bar = Rect::from_min_size(
+            pos2(still.left(), still.bottom() - 3.0),
+            vec2(still.width(), 3.0),
+        );
+        theme::progress_line(ui, bar, fraction, ACCENT);
+    }
+    let text_left = still.right() + 14.0;
+    ui.painter().text(
+        pos2(text_left, still.top() + 4.0),
+        egui::Align2::LEFT_TOP,
+        format!("E{:02}", episode.episode),
+        FontId::proportional(12.0),
+        MUTED,
+    );
+    let name = if episode.name.is_empty() {
+        format!("Episode {}", episode.episode)
+    } else {
+        episode.name.clone()
+    };
+    let name_rect = Rect::from_min_max(
+        pos2(text_left, still.top() + 22.0),
+        pos2(rect.right() - 90.0, still.top() + 44.0),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect));
+    child.add(egui::Label::new(RichText::new(name).size(14.5).color(TEXT)).truncate());
+    let status = match progress {
+        Some(p) if p.watched => (icons::with_label(Icon::Check, "Watched"), GOOD),
+        Some(p) if p.in_progress() => (
+            format!(
+                "{} left",
+                theme::format_time((p.duration_secs - p.position_secs).max(0.0))
+            ),
+            ACCENT,
+        ),
+        _ => (String::new(), MUTED),
+    };
+    ui.painter().text(
+        pos2(text_left, still.bottom() - 4.0),
+        egui::Align2::LEFT_BOTTOM,
+        status.0,
+        FontId::proportional(12.0),
+        status.1,
+    );
+    ui.painter().text(
+        pos2(rect.right() - 16.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        icons::with_label(Icon::Play, "Streams"),
+        FontId::proportional(13.0),
+        if selected { ACCENT } else { MUTED },
+    );
+    response
+}

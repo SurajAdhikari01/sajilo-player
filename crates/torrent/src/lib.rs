@@ -17,6 +17,7 @@
 pub mod addon;
 pub mod catalog;
 pub mod controller;
+pub mod discovery;
 pub mod engine;
 pub mod episode;
 pub mod indexer;

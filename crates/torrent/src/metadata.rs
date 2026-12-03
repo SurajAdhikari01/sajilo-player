@@ -11,8 +11,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
-const API: &str = "https://api.themoviedb.org/3";
-const IMAGES: &str = "https://image.tmdb.org/t/p";
+pub(crate) const API: &str = "https://api.themoviedb.org/3";
+pub(crate) const IMAGES: &str = "https://image.tmdb.org/t/p";
 
 /// TMDB key compiled into release builds; kept out of the source tree.
 const BUILT_IN_TMDB_KEY: Option<&str> = option_env!("SAJILO_TMDB_KEY");
@@ -199,7 +199,10 @@ pub async fn lookup_imdb_id(
 }
 
 /// Adds the key: a v3 API key as a query parameter, a v4 token as a bearer header.
-fn authorize(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
+pub(crate) fn authorize(
+    request: reqwest::RequestBuilder,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
     if api_key.len() > 40 {
         request.bearer_auth(api_key)
     } else {
@@ -261,7 +264,7 @@ pub async fn lookup_episodes(
     Ok(episodes)
 }
 
-const USER_AGENT: &str = concat!("Sajilo/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("Sajilo/", env!("CARGO_PKG_VERSION"));
 
 /// Looks up a title without an API key: TVmaze for series, Wikipedia for films.
 /// Returns `Ok(None)` when nothing matches.

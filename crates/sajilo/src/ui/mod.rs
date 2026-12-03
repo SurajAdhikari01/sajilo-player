@@ -1,13 +1,16 @@
 //! The Sajilo window: a top bar, then either the home screen or a title page.
 
 mod charts;
+mod detail;
 mod discover;
 mod home;
 pub mod icons;
 mod lab;
 mod player_view;
+mod posters;
 mod search;
 mod settings;
+mod stream_picker;
 pub mod theme;
 mod title_page;
 mod widgets;
@@ -35,6 +38,13 @@ use theme::{ACCENT, BG, ERROR, MARGIN, MUTED};
 pub enum Action {
     /// Send a command to the controller as it is.
     Send(Command),
+    /// Open a title's page.
+    OpenTitle(Box<torrent::discovery::TitleCard>),
+    /// Play a stream from the picker.
+    PlayStream {
+        request: Box<torrent::controller::StreamRequest>,
+        candidate: Box<torrent::streams::Candidate>,
+    },
     Home,
     Open(String),
     /// Open the title page and start playing its next episode.
@@ -195,6 +205,8 @@ fn ease(t: f32) -> f32 {
 enum Screen {
     Home,
     Title(String),
+    /// A title found through search or an add-on, by id.
+    Detail(String),
     /// An Archive title that was just clicked; its torrent is still loading.
     Pending(CatalogItem),
     Discover,
@@ -372,6 +384,8 @@ impl SajiloApp {
             Action::Video(PlayerAction::Expand) => {
                 if let Some((show, _)) = &snap.now_playing {
                     self.screen = Screen::Title(show.clone());
+                } else if let Some((title, _)) = &snap.now_playing_direct {
+                    self.screen = Screen::Detail(title.clone());
                 }
             }
             Action::Play { show, file_id } => self.send(Command::Play { show, file_id }),
@@ -443,6 +457,15 @@ impl SajiloApp {
             }
             Action::OpenSettings => self.go(Screen::Settings),
             Action::Send(command) => self.send(command),
+            Action::OpenTitle(card) => {
+                self.screen = Screen::Detail(card.id.clone());
+                self.send(Command::OpenTitle(card));
+            }
+            Action::PlayStream { request, candidate } => {
+                self.awaiting_play = Some(Instant::now());
+                self.toast = Some(("Starting…".to_owned(), Instant::now()));
+                self.send(Command::PlayStream { request, candidate });
+            }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
         }
     }
@@ -1435,11 +1458,13 @@ impl eframe::App for SajiloApp {
             .map(|e| e.pieces.clone())
             .unwrap_or_default();
         let has_next = next_episode(&snap).is_some();
-        let texture = match (&mut self.video, &playing) {
-            (Some(video), Some(_)) => video.texture(frame, self.render_px),
+        // Video is on for a torrent episode or a direct stream.
+        let active = (playing.is_some() || snap.now_playing_direct.is_some()).then_some(());
+        let texture = match (&mut self.video, &active) {
+            (Some(video), Some(())) => video.texture(frame, self.render_px),
             _ => None,
         };
-        if let (Some(mpv), Some(_)) = (self.mpv, &playing)
+        if let (Some(mpv), Some(())) = (self.mpv, &active)
             && player_view::handle_keys(&ctx, mpv)
         {
             self.set_fullscreen(&ctx, !self.fullscreen);
@@ -1455,10 +1480,10 @@ impl eframe::App for SajiloApp {
         // Where the video lives now; a change animates it from its last spot.
         let playing_here = |screen: &Screen| matches!((screen, &playing), (Screen::Title(id), Some((show, _))) if id == show);
         let on_playing_page = playing_here(&self.screen);
-        let mode = match (&playing, self.mpv) {
-            (Some(_), Some(_)) if self.fullscreen => Some(VideoMode::Full),
-            (Some(_), Some(_)) if on_playing_page => Some(VideoMode::Page),
-            (Some(_), Some(_)) => Some(VideoMode::Mini),
+        let mode = match (&active, self.mpv) {
+            (Some(()), Some(_)) if self.fullscreen => Some(VideoMode::Full),
+            (Some(()), Some(_)) if on_playing_page => Some(VideoMode::Page),
+            (Some(()), Some(_)) => Some(VideoMode::Mini),
             _ => None,
         };
         let now = ctx.input(|i| i.time);
@@ -1511,6 +1536,7 @@ impl eframe::App for SajiloApp {
                                 search::show(ui, &snap, indexer_search, &mut actions);
                             }
                             Screen::Lab => lab::show(ui, &snap, &mut actions),
+                            Screen::Detail(id) => detail::show(ui, &snap, id, &mut actions),
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
                                     let before = draft.clone();

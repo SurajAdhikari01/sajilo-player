@@ -113,6 +113,10 @@ pub enum Command {
         /// Start playing its first video (the one picked, for several) once loaded.
         play: bool,
     },
+    /// Search titles on TMDB and in add-on catalogs.
+    SearchTitles(String),
+    /// Open a title's page, loading its details and episodes.
+    OpenTitle(Box<crate::discovery::TitleCard>),
     /// Look for ways to watch a film or episode: streams from add-ons and releases
     /// from indexers, merged into `Snapshot::streams`.
     FindStreams(Box<StreamRequest>),
@@ -242,6 +246,34 @@ pub struct SearchView {
     pub answered: usize,
     /// Links being fetched to be added.
     pub resolving: Vec<String>,
+}
+
+/// State of the title search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TitleSearchView {
+    /// Query of the last search.
+    pub query: String,
+    /// A search is in flight.
+    pub loading: bool,
+    /// Titles found.
+    pub results: Vec<crate::discovery::TitleCard>,
+    /// Sources that failed, with why.
+    pub failures: Vec<(String, String)>,
+}
+
+/// The title page being shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailView {
+    /// Title id.
+    pub id: String,
+    /// Details are being loaded.
+    pub loading: bool,
+    /// The title, with the viewer's progress when it is in the library.
+    pub title: Option<crate::library::Title>,
+    /// It is in the library.
+    pub in_library: bool,
+    /// Why details couldn't be loaded.
+    pub error: Option<String>,
 }
 
 /// A film or episode to find streams for.
@@ -486,6 +518,12 @@ pub struct Snapshot {
     pub addons: AddonsView,
     /// The stream picker.
     pub streams: StreamsView,
+    /// Title search.
+    pub title_search: TitleSearchView,
+    /// The open title page.
+    pub detail: DetailView,
+    /// Rows from add-on catalogs, for Discover.
+    pub addon_shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
     /// Title id and video key of a direct (HTTP) stream playing now.
     pub now_playing_direct: Option<(String, String)>,
     /// Prefetch experiment results.
@@ -506,6 +544,9 @@ enum CatalogReply {
     },
     AddonTested(String, Result<String, String>),
     Streams(String, String, crate::streams::Found),
+    Titles(String, crate::discovery::Found),
+    TitleDetails(String, anyhow::Result<crate::library::Title>),
+    AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
     Indexers(String, u32, indexer::aggregate::Combined),
     Resolved(String, bool, anyhow::Result<indexer::Resolved>),
@@ -603,6 +644,10 @@ pub async fn run(
             }),
         addons_path: data_dir.join("addons.json"),
         streams: StreamsView::default(),
+        title_search: TitleSearchView::default(),
+        detail: DetailView::default(),
+        addon_shelves: Vec::new(),
+        addon_shelves_loading: false,
         stream_targets: HashMap::new(),
         playing_direct: None,
         addon_install: false,
@@ -632,7 +677,15 @@ pub async fn run(
     Ok(())
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent in-flight and state flags of the event loop"
+)]
 struct Controller {
+    title_search: TitleSearchView,
+    detail: DetailView,
+    addon_shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
+    addon_shelves_loading: bool,
     streams: StreamsView,
     /// Stream torrents being added, by source.
     stream_targets: HashMap<String, StreamTarget>,
@@ -878,6 +931,8 @@ impl Controller {
                 }
             }
             Command::FindStreams(request) => self.find_streams(*request),
+            Command::SearchTitles(query) => self.search_titles(&query),
+            Command::OpenTitle(card) => self.open_title(&card),
             Command::PlayStream { request, candidate } => {
                 self.last_error = None;
                 self.play_stream(*request, *candidate).await?;
@@ -900,12 +955,14 @@ impl Controller {
             Command::RemoveAddon(id) => {
                 if self.addons.remove(&id) {
                     self.addon_tests.remove(&id);
+                    self.addon_shelves.clear();
                     self.save_addons();
                 }
             }
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
+                    self.addon_shelves.clear();
                     self.save_addons();
                 }
             }
@@ -972,6 +1029,7 @@ impl Controller {
                 }
             }
             Command::LoadDiscover => {
+                self.load_addon_shelves();
                 if self.discover.shelves.is_empty() && !self.discover.loading {
                     self.discover.loading = true;
                     self.discover.error = None;
@@ -1139,6 +1197,7 @@ impl Controller {
         }
         let name = manifest.name.clone();
         let version = manifest.version.clone();
+        self.addon_shelves.clear();
         let replaced = self.addons.upsert(crate::addon::store::InstalledAddon {
             manifest_url: url,
             manifest,
@@ -1279,6 +1338,8 @@ impl Controller {
                     size: None,
                     seeders: None,
                     local: true,
+                    from_addon: false,
+                    from_indexer: false,
                 })
             })
             .collect()
@@ -1368,6 +1429,123 @@ impl Controller {
         };
         self.add_stream_source(source, target);
         Ok(())
+    }
+
+    /// The enabled add-ons, for discovery.
+    fn discovery_addons(&self) -> Vec<crate::discovery::Addon> {
+        self.addons
+            .addons
+            .iter()
+            .filter(|a| a.enabled)
+            .map(|a| crate::discovery::Addon {
+                name: a.manifest.name.clone(),
+                base: a.base(),
+                allow_local: a.allow_local,
+                manifest: a.manifest.clone(),
+            })
+            .collect()
+    }
+
+    fn search_titles(&mut self, query: &str) {
+        let query = query.trim().to_owned();
+        self.title_search = TitleSearchView {
+            query: query.clone(),
+            loading: !query.is_empty(),
+            ..TitleSearchView::default()
+        };
+        if query.is_empty() {
+            return;
+        }
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let (tx, addons) = (self.catalog_tx.clone(), self.discovery_addons());
+        tokio::spawn(async move {
+            let found = crate::discovery::search(key, addons, &query).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::Titles(query, found)).await;
+        });
+    }
+
+    fn open_title(&mut self, card: &crate::discovery::TitleCard) {
+        let base = self
+            .library
+            .title(&card.id)
+            .cloned()
+            .unwrap_or_else(|| card.to_title());
+        self.detail = DetailView {
+            id: card.id.clone(),
+            loading: true,
+            title: Some(base.clone()),
+            ..DetailView::default()
+        };
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let (tx, addons, id) = (
+            self.catalog_tx.clone(),
+            self.discovery_addons(),
+            card.id.clone(),
+        );
+        tokio::spawn(async move {
+            let found = crate::discovery::details(base, key, addons).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::TitleDetails(id, found)).await;
+        });
+    }
+
+    /// Details arrived: show them, and fill in the library's copy of the title.
+    fn title_details(&mut self, id: &str, found: anyhow::Result<crate::library::Title>) {
+        if self.detail.id != id {
+            return;
+        }
+        self.detail.loading = false;
+        match found {
+            Ok(title) => {
+                if let Some(saved) = self.library.title_mut(id) {
+                    let richer = title.metadata.as_ref().is_some_and(|m| {
+                        saved
+                            .metadata
+                            .as_ref()
+                            .is_none_or(|s| m.episodes.len() >= s.episodes.len())
+                    });
+                    if richer {
+                        saved.metadata.clone_from(&title.metadata);
+                    }
+                    if saved.imdb_id.is_none() {
+                        saved.imdb_id.clone_from(&title.imdb_id);
+                    }
+                    self.dirty = true;
+                }
+                self.detail.title = Some(title);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "title details");
+                self.detail.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// The open title, with the viewer's progress from the library.
+    fn detail_view(&self) -> DetailView {
+        let mut view = self.detail.clone();
+        if let (Some(title), Some(saved)) = (view.title.as_mut(), self.library.title(&view.id)) {
+            title.progress.clone_from(&saved.progress);
+            title.last_watched_at = saved.last_watched_at;
+            title.keep_downloaded = saved.keep_downloaded;
+            view.in_library = true;
+        }
+        view
+    }
+
+    fn load_addon_shelves(&mut self) {
+        if self.addon_shelves_loading || !self.addon_shelves.is_empty() {
+            return;
+        }
+        let addons = self.discovery_addons();
+        if addons.is_empty() {
+            return;
+        }
+        self.addon_shelves_loading = true;
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let rows = crate::discovery::shelves(addons).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::AddonShelves(rows)).await;
+        });
     }
 
     /// Shows what a stream search found, with the library's own copies first.
@@ -1573,6 +1751,10 @@ impl Controller {
             .map(|s| s.id.clone())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one short arm per kind of background answer"
+    )]
     async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
             CatalogReply::AddonManifest {
@@ -1586,6 +1768,23 @@ impl Controller {
             }
             CatalogReply::Streams(title_id, video_key, found) => {
                 self.streams_found(&title_id, &video_key, found);
+                return Ok(());
+            }
+            CatalogReply::Titles(query, found) => {
+                if query == self.title_search.query {
+                    self.title_search.loading = false;
+                    self.title_search.results = found.results;
+                    self.title_search.failures = found.failures;
+                }
+                return Ok(());
+            }
+            CatalogReply::TitleDetails(id, found) => {
+                self.title_details(&id, found);
+                return Ok(());
+            }
+            CatalogReply::AddonShelves(rows) => {
+                self.addon_shelves_loading = false;
+                self.addon_shelves = rows;
                 return Ok(());
             }
             CatalogReply::StreamLink(target, resolved) => {
@@ -1665,6 +1864,9 @@ impl Controller {
             | CatalogReply::AddonManifest { .. }
             | CatalogReply::AddonTested(..)
             | CatalogReply::Streams(..)
+            | CatalogReply::Titles(..)
+            | CatalogReply::TitleDetails(..)
+            | CatalogReply::AddonShelves(..)
             | CatalogReply::StreamLink(..) => {}
         }
         Ok(())
@@ -2397,6 +2599,9 @@ impl Controller {
             server: self.server_status.clone(),
             addons: self.addons_view(),
             streams: self.streams.clone(),
+            title_search: self.title_search.clone(),
+            detail: self.detail_view(),
+            addon_shelves: self.addon_shelves.clone(),
             now_playing_direct: self.playing_direct.clone(),
             lab,
             subtitle_search: self.subtitle_search.clone(),

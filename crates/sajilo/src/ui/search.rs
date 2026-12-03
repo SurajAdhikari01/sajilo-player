@@ -16,9 +16,21 @@ use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE};
 const MAX_WIDTH: f32 = 1200.0;
 const ROW_HEIGHT: f32 = 64.0;
 
+/// Which half of the page is open.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    /// Films and series from TMDB and add-on catalogs.
+    #[default]
+    Titles,
+    /// Raw releases from the viewer's indexers.
+    Torrents,
+}
+
 /// What the viewer typed and picked on the page.
 #[derive(Default)]
 pub struct State {
+    pub tab: Tab,
+    pub title_query: String,
     pub query: String,
     pub category: Category,
     pub sort: Sort,
@@ -34,10 +46,25 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut State, actions: &mut Vec<A
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(RichText::new("Search").size(30.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Search").size(30.0).strong());
+                ui.add_space(24.0);
+                for (tab, label, icon) in [
+                    (Tab::Titles, "Titles", Icon::Clapperboard),
+                    (Tab::Torrents, "Torrents", Icon::Magnet),
+                ] {
+                    if chip(ui, &icons::with_label(icon, label), state.tab == tab).clicked() {
+                        state.tab = tab;
+                    }
+                }
+            });
+            if state.tab == Tab::Titles {
+                titles(ui, snap, state, width, actions);
+                return;
+            }
             ui.label(
                 RichText::new(
-                    "Looks through the indexers you added in Settings. Only download what you have the right to.",
+                    "Raw releases from the indexers you added in Settings. Only download what you have the right to.",
                 )
                 .size(14.0)
                 .color(MUTED),
@@ -156,8 +183,88 @@ fn pager(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     });
 }
 
-/// The query field and Search button; true when the viewer asked to search.
-fn search_bar(ui: &mut Ui, state: &mut State, width: f32) -> bool {
+/// Films and series from TMDB and add-on catalogs, as posters.
+fn titles(ui: &mut Ui, snap: &Snapshot, state: &mut State, width: f32, actions: &mut Vec<Action>) {
+    let search = &snap.title_search;
+    ui.label(
+        RichText::new("Films and series from TMDB and your add-ons. Open one to see its episodes and every way to watch it.")
+            .size(14.0)
+            .color(MUTED),
+    );
+    ui.add_space(18.0);
+    let submit = query_bar(
+        ui,
+        &mut state.title_query,
+        "Search for a film or series…",
+        width,
+    );
+    if submit && !state.title_query.trim().is_empty() {
+        actions.push(Action::Send(torrent::controller::Command::SearchTitles(
+            state.title_query.clone(),
+        )));
+    }
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        if search.loading {
+            ui.spinner();
+            ui.label(RichText::new("Searching…").color(MUTED));
+        } else if !search.query.is_empty() {
+            let n = search.results.len();
+            ui.label(RichText::new(format!("{n} title{}", plural(n))).color(MUTED));
+        }
+        for (name, why) in &search.failures {
+            ui.label(
+                RichText::new(icons::with_label(
+                    Icon::TriangleAlert,
+                    &format!("{name} failed"),
+                ))
+                .size(13.0)
+                .color(theme::ERROR),
+            )
+            .on_hover_text(why);
+        }
+    });
+    if snap.settings.tmdb_api_key.trim().is_empty()
+        && !snap
+            .addons
+            .installed
+            .iter()
+            .any(|a| a.enabled && a.resources.iter().any(|r| r == "catalog"))
+        && search.results.is_empty()
+    {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Release builds search TMDB out of the box. Otherwise add a TMDB key or a catalog add-on in Settings.")
+                .size(12.5)
+                .color(MUTED),
+        );
+    }
+    ui.add_space(14.0);
+    let gap = 18.0;
+    let per_row = super::posters::per_row(width, gap);
+    for row in search.results.chunks(per_row) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for card in row {
+                if super::posters::card(ui, "titles", card).clicked() {
+                    actions.push(Action::OpenTitle(Box::new(card.clone())));
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    if !search.query.is_empty() && !search.loading && search.results.is_empty() {
+        ui.add_space(30.0);
+        ui.vertical_centered(|ui| {
+            ui.label(icons::sized(Icon::SearchX, 40.0).color(MUTED));
+            ui.label(RichText::new("No titles found").size(18.0));
+            ui.label(RichText::new("Try another spelling, or the Torrents tab.").color(MUTED));
+        });
+    }
+}
+
+/// A search field with a Search button; true when the viewer asked to search.
+fn query_bar(ui: &mut Ui, query: &mut String, hint: &str, width: f32) -> bool {
     ui.horizontal(|ui| {
         let field = egui::Frame::new()
             .fill(SURFACE)
@@ -171,8 +278,8 @@ fn search_bar(ui: &mut Ui, state: &mut State, width: f32) -> bool {
                     |ui| {
                         ui.label(icons::sized(Icon::Search, 16.0).color(MUTED));
                         ui.add(
-                            TextEdit::singleline(&mut state.query)
-                                .hint_text("Search for a show, film, Linux ISO…")
+                            TextEdit::singleline(query)
+                                .hint_text(hint)
                                 .frame(egui::Frame::NONE)
                                 .font(FontId::proportional(15.0))
                                 .desired_width(f32::INFINITY),
@@ -195,6 +302,16 @@ fn search_bar(ui: &mut Ui, state: &mut State, width: f32) -> bool {
         ui.add(button).clicked() || entered
     })
     .inner
+}
+
+/// The torrent search field; true when the viewer asked to search.
+fn search_bar(ui: &mut Ui, state: &mut State, width: f32) -> bool {
+    query_bar(
+        ui,
+        &mut state.query,
+        "Search for a show, film, Linux ISO…",
+        width,
+    )
 }
 
 /// A small toggle pill.

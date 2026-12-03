@@ -78,6 +78,36 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, query: &mut String, actions: &mut Vec<
         return;
     }
 
+    // Rows from installed add-ons; a title already shown in an earlier row is
+    // left out of later ones.
+    let mut shown = std::collections::HashSet::new();
+    for (heading_text, cards) in &snap.addon_shelves {
+        let cards: Vec<_> = cards
+            .iter()
+            .filter(|c| shown.insert(c.id.clone()))
+            .collect();
+        if cards.is_empty() {
+            continue;
+        }
+        heading(ui, heading_text);
+        ScrollArea::horizontal()
+            .id_salt(("addon", heading_text))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.add_space(MARGIN - 18.0);
+                    for card in cards {
+                        if super::posters::card(ui, heading_text, card).clicked() {
+                            actions.push(Action::OpenTitle(Box::new(card.clone())));
+                        }
+                    }
+                    ui.add_space(MARGIN);
+                });
+            });
+        ui.add_space(10.0);
+    }
+
     if discover.shelves.is_empty() && discover.loading {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);

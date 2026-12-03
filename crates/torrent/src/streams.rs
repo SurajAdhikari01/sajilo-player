@@ -120,6 +120,10 @@ pub struct Candidate {
     pub seeders: Option<u32>,
     /// Already in the library and downloaded.
     pub local: bool,
+    /// Offered by an add-on.
+    pub from_addon: bool,
+    /// Found by an indexer.
+    pub from_indexer: bool,
 }
 
 impl Candidate {
@@ -202,6 +206,8 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 size: stream.behavior_hints.video_size,
                 seeders: seeders_in(&label_source),
                 local: false,
+                from_addon: true,
+                from_indexer: false,
             })
         })
         .collect()
@@ -296,6 +302,8 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
                 size: r.size,
                 seeders: r.seeders,
                 local: false,
+                from_addon: false,
+                from_indexer: true,
             })
         })
         .collect()
@@ -324,6 +332,9 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
             }
         }
         kept.seeders = kept.seeders.max(candidate.seeders);
+        kept.local |= candidate.local;
+        kept.from_addon |= candidate.from_addon;
+        kept.from_indexer |= candidate.from_indexer;
         kept.size = kept.size.or(candidate.size);
         kept.quality = kept.quality.take().or(candidate.quality);
         if let (
