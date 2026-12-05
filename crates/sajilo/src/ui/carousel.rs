@@ -1,6 +1,8 @@
 //! Horizontal rows of cards. They line up with the page margin, scroll with a
 //! trackpad or Shift and the wheel, and show arrow buttons on hover that glide
-//! a page at a time.
+//! a page at a time. Each scroll gesture over a row is locked to one direction,
+//! so a sideways swipe never nudges the page and a vertical one never slides
+//! the row.
 
 use std::hash::Hash;
 
@@ -40,14 +42,27 @@ pub fn show(
             ctx.data_mut(|d| d.remove::<f32>(id));
         }
     }
-    let output = area.show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.add_space(MARGIN);
-            add(ui);
-            ui.add_space(MARGIN - gap);
-        });
-    });
+    let last_rect: Option<Rect> = ctx.data(|d| d.get_temp(id.with("rect")));
+    lock_axis(
+        ui,
+        id,
+        last_rect.is_some_and(|r| ui.rect_contains_pointer(r)),
+    );
+    let output = ui
+        .scope(|ui| {
+            // Left on, a vertical wheel would slide the row instead of the page.
+            ui.style_mut().always_scroll_the_only_direction = false;
+            area.show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.add_space(MARGIN);
+                    add(ui);
+                    ui.add_space(MARGIN - gap);
+                });
+            })
+        })
+        .inner;
+    ctx.data_mut(|d| d.insert_temp(id.with("rect"), output.inner_rect));
     let offset = output.state.clamped_offset().x;
     if target.is_none() {
         // Follows the viewer's own scrolling, so the next glide starts here.
@@ -77,6 +92,38 @@ pub fn show(
             ctx.request_repaint();
         }
     }
+}
+
+/// How long after the last scroll event a gesture keeps its direction, in
+/// seconds; trackpad momentum keeps arriving well within it.
+const GESTURE_GAP: f64 = 0.25;
+
+/// Keeps only the main direction of a scroll gesture while the pointer is
+/// `over` the row: sideways for the row, vertical for the page. The direction
+/// is chosen when a gesture starts and kept until it ends, so a swipe that
+/// drifts doesn't switch halfway.
+fn lock_axis(ui: &Ui, id: Id, over: bool) {
+    if !over {
+        return;
+    }
+    let (delta, now) = ui.input(|i| (i.smooth_scroll_delta(), i.time));
+    if delta == egui::Vec2::ZERO {
+        return;
+    }
+    let key = id.with("axis");
+    let last: Option<(bool, f64)> = ui.ctx().data(|d| d.get_temp(key));
+    let sideways = match last {
+        Some((sideways, at)) if now - at < GESTURE_GAP => sideways,
+        _ => delta.x.abs() > delta.y.abs(),
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(key, (sideways, now)));
+    ui.ctx().input_mut(|i| {
+        if sideways {
+            i.smooth_scroll_delta.y = 0.0;
+        } else {
+            i.smooth_scroll_delta.x = 0.0;
+        }
+    });
 }
 
 /// A round arrow button at `center`, faded by `shown`; `Some(back)` when clicked.

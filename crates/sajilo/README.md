@@ -26,11 +26,11 @@ window. Season packs work best: Sajilo finds the episodes by names like `S01E02`
 
 Sajilo includes no indexers and no add-ons; you add your own in Settings.
 
-- **Discover**: rows from TMDB and your Stremio add-ons' catalogs, with ratings
-  on posters and a **Because you watched** row. Move rows up or down, or hide
-  them.
-- **Search**: films and series as posters; the **Torrents** tab searches your
-  Torznab and RSS indexers directly.
+- **Home**: below your own rows, rows from TMDB and your Stremio add-ons'
+  catalogs, with ratings on posters and a **Because you watched** row. Move
+  rows up or down, or hide them.
+- **Search**: type in the field at the top (or press `/`). Library matches
+  show as you type; TMDB and your add-ons are searched when you pause.
 - **Indexers**: Torznab (Jackett, Prowlarr), RSS feeds and JSON APIs. Share them
   as a Sajilo template, which leaves out keys and credentials.
 - **Add-ons**: install a Stremio add-on by its manifest link.
@@ -47,7 +47,8 @@ Sajilo includes no indexers and no add-ons; you add your own in Settings.
 
 ## Library
 
-- **Home**: Continue watching, Next up, Upcoming episodes and your watchlist.
+- **Home** starts with Continue watching, Next up, Upcoming episodes and your
+  watchlist.
 - **Library**: every title as a poster, with Watchlist, Favorites and Following
   shelves.
 - **Follow** a series to get new episodes as they air: Sajilo fetches newly

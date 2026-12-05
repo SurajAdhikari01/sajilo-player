@@ -193,7 +193,6 @@ enum Screen {
     Title(String),
     /// A title found through search or an add-on, by id.
     Detail(String),
-    Discover,
     Search,
     Library,
     Settings,
@@ -206,7 +205,6 @@ impl Screen {
             Self::Home => "home".to_owned(),
             Self::Title(id) => format!("title:{id}"),
             Self::Detail(id) => format!("detail:{id}"),
-            Self::Discover => "discover".to_owned(),
             Self::Search => "search".to_owned(),
             Self::Library => "library".to_owned(),
             Self::Settings => "settings".to_owned(),
@@ -219,7 +217,6 @@ pub struct SajiloApp {
     snapshot: watch::Receiver<Snapshot>,
     screen: Screen,
     season: Option<u32>,
-    search: String,
     /// Text in the Search page's field.
     title_search: search::State,
     /// When a search result was sent to play: its title page opens when it starts.
@@ -232,7 +229,6 @@ pub struct SajiloApp {
     logo: Option<egui::TextureHandle>,
     /// The picture fit last given to mpv.
     applied_fit: Option<torrent::library::VideoFit>,
-    expanded: std::collections::HashSet<String>,
     add_open: bool,
     link: String,
     settings_draft: Option<Settings>,
@@ -269,6 +265,8 @@ impl SajiloApp {
         video: Option<VideoSurface>,
         preview: Option<crate::preview::Preview>,
     ) -> Self {
+        // Home opens first; start fetching its browse rows.
+        let _full_queue_is_retried_on_next_visit = commands.try_send(Command::LoadDiscover);
         Self {
             preview,
             updater: crate::updater::Updater::new(),
@@ -276,14 +274,12 @@ impl SajiloApp {
             snapshot,
             screen: Screen::Home,
             season: None,
-            search: String::new(),
             title_search: search::State::default(),
             awaiting_play: None,
             detail_focus: None,
             look: None,
             logo: None,
             applied_fit: None,
-            expanded: std::collections::HashSet::new(),
             add_open: false,
             link: String::new(),
             settings_draft: None,
@@ -343,7 +339,7 @@ impl SajiloApp {
 
     fn apply(&mut self, ctx: &egui::Context, snap: &Snapshot, action: Action) {
         match action {
-            Action::Home => self.screen = Screen::Home,
+            Action::Home => self.go(Screen::Home),
             Action::Open(id) => {
                 self.screen = Screen::Title(id);
                 self.season = None;
@@ -503,7 +499,6 @@ impl SajiloApp {
             self.send(Command::Add(link));
             self.add_open = false;
             self.screen = Screen::Home;
-            self.search.clear();
         }
     }
 
@@ -525,11 +520,9 @@ impl SajiloApp {
     }
 
     fn go(&mut self, screen: Screen) {
-        if screen == Screen::Discover {
-            self.send(Command::LoadDiscover);
-        }
         if screen == Screen::Home {
-            self.search.clear();
+            // Home's browse rows; loaded once, so this is cheap when they are.
+            self.send(Command::LoadDiscover);
         }
         // Settings edits a copy that is sent on every change, and dropped on leaving.
         self.settings_draft =
@@ -569,7 +562,7 @@ impl SajiloApp {
                 self.go(Screen::Home);
             }
             // The links sit in the middle of the window.
-            let links = ["Home", "Discover", "Search", "Library"];
+            let links = ["Home", "Library"];
             let links_width: f32 = links
                 .iter()
                 .map(|l| {
@@ -583,15 +576,9 @@ impl SajiloApp {
                 .sum();
             let centered = ui.max_rect().center().x - links_width / 2.0;
             ui.add_space((centered - ui.cursor().left()).max(28.0));
-            for (label, screen) in [
-                ("Home", Screen::Home),
-                ("Discover", Screen::Discover),
-                ("Search", Screen::Search),
-                ("Library", Screen::Library),
-            ] {
+            for (label, screen) in [("Home", Screen::Home), ("Library", Screen::Library)] {
                 let active = self.screen == screen
-                    || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)))
-                    || (screen == Screen::Search && matches!(self.screen, Screen::Detail(_)));
+                    || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
                 if nav_link(ui, label, active).clicked() {
                     self.go(screen);
                 }
@@ -623,26 +610,39 @@ impl SajiloApp {
                 }
                 ui.add_space(10.0);
                 let search_width = (ui.available_width() - 24.0).clamp(180.0, 380.0);
-                let search_id = ui.make_persistent_id("library-search");
+                let search_id = ui.make_persistent_id("title-search");
                 // "/" jumps to the search field from anywhere.
                 let typing = ui.ctx().memory(|m| m.focused().is_some());
                 if !typing && ui.input(|i| i.key_pressed(egui::Key::Slash)) {
                     ui.ctx().memory_mut(|m| m.request_focus(search_id));
                 }
                 let search = ui.add(
-                    TextEdit::singleline(&mut self.search)
+                    TextEdit::singleline(&mut self.title_search.query)
                         .id(search_id)
                         .align(Align2::LEFT_CENTER)
-                        .hint_text(icons::with_label(Icon::Search, "Search your library    /"))
+                        .hint_text(icons::with_label(Icon::Search, "Films and series    /"))
                         .desired_width(search_width)
                         .margin(vec2(12.0, 8.0))
                         .background_color(theme::SUNKEN),
                 );
-                if search.changed() && !self.search.is_empty() {
-                    self.screen = Screen::Home;
+                if search.changed() {
+                    self.title_search.typed();
+                    if !self.title_search.query.trim().is_empty() {
+                        self.screen = Screen::Search;
+                    }
+                }
+                let entered = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if entered && !self.title_search.query.trim().is_empty() {
+                    self.screen = Screen::Search;
+                }
+                if let Some(query) = self.title_search.due(entered) {
+                    self.send(Command::SearchTitles(query));
+                } else if self.title_search.waiting() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.search.clear();
+                    self.title_search.query.clear();
                     search.surrender_focus();
                 }
             });
@@ -706,9 +706,8 @@ impl SajiloApp {
                 {
                     self.add_open = true;
                 }
-                if theme::secondary_button(ui, "Discover titles").clicked() {
-                    self.screen = Screen::Discover;
-                    self.send(Command::LoadDiscover);
+                if theme::secondary_button(ui, "Search titles").clicked() {
+                    self.go(Screen::Search);
                 }
             });
         });
@@ -1636,8 +1635,12 @@ impl SajiloApp {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(BG))
                 .show(ui, |ui| {
+                    // The welcome page, until there is something to watch or browse.
+                    let browse =
+                        !snap.discover.shelves.is_empty() || !snap.addon_shelves.is_empty();
                     if snap.shows.is_empty()
-                        && self.search.is_empty()
+                        && snap.titles.is_empty()
+                        && !browse
                         && self.screen == Screen::Home
                     {
                         self.empty_state(ui, &snap);
@@ -1646,9 +1649,7 @@ impl SajiloApp {
                     let mpv = self.mpv;
                     let render_px = &mut self.render_px;
                     let season = &mut self.season;
-                    let search = &self.search;
-                    let expanded = &mut self.expanded;
-                    let title_search = &mut self.title_search;
+                    let title_search = &self.title_search;
                     let thumbnails = &self.thumbnails;
                     let settings_draft = &mut self.settings_draft;
                     let updater = &mut self.updater;
@@ -1659,10 +1660,7 @@ impl SajiloApp {
                         .id_salt(self.screen.scroll_key())
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.screen {
-                            Screen::Home => home::show(ui, &snap, search, expanded, &mut actions),
-                            Screen::Discover => {
-                                discover::show(ui, &snap, &mut actions);
-                            }
+                            Screen::Home => home::show(ui, &snap, &mut actions),
                             Screen::Search => {
                                 search::show(ui, &snap, title_search, &mut actions);
                             }

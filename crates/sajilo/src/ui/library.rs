@@ -172,7 +172,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             ui.label(
                 RichText::new(match (snap.titles.is_empty(), shelf, sort) {
                     (true, _, _) => {
-                        "Nothing saved yet. Titles you play from Search or Discover show up here."
+                        "Nothing saved yet. Titles you play from Home or Search show up here."
                     }
                     (_, Shelf::Watchlist, _) => {
                         "Your Watchlist is empty. Add titles from their page in Search."

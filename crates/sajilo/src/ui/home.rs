@@ -1,4 +1,5 @@
-//! Home screen: a split banner (big title left, preview card right), then card rows.
+//! Home screen: a banner, then your own rows (Continue watching, Next up,
+//! Upcoming, Watchlist), then rows to browse from TMDB and your add-ons.
 
 use std::collections::HashSet;
 
@@ -12,37 +13,14 @@ use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, BG, MARGIN, MUTED};
 use super::widgets::{self, Card, CardImage};
 
-pub fn show(
-    ui: &mut Ui,
-    snap: &Snapshot,
-    search: &str,
-    expanded: &mut HashSet<String>,
-    actions: &mut Vec<Action>,
-) {
+pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.data_mut(|d| d.insert_temp(previews_id(), snap.settings.hover_previews));
-    let query = search.trim().to_lowercase();
-    if !query.is_empty() {
-        let hits = entries(
-            snap,
-            snap.shows
-                .iter()
-                .filter(|s| s.title.to_lowercase().contains(&query)),
-        );
-        ui.add_space(28.0);
-        widgets::section_header(ui, &format!("Results for “{}”", search.trim()), None);
-        if hits.is_empty() {
-            indented(ui, |ui| {
-                ui.label(RichText::new("Nothing in your library matches.").color(MUTED));
-            });
-        }
-        grid(ui, "search", &hits, actions);
-        return;
-    }
-
     if let Some(featured) = featured(snap) {
         hero(ui, featured, actions);
+        ui.add_space(8.0);
+    } else {
+        ui.add_space(28.0);
     }
-    ui.add_space(8.0);
 
     let mut resume: Vec<&TitleView> = snap
         .titles
@@ -66,22 +44,8 @@ pub fn show(
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
     poster_row(ui, "Your watchlist", &watchlist, actions);
+    ready(ui, snap, actions);
 
-    let mut ready: Vec<&ShowView> = snap
-        .shows
-        .iter()
-        .filter(|s| {
-            theme::next_episode(s)
-                .is_some_and(|e| e.size > 0 && e.downloaded >= e.size && !e.playing)
-        })
-        .collect();
-    ready.sort_by_key(|s| std::cmp::Reverse(s.added_at));
-    let ready = entries(snap, ready);
-    row(ui, "Ready to watch", &ready, expanded, actions);
-
-    let mut all: Vec<&ShowView> = snap.shows.iter().collect();
-    all.sort_by_key(|s| std::cmp::Reverse(s.added_at));
-    let all = entries(snap, all);
     for name in &snap.adding {
         indented(ui, |ui| {
             ui.horizontal(|ui| {
@@ -90,8 +54,34 @@ pub fn show(
             });
         });
     }
-    row(ui, "My library", &all, expanded, actions);
+    // Then things to browse: recommendations, trending, add-on catalogs.
+    super::discover::rows(ui, snap, actions);
     ui.add_space(48.0);
+}
+
+/// Downloads whose next episode is on disk, ready to play offline.
+fn ready(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let mut ready: Vec<&ShowView> = snap
+        .shows
+        .iter()
+        .filter(|s| {
+            theme::next_episode(s)
+                .is_some_and(|e| e.size > 0 && e.downloaded >= e.size && !e.playing)
+        })
+        .collect();
+    if ready.is_empty() {
+        return;
+    }
+    ready.sort_by_key(|s| std::cmp::Reverse(s.added_at));
+    let ready = entries(snap, ready);
+    widgets::section_header(ui, "Ready to watch", None);
+    let arrow_y = widgets::CARD_IMAGE_HEIGHT / 2.0;
+    super::carousel::show(ui, "ready", 24.0, arrow_y, |ui| {
+        for entry in &ready {
+            card_for(ui, "Ready to watch", entry, actions);
+        }
+    });
+    ui.add_space(28.0);
 }
 
 /// A card on Home: a download, standing for its whole title when the title spans
@@ -243,7 +233,7 @@ fn card_for(ui: &mut Ui, row: &str, entry: &Entry<'_>, actions: &mut Vec<Action>
     if response.clicked() {
         actions.push(entry.merged.map_or_else(
             || Action::OpenAndPlay(show.id.clone()),
-            // Every season, like a title found in Discover.
+            // Every season, like a title found on Home or in Search.
             |t| Action::OpenLibraryTitle(t.id.clone()),
         ));
     }
@@ -419,59 +409,6 @@ fn hover_preview(ui: &Ui, show: &ShowView, image: Rect) {
     }
 }
 
-/// A heading and a horizontally scrolling row; "View all" turns it into a grid.
-fn row(
-    ui: &mut Ui,
-    title: &str,
-    shows: &[Entry<'_>],
-    expanded: &mut HashSet<String>,
-    actions: &mut Vec<Action>,
-) {
-    if shows.is_empty() {
-        return;
-    }
-    let is_expanded = expanded.contains(title);
-    let fits =
-        (2.0f32.mul_add(-MARGIN, ui.available_width()) / (widgets::CARD_WIDTH + 24.0)).floor();
-    let button = (is_expanded || shows.len() as f32 > fits).then_some(if is_expanded {
-        "Show less"
-    } else {
-        "View all"
-    });
-    if widgets::section_header(ui, title, button) {
-        if is_expanded {
-            expanded.remove(title);
-        } else {
-            expanded.insert(title.to_owned());
-        }
-    }
-    if is_expanded {
-        grid(ui, title, shows, actions);
-    } else {
-        let arrow_y = widgets::CARD_IMAGE_HEIGHT / 2.0;
-        super::carousel::show(ui, title, 24.0, arrow_y, |ui| {
-            for entry in shows {
-                card_for(ui, title, entry, actions);
-            }
-        });
-    }
-    ui.add_space(28.0);
-}
-
-fn grid(ui: &mut Ui, row: &str, shows: &[Entry<'_>], actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        ui.set_max_width(ui.available_width() - MARGIN);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(24.0, 24.0);
-            for entry in shows {
-                card_for(ui, row, entry, actions);
-            }
-        });
-    });
-}
-
-/// A row of library titles as posters.
 /// The followed series' calendar: a column per day, from the last few days to
 /// the coming weeks. Episodes already watched drop out.
 fn upcoming(ui: &mut Ui, episodes: &[UpcomingView], actions: &mut Vec<Action>) {

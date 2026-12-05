@@ -1,9 +1,13 @@
-//! Search page: films and series from TMDB, your add-ons' catalogs and your
-//! library. Opening one shows its episodes, and for each one every way to watch
-//! it: copies on disk, add-on streams and torrents from your indexers.
+//! Search page: films and series from your library, TMDB and your add-ons'
+//! catalogs, for what's typed in the search field at the top of the window.
+//! Library matches show as you type; TMDB and add-ons are asked once typing
+//! pauses, or on Enter. Opening a title shows its episodes, and for each one
+//! every way to watch it: copies on disk, add-on streams and torrents.
 
-use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, TextEdit, Ui, vec2};
-use torrent::controller::{Command, Snapshot};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{RichText, Ui};
+use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
 
@@ -11,18 +15,47 @@ use super::Action;
 use super::discover::{Owned, poster};
 use super::icons::{self, Icon};
 use super::library;
-use super::theme::{self, ACCENT, MARGIN, MUTED, SURFACE};
+use super::theme::{self, MARGIN, MUTED};
 
 /// Widest the results column grows.
 const MAX_WIDTH: f32 = 1200.0;
 
-/// What the viewer typed.
+/// How long typing pauses before TMDB and add-ons are asked.
+const PAUSE: Duration = Duration::from_millis(450);
+
+/// What the viewer typed in the search field, and when.
 #[derive(Default)]
 pub struct State {
     pub query: String,
+    /// When the query last changed and hasn't been sent since.
+    pending: Option<Instant>,
 }
 
-pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut State, actions: &mut Vec<Action>) {
+impl State {
+    /// The query changed; it is sent once typing pauses.
+    pub fn typed(&mut self) {
+        self.pending = Some(Instant::now());
+    }
+
+    /// The query to send now, if any: at once when `now` is set (Enter),
+    /// else once typing has paused.
+    pub fn due(&mut self, now: bool) -> Option<String> {
+        let typed = self.pending?;
+        if !now && typed.elapsed() < PAUSE {
+            return None;
+        }
+        self.pending = None;
+        let query = self.query.trim();
+        (!query.is_empty()).then(|| query.to_owned())
+    }
+
+    /// Whether a query is waiting for typing to pause.
+    pub const fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Action>) {
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(MAX_WIDTH);
     let indent = ((ui.available_width() - width) / 2.0).max(MARGIN);
     ui.add_space(28.0);
@@ -30,21 +63,28 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &mut State, actions: &mut Vec<A
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(RichText::new("Search").size(30.0).strong());
-            titles(ui, snap, state, width, actions);
+            let query = state.query.trim();
+            if query.is_empty() {
+                ui.label(RichText::new("Search").size(30.0).strong());
+                ui.label(
+                    RichText::new("Type a film or series in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together.")
+                        .size(14.0)
+                        .color(MUTED),
+                );
+            } else {
+                ui.label(RichText::new(format!("Results for “{query}”")).size(30.0).strong());
+                titles(ui, snap, state, width, actions);
+            }
             ui.add_space(40.0);
         });
     });
 }
 
-/// Library titles whose name has every word of `query`, then what TMDB and
-/// add-ons found, without repeats.
-fn found(snap: &Snapshot) -> Vec<TitleCard> {
+/// Library titles whose name has every word of `query`, as typed, then what
+/// TMDB and add-ons found, without repeats.
+fn found(snap: &Snapshot, query: &str) -> Vec<TitleCard> {
     let search = &snap.title_search;
-    if search.query.is_empty() {
-        return Vec::new();
-    }
-    let wanted = words(&search.query);
+    let wanted = words(query);
     let mut cards: Vec<TitleCard> = snap
         .titles
         .iter()
@@ -67,26 +107,17 @@ fn found(snap: &Snapshot) -> Vec<TitleCard> {
     cards
 }
 
-/// The search field and the titles found, as posters.
-fn titles(ui: &mut Ui, snap: &Snapshot, state: &mut State, width: f32, actions: &mut Vec<Action>) {
+/// The titles found, as posters.
+fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut Vec<Action>) {
     let search = &snap.title_search;
-    let cards = found(snap);
-    ui.label(
-        RichText::new("Films and series from TMDB, your add-ons and your library. Open one to see its episodes, with the torrents and streams for each.")
-            .size(14.0)
-            .color(MUTED),
-    );
-    ui.add_space(18.0);
-    let submit = query_bar(ui, &mut state.query, "Search for a film or series…", width);
-    if submit && !state.query.trim().is_empty() {
-        actions.push(Action::Send(Command::SearchTitles(state.query.clone())));
-    }
+    let cards = found(snap, &state.query);
+    let busy = search.loading || state.waiting();
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
-        if search.loading {
+        if busy {
             ui.spinner();
             ui.label(RichText::new("Searching…").color(MUTED));
-        } else if !search.query.is_empty() {
+        } else {
             let n = cards.len();
             ui.label(RichText::new(format!("{n} title{}", plural(n))).color(MUTED));
         }
@@ -130,7 +161,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &mut State, width: f32, actions: 
         });
         ui.add_space(gap);
     }
-    if !search.query.is_empty() && !search.loading && cards.is_empty() {
+    if !busy && cards.is_empty() {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
             ui.label(icons::sized(Icon::SearchX, 40.0).color(MUTED));
@@ -142,47 +173,4 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &mut State, width: f32, actions: 
 
 const fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
-}
-
-/// A search field with a Search button; true when the viewer asked to search.
-fn query_bar(ui: &mut Ui, query: &mut String, hint: &str, width: f32) -> bool {
-    ui.horizontal(|ui| {
-        let field = egui::Frame::new()
-            .fill(SURFACE)
-            .corner_radius(14)
-            .stroke((1.0, Color32::from_white_alpha(14)))
-            .inner_margin(egui::Margin::symmetric(16, 0))
-            .show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    vec2((width - 150.0).max(200.0), 48.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.label(icons::sized(Icon::Search, 16.0).color(MUTED));
-                        ui.add(
-                            TextEdit::singleline(query)
-                                .hint_text(hint)
-                                .frame(egui::Frame::NONE)
-                                .font(FontId::proportional(15.0))
-                                .desired_width(f32::INFINITY)
-                                .min_size(vec2(0.0, 48.0))
-                                .align(egui::Align2::LEFT_CENTER),
-                        )
-                    },
-                )
-                .inner
-            })
-            .inner;
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let button = egui::Button::new(
-            RichText::new("Search")
-                .size(15.0)
-                .strong()
-                .color(Color32::WHITE),
-        )
-        .fill(ACCENT)
-        .corner_radius(14)
-        .min_size(vec2(118.0, 48.0));
-        ui.add(button).clicked() || entered
-    })
-    .inner
 }

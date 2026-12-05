@@ -1,8 +1,7 @@
-//! Discover page: your library, your add-ons' catalogs and TMDB, in one place.
-//!
-//! Rows to browse: what you have, then each add-on catalog, then TMDB's trending
-//! and popular titles. Titles you already have are marked wherever they appear.
-//! Searching is on the Search page.
+//! The browsing half of Home: recommendations, TMDB's trending and popular
+//! titles and each add-on catalog, as rows the viewer can reorder or hide.
+//! Titles already in the library are marked wherever they appear. Searching is
+//! on the Search page.
 
 use std::collections::HashSet;
 
@@ -15,13 +14,10 @@ use torrent::library::TitleKind;
 use super::Action;
 use super::icons::{self, Icon};
 use super::theme::{self, MARGIN, MUTED};
-use super::{carousel, library, posters, widgets};
+use super::{carousel, library, posters};
 
 /// Space between posters in a row.
 const GAP: f32 = 16.0;
-
-/// Library titles shown in the "Your library" row, at most.
-const LIBRARY_ROW: usize = 30;
 
 /// What makes two cards the same title, across sources whose ids differ.
 #[derive(PartialEq, Eq, Hash)]
@@ -68,37 +64,9 @@ impl Owned {
     }
 }
 
-pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let owned = Owned::new(&snap.titles);
-    ui.add_space(28.0);
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        ui.vertical(|ui| {
-            ui.label(RichText::new("Discover").size(40.0).strong());
-            ui.label(
-                RichText::new("Films and series from TMDB, your add-ons and your library. Open one to see every way to watch it.")
-                    .size(15.0)
-                    .color(MUTED),
-            );
-        });
-    });
-    ui.add_space(12.0);
-    rows(ui, snap, &owned, actions);
-    ui.add_space(40.0);
-}
-
-/// The rows: library, add-on catalogs, then TMDB.
-fn rows(ui: &mut Ui, snap: &Snapshot, owned: &Owned, actions: &mut Vec<Action>) {
-    let mut library: Vec<&TitleView> = snap.titles.iter().collect();
-    library.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at.max(t.added_at)));
-    let library: Vec<TitleCard> = library
-        .into_iter()
-        .take(LIBRARY_ROW)
-        .map(library::card_of)
-        .collect();
-    // Everything in this row is owned, so it isn't marked.
-    row(ui, "Your library", &library, &Owned::default(), actions);
-
+/// The rows to browse, in the order the viewer arranged them.
+pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let owned = &Owned::new(&snap.titles);
     // A title already shown in an earlier add-on or TMDB row is left out of later ones.
     let mut ids = HashSet::new();
     let mut seen = HashSet::new();
@@ -218,14 +186,6 @@ fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowCh
     ui.ctx().data_mut(|d| d.insert_temp(id, near_now));
     ui.add_space(10.0);
     change
-}
-
-fn row(ui: &mut Ui, heading: &str, cards: &[TitleCard], owned: &Owned, actions: &mut Vec<Action>) {
-    if cards.is_empty() {
-        return;
-    }
-    widgets::section_header(ui, heading, None);
-    cards_row(ui, heading, cards, owned, actions);
 }
 
 fn cards_row(
