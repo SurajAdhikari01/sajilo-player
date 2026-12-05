@@ -63,6 +63,9 @@ pub struct Settings {
     /// Even out loud and quiet passages (mpv's `dynaudnorm`), for dialogue that is
     /// hard to hear between loud scenes.
     pub level_loudness: bool,
+    /// Allow TVs and phones on the local network to stream from Sajilo.
+    #[serde(default)]
+    pub lan_streaming: bool,
     /// When a video has no subtitles in a preferred language, find and load some
     /// (from OpenSubtitles, with a key, and subtitle add-ons).
     pub auto_subtitles: bool,
@@ -130,6 +133,7 @@ impl Default for Settings {
             profiles: vec![crate::planner::QualityProfile::default()],
             subtitle_style: crate::player::SubtitleStyle::default(),
             level_loudness: false,
+            lan_streaming: false,
             auto_subtitles: true,
             discover_rows: crate::discovery::DiscoverRows::default(),
             tmdb_api_key: String::new(),

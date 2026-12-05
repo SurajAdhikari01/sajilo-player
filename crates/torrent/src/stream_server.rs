@@ -5,20 +5,34 @@
 //! player is reading, so playback can start before the file is complete. The
 //! first request for an unfinished file also has the engine fetch its start and end
 //! early ([`Engine::prime`]), where MP4 and MKV keep what the player reads first.
+//!
+//! ## LAN streaming & casting
+//!
+//! When opt-in LAN streaming is enabled (or while casting), [`start_lan`] binds a
+//! separate listener on the active LAN IPv4 address with a random per-session
+//! token (`/stream/{token}/...` and `/subtitles/{token}/...`).
+//! - **Torrent-backed streams** are served from this LAN listener with `HEAD`,
+//!   `Range`, `transferMode.dlna.org: Streaming`, and `CaptionInfo.sec` headers.
+//! - **Direct HTTP / Stremio add-on streams** are external URLs passed directly
+//!   to the DLNA TV or LAN web player without proxying through the torrent server.
 
+use std::collections::HashMap;
 use std::io::SeekFrom;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 
 use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, ReadBuf};
+use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
 
 use crate::engine::Engine;
@@ -58,9 +72,10 @@ pub fn url(addr: SocketAddr, torrent_id: usize, file_id: usize, path: &str) -> S
 async fn stream_named_file(
     State(engine): State<Engine>,
     Path((torrent_id, file_id, _name)): Path<(usize, usize, String)>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    stream_file(State(engine), Path((torrent_id, file_id)), headers).await
+    stream_file(State(engine), Path((torrent_id, file_id)), method, headers).await
 }
 
 /// Parses a single `bytes=start-end` range against a file of `len` bytes into an
@@ -102,9 +117,19 @@ fn content_type(path: &str) -> &'static str {
 async fn stream_file(
     State(engine): State<Engine>,
     Path((torrent_id, file_id)): Path<(usize, usize)>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    match serve(&engine, torrent_id, file_id, &headers).await {
+    match serve(
+        &engine,
+        torrent_id,
+        file_id,
+        method == Method::HEAD,
+        &headers,
+        None,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(e) => {
             tracing::warn!(torrent_id, file_id, error = %e, "stream request failed");
@@ -121,7 +146,9 @@ async fn serve(
     engine: &Engine,
     torrent_id: usize,
     file_id: usize,
+    head_only: bool,
     headers: &HeaderMap,
+    dlna_caption: Option<&str>,
 ) -> anyhow::Result<Response> {
     let handle = engine.get(torrent_id).context("unknown torrent")?;
     let name = handle
@@ -153,7 +180,7 @@ async fn serve(
         return proxy(&url, headers).await;
     }
 
-    if !complete {
+    if !complete && !head_only {
         engine.prime(&handle, file_id);
     }
     let mut stream = handle.stream(file_id).await?;
@@ -170,6 +197,19 @@ async fn serve(
             header::CONTENT_TYPE,
             HeaderValue::from_static(content_type(&name)),
         );
+    if let Some(caption) = dlna_caption {
+        builder = builder
+            .header(
+                HeaderName::from_static("transfermode.dlna.org"),
+                HeaderValue::from_static("Streaming"),
+            )
+            .header(HeaderName::from_static("captioninfo.sec"), caption);
+    } else if dlna_caption.is_none() && headers.contains_key("getcontentfeatures.dlna.org") {
+        builder = builder.header(
+            HeaderName::from_static("transfermode.dlna.org"),
+            HeaderValue::from_static("Streaming"),
+        );
+    }
 
     let (start, end) = match range {
         None => (0, len.saturating_sub(1)),
@@ -188,6 +228,11 @@ async fn serve(
     };
 
     let body_len = if len == 0 { 0 } else { end - start + 1 };
+    if head_only {
+        return Ok(builder
+            .header(header::CONTENT_LENGTH, body_len)
+            .body(Body::empty())?);
+    }
     stream.seek(SeekFrom::Start(start)).await?;
     engine.record_read(torrent_id, file_id, start);
     let tracked = TrackedRead {
@@ -287,4 +332,344 @@ mod tests {
         assert_eq!(content_type("a.mp4"), "video/mp4");
         assert_eq!(content_type("a.bin"), "application/octet-stream");
     }
+
+    #[test]
+    fn converts_srt_to_vtt() {
+        let srt = "\u{feff}1\r\n00:00:01,500 --> 00:00:03,250\r\nHello, world!\r\n\r\n2\r\n00:01:02,000 --> 00:01:04,000\r\nSecond line\r\n";
+        let vtt = srt_to_vtt(srt);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("00:00:01.500 --> 00:00:03.250"));
+        assert!(vtt.contains("00:01:02.000 --> 00:01:04.000"));
+        assert!(vtt.contains("Hello, world!"));
+    }
+
+    #[test]
+    fn validates_tokens_in_constant_time() {
+        assert!(token_matches("abc123", "abc123"));
+        assert!(!token_matches("abc123", "abc124"));
+        assert!(!token_matches("abc123", "abc12"));
+    }
+
+    #[tokio::test]
+    async fn lan_routes_enforce_token_and_serve_subtitles_and_dlna_headers() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let srt_path = dir.path().join("en.srt");
+        std::fs::write(&srt_path, "1\n00:00:01,000 --> 00:00:02,000\nHi\n")?;
+
+        let state = LanState {
+            engine: None,
+            token: "secret-token".to_owned(),
+            subtitles: Arc::new(RwLock::new(HashMap::from([("en".to_owned(), srt_path)]))),
+            caption_url: Arc::new(RwLock::new(None)),
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let app = lan_router(state);
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let bad = client
+            .get(format!("http://{addr}/subtitles/wrong/en.vtt"))
+            .send()
+            .await?;
+        assert_eq!(bad.status(), StatusCode::FORBIDDEN);
+
+        let vtt = client
+            .get(format!("http://{addr}/subtitles/secret-token/en.vtt"))
+            .send()
+            .await?;
+        assert_eq!(vtt.status(), StatusCode::OK);
+        assert_eq!(
+            vtt.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/vtt; charset=utf-8")
+        );
+        let body = vtt.text().await?;
+        assert!(body.starts_with("WEBVTT\n\n"));
+        assert!(body.contains("00:00:01.000 --> 00:00:02.000"));
+
+        let srt = client
+            .get(format!("http://{addr}/subtitles/secret-token/en.srt"))
+            .send()
+            .await?;
+        assert_eq!(srt.status(), StatusCode::OK);
+        assert_eq!(
+            srt.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/x-subrip; charset=utf-8")
+        );
+
+        let mut headers = HeaderMap::new();
+        apply_dlna_headers(
+            &mut headers,
+            Some("http://192.168.1.10:9000/subtitles/t/en.srt"),
+        );
+        assert_eq!(
+            headers
+                .get("transferMode.dlna.org")
+                .and_then(|v| v.to_str().ok()),
+            Some("Streaming")
+        );
+        assert_eq!(
+            headers.get("CaptionInfo.sec").and_then(|v| v.to_str().ok()),
+            Some("http://192.168.1.10:9000/subtitles/t/en.srt")
+        );
+
+        task.abort();
+        Ok(())
+    }
+}
+
+/// Running opt-in LAN HTTP server for casting to TVs and mobile browsers.
+pub struct LanServer {
+    /// Address the LAN listener is bound to.
+    pub addr: SocketAddr,
+    /// Per-session random token required on every LAN URL.
+    pub token: String,
+    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
+    caption_url: Arc<RwLock<Option<String>>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for LanServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl LanServer {
+    /// Registers a subtitle file under `id` and returns its LAN SRT and VTT URLs.
+    #[must_use]
+    pub fn register_subtitle(&self, id: &str, path: PathBuf) -> (String, String) {
+        if let Ok(mut map) = self.subtitles.write() {
+            map.insert(id.to_owned(), path);
+        }
+        let srt = format!("http://{}/subtitles/{}/{id}.srt", self.addr, self.token);
+        let vtt = format!("http://{}/subtitles/{}/{id}.vtt", self.addr, self.token);
+        if let Ok(mut cap) = self.caption_url.write() {
+            *cap = Some(srt.clone());
+        }
+        (srt, vtt)
+    }
+
+    /// Clears registered subtitles and the active `CaptionInfo.sec` URL.
+    pub fn clear_subtitles(&self) {
+        if let Ok(mut map) = self.subtitles.write() {
+            map.clear();
+        }
+        if let Ok(mut cap) = self.caption_url.write() {
+            *cap = None;
+        }
+    }
+
+    /// Builds the tokenized LAN stream URL for a torrent file.
+    #[must_use]
+    pub fn stream_url(&self, torrent_id: usize, file_id: usize, path: &str) -> String {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        format!(
+            "http://{}/stream/{}/{torrent_id}/{file_id}/{}",
+            self.addr,
+            self.token,
+            crate::webseed::encode_segment(name)
+        )
+    }
+}
+
+#[derive(Clone)]
+struct LanState {
+    engine: Option<Engine>,
+    token: String,
+    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
+    caption_url: Arc<RwLock<Option<String>>>,
+}
+
+/// Detects the active outbound LAN IPv4 address without sending any packets.
+#[must_use]
+pub fn lan_ip() -> Option<IpAddr> {
+    let sock = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    sock.connect((Ipv4Addr::new(192, 0, 2, 1), 80)).ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    (!ip.is_loopback()).then_some(ip)
+}
+
+/// Starts the opt-in LAN HTTP server on the active LAN IP (or `0.0.0.0` fallback)
+/// with a fresh per-session token.
+///
+/// # Errors
+/// Fails when no LAN or wildcard port can be bound.
+pub async fn start_lan(engine: Engine) -> anyhow::Result<LanServer> {
+    let bind_ip = lan_ip().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let listener = tokio::net::TcpListener::bind((bind_ip, 0))
+        .await
+        .context("binding LAN stream server")?;
+    let addr = listener.local_addr()?;
+    let token = crate::torznab_server::new_api_key();
+    let subtitles = Arc::new(RwLock::new(HashMap::new()));
+    let caption_url = Arc::new(RwLock::new(None));
+    let state = LanState {
+        engine: Some(engine),
+        token: token.clone(),
+        subtitles: Arc::clone(&subtitles),
+        caption_url: Arc::clone(&caption_url),
+    };
+    let app = lan_router(state);
+    let task = tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            tracing::error!(error = %e, "LAN stream server stopped");
+        }
+    });
+    Ok(LanServer {
+        addr,
+        token,
+        subtitles,
+        caption_url,
+        task,
+    })
+}
+
+fn lan_router(state: LanState) -> Router {
+    Router::new()
+        .route("/stream/{token}/{torrent}/{file}", get(lan_stream_file))
+        .route(
+            "/stream/{token}/{torrent}/{file}/{name}",
+            get(lan_stream_named_file),
+        )
+        .route("/subtitles/{token}/{id}", get(lan_subtitle))
+        .with_state(state)
+}
+
+fn token_matches(given: &str, expected: &str) -> bool {
+    let a = given.as_bytes();
+    let b = expected.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn apply_dlna_headers(headers: &mut HeaderMap, caption_url: Option<&str>) {
+    headers.insert(
+        HeaderName::from_static("transfermode.dlna.org"),
+        HeaderValue::from_static("Streaming"),
+    );
+    if let Some(url) = caption_url
+        && let Ok(val) = HeaderValue::from_str(url)
+    {
+        headers.insert(HeaderName::from_static("captioninfo.sec"), val);
+    }
+}
+
+async fn lan_stream_named_file(
+    State(state): State<LanState>,
+    Path((token, torrent_id, file_id, _name)): Path<(String, usize, usize, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    lan_stream_file(
+        State(state),
+        Path((token, torrent_id, file_id)),
+        method,
+        headers,
+    )
+    .await
+}
+
+async fn lan_stream_file(
+    State(state): State<LanState>,
+    Path((token, torrent_id, file_id)): Path<(String, usize, usize)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let Some(engine) = &state.engine else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
+    };
+    let caption = state.caption_url.read().ok().and_then(|c| c.clone());
+    match serve(
+        engine,
+        torrent_id,
+        file_id,
+        method == Method::HEAD,
+        &headers,
+        caption.as_deref(),
+    )
+    .await
+    {
+        Ok(mut response) => {
+            apply_dlna_headers(response.headers_mut(), caption.as_deref());
+            response
+        }
+        Err(e) => {
+            tracing::warn!(torrent_id, file_id, error = %e, "LAN stream request failed");
+            (StatusCode::NOT_FOUND, e.to_string()).into_response()
+        }
+    }
+}
+
+async fn lan_subtitle(
+    State(state): State<LanState>,
+    Path((token, id)): Path<(String, String)>,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let want_vtt = std::path::Path::new(&id)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("vtt"));
+    let key = id
+        .strip_suffix(".vtt")
+        .or_else(|| id.strip_suffix(".srt"))
+        .unwrap_or(&id);
+    let path = state
+        .subtitles
+        .read()
+        .ok()
+        .and_then(|map| map.get(key).cloned());
+    let Some(path) = path else {
+        return (StatusCode::NOT_FOUND, "subtitle not found").into_response();
+    };
+    let Ok(raw) = tokio::fs::read_to_string(&path).await else {
+        return (StatusCode::NOT_FOUND, "subtitle unreadable").into_response();
+    };
+    if want_vtt {
+        let vtt = if raw.trim_start().starts_with("WEBVTT") {
+            raw
+        } else {
+            srt_to_vtt(&raw)
+        };
+        ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response()
+    } else {
+        (
+            [(header::CONTENT_TYPE, "application/x-subrip; charset=utf-8")],
+            raw,
+        )
+            .into_response()
+    }
+}
+
+/// Converts `SubRip` (`.srt`) subtitle text into `WebVTT` (`.vtt`) for HTML5 `<track>`.
+#[must_use]
+pub fn srt_to_vtt(srt: &str) -> String {
+    let cleaned = srt.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut out = String::with_capacity(cleaned.len() + 16);
+    out.push_str("WEBVTT\n\n");
+    for line in cleaned.lines() {
+        if line.contains("-->") {
+            out.push_str(&line.replace(',', "."));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
