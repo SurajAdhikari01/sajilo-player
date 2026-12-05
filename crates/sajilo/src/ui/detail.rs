@@ -345,7 +345,7 @@ fn header(
     child.add_space(4.0);
     child.horizontal(|ui| {
         use torrent::controller::{Command, TitleList};
-        for (list, on, icon, off_text, on_text) in [
+        let mut lists = vec![
             (
                 TitleList::Watchlist,
                 title.watchlist,
@@ -360,7 +360,21 @@ fn header(
                 "Favorite",
                 "Favorite",
             ),
-        ] {
+        ];
+        if title.kind == torrent::library::TitleKind::Series {
+            lists.push((
+                TitleList::Follow,
+                title.follow,
+                if title.follow {
+                    Icon::BellRing
+                } else {
+                    Icon::Bell
+                },
+                "Follow",
+                "Following",
+            ));
+        }
+        for (list, on, icon, off_text, on_text) in lists {
             let text = icons::with_label(icon, if on { on_text } else { off_text });
             if theme::pill(ui, &text, on).clicked() {
                 actions.push(Action::Send(Command::SetTitleList {

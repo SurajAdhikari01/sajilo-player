@@ -18,13 +18,15 @@ enum Shelf {
     All,
     Watchlist,
     Favorites,
+    Following,
 }
 
 impl Shelf {
-    const ALL: [(Self, &'static str); 3] = [
+    const ALL: [(Self, &'static str); 4] = [
         (Self::All, "All"),
         (Self::Watchlist, "Watchlist"),
         (Self::Favorites, "Favorites"),
+        (Self::Following, "Following"),
     ];
 
     const fn keeps(self, title: &TitleView) -> bool {
@@ -32,6 +34,7 @@ impl Shelf {
             Self::All => true,
             Self::Watchlist => title.watchlist,
             Self::Favorites => title.favorite,
+            Self::Following => title.follow,
         }
     }
 }
@@ -175,6 +178,9 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     }
                     (_, Shelf::Favorites, _) => {
                         "No favorites yet. Use the heart on a title's page."
+                    }
+                    (_, Shelf::Following, _) => {
+                        "You don't follow any series. Use Follow on a series' page."
                     }
                     (_, Shelf::All, _) => "Nothing downloaded right now.",
                 })

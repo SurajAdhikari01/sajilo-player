@@ -79,21 +79,7 @@ impl Controller {
         self.detail.loading = false;
         match found {
             Ok(title) => {
-                if let Some(saved) = self.library.title_mut(id) {
-                    let richer = title.metadata.as_ref().is_some_and(|m| {
-                        saved
-                            .metadata
-                            .as_ref()
-                            .is_none_or(|s| m.episodes.len() >= s.episodes.len())
-                    });
-                    if richer {
-                        saved.metadata.clone_from(&title.metadata);
-                    }
-                    if saved.imdb_id.is_none() {
-                        saved.imdb_id.clone_from(&title.imdb_id);
-                    }
-                    self.dirty = true;
-                }
+                self.merge_details(id, &title);
                 self.detail.title = Some(*title);
             }
             Err(e) => {
@@ -101,6 +87,26 @@ impl Controller {
                 self.detail.error = Some(format!("{e:#}"));
             }
         }
+    }
+
+    /// Fills in the library's copy of title `id` from details just looked up.
+    pub(super) fn merge_details(&mut self, id: &str, title: &crate::library::Title) {
+        let Some(saved) = self.library.title_mut(id) else {
+            return;
+        };
+        let richer = title.metadata.as_ref().is_some_and(|m| {
+            saved
+                .metadata
+                .as_ref()
+                .is_none_or(|s| m.episodes.len() >= s.episodes.len())
+        });
+        if richer {
+            saved.metadata.clone_from(&title.metadata);
+        }
+        if saved.imdb_id.is_none() {
+            saved.imdb_id.clone_from(&title.imdb_id);
+        }
+        self.dirty = true;
     }
 
     /// The open title, with the viewer's progress from the library.
@@ -112,6 +118,7 @@ impl Controller {
             title.keep_downloaded = saved.keep_downloaded;
             title.watchlist = saved.watchlist;
             title.favorite = saved.favorite;
+            title.follow = saved.follow;
             view.in_library = true;
         }
         // Newest torrent first, so its copy of an episode wins.

@@ -190,6 +190,55 @@ pub fn binge_next(
         .collect()
 }
 
+/// One episode of a followed series, as [`to_grab`] sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Airing<'a> {
+    /// Video key (`1:2`).
+    pub key: &'a str,
+    /// The day it aired or airs (see [`crate::calendar`]), when known.
+    pub aired: Option<i64>,
+    /// The viewer watched it.
+    pub watched: bool,
+    /// Downloaded, on its way, or tried lately.
+    pub held: bool,
+}
+
+/// The episodes of a followed series to fetch by themselves.
+///
+/// Given in air order, they are those aired since the viewer followed it
+/// (`followed_on`, a day), and the next `ahead` unwatched after the last one
+/// watched, once aired. Never the rest of a back catalog, and never what is
+/// already `held`.
+#[must_use]
+pub fn to_grab(episodes: &[Airing<'_>], today: i64, followed_on: i64, ahead: usize) -> Vec<String> {
+    let aired_since =
+        |e: &Airing<'_>, since: i64| e.aired.is_some_and(|d| d <= today && d >= since);
+    let mut wanted: BTreeSet<usize> = episodes
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.watched && aired_since(e, followed_on))
+        .map(|(i, _)| i)
+        .collect();
+    if let Some(last) = episodes.iter().rposition(|e| e.watched) {
+        wanted.extend(
+            episodes
+                .iter()
+                .enumerate()
+                .skip(last + 1)
+                .filter(|(_, e)| !e.watched)
+                .take(ahead)
+                .filter(|(_, e)| aired_since(e, i64::MIN))
+                .map(|(i, _)| i),
+        );
+    }
+    wanted
+        .into_iter()
+        .filter_map(|i| episodes.get(i))
+        .filter(|e| !e.held)
+        .map(|e| e.key.to_owned())
+        .collect()
+}
+
 /// The id of the built-in profile, used when a title has none of its own.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -484,6 +533,46 @@ mod tests {
             release_group,
             quality,
         }
+    }
+
+    #[test]
+    fn grabs_new_episodes_and_the_next_few_only() {
+        let today = 100;
+        let keys = ["1:1", "1:2", "1:3", "1:4", "1:5", "2:1", "2:2", "2:3"];
+        let aired = [10, 17, 24, 31, 38, 95, 102, 109];
+        let episodes = |watched: usize, held: &[&str]| -> Vec<Airing<'static>> {
+            keys.iter()
+                .zip(aired)
+                .enumerate()
+                .map(|(i, (key, day))| Airing {
+                    key,
+                    aired: Some(day),
+                    watched: i < watched,
+                    held: held.contains(key),
+                })
+                .collect()
+        };
+        // Followed on day 90, nothing watched: only the episode aired since.
+        assert_eq!(to_grab(&episodes(0, &[]), today, 90, 2), ["2:1"]);
+        // Two watched: the next two as well, but not the whole back catalog.
+        assert_eq!(
+            to_grab(&episodes(2, &[]), today, 90, 2),
+            ["1:3", "1:4", "2:1"]
+        );
+        // Already held, or not aired yet: skipped.
+        assert_eq!(
+            to_grab(&episodes(2, &["1:3"]), today, 90, 2),
+            ["1:4", "2:1"]
+        );
+        assert_eq!(to_grab(&episodes(5, &[]), today, 0, 3), ["2:1"]);
+        assert_eq!(
+            to_grab(&episodes(6, &[]), today, 90, 3),
+            Vec::<String>::new()
+        );
+        // Unknown air dates are never grabbed.
+        let mut unknown = episodes(2, &[]);
+        unknown[2].aired = None;
+        assert_eq!(to_grab(&unknown, today, 90, 1), ["2:1"]);
     }
 
     #[test]

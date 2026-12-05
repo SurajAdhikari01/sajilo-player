@@ -15,6 +15,7 @@
 //! - [`controller`] runs it all and publishes snapshots for the window.
 
 pub mod addon;
+pub mod calendar;
 pub mod controller;
 pub mod discovery;
 pub mod engine;

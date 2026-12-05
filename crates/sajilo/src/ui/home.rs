@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2,
 };
-use torrent::controller::{ShowView, Snapshot, TitleView};
+use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
 use super::Action;
 use super::icons::{self, Icon};
@@ -58,6 +58,7 @@ pub fn show(
         .collect();
     next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
     poster_row(ui, "Next up", &next, actions);
+    upcoming(ui, &snap.upcoming, actions);
     let mut watchlist: Vec<&TitleView> = snap
         .titles
         .iter()
@@ -478,6 +479,91 @@ fn grid(ui: &mut Ui, row: &str, shows: &[Entry<'_>], actions: &mut Vec<Action>) 
 }
 
 /// A row of library titles as posters.
+/// The followed series' calendar: a column per day, from the last few days to
+/// the coming weeks. Episodes already watched drop out.
+fn upcoming(ui: &mut Ui, episodes: &[UpcomingView], actions: &mut Vec<Action>) {
+    let mut days: Vec<(&str, Vec<&UpcomingView>)> = Vec::new();
+    for episode in episodes.iter().filter(|e| !e.watched) {
+        match days.last_mut() {
+            Some((when, list)) if *when == episode.when => list.push(episode),
+            _ => days.push((&episode.when, vec![episode])),
+        }
+    }
+    if days.is_empty() {
+        return;
+    }
+    widgets::section_header(ui, "Upcoming", None);
+    ScrollArea::horizontal()
+        .id_salt("upcoming")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.add_space(MARGIN);
+                for (when, list) in days.iter().take(14) {
+                    upcoming_day(ui, when, list, actions);
+                }
+                ui.add_space(MARGIN);
+            });
+        });
+    ui.add_space(28.0);
+}
+
+fn upcoming_day(ui: &mut Ui, when: &str, list: &[&UpcomingView], actions: &mut Vec<Action>) {
+    egui::Frame::new()
+        .fill(theme::SURFACE)
+        .corner_radius(10.0)
+        .inner_margin(14.0)
+        .show(ui, |ui| {
+            ui.set_width(220.0);
+            ui.vertical(|ui| {
+                let color = if when == "Today" { ACCENT } else { theme::TEXT };
+                ui.label(RichText::new(when).size(15.0).strong().color(color));
+                ui.add_space(6.0);
+                for episode in list {
+                    let inner = ui.vertical(|ui| {
+                        ui.add(
+                            Label::new(RichText::new(&episode.title).size(14.0).color(theme::TEXT))
+                                .truncate()
+                                .selectable(false),
+                        );
+                        let line = episode.name.as_ref().map_or_else(
+                            || episode.label.clone(),
+                            |name| format!("{}  ·  {name}", episode.label),
+                        );
+                        ui.add(
+                            Label::new(RichText::new(line).size(12.5).color(MUTED))
+                                .truncate()
+                                .selectable(false),
+                        );
+                        let status = if episode.have {
+                            Some((Icon::Download, "In your library", theme::GOOD))
+                        } else if episode.aired {
+                            Some((Icon::Search, "Out now", theme::INFO))
+                        } else {
+                            None
+                        };
+                        if let Some((icon, text, color)) = status {
+                            ui.label(
+                                RichText::new(icons::with_label(icon, text))
+                                    .size(12.0)
+                                    .color(color),
+                            );
+                        }
+                    });
+                    let response = inner
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.clicked() {
+                        actions.push(Action::OpenLibraryTitle(episode.title_id.clone()));
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+        });
+}
+
 fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
     if titles.is_empty() {
         return;

@@ -438,10 +438,19 @@ impl Controller {
         match list {
             TitleList::Watchlist => title.watchlist = on,
             TitleList::Favorites => title.favorite = on,
+            TitleList::Follow => {
+                title.follow = on;
+                if on {
+                    // Refresh its episode list now.
+                    title.followed_at = now_secs();
+                    title.checked_at = 0;
+                }
+            }
         }
         // A title kept only for a list leaves the library with it.
         let unused = !title.watchlist
             && !title.favorite
+            && !title.follow
             && title.progress.is_empty()
             && self.library.downloads_of(title_id).next().is_none();
         if unused {

@@ -9,6 +9,7 @@ mod addons;
 mod auto_subtitles;
 mod catalog;
 mod failover;
+mod follow;
 mod library;
 mod playback;
 mod streams;
@@ -35,7 +36,8 @@ use crate::subtitles::{self, SubtitleHit};
 pub use view::{
     AddonView, AddonsView, ChoiceFile, Command, DetailView, DiscoverView, EpisodeView, FileChoice,
     HISTORY_SECS, LabView, LocalVideo, Notice, ServerStatus, ShowView, Snapshot, StreamRequest,
-    StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView, VideoRef,
+    StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView,
+    UpcomingView, VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -48,6 +50,9 @@ struct StreamTarget {
     binge: Option<crate::planner::Binge>,
     /// Play it once loaded; false for an episode fetched ahead.
     play: bool,
+    /// An episode of a followed series: fetch the best stream when none is from
+    /// the same release.
+    grab: bool,
     /// Which `play_stream` call it is from; a stream to play is dropped once a
     /// later one replaced it.
     attempt: u64,
@@ -80,6 +85,8 @@ enum CatalogReply {
     Streams(String, String, crate::streams::Found),
     Titles(String, crate::discovery::Found),
     TitleDetails(String, anyhow::Result<Box<crate::library::Title>>),
+    /// A followed series' details, refreshed in the background.
+    FollowRefresh(String, anyhow::Result<Box<crate::library::Title>>),
     AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
     /// Streams found for an episode to fetch ahead of a binge.
@@ -196,6 +203,9 @@ pub async fn run(
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
+        grab_tried: HashMap::new(),
+        refreshing: None,
+        last_grab_check: Instant::now(),
         playing_direct: None,
         addon_install: false,
         addon_busy: Vec::new(),
@@ -239,6 +249,12 @@ struct Controller {
     notice: Option<Notice>,
     /// Videos subtitles were already looked for this run, by playing token.
     auto_subtitled: HashSet<String>,
+    /// Episodes of followed series looked for lately, by title id and video key.
+    grab_tried: HashMap<(String, String), Instant>,
+    /// The followed series whose episode list is being refreshed.
+    refreshing: Option<String>,
+    /// When followed series were last checked for episodes to fetch.
+    last_grab_check: Instant,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
     addons: crate::addon::store::AddonStore,
@@ -706,6 +722,10 @@ impl Controller {
                 self.title_details(&id, found);
                 return Ok(());
             }
+            CatalogReply::FollowRefresh(id, found) => {
+                self.follow_refreshed(&id, found);
+                return Ok(());
+            }
             CatalogReply::AddonShelves(rows) => {
                 self.addon_shelves_loading = false;
                 self.addon_shelves = rows;
@@ -766,6 +786,7 @@ impl Controller {
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)
+            | CatalogReply::FollowRefresh(..)
             | CatalogReply::AddonShelves(..)
             | CatalogReply::StreamLink(..)
             | CatalogReply::BingeStreams(..) => {}
@@ -776,6 +797,7 @@ impl Controller {
     async fn on_tick(&mut self) -> anyhow::Result<()> {
         self.sample_swarms();
         self.check_failover().await?;
+        self.check_follows();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {

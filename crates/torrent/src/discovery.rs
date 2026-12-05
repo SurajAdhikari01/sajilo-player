@@ -549,6 +549,12 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
                 episode: v.episode?,
                 name: v.title.clone(),
                 still_url: v.thumbnail.clone(),
+                aired: v
+                    .released
+                    .as_deref()
+                    .filter(|d| crate::calendar::day_of(d).is_some())
+                    .and_then(|d| d.get(..10))
+                    .map(str::to_owned),
             })
         })
         .filter(|e| e.season > 0)

@@ -232,6 +232,10 @@ impl Progress {
 }
 
 /// A film or series in the library.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags the viewer sets, saved as they are"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Title {
@@ -273,6 +277,22 @@ pub struct Title {
     pub watchlist: bool,
     /// One of the viewer's Favorites.
     pub favorite: bool,
+    /// Followed: new episodes show in Upcoming and are fetched as they air.
+    pub follow: bool,
+    /// When it was followed, in seconds since the Unix epoch.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub followed_at: u64,
+    /// When its episode list was last refreshed for following; 0 if never.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub checked_at: u64,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One torrent downloaded for a title.

@@ -520,6 +520,35 @@ pub enum TitleList {
     Watchlist,
     /// Loved.
     Favorites,
+    /// Followed: shown in Upcoming, new episodes fetched as they air.
+    Follow,
+}
+
+/// An episode of a followed series airing soon or lately, for Upcoming.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpcomingView {
+    /// Title id.
+    pub title_id: String,
+    /// The series' name.
+    pub title: String,
+    /// The series' poster.
+    pub poster_url: Option<String>,
+    /// Video key (`2:5`).
+    pub key: String,
+    /// `S02E05`.
+    pub label: String,
+    /// The episode's own name, when known.
+    pub name: Option<String>,
+    /// The day it airs (see [`crate::calendar`]).
+    pub day: i64,
+    /// `Today`, `Tomorrow`, `Fri 12 Dec`.
+    pub when: String,
+    /// Aired already.
+    pub aired: bool,
+    /// Downloaded, or on its way.
+    pub have: bool,
+    /// Watched.
+    pub watched: bool,
 }
 
 /// One film or episode of a library title, for Home rows.
@@ -542,6 +571,10 @@ pub struct VideoRef {
 }
 
 /// A title in the library, for Home and the Library page.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the title's own independent flags"
+)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TitleView {
     /// Title id.
@@ -568,6 +601,8 @@ pub struct TitleView {
     pub watchlist: bool,
     /// One of the Favorites.
     pub favorite: bool,
+    /// Followed.
+    pub follow: bool,
     /// Its newest download, whose page plays from disk.
     pub download: Option<String>,
     /// How many downloads it has.
@@ -587,6 +622,8 @@ pub struct TitleView {
 pub struct Snapshot {
     /// Titles in the library.
     pub titles: Vec<TitleView>,
+    /// Episodes of followed series airing soon or lately, by day.
+    pub upcoming: Vec<UpcomingView>,
     /// Shows in the library.
     pub shows: Vec<ShowView>,
     /// Links still being resolved into torrents.
@@ -694,6 +731,7 @@ impl Controller {
                     keep_downloaded: title.keep_downloaded,
                     watchlist: title.watchlist,
                     favorite: title.favorite,
+                    follow: title.follow,
                     download: downloads
                         .iter()
                         .max_by_key(|d| d.added_at)
@@ -727,6 +765,7 @@ impl Controller {
         let playing_title = self.playing_title_id();
         self.snapshot.send_replace(Snapshot {
             titles,
+            upcoming: self.upcoming(),
             shows,
             adding,
             settings: self.library.settings.clone(),

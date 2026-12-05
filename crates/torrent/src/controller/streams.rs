@@ -183,6 +183,7 @@ impl Controller {
                     file_idx,
                     binge: (!season_pack && binge.is_usable()).then_some(binge),
                     play: true,
+                    grab: false,
                     attempt: self.attempts,
                 };
                 self.streams.message = Some("Loading the torrent…".to_owned());
@@ -247,58 +248,82 @@ impl Controller {
             .filter(|(_, p)| p.watched)
             .map(|(k, _)| k.clone())
             .collect();
+        let held = self.held_keys(&title.id);
+        let lookahead = self.lookahead_for(title);
+        let title = title.clone();
+        for key in crate::planner::binge_next(&order, &current, &watched, &held, lookahead) {
+            self.fetch_ahead(&title, key, Some(binge.clone()), false);
+        }
+    }
+
+    /// Episodes of `title_id` downloaded, being looked for, or whose torrents are
+    /// being added.
+    pub(super) fn held_keys(&self, title_id: &str) -> std::collections::BTreeSet<String> {
         let mut held: std::collections::BTreeSet<String> = self
             .library
-            .downloads_of(&title.id)
+            .downloads_of(title_id)
             .flat_map(crate::library::Download::kept_videos)
             .map(|(_, key)| key)
             .collect();
-        // Being looked for, or their torrents being added.
         held.extend(
             self.binge_pending
                 .iter()
-                .filter(|(t, _)| *t == title.id)
+                .filter(|(t, _)| t == title_id)
                 .map(|(_, k)| k.clone()),
         );
         held.extend(
             self.stream_targets
                 .values()
-                .filter(|t| t.title.id == title.id)
+                .filter(|t| t.title.id == title_id)
                 .map(|t| t.video_key.clone()),
         );
+        held
+    }
+
+    /// How many episodes to fetch ahead for `title`, capped for background fetches.
+    pub(super) fn lookahead_for(&self, title: &crate::library::Title) -> usize {
         let settings = &self.library.settings;
-        let lookahead = title
+        title
             .lookahead
             .unwrap_or(if settings.prefetch_whole_show {
                 usize::MAX
             } else {
                 settings.lookahead
             })
-            .min(MAX_BINGE_AHEAD);
-        let title = title.clone();
-        for key in crate::planner::binge_next(&order, &current, &watched, &held, lookahead) {
-            self.binge_pending.insert((title.id.clone(), key.clone()));
-            let Search {
-                target: search,
-                addons,
-                indexers,
-            } = self.search_for(&title, &key);
-            let target = StreamTarget {
-                title: title.clone(),
-                video_key: key,
-                file_idx: None,
-                binge: Some(binge.clone()),
-                play: false,
-                attempt: 0,
-            };
-            let tx = self.catalog_tx.clone();
-            tokio::spawn(async move {
-                let found = crate::streams::find(&search, addons, indexers).await;
-                let _closed_receiver_is_fine = tx
-                    .send(CatalogReply::BingeStreams(Box::new(target), found))
-                    .await;
-            });
-        }
+            .min(MAX_BINGE_AHEAD)
+    }
+
+    /// Looks for streams of episode `key` to fetch in the background: the same
+    /// release as `binge`, or for a `grab` the best stream when none is.
+    pub(super) fn fetch_ahead(
+        &mut self,
+        title: &crate::library::Title,
+        key: String,
+        binge: Option<crate::planner::Binge>,
+        grab: bool,
+    ) {
+        self.binge_pending.insert((title.id.clone(), key.clone()));
+        let Search {
+            target: search,
+            addons,
+            indexers,
+        } = self.search_for(title, &key);
+        let target = StreamTarget {
+            title: title.clone(),
+            video_key: key,
+            file_idx: None,
+            binge,
+            play: false,
+            grab,
+            attempt: 0,
+        };
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let found = crate::streams::find(&search, addons, indexers).await;
+            let _closed_receiver_is_fine = tx
+                .send(CatalogReply::BingeStreams(Box::new(target), found))
+                .await;
+        });
     }
 
     /// Streams came in for an episode ahead of a binge: fetches the one from the
@@ -310,9 +335,9 @@ impl Controller {
     ) -> anyhow::Result<()> {
         self.binge_pending
             .remove(&(target.title.id.clone(), target.video_key.clone()));
-        let Some(binge) = target.binge.clone() else {
+        if target.binge.is_none() && !target.grab {
             return Ok(());
-        };
+        }
         let mut candidates: Vec<_> = crate::streams::merge(found.candidates)
             .into_iter()
             .filter(|c| {
@@ -340,7 +365,13 @@ impl Controller {
                 quality: c.quality.as_deref(),
             })
             .collect();
-        let Some(pick) = crate::planner::pick_binge(&binge, &offers) else {
+        let same_release = target
+            .binge
+            .as_ref()
+            .and_then(|binge| crate::planner::pick_binge(binge, &offers));
+        // A followed episode takes the best stream when none is the same release.
+        let pick = same_release.or_else(|| (target.grab && !candidates.is_empty()).then_some(0));
+        let Some(pick) = pick else {
             tracing::info!(
                 title = %target.title.name,
                 episode = %target.video_key,
@@ -349,6 +380,13 @@ impl Controller {
             return Ok(());
         };
         let candidate = candidates.swap_remove(pick);
+        if same_release.is_none() {
+            target.binge = Some(crate::planner::Binge {
+                group: candidate.binge_group.clone(),
+                release_group: crate::streams::release_group(&candidate.title),
+                quality: candidate.quality.clone(),
+            });
+        }
         let crate::streams::Source::Torrent {
             infohash,
             link,
@@ -369,8 +407,19 @@ impl Controller {
             title = %target.title.name,
             episode = %target.video_key,
             release = %candidate.title,
-            "fetching the next episode ahead"
+            grab = target.grab,
+            "fetching an episode ahead"
         );
+        if target.grab {
+            self.set_notice(
+                format!(
+                    "Fetching {} of {}.",
+                    episode_label(&target.video_key),
+                    target.title.name
+                ),
+                None,
+            );
+        }
         target.file_idx = file_idx;
         self.fetch_torrent(infohash, link, target).await
     }
