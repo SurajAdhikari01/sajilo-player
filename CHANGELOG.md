@@ -41,6 +41,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   titles marked Keep downloaded are never touched and progress is always kept.
 - Player: an episode list, picture size (fit, fill or stretch, remembered), and
   the clock time the video ends.
+- Live TV (TV tab + Settings → Live TV): one-click **iptv-org public directory**
+  and custom M3U/M3U8 URL or file support, 24h disk catalog cache, smart lazy
+  liveness probing with 24h offline filtering, favorite/recent channels, and a
+  **LIVE** player bar with a channel-switcher drawer and automatic stream fallback.
 - Appearance settings: interface size from 75% to 175% and a compact density;
   press `/` to search your library from anywhere.
 - Quality profiles (Settings → Quality profiles): resolutions in order, size
