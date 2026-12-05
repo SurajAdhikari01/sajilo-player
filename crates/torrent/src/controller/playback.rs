@@ -72,6 +72,8 @@ impl Controller {
         self.finish_measurement();
         self.playing = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
+        self.playing_direct_url = Some(url.to_owned());
+        self.refresh_lan_watch();
         self.apply_subtitle_style();
         self.position_trusted = false;
         self.forget_file();
@@ -406,6 +408,7 @@ impl Controller {
                 .await;
         }
         self.playing_direct = None;
+        self.playing_direct_url = None;
         let previous = self.playing.replace((show.to_owned(), file_id));
         self.apply_plan(show).await?;
         if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
@@ -471,6 +474,7 @@ impl Controller {
             player.load(&url, start, &title, &subtitle_urls, &languages)?;
         }
         self.binge_ahead(show, file_id);
+        self.refresh_lan_watch();
         Ok(())
     }
 

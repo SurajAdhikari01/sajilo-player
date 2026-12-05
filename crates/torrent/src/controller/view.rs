@@ -178,6 +178,57 @@ pub enum Command {
     SearchSubtitles(SubtitleQuery),
     /// Download a found subtitle and switch to it while the video keeps playing.
     DownloadSubtitle(SubtitleHit),
+    /// Scan the local network for DLNA TVs and ensure the LAN web player URL is ready.
+    DiscoverCastDevices,
+    /// Start casting the active video to the DLNA renderer with this UDN.
+    CastToDevice(String),
+    /// Control playback on the active DLNA renderer.
+    CastControl(CastControlAction),
+    /// Stop casting and resume playback locally on the laptop.
+    StopCast,
+}
+
+/// Transport action sent to an active DLNA renderer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CastControlAction {
+    /// Resume playback.
+    Play,
+    /// Pause playback.
+    Pause,
+    /// Seek to `secs` from the start.
+    Seek(f64),
+    /// Stop playback on the renderer without resuming locally.
+    Stop,
+}
+
+/// A discovered DLNA renderer on the local network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastDeviceView {
+    /// Unique device name.
+    pub udn: String,
+    /// Human-friendly TV or speaker name.
+    pub friendly_name: String,
+}
+
+/// Current LAN casting and web-player state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CastView {
+    /// Whether SSDP discovery is currently running.
+    pub discovering: bool,
+    /// Discovered DLNA renderers on the local network.
+    pub devices: Vec<CastDeviceView>,
+    /// The renderer currently being cast to, if any.
+    pub active_device: Option<CastDeviceView>,
+    /// Tokenized LAN web-player URL (`/watch/{token}`) while LAN streaming is active.
+    pub watch_url: Option<String>,
+    /// Latest synced playback position in seconds.
+    pub position_secs: f64,
+    /// Latest synced duration in seconds.
+    pub duration_secs: f64,
+    /// Whether the remote renderer is paused.
+    pub paused: bool,
+    /// Last casting error, if any.
+    pub error: Option<String>,
 }
 
 /// A torrent whose metadata is loaded, waiting for the viewer to pick its videos.
@@ -660,6 +711,8 @@ pub struct Snapshot {
     pub lab: LabView,
     /// Subtitle search results.
     pub subtitle_search: SubtitleSearchView,
+    /// LAN casting state (DLNA devices, active TV remote, and web player URL).
+    pub cast: CastView,
     /// Torrents waiting for the viewer to choose which videos to add.
     pub choosing: Vec<FileChoice>,
     /// The opening and end credits of what is playing, from its chapters.
@@ -789,6 +842,7 @@ impl Controller {
             marks: crate::player::marks(&self.file.chapters, self.file.duration),
             lab,
             subtitle_search: self.subtitle_search.clone(),
+            cast: self.cast.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),

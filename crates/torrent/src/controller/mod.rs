@@ -7,6 +7,7 @@
 
 mod addons;
 mod auto_subtitles;
+mod cast;
 mod catalog;
 mod failover;
 mod follow;
@@ -34,10 +35,10 @@ use crate::stream_server;
 use crate::subtitles::{self, SubtitleHit};
 
 pub use view::{
-    AddonView, AddonsView, ChoiceFile, Command, DetailView, DiscoverView, EpisodeView, FileChoice,
-    HISTORY_SECS, LabView, LocalVideo, Notice, ServerStatus, ShowView, Snapshot, StreamRequest,
-    StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView,
-    UpcomingView, VideoRef,
+    AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
+    DetailView, DiscoverView, EpisodeView, FileChoice, HISTORY_SECS, LabView, LocalVideo, Notice,
+    ServerStatus, ShowView, Snapshot, StreamRequest, StreamsView, SubtitleSearchView, SwarmSample,
+    TitleList, TitleSearchView, TitleView, UpcomingView, VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -98,6 +99,10 @@ enum CatalogReply {
     /// A subtitle found by itself for the video playing as the token says: a
     /// path or link and what it is, or nothing suitable.
     AutoSubtitle(String, anyhow::Result<Option<(String, SubtitleHit)>>),
+    CastDiscovered(anyhow::Result<Vec<crate::cast::dlna::DlnaDevice>>),
+    CastStarted(String, anyhow::Result<()>),
+    CastPosition(anyhow::Result<crate::cast::dlna::PositionInfo>),
+    CastError(String),
 }
 
 struct Loaded {
@@ -119,6 +124,10 @@ struct Added {
 /// # Errors
 /// Fails when the library cannot be read, or the torrent session or stream server
 /// cannot start.
+#[expect(
+    clippy::too_many_lines,
+    reason = "wires controller dependencies, channels, and initial state"
+)]
 pub async fn run(
     data_dir: PathBuf,
     commands: mpsc::Receiver<Command>,
@@ -151,6 +160,7 @@ pub async fn run(
         Vec::new()
     });
 
+    let (cast_progress_tx, cast_progress_rx) = mpsc::unbounded_channel();
     let mut controller = Controller {
         engine,
         stream_addr,
@@ -207,6 +217,14 @@ pub async fn run(
         refreshing: None,
         last_grab_check: Instant::now(),
         playing_direct: None,
+        playing_direct_url: None,
+        lan_server: None,
+        cast_devices: Vec::new(),
+        cast_active: None,
+        cast: CastView::default(),
+        last_cast_poll: Instant::now(),
+        cast_progress_tx,
+        cast_progress_rx,
         addon_install: false,
         addon_busy: Vec::new(),
         addon_message: None,
@@ -257,6 +275,14 @@ struct Controller {
     last_grab_check: Instant,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
+    playing_direct_url: Option<String>,
+    lan_server: Option<stream_server::LanServer>,
+    cast_devices: Vec<crate::cast::dlna::DlnaDevice>,
+    cast_active: Option<crate::cast::dlna::DlnaDevice>,
+    cast: CastView,
+    last_cast_poll: Instant,
+    cast_progress_tx: mpsc::UnboundedSender<crate::cast::web_player::ProgressUpdate>,
+    cast_progress_rx: mpsc::UnboundedReceiver<crate::cast::web_player::ProgressUpdate>,
     addons: crate::addon::store::AddonStore,
     addons_path: PathBuf,
     addon_install: bool,
@@ -342,6 +368,9 @@ impl Controller {
         if self.library.settings.level_loudness {
             self.apply_loudness(true);
         }
+        if self.library.settings.lan_streaming {
+            let _ = self.ensure_lan_server().await;
+        }
         self.apply_subtitle_style();
         self.publish();
         loop {
@@ -354,6 +383,10 @@ impl Controller {
                 Some(added) = added_rx.recv() => self.handle_added(added).await,
                 Some((id, found)) = meta_rx.recv() => self.handle_metadata(&id, found),
                 Some(reply) = catalog_rx.recv() => self.handle_catalog(reply).await,
+                Some(update) = self.cast_progress_rx.recv() => {
+                    self.on_web_progress(&update);
+                    Ok(())
+                }
                 _ = tick.tick() => self.on_tick().await,
             };
             if let Err(e) = result {
@@ -450,6 +483,10 @@ impl Controller {
                 if let Some(player) = &self.player {
                     player.stop()?;
                 }
+                self.playing = None;
+                self.playing_direct = None;
+                self.playing_direct_url = None;
+                self.refresh_lan_watch();
             }
             Command::SetShowLookahead { show, lookahead } => {
                 if let Some(title) = self.library.title_of_mut(&show) {
@@ -563,6 +600,10 @@ impl Controller {
                     self.save_addons();
                 }
             }
+            Command::DiscoverCastDevices => self.discover_cast_devices().await?,
+            Command::CastToDevice(udn) => self.cast_to_device(&udn).await?,
+            Command::CastControl(action) => self.cast_control(action),
+            Command::StopCast => self.stop_cast_and_resume_local(),
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
@@ -767,6 +808,10 @@ impl Controller {
                 }
             }
             CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
+            CatalogReply::CastDiscovered(found) => self.on_cast_discovered(found),
+            CatalogReply::CastStarted(udn, result) => self.on_cast_started(&udn, result),
+            CatalogReply::CastPosition(info) => self.on_cast_position(info),
+            CatalogReply::CastError(err) => self.cast.error = Some(err),
             CatalogReply::SubtitleDownload(file_id, saved) => {
                 self.subtitle_search.loading = false;
                 let added = saved.and_then(|path| {
@@ -796,6 +841,7 @@ impl Controller {
 
     async fn on_tick(&mut self) -> anyhow::Result<()> {
         self.sample_swarms();
+        self.poll_cast_position();
         self.check_failover().await?;
         self.check_follows();
         self.apply_all_plans().await?;
