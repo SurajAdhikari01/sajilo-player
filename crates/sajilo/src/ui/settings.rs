@@ -91,6 +91,10 @@ pub fn show(
                         switch(ui, &mut draft.level_loudness);
                     });
                     divider(ui);
+                    row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
+                        switch(ui, &mut draft.lan_streaming);
+                    });
+                    divider(ui);
                     row(ui, "Counts as watched at", "After this much of an episode, it is marked watched.", |ui| {
                         ui.label(RichText::new(format!("{:.0}%", draft.watched_threshold * 100.0)).size(14.0).strong());
                         ui.add(egui::Slider::new(&mut draft.watched_threshold, 0.5..=1.0).show_value(false));

@@ -477,6 +477,18 @@ impl SajiloApp {
             Action::Video(PlayerAction::PlayChannel(id)) => {
                 self.send(Command::PlayChannel(id));
             }
+            Action::Video(PlayerAction::DiscoverCastDevices) => {
+                self.send(Command::DiscoverCastDevices);
+            }
+            Action::Video(PlayerAction::CastToDevice(udn)) => {
+                self.send(Command::CastToDevice(udn));
+            }
+            Action::Video(PlayerAction::CastControl(action)) => {
+                self.send(Command::CastControl(action));
+            }
+            Action::Video(PlayerAction::StopCast) => {
+                self.send(Command::StopCast);
+            }
             Action::Play { show, file_id } => self.send(Command::Play { show, file_id }),
             Action::SetWatched {
                 show,
@@ -1786,6 +1798,7 @@ impl SajiloApp {
                         moving: false,
                         marks,
                         subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                        cast: &snap.cast,
                         live: snap
                             .now_playing_live
                             .as_ref()
@@ -1876,6 +1889,7 @@ impl SajiloApp {
                                         moving,
                                         marks,
                                         subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                                        cast: &snap.cast,
                                         live: snap
                                             .now_playing_live
                                             .as_ref()
@@ -1916,6 +1930,7 @@ impl SajiloApp {
                                                 .now_playing_live
                                                 .as_ref()
                                                 .map(|ch| (ch, snap.tv.channels.as_slice())),
+                                            cast: &snap.cast,
                                         });
                                     title_page::show(
                                         ui,
@@ -1968,6 +1983,7 @@ impl SajiloApp {
                     .now_playing_live
                     .as_ref()
                     .map(|ch| (ch, snap.tv.channels.as_slice())),
+                cast: &snap.cast,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)

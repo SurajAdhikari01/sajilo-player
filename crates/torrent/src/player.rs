@@ -739,6 +739,33 @@ impl Player {
             .command("stop", &[])
             .map_err(|e| anyhow::anyhow!("stopping video: {e}"))
     }
+
+    /// Pauses or unpauses playback.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects the property change.
+    pub fn set_paused(&self, paused: bool) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("pause", paused)
+            .map_err(|e| anyhow::anyhow!("setting pause: {e}"))
+    }
+
+    /// Seeks to `secs` from the start of the file.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects the seek command.
+    pub fn seek_to(&self, secs: f64) -> anyhow::Result<()> {
+        let target = format!("{secs:.3}");
+        self.mpv
+            .command("seek", &[target.as_str(), "absolute"])
+            .map_err(|e| anyhow::anyhow!("seeking to {target}: {e}"))
+    }
+
+    /// Current playback position in seconds, if known.
+    #[must_use]
+    pub fn time_pos(&self) -> Option<f64> {
+        self.mpv.get_property::<f64>("time-pos").ok()
+    }
 }
 
 fn forward_events(client: &Mpv, events: &mpsc::Sender<PlayerEvent>) {
