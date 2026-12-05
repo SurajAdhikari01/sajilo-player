@@ -61,6 +61,10 @@ pub fn show(
                     switch(ui, &mut draft.autoplay_next);
                 });
                 divider(ui);
+                row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
+                    switch(ui, &mut draft.level_loudness);
+                });
+                divider(ui);
                 row(ui, "Counts as watched at", "After this much of an episode, it is marked watched.", |ui| {
                     ui.label(RichText::new(format!("{:.0}%", draft.watched_threshold * 100.0)).size(14.0).strong());
                     ui.add(egui::Slider::new(&mut draft.watched_threshold, 0.5..=1.0).show_value(false));

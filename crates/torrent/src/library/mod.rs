@@ -52,6 +52,9 @@ pub struct Settings {
     pub watched_threshold: f64,
     /// Start the next episode automatically when one ends.
     pub autoplay_next: bool,
+    /// Even out loud and quiet passages (mpv's `dynaudnorm`), for dialogue that is
+    /// hard to hear between loud scenes.
+    pub level_loudness: bool,
     /// Optional TMDB API key for posters and descriptions. Empty means off.
     pub tmdb_api_key: String,
     /// Preferred subtitle languages in order, comma separated (e.g. `en,eng`).
@@ -110,6 +113,7 @@ impl Default for Settings {
             delete_watched: true,
             watched_threshold: 0.9,
             autoplay_next: true,
+            level_loudness: false,
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),

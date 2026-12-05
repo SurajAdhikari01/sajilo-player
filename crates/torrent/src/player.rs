@@ -475,6 +475,12 @@ const OPTIONS: &[(&str, &str)] = &[
     ("terminal", "no"),
 ];
 
+/// The label of the loudness filter, to remove it again.
+const LOUDNESS_LABEL: &str = "@sajilo-loudness";
+/// ffmpeg's dynamic normaliser: half-second frames, smoothed over 25 of them, with
+/// a peak target a little under full scale so it never clips.
+const LOUDNESS_FILTER: &str = "@sajilo-loudness:lavfi=[dynaudnorm=f=500:g=25:p=0.9]";
+
 /// Property observations: (name, format, id).
 const OBSERVED: &[(&str, Format, u64)] = &[
     ("time-pos", Format::Double, 1),
@@ -609,6 +615,21 @@ impl Player {
                 .map_err(|e| anyhow::anyhow!("choosing subtitle track {id}: {e}"))?,
         }
         Ok(())
+    }
+
+    /// Turns loudness leveling on or off; it applies to what is playing at once.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects the filter.
+    pub fn level_loudness(&self, on: bool) -> anyhow::Result<()> {
+        let args = if on {
+            ["add", LOUDNESS_FILTER]
+        } else {
+            ["remove", LOUDNESS_LABEL]
+        };
+        self.mpv
+            .command("af", &args)
+            .map_err(|e| anyhow::anyhow!("setting loudness leveling: {e}"))
     }
 
     /// Stops playback and unloads the file.

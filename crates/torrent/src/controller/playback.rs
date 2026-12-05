@@ -206,6 +206,15 @@ impl Controller {
         Ok(())
     }
 
+    /// Turns loudness leveling on or off in the player, if there is one.
+    pub(super) fn apply_loudness(&self, on: bool) {
+        if let Some(player) = &self.player
+            && let Err(e) = player.level_loudness(on)
+        {
+            tracing::warn!(error = format!("{e:#}"), "loudness leveling");
+        }
+    }
+
     /// A new file is loading: its tracks and chapters are not known yet.
     fn forget_file(&mut self) {
         self.file = super::FileState::default();

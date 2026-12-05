@@ -285,6 +285,9 @@ impl Controller {
     ) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        if self.library.settings.level_loudness {
+            self.apply_loudness(true);
+        }
         self.publish();
         loop {
             let result = tokio::select! {
@@ -401,6 +404,9 @@ impl Controller {
             }
             Command::UpdateSettings(settings) => {
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
+                if settings.level_loudness != self.library.settings.level_loudness {
+                    self.apply_loudness(settings.level_loudness);
+                }
                 self.library.settings = settings;
                 if key_changed {
                     self.discover = DiscoverView::default();
