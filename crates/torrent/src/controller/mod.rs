@@ -110,7 +110,10 @@ pub async fn run(
     let (catalog_tx, catalog_rx) = mpsc::channel(8);
     let lab_path = data_dir.join("lab").join("plays.jsonl");
     let subtitles_dir = data_dir.join("subtitles");
-    let lab_records = lab::load(&lab_path).unwrap_or_default();
+    let lab_records = lab::load(&lab_path).unwrap_or_else(|e| {
+        tracing::warn!(path = %lab_path.display(), error = %e, "reading playback measurements; starting over");
+        Vec::new()
+    });
 
     let mut controller = Controller {
         engine,
@@ -531,7 +534,10 @@ impl Controller {
                             hits.extend(from_addons);
                             Ok(hits)
                         }
-                        Err(_) if !from_addons.is_empty() => Ok(from_addons),
+                        Err(e) if !from_addons.is_empty() => {
+                            tracing::debug!(error = %e, "OpenSubtitles failed; showing add-on subtitles");
+                            Ok(from_addons)
+                        }
                         Err(e) => Err(e),
                     };
                     let _closed_receiver_is_fine =
@@ -808,6 +814,16 @@ fn episode_label(video_key: &str) -> String {
         },
         |(season, episode)| format!("S{season:02}E{episode:02}"),
     )
+}
+
+/// Deletes a `.torrent` Sajilo saved in its data folder. One that is already gone
+/// is fine; any other failure is logged, since the file is left behind.
+async fn remove_saved_torrent(path: &str) {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(path, error = %e, "deleting a saved .torrent"),
+    }
 }
 
 #[cfg(test)]

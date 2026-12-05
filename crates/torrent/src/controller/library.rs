@@ -11,7 +11,9 @@ use crate::episode::match_subtitles;
 use crate::library::{Download, now_secs};
 use crate::planner::{self, EpisodeState, Policy};
 
-use super::{Added, ChoiceFile, Controller, FileChoice, Loaded, TitleList, shorten};
+use super::{
+    Added, ChoiceFile, Controller, FileChoice, Loaded, TitleList, remove_saved_torrent, shorten,
+};
 
 impl Controller {
     pub(super) fn spawn_add(&self, source: String) {
@@ -213,10 +215,18 @@ impl Controller {
             &Engine::info_bytes(handle)?,
             &crate::webseed::magnet_trackers(magnet),
         );
-        tokio::fs::create_dir_all(&self.torrents_dir).await.ok()?;
         let kept = self.torrents_dir.join(format!("{id}.torrent"));
-        tokio::fs::write(&kept, bytes).await.ok()?;
-        Some(kept.to_string_lossy().into_owned())
+        let written = match tokio::fs::create_dir_all(&self.torrents_dir).await {
+            Ok(()) => tokio::fs::write(&kept, bytes).await,
+            Err(e) => Err(e),
+        };
+        match written {
+            Ok(()) => Some(kept.to_string_lossy().into_owned()),
+            Err(e) => {
+                tracing::warn!(path = %kept.display(), error = %e, "saving a magnet's .torrent; keeping the magnet");
+                None
+            }
+        }
     }
 
     pub(super) async fn apply_all_plans(&mut self) -> anyhow::Result<()> {
@@ -483,7 +493,7 @@ impl Controller {
             if let Some(download) = self.library.evict_download(&id)
                 && Path::new(&download.source).starts_with(&self.torrents_dir)
             {
-                let _already_gone_is_fine = tokio::fs::remove_file(&download.source).await;
+                remove_saved_torrent(&download.source).await;
             }
             self.dirty = true;
         }
@@ -504,7 +514,7 @@ impl Controller {
         if let Some(show) = self.library.remove_download(show_id) {
             self.stream_targets.remove(&show.source);
             if Path::new(&show.source).starts_with(&self.torrents_dir) {
-                let _already_gone_is_fine = tokio::fs::remove_file(&show.source).await;
+                remove_saved_torrent(&show.source).await;
             }
         }
         self.dirty = true;
