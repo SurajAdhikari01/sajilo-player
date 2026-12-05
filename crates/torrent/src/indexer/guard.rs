@@ -74,6 +74,29 @@ pub fn pinned_client(
     builder.build().map_err(SourceError::from)
 }
 
+/// Checks `url` against [`check`] and returns an HTTP client for it.
+///
+/// IP-literal hosts reuse the shared pooled client; hostnames get a client
+/// pinned to the resolved addresses so DNS cannot rebind between check and send.
+///
+/// # Errors
+/// Fails when [`check`] rejects the URL or the HTTP client cannot be built.
+pub async fn client_for(
+    url: &reqwest::Url,
+    allow_local: bool,
+) -> Result<reqwest::Client, SourceError> {
+    let addrs = check(url, allow_local).await?;
+    let is_ip_literal = url
+        .host_str()
+        .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
+        .is_some_and(|h| h.parse::<IpAddr>().is_ok());
+    if is_ip_literal {
+        super::client()
+    } else {
+        pinned_client(url, &addrs)
+    }
+}
+
 /// Whether a link found in a result may be followed: http(s) to a host that isn't
 /// written as a local or private address. (Names are checked again when the link
 /// is opened.)

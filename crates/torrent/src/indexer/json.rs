@@ -360,8 +360,7 @@ impl JsonSource {
         }
         let values = Values::new(query, &self.api, &self.api_key);
         let url = self.url(&values)?;
-        let addrs = guard::check(&url, self.allow_local).await?;
-        let client = guard::pinned_client(&url, &addrs)?;
+        let client = guard::client_for(&url, self.allow_local).await?;
         let params: Vec<(String, String)> = self
             .api
             .params

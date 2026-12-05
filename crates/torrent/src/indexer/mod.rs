@@ -429,30 +429,28 @@ pub async fn test(indexer: &Indexer) -> Result<String, SourceError> {
         .unwrap_or(Err(SourceError::TimedOut))
 }
 
-fn client() -> Result<reqwest::Client, SourceError> {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(SOURCE_TIMEOUT)
-        .build()
-        .map_err(SourceError::from)
+static SHARED_CLIENT: std::sync::LazyLock<Result<reqwest::Client, String>> =
+    std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(SOURCE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())
+    });
+
+/// Returns the shared HTTP client with redirects disabled.
+pub(crate) fn client() -> Result<reqwest::Client, SourceError> {
+    SHARED_CLIENT
+        .as_ref()
+        .cloned()
+        .map_err(|e| SourceError::Unreachable(format!("HTTP client failed to initialize: {e}")))
 }
 
-/// Sends a request and returns the body of a successful answer, read up to
-/// [`MAX_RESPONSE_BYTES`].
-pub(crate) async fn fetch(request: reqwest::RequestBuilder) -> Result<String, SourceError> {
-    let mut response = request.send().await?;
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err(SourceError::Rejected("check the API key".to_owned()));
-    }
-    if status.is_redirection() {
-        return Err(SourceError::Blocked(
-            "it redirected elsewhere; use the final address instead".to_owned(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(SourceError::Status(status.as_u16()));
-    }
+/// Reads a response body up to [`MAX_RESPONSE_BYTES`].
+pub(crate) async fn read_capped_body(
+    mut response: reqwest::Response,
+) -> Result<Vec<u8>, SourceError> {
     if response
         .content_length()
         .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
@@ -466,6 +464,26 @@ pub(crate) async fn fetch(request: reqwest::RequestBuilder) -> Result<String, So
         }
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+/// Sends a request and returns the body of a successful answer, read up to
+/// [`MAX_RESPONSE_BYTES`].
+pub(crate) async fn fetch(request: reqwest::RequestBuilder) -> Result<String, SourceError> {
+    let response = request.send().await?;
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(SourceError::Rejected("check the API key".to_owned()));
+    }
+    if status.is_redirection() {
+        return Err(SourceError::Blocked(
+            "it redirected elsewhere; use the final address instead".to_owned(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(SourceError::Status(status.as_u16()));
+    }
+    let body = read_capped_body(response).await?;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
@@ -491,9 +509,12 @@ pub async fn prowlarr_indexers(base: &str, api_key: &str) -> anyhow::Result<Vec<
     if !base.starts_with("http") {
         anyhow::bail!("the Prowlarr address should start with http:// or https://");
     }
-    let request = client()?
-        .get(format!("{base}/api/v1/indexer"))
-        .header("X-Api-Key", api_key.trim());
+    let endpoint = reqwest::Url::parse(&format!("{base}/api/v1/indexer"))
+        .map_err(|e| anyhow::anyhow!("Prowlarr URL is invalid: {e}"))?;
+    let client = guard::client_for(&endpoint, true)
+        .await
+        .map_err(|e| anyhow::anyhow!("Prowlarr: {e}"))?;
+    let request = client.get(endpoint).header("X-Api-Key", api_key.trim());
     let body = fetch(request).await.map_err(|e| match e {
         SourceError::Rejected(_) => {
             anyhow::anyhow!("Prowlarr rejected the API key (Settings → General in Prowlarr)")

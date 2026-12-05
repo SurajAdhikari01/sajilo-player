@@ -1,10 +1,6 @@
 //! Following a result's link to the torrent it points at.
 
-use std::time::Duration;
-
 use anyhow::{Context as _, bail};
-
-use super::USER_AGENT;
 
 /// What a result's link turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,20 +15,19 @@ pub enum Resolved {
 /// to a magnet, which an ordinary download cannot follow.
 ///
 /// # Errors
-/// Fails on network errors or when the link leads to neither a torrent nor a magnet.
+/// Fails on network errors, blocked addresses, oversized responses, or when the
+/// link leads to neither a torrent nor a magnet.
 pub async fn resolve(link: &str) -> anyhow::Result<Resolved> {
     if link.starts_with("magnet:") {
         return Ok(Resolved::Magnet(link.to_owned()));
     }
-    let client = reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let mut url = link.to_owned();
+    let mut url = reqwest::Url::parse(link).context("invalid download link")?;
     for _ in 0..6 {
+        let client = super::guard::client_for(&url, false)
+            .await
+            .context("checking the download link")?;
         let response = client
-            .get(&url)
+            .get(url.clone())
             .send()
             .await
             .context("downloading the torrent")?;
@@ -46,20 +41,17 @@ pub async fn resolve(link: &str) -> anyhow::Result<Resolved> {
             if location.starts_with("magnet:") {
                 return Ok(Resolved::Magnet(location));
             }
-            url = response
-                .url()
+            url = url
                 .join(&location)
-                .map_or(location, |u| u.to_string());
+                .context("invalid redirect destination")?;
             continue;
         }
         let response = response
             .error_for_status()
             .context("downloading the torrent")?;
-        let bytes = response
-            .bytes()
+        let bytes = super::read_capped_body(response)
             .await
-            .context("downloading the torrent")?
-            .to_vec();
+            .context("downloading the torrent")?;
         if bytes.first() != Some(&b'd') {
             bail!("the link did not lead to a .torrent file");
         }
