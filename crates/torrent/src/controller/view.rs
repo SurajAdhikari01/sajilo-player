@@ -414,6 +414,9 @@ pub struct EpisodeView {
 pub struct ShowView {
     /// Show id (info hash).
     pub id: String,
+    /// The library title it belongs to; several downloads (one per season, say)
+    /// can share one.
+    pub title_id: Option<String>,
     /// Torrent name, as published.
     pub name: String,
     /// Where the torrent came from (magnet, URL or saved file).
@@ -526,6 +529,8 @@ pub struct TitleView {
     pub favorite: bool,
     /// Its newest download, whose page plays from disk.
     pub download: Option<String>,
+    /// How many downloads it has.
+    pub downloads: usize,
     /// Bytes its downloads take on disk.
     pub bytes_on_disk: u64,
     /// What to resume or play next.
@@ -633,6 +638,7 @@ impl Controller {
                         .iter()
                         .max_by_key(|d| d.added_at)
                         .map(|d| d.id.clone()),
+                    downloads: downloads.len(),
                     bytes_on_disk: downloads.iter().map(|d| self.bytes_on_disk(&d.id)).sum(),
                     up_next,
                     watched: titles::watched_count(title, &order),
@@ -692,6 +698,7 @@ impl Controller {
         let meta = title.and_then(|t| t.metadata.clone()).unwrap_or_default();
         let mut view = ShowView {
             lookahead: title.and_then(|t| t.lookahead),
+            title_id: title.map(|t| t.id.clone()),
             id: show.id.clone(),
             name: show.name.clone(),
             source: show.source.clone(),

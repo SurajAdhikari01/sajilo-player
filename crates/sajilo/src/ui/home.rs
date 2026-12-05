@@ -22,11 +22,12 @@ pub fn show(
     ui.data_mut(|d| d.insert_temp(previews_id(), snap.settings.hover_previews));
     let query = search.trim().to_lowercase();
     if !query.is_empty() {
-        let hits: Vec<&ShowView> = snap
-            .shows
-            .iter()
-            .filter(|s| s.title.to_lowercase().contains(&query))
-            .collect();
+        let hits = entries(
+            snap,
+            snap.shows
+                .iter()
+                .filter(|s| s.title.to_lowercase().contains(&query)),
+        );
         ui.add_space(28.0);
         widgets::section_header(ui, &format!("Results for “{}”", search.trim()), None);
         if hits.is_empty() {
@@ -65,7 +66,7 @@ pub fn show(
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
     poster_row(ui, "Your watchlist", &watchlist, actions);
 
-    let ready: Vec<&ShowView> = snap
+    let mut ready: Vec<&ShowView> = snap
         .shows
         .iter()
         .filter(|s| {
@@ -73,10 +74,13 @@ pub fn show(
                 .is_some_and(|e| e.size > 0 && e.downloaded >= e.size && !e.playing)
         })
         .collect();
+    ready.sort_by_key(|s| std::cmp::Reverse(s.added_at));
+    let ready = entries(snap, ready);
     row(ui, "Ready to watch", &ready, expanded, actions);
 
     let mut all: Vec<&ShowView> = snap.shows.iter().collect();
     all.sort_by_key(|s| std::cmp::Reverse(s.added_at));
+    let all = entries(snap, all);
     for name in &snap.adding {
         indented(ui, |ui| {
             ui.horizontal(|ui| {
@@ -87,6 +91,35 @@ pub fn show(
     }
     row(ui, "My library", &all, expanded, actions);
     ui.add_space(48.0);
+}
+
+/// A card on Home: a download, standing for its whole title when the title spans
+/// several downloads (a torrent per season, say).
+struct Entry<'a> {
+    show: &'a ShowView,
+    /// Set when the title has more than one download.
+    merged: Option<&'a TitleView>,
+}
+
+/// One entry per title, in the order given: the first download of each title
+/// stands for it.
+fn entries<'a>(
+    snap: &'a Snapshot,
+    shows: impl IntoIterator<Item = &'a ShowView>,
+) -> Vec<Entry<'a>> {
+    let mut seen = HashSet::new();
+    shows
+        .into_iter()
+        .filter(|s| s.title_id.as_ref().is_none_or(|t| seen.insert(t.clone())))
+        .map(|show| Entry {
+            show,
+            merged: show
+                .title_id
+                .as_ref()
+                .and_then(|id| snap.titles.iter().find(|t| &t.id == id))
+                .filter(|t| t.downloads > 1),
+        })
+        .collect()
 }
 
 /// The title the banner promotes: the one watched most recently, else the newest.
@@ -164,13 +197,17 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
     }
 }
 
-fn card_for(ui: &mut Ui, row: &str, show: &ShowView, actions: &mut Vec<Action>) {
-    let subtitle = match (show.is_series, theme::next_episode(show), show.year) {
-        (true, Some(ep), _) => format!("{} · {} episodes", ep.label, show.episodes.len()),
-        (true, None, _) => format!("{} episodes · all watched", show.episodes.len()),
-        (false, _, Some(year)) => format!("Movie · {year}"),
-        (false, _, None) => "Movie".to_owned(),
-    };
+fn card_for(ui: &mut Ui, row: &str, entry: &Entry<'_>, actions: &mut Vec<Action>) {
+    let show = entry.show;
+    let subtitle = entry.merged.map_or_else(
+        || match (show.is_series, theme::next_episode(show), show.year) {
+            (true, Some(ep), _) => format!("{} · {} episodes", ep.label, show.episodes.len()),
+            (true, None, _) => format!("{} episodes · all watched", show.episodes.len()),
+            (false, _, Some(year)) => format!("Movie · {year}"),
+            (false, _, None) => "Movie".to_owned(),
+        },
+        merged_subtitle,
+    );
     let image = match (&show.backdrop_url, &show.poster_url) {
         (Some(url), _) => CardImage {
             url: Some(url),
@@ -185,7 +222,14 @@ fn card_for(ui: &mut Ui, row: &str, show: &ShowView, actions: &mut Vec<Action>) 
             aspect: 16.0 / 9.0,
         },
     };
-    let fraction = theme::watch_fraction(show);
+    let fraction = entry.merged.map_or_else(
+        || theme::watch_fraction(show),
+        |t| {
+            #[expect(clippy::cast_precision_loss, reason = "episode counts")]
+            let f = t.watched as f32 / t.total.max(1) as f32;
+            f
+        },
+    );
     let card = Card {
         id: &show.id,
         title: &show.title,
@@ -196,12 +240,33 @@ fn card_for(ui: &mut Ui, row: &str, show: &ShowView, actions: &mut Vec<Action>) 
     };
     let (response, image) = widgets::card(ui, row, &card);
     if response.clicked() {
-        actions.push(Action::OpenAndPlay(show.id.clone()));
+        actions.push(entry.merged.map_or_else(
+            || Action::OpenAndPlay(show.id.clone()),
+            // Every season, like a title found in Discover.
+            |t| Action::OpenLibraryTitle(t.id.clone()),
+        ));
     }
     if response.hovered() && ui.data_mut(|d| d.get_temp(previews_id()).unwrap_or(false)) {
         hover_preview(ui, show, image);
     }
-    card_menu(ui, row, show, image, actions);
+    // Its options (download ahead, remove) are per download; the title's page has them.
+    if entry.merged.is_none() {
+        card_menu(ui, row, show, image, actions);
+    }
+}
+
+/// `S05E05 · 2 torrents · 12 of 32 watched`, for a title spread over downloads.
+fn merged_subtitle(title: &TitleView) -> String {
+    let mut parts = Vec::new();
+    if let Some(next) = title.up_next.as_ref().filter(|n| !n.label.is_empty()) {
+        parts.push(next.label.clone());
+    }
+    if title.total > 0 && title.watched >= title.total {
+        parts.push(format!("{} episodes · all watched", title.total));
+    } else {
+        parts.push(format!("{} of {} watched", title.watched, title.total));
+    }
+    parts.join(" · ")
 }
 
 /// A ⋯ button on the card's picture (shown on hover or while open) with quick
@@ -357,7 +422,7 @@ fn hover_preview(ui: &Ui, show: &ShowView, image: Rect) {
 fn row(
     ui: &mut Ui,
     title: &str,
-    shows: &[&ShowView],
+    shows: &[Entry<'_>],
     expanded: &mut HashSet<String>,
     actions: &mut Vec<Action>,
 ) {
@@ -389,8 +454,8 @@ fn row(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 24.0;
                     ui.add_space(MARGIN);
-                    for show in shows {
-                        card_for(ui, title, show, actions);
+                    for entry in shows {
+                        card_for(ui, title, entry, actions);
                     }
                     ui.add_space(MARGIN);
                 });
@@ -399,14 +464,14 @@ fn row(
     ui.add_space(28.0);
 }
 
-fn grid(ui: &mut Ui, row: &str, shows: &[&ShowView], actions: &mut Vec<Action>) {
+fn grid(ui: &mut Ui, row: &str, shows: &[Entry<'_>], actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
         ui.set_max_width(ui.available_width() - MARGIN);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(24.0, 24.0);
-            for show in shows {
-                card_for(ui, row, show, actions);
+            for entry in shows {
+                card_for(ui, row, entry, actions);
             }
         });
     });

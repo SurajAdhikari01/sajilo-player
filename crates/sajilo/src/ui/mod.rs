@@ -470,7 +470,10 @@ impl SajiloApp {
         let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
             return;
         };
+        // A title spread over several downloads (a torrent per season) opens its
+        // own page, which lists every season; one download opens straight away.
         if key.is_none()
+            && view.downloads <= 1
             && let Some(download) = &view.download
             && snap.shows.iter().any(|s| &s.id == download)
         {
