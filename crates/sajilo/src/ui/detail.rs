@@ -8,6 +8,7 @@
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, LocalVideo, Snapshot, StreamRequest};
 use torrent::library::{MOVIE_KEY, Title, TitleKind, episode_key};
+use torrent::planner::QualityProfile;
 
 use super::Action;
 use super::icons::{self, Icon};
@@ -31,7 +32,7 @@ pub fn show(
         });
         return;
     };
-    header(ui, title, detail.in_library, detail.loading, actions);
+    header(ui, title, detail, &snap.settings.profiles, actions);
     if let Some(error) = &detail.error {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
@@ -155,13 +156,22 @@ fn up_next(
     }
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
+        let auto = snap.settings.auto_play;
         if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
             if let Some(video) = on_disk {
                 play_local(video, actions);
             } else {
                 *selected = Some(next.key.clone());
-                actions.push(find(title, &next.key));
+                actions.push(find(title, &next.key, auto));
             }
+        }
+        if (auto || on_disk.is_some())
+            && theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, "More streams"))
+                .on_hover_text("Every way to watch it, to pick one yourself.")
+                .clicked()
+        {
+            *selected = Some(next.key.clone());
+            actions.push(find(title, &next.key, false));
         }
         let note = if next.resume && next.duration_secs > 0.0 {
             format!(
@@ -188,11 +198,48 @@ fn up_next(
     ui.add_space(14.0);
 }
 
-fn find(title: &Title, key: &str) -> Action {
+/// Find streams for `key`; with `auto_play` the best one plays by itself.
+fn find(title: &Title, key: &str, auto_play: bool) -> Action {
     Action::Send(Command::FindStreams(Box::new(StreamRequest {
         title: title.clone(),
         video_key: key.to_owned(),
+        auto_play,
     })))
+}
+
+/// Which quality profile the title's streams are ranked by.
+fn profile_choice(
+    ui: &mut Ui,
+    title: &Title,
+    profiles: &[QualityProfile],
+    actions: &mut Vec<Action>,
+) {
+    let current = title.profile.as_deref();
+    let name = |id: Option<&str>| {
+        id.and_then(|id| profiles.iter().find(|p| p.id == id))
+            .map_or("Default profile", |p| p.name.as_str())
+            .to_owned()
+    };
+    egui::ComboBox::from_id_salt(("title-profile", &title.id))
+        .selected_text(icons::with_label(Icon::SlidersHorizontal, &name(current)))
+        .show_ui(ui, |ui| {
+            let mut choice = current.map(str::to_owned);
+            ui.selectable_value(&mut choice, None, "Default profile");
+            for profile in profiles
+                .iter()
+                .filter(|p| p.id != torrent::planner::DEFAULT_PROFILE)
+            {
+                ui.selectable_value(&mut choice, Some(profile.id.clone()), &profile.name);
+            }
+            if choice.as_deref() != current {
+                actions.push(Action::Send(Command::SetTitleProfile {
+                    title: title.id.clone(),
+                    profile: choice,
+                }));
+            }
+        })
+        .response
+        .on_hover_text("The quality profile this title's streams are ranked by.");
 }
 
 fn picker(
@@ -210,6 +257,7 @@ fn picker(
     let request = StreamRequest {
         title: title.clone(),
         video_key: key.to_owned(),
+        auto_play: false,
     };
     if snap.streams.title_id == title.id && snap.streams.video_key == key {
         stream_picker::show(ui, snap, &request, actions);
@@ -220,12 +268,19 @@ fn picker(
     let wanted = (title.id.clone(), key.to_owned());
     if ui.data_mut(|d| d.get_temp::<(String, String)>(asked_id)) != Some(wanted.clone()) {
         ui.data_mut(|d| d.insert_temp(asked_id, wanted));
-        actions.push(find(title, key));
+        actions.push(find(title, key, false));
     }
     ui.spinner();
 }
 
-fn header(ui: &mut Ui, title: &Title, in_library: bool, loading: bool, actions: &mut Vec<Action>) {
+fn header(
+    ui: &mut Ui,
+    title: &Title,
+    detail: &torrent::controller::DetailView,
+    profiles: &[QualityProfile],
+    actions: &mut Vec<Action>,
+) {
+    let (in_library, loading) = (detail.in_library, detail.loading);
     let meta = title.metadata.clone().unwrap_or_default();
     let full = ui.available_width();
     let height = (ui.ctx().content_rect().height() * 0.36).clamp(260.0, 420.0);
@@ -314,6 +369,9 @@ fn header(ui: &mut Ui, title: &Title, in_library: bool, loading: bool, actions: 
                     on: !on,
                 }));
             }
+        }
+        if in_library && profiles.len() > 1 {
+            profile_choice(ui, title, profiles, actions);
         }
     });
     child.add_space(6.0);
@@ -411,12 +469,12 @@ fn episodes(
                 play_local(video, actions);
             } else {
                 *selected = Some(key.clone());
-                actions.push(find(title, &key));
+                actions.push(find(title, &key, snap.settings.auto_play));
             }
         } else if row.secondary_clicked() {
             // Right-click: other ways to watch it, even when it is on disk.
             *selected = Some(key.clone());
-            actions.push(find(title, &key));
+            actions.push(find(title, &key, false));
         }
         ui.add_space(6.0);
     }

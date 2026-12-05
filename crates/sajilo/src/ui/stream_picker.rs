@@ -58,7 +58,23 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                 .size(18.0)
                 .strong(),
         );
-        if streams.loading {
+        if streams.loading && streams.auto_play {
+            ui.spinner();
+            ui.label(
+                RichText::new(format!(
+                    "Finding the best stream for your “{}” profile…",
+                    streams.profile
+                ))
+                .size(12.5)
+                .color(MUTED),
+            );
+            if theme::pill(ui, "Let me choose", false)
+                .on_hover_text("Keep this list open instead of playing the best stream.")
+                .clicked()
+            {
+                actions.push(Action::Send(torrent::controller::Command::ChooseStream));
+            }
+        } else if streams.loading {
             ui.spinner();
             ui.label(
                 RichText::new("Asking add-ons and indexers…")
@@ -66,11 +82,21 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                     .color(MUTED),
             );
         } else {
-            ui.label(
-                RichText::new(format!("{} found", streams.candidates.len()))
-                    .size(12.5)
-                    .color(MUTED),
-            );
+            let fits = streams
+                .candidates
+                .iter()
+                .filter(|c| c.rejected.is_none())
+                .count();
+            let text = if fits == streams.candidates.len() {
+                format!("{fits} found")
+            } else {
+                format!(
+                    "{} found · {fits} fit the “{}” profile",
+                    streams.candidates.len(),
+                    streams.profile
+                )
+            };
+            ui.label(RichText::new(text).size(12.5).color(MUTED));
         }
         if !streams.failures.is_empty() {
             let names: Vec<&str> = streams.failures.iter().map(|(n, _)| n.as_str()).collect();
@@ -229,12 +255,21 @@ fn row(
     ) {
         tags.push("Season pack".to_owned());
     }
+    if let Some(why) = &candidate.rejected {
+        tags.insert(0, format!("Not in profile: {why}"));
+    }
     ui.painter().text(
         pos2(text_left, rect.bottom() - 11.0),
         egui::Align2::LEFT_BOTTOM,
         tags.join("  ·  "),
         FontId::proportional(11.5),
-        if candidate.local { GOOD } else { MUTED },
+        if candidate.local {
+            GOOD
+        } else if candidate.rejected.is_some() {
+            theme::WARN
+        } else {
+            MUTED
+        },
     );
 
     // Size and seeders, or "Direct" for an HTTP link.

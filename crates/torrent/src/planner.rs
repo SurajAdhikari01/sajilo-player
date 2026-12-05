@@ -190,8 +190,236 @@ pub fn binge_next(
         .collect()
 }
 
+/// The id of the built-in profile, used when a title has none of its own.
+pub const DEFAULT_PROFILE: &str = "default";
+
+/// Which releases to accept for a title, and how to order them.
+///
+/// The built-in profile accepts everything and orders by resolution, which is how
+/// streams were always ranked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QualityProfile {
+    /// Stable id; titles refer to it.
+    pub id: String,
+    /// Name shown in Settings and on title pages.
+    pub name: String,
+    /// Resolutions best first: `2160p`, `1080p`, `720p`, `480p`.
+    pub resolutions: Vec<String>,
+    /// Accept a release whose resolution isn't listed or isn't known, after the
+    /// listed ones.
+    pub allow_other_resolutions: bool,
+    /// Smallest file to accept, in MB; 0 for no limit.
+    pub min_size_mb: u64,
+    /// Largest file to accept, in MB; 0 for no limit.
+    pub max_size_mb: u64,
+    /// Fewest seeders to accept; a release whose seeders aren't known passes.
+    pub min_seeders: u32,
+    /// Words that reject a release, comma separated (`CAM, TS, HDCAM`).
+    pub reject_words: String,
+    /// Words that put a release first among those of the same resolution, comma
+    /// separated: codecs, HDR, release groups (`x265, HDR, NTb`).
+    pub prefer_words: String,
+}
+
+impl Default for QualityProfile {
+    fn default() -> Self {
+        Self {
+            id: DEFAULT_PROFILE.to_owned(),
+            name: "Default".to_owned(),
+            resolutions: ["2160p", "1080p", "720p", "480p"]
+                .map(str::to_owned)
+                .to_vec(),
+            allow_other_resolutions: true,
+            min_size_mb: 0,
+            max_size_mb: 0,
+            min_seeders: 0,
+            reject_words: String::new(),
+            prefer_words: String::new(),
+        }
+    }
+}
+
+/// What a profile looks at in one release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Release<'a> {
+    /// Release or stream name.
+    pub name: &'a str,
+    /// Normalised resolution (`1080p`), when the name says.
+    pub quality: Option<&'a str>,
+    /// Size in bytes, when known.
+    pub size: Option<u64>,
+    /// Seeders, when known.
+    pub seeders: Option<u32>,
+    /// A whole season: its size is the season's, so size limits don't apply.
+    pub season_pack: bool,
+}
+
+/// How well an accepted release suits a profile; greater is better.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Score {
+    /// Higher for resolutions earlier in the profile's list; 0 when unlisted.
+    pub resolution: usize,
+    /// How many preferred words the name holds.
+    pub preferred: usize,
+}
+
+impl QualityProfile {
+    /// Accepts `release` with its score, or rejects it with a reason for the viewer.
+    ///
+    /// # Errors
+    /// The reason, when the profile rejects it.
+    pub fn assess(&self, release: &Release<'_>) -> Result<Score, String> {
+        let listed = release.quality.and_then(|q| {
+            self.resolutions
+                .iter()
+                .position(|r| r.eq_ignore_ascii_case(q))
+        });
+        if listed.is_none() && !self.allow_other_resolutions {
+            return Err(release.quality.map_or_else(
+                || "Resolution unknown".to_owned(),
+                |q| format!("{q} isn't in the profile"),
+            ));
+        }
+        let tokens = words(release.name);
+        if let Some(word) = word_list(&self.reject_words).find(|w| contains_words(&tokens, w)) {
+            return Err(format!("Name has “{word}”"));
+        }
+        if let (Some(size), false) = (release.size, release.season_pack) {
+            const MB: u64 = 1024 * 1024;
+            if self.min_size_mb > 0 && size < self.min_size_mb * MB {
+                return Err(format!("Smaller than {} MB", self.min_size_mb));
+            }
+            if self.max_size_mb > 0 && size > self.max_size_mb * MB {
+                return Err(format!("Larger than {} MB", self.max_size_mb));
+            }
+        }
+        if let Some(seeders) = release.seeders
+            && seeders < self.min_seeders
+        {
+            return Err(format!(
+                "{seeders} seeders, fewer than {}",
+                self.min_seeders
+            ));
+        }
+        Ok(Score {
+            resolution: listed.map_or(0, |i| self.resolutions.len() - i),
+            preferred: word_list(&self.prefer_words)
+                .filter(|w| contains_words(&tokens, w))
+                .count(),
+        })
+    }
+}
+
+/// The non-empty entries of a comma-separated list.
+fn word_list(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(str::trim).filter(|w| !w.is_empty())
+}
+
+/// A name's words, lowercased: runs of letters and digits.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// `name` holds the words of `phrase` next to each other (`WEB-DL` matches
+/// `Show.WEB.DL.mkv`), whole words only, so `TS` doesn't match `Tsunami`.
+fn contains_words(name: &[String], phrase: &str) -> bool {
+    let phrase = words(phrase);
+    !phrase.is_empty() && name.windows(phrase.len()).any(|w| w == phrase.as_slice())
+}
+
 #[cfg(test)]
 mod tests {
+    fn release(name: &str) -> Release<'_> {
+        Release {
+            name,
+            quality: ["2160p", "1080p", "720p", "480p"]
+                .into_iter()
+                .find(|q| name.contains(q)),
+            size: None,
+            seeders: None,
+            season_pack: false,
+        }
+    }
+
+    #[test]
+    fn the_default_profile_accepts_everything_by_resolution() {
+        let profile = QualityProfile::default();
+        let score = |name| profile.assess(&release(name)).map(|s| s.resolution);
+        assert_eq!(score("Show.S01E01.2160p.WEB"), Ok(4));
+        assert_eq!(score("Show.S01E01.1080p.WEB"), Ok(3));
+        assert_eq!(score("Show.S01E01.480p"), Ok(1));
+        assert_eq!(score("Show.S01E01.HDCAM"), Ok(0));
+    }
+
+    #[test]
+    fn profiles_reject_by_resolution_words_size_and_seeders() {
+        let profile = QualityProfile {
+            resolutions: vec!["1080p".into(), "720p".into()],
+            allow_other_resolutions: false,
+            min_size_mb: 100,
+            max_size_mb: 4000,
+            min_seeders: 5,
+            reject_words: "CAM, TS, web-dl".into(),
+            ..QualityProfile::default()
+        };
+        let check = |name, size: Option<u64>, seeders: Option<u32>| {
+            profile.assess(&Release {
+                size,
+                seeders,
+                ..release(name)
+            })
+        };
+        assert!(
+            check("Film.2024.2160p.WEB", None, None).is_err(),
+            "unlisted"
+        );
+        assert!(check("Film.2024.WEB", None, None).is_err(), "unknown");
+        assert_eq!(
+            check("Film.2024.1080p.TS", None, None),
+            Err("Name has “TS”".to_owned())
+        );
+        assert!(
+            check("Film.2024.1080p.WEB-DL", None, None).is_err(),
+            "two words"
+        );
+        assert!(
+            check("Tsunami.2024.1080p.WEB", None, None).is_ok(),
+            "whole words"
+        );
+        let mb = 1024 * 1024;
+        assert!(check("Film.1080p", Some(50 * mb), None).is_err());
+        assert!(check("Film.1080p", Some(5000 * mb), None).is_err());
+        assert!(check("Film.1080p", Some(2000 * mb), Some(4)).is_err());
+        assert_eq!(
+            check("Film.720p", Some(2000 * mb), Some(5)),
+            Ok(Score {
+                resolution: 1,
+                preferred: 0
+            })
+        );
+        let pack = profile.assess(&Release {
+            size: Some(40_000 * mb),
+            season_pack: true,
+            ..release("Show.S01.1080p")
+        });
+        assert!(pack.is_ok(), "a pack's size is the whole season's");
+    }
+
+    #[test]
+    fn preferred_words_lift_a_release() {
+        let profile = QualityProfile {
+            prefer_words: "x265, HDR, NTb".into(),
+            ..QualityProfile::default()
+        };
+        let score = |name| profile.assess(&release(name));
+        assert!(score("Show.S01E01.1080p.HDR.x265-NTb") > score("Show.S01E01.1080p.x264"));
+        assert!(score("Show.S01E01.2160p.x264") > score("Show.S01E01.1080p.HDR.x265-NTb"));
+    }
+
     fn offer<'a>(
         binge_group: Option<&'a str>,
         release_group: Option<&'a str>,

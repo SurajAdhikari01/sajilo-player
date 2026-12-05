@@ -52,6 +52,12 @@ pub struct Settings {
     pub watched_threshold: f64,
     /// Start the next episode automatically when one ends.
     pub autoplay_next: bool,
+    /// Play starts the best stream the title's quality profile accepts straight
+    /// away, instead of opening the stream picker.
+    pub auto_play: bool,
+    /// Quality profiles; the one with id [`crate::planner::DEFAULT_PROFILE`] is
+    /// used for titles without their own.
+    pub profiles: Vec<crate::planner::QualityProfile>,
     /// Even out loud and quiet passages (mpv's `dynaudnorm`), for dialogue that is
     /// hard to hear between loud scenes.
     pub level_loudness: bool,
@@ -113,6 +119,8 @@ impl Default for Settings {
             delete_watched: true,
             watched_threshold: 0.9,
             autoplay_next: true,
+            auto_play: false,
+            profiles: vec![crate::planner::QualityProfile::default()],
             level_loudness: false,
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
@@ -127,6 +135,17 @@ impl Default for Settings {
             video_fit: VideoFit::Fit,
             hover_previews: false,
         }
+    }
+}
+
+impl Settings {
+    /// The quality profile `id`, else the default one (built in when missing).
+    #[must_use]
+    pub fn profile(&self, id: Option<&str>) -> crate::planner::QualityProfile {
+        let find = |id: &str| self.profiles.iter().find(|p| p.id == id).cloned();
+        id.and_then(find)
+            .or_else(|| find(crate::planner::DEFAULT_PROFILE))
+            .unwrap_or_default()
     }
 }
 
@@ -235,6 +254,9 @@ pub struct Title {
     pub tracks: crate::player::TrackMemory,
     /// Episodes to download ahead, overriding Settings; `usize::MAX` for all.
     pub lookahead: Option<usize>,
+    /// Id of its quality profile, overriding the default one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// Never clean up its downloaded files.
     pub keep_downloaded: bool,
     /// On the viewer's Watchlist.
@@ -506,6 +528,13 @@ impl Library {
     #[must_use]
     pub fn title(&self, id: &str) -> Option<&Title> {
         self.titles.iter().find(|t| t.id == id)
+    }
+
+    /// The quality profile for title `id`: its own, else the default one.
+    #[must_use]
+    pub fn profile_for(&self, id: &str) -> crate::planner::QualityProfile {
+        self.settings
+            .profile(self.title(id).and_then(|t| t.profile.as_deref()))
     }
 
     /// A title by id, for changing it.

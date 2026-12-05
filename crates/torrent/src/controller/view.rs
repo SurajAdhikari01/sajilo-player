@@ -29,6 +29,15 @@ pub enum Command {
     CancelAdd(String),
     /// Load a library download again after it failed (see `ShowView::load_error`).
     RetryLoad(String),
+    /// Keep the stream picker open instead of playing the best stream by itself.
+    ChooseStream,
+    /// Give a title its own quality profile; `None` uses the default one.
+    SetTitleProfile {
+        /// Title id.
+        title: String,
+        /// Profile id.
+        profile: Option<String>,
+    },
     /// How many episodes to download ahead for one show; `None` follows Settings and
     /// `Some(usize::MAX)` downloads the whole show.
     SetShowLookahead {
@@ -264,6 +273,9 @@ pub struct StreamRequest {
     pub title: crate::library::Title,
     /// `movie`, or `season:episode` such as `4:2`.
     pub video_key: String,
+    /// Play the best stream the title's profile accepts as soon as the search
+    /// ends, rather than waiting for a pick.
+    pub auto_play: bool,
 }
 
 /// State of the stream picker.
@@ -281,6 +293,10 @@ pub struct StreamsView {
     pub failures: Vec<(String, String)>,
     /// What's happening with the chosen stream, or why it can't play.
     pub message: Option<String>,
+    /// The best stream will play by itself when the search ends.
+    pub auto_play: bool,
+    /// Name of the quality profile streams are ranked by.
+    pub profile: String,
 }
 
 /// An installed add-on as the window shows it. The manifest URL isn't included:

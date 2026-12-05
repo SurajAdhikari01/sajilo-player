@@ -25,6 +25,7 @@ use regex::Regex;
 use crate::addon::Stream;
 use crate::indexer::{self, Category, Query, SearchResult, aggregate};
 use crate::library::TitleKind;
+use crate::planner::{QualityProfile, Release, Score};
 use crate::title::parse_release_name;
 
 /// How long add-ons and indexers get to answer.
@@ -133,6 +134,9 @@ pub struct Candidate {
     /// The add-on's `bingeGroup`: streams sharing it are the same release of
     /// different episodes.
     pub binge_group: Option<String>,
+    /// Why the title's quality profile turns it down; set by [`rank`]. It can
+    /// still be played from the picker, but Auto-Play passes it over.
+    pub rejected: Option<String>,
 }
 
 impl Candidate {
@@ -218,6 +222,7 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 from_addon: true,
                 from_indexer: false,
                 binge_group: stream.behavior_hints.binge_group,
+                rejected: None,
             })
         })
         .collect()
@@ -415,6 +420,7 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
                 from_addon: false,
                 from_indexer: true,
                 binge_group: None,
+                rejected: None,
             })
         })
         .collect()
@@ -476,32 +482,60 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
     merged
 }
 
-fn quality_rank(quality: Option<&str>) -> u8 {
-    match quality {
-        Some("2160p") => 4,
-        Some("1080p") => 3,
-        Some("720p") => 2,
-        Some("480p") => 1,
-        _ => 0,
+/// Marks what `profile` rejects and sorts the candidates best first.
+///
+/// The order is: downloaded already, then what the profile accepts, by its score (resolution, then preferred words),
+/// then seeders (direct links count as well seeded), then single episodes over
+/// packs, then smaller files. Copies already downloaded are never rejected.
+pub fn rank(candidates: &mut [Candidate], profile: &QualityProfile) {
+    for c in candidates.iter_mut() {
+        c.rejected = verdict(c, profile).err();
     }
-}
-
-/// Best first: downloaded already, then quality, then seeders (direct links count
-/// as well seeded), then single episodes over packs, then smaller files.
-pub fn rank(candidates: &mut [Candidate]) {
-    candidates.sort_by_key(|c| {
+    candidates.sort_by_cached_key(|c| {
         let (seeders, pack) = match &c.source {
             Source::Http { .. } => (u32::MAX, false),
             Source::Torrent { season_pack, .. } => (c.seeders.unwrap_or(0), *season_pack),
         };
         (
             std::cmp::Reverse(c.local),
-            std::cmp::Reverse(quality_rank(c.quality.as_deref())),
+            std::cmp::Reverse(verdict(c, profile).ok()),
             std::cmp::Reverse(seeders.min(1000) / 10),
             pack,
             c.size.unwrap_or(u64::MAX),
         )
     });
+}
+
+/// What `profile` makes of `c`; a copy already downloaded always passes.
+fn verdict(c: &Candidate, profile: &QualityProfile) -> Result<Score, String> {
+    let season_pack = matches!(
+        c.source,
+        Source::Torrent {
+            season_pack: true,
+            ..
+        }
+    );
+    profile
+        .assess(&Release {
+            name: &c.title,
+            quality: c.quality.as_deref(),
+            size: c.size,
+            seeders: c.seeders,
+            season_pack,
+        })
+        .or_else(|why| {
+            if c.local {
+                Ok(Score::default())
+            } else {
+                Err(why)
+            }
+        })
+}
+
+/// The best candidate the profile accepts, once `rank`ed.
+#[must_use]
+pub fn best(candidates: &[Candidate]) -> Option<&Candidate> {
+    candidates.iter().find(|c| c.rejected.is_none())
 }
 
 /// An add-on to ask: name, base URL and whether it may be local.
@@ -578,7 +612,6 @@ pub async fn find(
         }
     }
     found.candidates = merge(found.candidates);
-    rank(&mut found.candidates);
     found
 }
 
@@ -765,7 +798,7 @@ mod tests {
         );
         assert_eq!(indexer.len(), 2, "the wrong episode is dropped");
         let mut all = merge([addon, indexer].concat());
-        rank(&mut all);
+        rank(&mut all, &QualityProfile::default());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].title, "Suits.S04.1080p.BluRay", "quality first");
         assert!(matches!(
@@ -781,6 +814,53 @@ mod tests {
         assert!(
             matches!(&merged.source, Source::Torrent { file_idx: Some(2), trackers, .. } if trackers.len() == 1)
         );
+    }
+
+    #[test]
+    fn profiles_reject_streams_and_auto_play_skips_them() {
+        let stream = |title: &str, quality: &str, local: bool| Candidate {
+            title: title.to_owned(),
+            detail: String::new(),
+            sources: Vec::new(),
+            source: Source::Http {
+                url: format!("https://cdn.example/{title}"),
+            },
+            quality: Some(quality.to_owned()),
+            size: None,
+            seeders: Some(50),
+            local,
+            from_addon: true,
+            from_indexer: false,
+            binge_group: None,
+            rejected: None,
+        };
+        let profile = QualityProfile {
+            resolutions: vec!["1080p".to_owned(), "720p".to_owned()],
+            allow_other_resolutions: false,
+            reject_words: "HDTV".to_owned(),
+            ..QualityProfile::default()
+        };
+        let mut all = vec![
+            stream("Show.S01E01.2160p.WEB", "2160p", false),
+            stream("Show.S01E01.1080p.HDTV", "1080p", false),
+            stream("Show.S01E01.720p.WEB", "720p", false),
+        ];
+        rank(&mut all, &profile);
+        assert_eq!(all[0].title, "Show.S01E01.720p.WEB", "only fit first");
+        assert!(all[1].rejected.is_some() && all[2].rejected.is_some());
+        assert_eq!(
+            best(&all).map(|c| c.title.as_str()),
+            Some("Show.S01E01.720p.WEB")
+        );
+
+        all.remove(0);
+        rank(&mut all, &profile);
+        assert!(best(&all).is_none(), "nothing fits, so the user picks");
+
+        all.push(stream("Show.S01E01.480p.HDTV", "480p", true));
+        rank(&mut all, &profile);
+        assert_eq!(all[0].rejected, None, "a downloaded copy always plays");
+        assert!(all[0].local);
     }
 
     #[test]

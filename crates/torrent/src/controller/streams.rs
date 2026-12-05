@@ -66,8 +66,15 @@ impl Controller {
             video_key: request.video_key.clone(),
             loading: true,
             candidates: self.local_candidates(&title.id, &request.video_key),
+            auto_play: request.auto_play,
+            profile: self.library.profile_for(&title.id).name,
             ..StreamsView::default()
         };
+        self.auto_play = request.auto_play.then(|| StreamRequest {
+            title: title.clone(),
+            video_key: request.video_key.clone(),
+            auto_play: true,
+        });
         let (tx, title_id, key) = (self.catalog_tx.clone(), title.id, request.video_key);
         tokio::spawn(async move {
             let found = crate::streams::find(&target, addons, indexers).await;
@@ -106,6 +113,7 @@ impl Controller {
                     from_addon: false,
                     from_indexer: false,
                     binge_group: None,
+                    rejected: None,
                 })
             })
             .collect()
@@ -296,7 +304,8 @@ impl Controller {
                 )
             })
             .collect();
-        crate::streams::rank(&mut candidates);
+        crate::streams::rank(&mut candidates, &self.library.profile_for(&target.title.id));
+        candidates.retain(|c| c.rejected.is_none());
         let groups: Vec<Option<String>> = candidates
             .iter()
             .map(|c| crate::streams::release_group(&c.title))
@@ -369,23 +378,43 @@ impl Controller {
         Ok(())
     }
 
-    /// Shows what a stream search found, with the library's own copies first.
-    pub(super) fn streams_found(
+    /// Shows what a stream search found, with the library's own copies first,
+    /// and plays the best one when Auto-Play asked for it.
+    pub(super) async fn streams_found(
         &mut self,
         title_id: &str,
         video_key: &str,
         found: crate::streams::Found,
-    ) {
+    ) -> anyhow::Result<()> {
         if self.streams.title_id != title_id || self.streams.video_key != video_key {
-            return;
+            return Ok(());
         }
         let mut candidates = self.local_candidates(title_id, video_key);
         candidates.extend(found.candidates);
         let mut candidates = crate::streams::merge(candidates);
-        crate::streams::rank(&mut candidates);
+        let profile = self.library.profile_for(title_id);
+        crate::streams::rank(&mut candidates, &profile);
         self.streams.candidates = candidates;
         self.streams.failures = found.failures;
         self.streams.loading = false;
+        self.streams.auto_play = false;
+        let Some(request) = self
+            .auto_play
+            .take()
+            .filter(|r| r.title.id == title_id && r.video_key == video_key)
+        else {
+            return Ok(());
+        };
+        let Some(best) = crate::streams::best(&self.streams.candidates).cloned() else {
+            self.streams.message = Some(format!(
+                "No stream fits the “{}” profile, so pick one yourself.",
+                profile.name
+            ));
+            return Ok(());
+        };
+        tracing::info!(title = %request.title.name, episode = %video_key, release = %best.title, "playing the best stream");
+        self.last_error = None;
+        self.play_stream(request, best).await
     }
 
     pub(super) fn add_stream_source(&mut self, source: String, target: StreamTarget) {

@@ -9,6 +9,7 @@ use torrent::controller::{AddonView, AddonsView, Command, ServerStatus, Snapshot
 use super::Action;
 use torrent::indexer::{Indexer, Kind};
 use torrent::library::Settings;
+use torrent::planner::QualityProfile;
 use torrent::torznab_server::ServerSettings;
 
 use super::icons::{self, Icon};
@@ -61,6 +62,10 @@ pub fn show(
                     switch(ui, &mut draft.autoplay_next);
                 });
                 divider(ui);
+                row(ui, "Auto-Play", "Play starts the best stream your quality profile accepts straight away. More streams still opens the full list.", |ui| {
+                    switch(ui, &mut draft.auto_play);
+                });
+                divider(ui);
                 row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
                     switch(ui, &mut draft.level_loudness);
                 });
@@ -108,6 +113,10 @@ pub fn show(
                     let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
                     ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
                 });
+            });
+
+            section(ui, width, Icon::SlidersHorizontal, "Quality profiles", |ui| {
+                profiles(ui, &mut draft.profiles);
             });
 
             section(ui, width, Icon::Languages, "Languages", |ui| {
@@ -1055,6 +1064,182 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
 }
 
 /// A titled card holding rows.
+/// Resolutions a profile can list.
+const RESOLUTIONS: [&str; 4] = ["2160p", "1080p", "720p", "480p"];
+
+/// The quality profiles: one to edit at a time, picked from a row of pills.
+fn profiles(ui: &mut Ui, list: &mut Vec<QualityProfile>) {
+    use torrent::planner::DEFAULT_PROFILE;
+    if !list.iter().any(|p| p.id == DEFAULT_PROFILE) {
+        list.insert(0, QualityProfile::default());
+    }
+    let editing_id = ui.scope_id().with("editing-profile");
+    let mut editing: String = ui
+        .data_mut(|d| d.get_temp(editing_id))
+        .filter(|id: &String| list.iter().any(|p| &p.id == id))
+        .unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
+    ui.add_space(12.0);
+    hint(
+        ui,
+        "Which releases a title accepts and how they are ordered. Titles use the default profile unless you pick another on their page.",
+    );
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        for profile in list.iter() {
+            if theme::pill(ui, &profile.name, profile.id == editing).clicked() {
+                editing.clone_from(&profile.id);
+            }
+        }
+        if theme::pill(ui, &icons::with_label(Icon::Plus, "New profile"), false).clicked() {
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            let profile = QualityProfile {
+                id: format!("profile-{millis}"),
+                name: format!("Profile {}", list.len() + 1),
+                ..QualityProfile::default()
+            };
+            editing.clone_from(&profile.id);
+            list.push(profile);
+        }
+    });
+    ui.add_space(6.0);
+    let delete = list
+        .iter_mut()
+        .find(|p| p.id == editing)
+        .is_some_and(|profile| profile_editor(ui, profile));
+    if delete {
+        list.retain(|p| p.id != editing);
+        DEFAULT_PROFILE.clone_into(&mut editing);
+    }
+    ui.data_mut(|d| d.insert_temp(editing_id, editing));
+}
+
+/// The settings of one profile; true when the viewer asks to delete it.
+fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
+    let built_in = profile.id == torrent::planner::DEFAULT_PROFILE;
+    row(ui, "Name", "Shown on title pages.", |ui| {
+        field(ui, &mut profile.name, "Profile name", false);
+    });
+    divider(ui);
+    ui.add_space(14.0);
+    ui.label(RichText::new("Resolutions, best first").size(15.0));
+    ui.label(
+        RichText::new("Click one to drop it, the arrow to move it up, or + to add it.")
+            .size(12.5)
+            .color(MUTED),
+    );
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        let mut remove = None;
+        let mut raise = None;
+        for (index, resolution) in profile.resolutions.iter().enumerate() {
+            if theme::pill(ui, &format!("{}. {resolution}", index + 1), true)
+                .on_hover_text("Drop it")
+                .clicked()
+            {
+                remove = Some(index);
+            }
+            if index > 0
+                && ui
+                    .small_button(icons::icon(Icon::ArrowLeft))
+                    .on_hover_text("Prefer it over the one before")
+                    .clicked()
+            {
+                raise = Some(index);
+            }
+        }
+        for resolution in RESOLUTIONS {
+            if !profile.resolutions.iter().any(|r| r == resolution)
+                && theme::pill(ui, &format!("+ {resolution}"), false).clicked()
+            {
+                profile.resolutions.push(resolution.to_owned());
+            }
+        }
+        if let Some(index) = remove {
+            profile.resolutions.remove(index);
+        }
+        if let Some(index) = raise {
+            profile.resolutions.swap(index - 1, index);
+        }
+    });
+    ui.add_space(14.0);
+    divider(ui);
+    row(
+        ui,
+        "Accept other resolutions",
+        "Also accept releases whose resolution isn't listed or isn't known, after the listed ones.",
+        |ui| {
+            switch(ui, &mut profile.allow_other_resolutions);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "File size",
+        "Smallest and largest file to accept, in MB; 0 for no limit. Season packs are exempt.",
+        |ui| {
+            ui.add(
+                egui::DragValue::new(&mut profile.max_size_mb)
+                    .speed(50)
+                    .prefix("max ")
+                    .suffix(" MB"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut profile.min_size_mb)
+                    .speed(10)
+                    .prefix("min ")
+                    .suffix(" MB"),
+            );
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Minimum seeders",
+        "Torrents with fewer are passed over. Ones whose seeders aren't known still count.",
+        |ui| {
+            ui.add(egui::DragValue::new(&mut profile.min_seeders).range(0..=1000));
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Reject words",
+        "Releases whose name has any of these, comma separated, e.g. CAM, TS, HDCAM.",
+        |ui| {
+            field(ui, &mut profile.reject_words, "CAM, TS, HDCAM", false);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Prefer words",
+        "Codecs, HDR or release groups that go first among the same resolution, e.g. x265, HDR, NTb.",
+        |ui| {
+            field(ui, &mut profile.prefer_words, "x265, HDR", false);
+        },
+    );
+    if built_in {
+        return false;
+    }
+    divider(ui);
+    let mut delete = false;
+    row(
+        ui,
+        "Delete profile",
+        "Titles using it go back to the default profile.",
+        |ui| {
+            delete = ui
+                .button(
+                    RichText::new(icons::with_label(Icon::Trash2, "Delete")).color(theme::ERROR),
+                )
+                .clicked();
+        },
+    );
+    delete
+}
+
 fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.label(icons::sized(icon, 15.0).color(ACCENT));

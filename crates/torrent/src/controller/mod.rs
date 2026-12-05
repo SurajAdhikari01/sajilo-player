@@ -168,6 +168,7 @@ pub async fn run(
         addon_shelves_loading: false,
         stream_targets: HashMap::new(),
         binge_pending: HashSet::new(),
+        auto_play: None,
         playing_direct: None,
         addon_install: false,
         addon_busy: Vec::new(),
@@ -201,6 +202,8 @@ struct Controller {
     stream_targets: HashMap<String, StreamTarget>,
     /// Episodes being looked for to continue a binge, as (title id, video key).
     binge_pending: HashSet<(String, String)>,
+    /// A search whose best stream plays by itself when it ends.
+    auto_play: Option<StreamRequest>,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
     addons: crate::addon::store::AddonStore,
@@ -422,6 +425,16 @@ impl Controller {
                 self.apply_all_plans().await?;
             }
             Command::FindStreams(request) => self.find_streams(*request),
+            Command::ChooseStream => {
+                self.auto_play = None;
+                self.streams.auto_play = false;
+            }
+            Command::SetTitleProfile { title, profile } => {
+                if let Some(t) = self.library.title_mut(&title) {
+                    t.profile = profile;
+                    self.dirty = true;
+                }
+            }
             Command::SearchTitles(query) => self.search_titles(&query),
             Command::SetKeepDownloaded { title, keep } => {
                 if let Some(t) = self.library.title_mut(&title) {
@@ -622,8 +635,7 @@ impl Controller {
                 return Ok(());
             }
             CatalogReply::Streams(title_id, video_key, found) => {
-                self.streams_found(&title_id, &video_key, found);
-                return Ok(());
+                return self.streams_found(&title_id, &video_key, found).await;
             }
             CatalogReply::Titles(query, found) => {
                 if query == self.title_search.query {
