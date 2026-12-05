@@ -329,7 +329,85 @@ fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
             list.push(Indexer::new(Kind::Json));
         }
     });
+    ui.add_space(8.0);
+    templates(ui, list);
     ui.add_space(14.0);
+}
+
+/// Importing indexers from a template file, and saving them as one: Sajilo's own
+/// JSON format, with keys and credentials left out.
+fn templates(ui: &mut Ui, list: &mut Vec<Indexer>) {
+    let id = ui.scope_id().with("templates");
+    let mut message: Option<(String, bool)> = ui.data_mut(|d| d.get_temp(id));
+    ui.horizontal(|ui| {
+        if ui
+            .button(icons::with_label(Icon::FileInput, "Import template…"))
+            .on_hover_text("Add indexers from a Sajilo template file. Their keys are left for you to fill in.")
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("Sajilo indexer template", &["json"])
+                .pick_file()
+        {
+            message = Some(match std::fs::read_to_string(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| torrent::indexer::template::import(&text))
+            {
+                Ok(found) => {
+                    let total = found.len();
+                    let needs_key = found.iter().any(|i| i.kind != Kind::Rss);
+                    let added = torrent::indexer::merge(list, found);
+                    let mut text = format!("Added {added} of {total} indexers.");
+                    if added > 0 && needs_key {
+                        text.push_str(" Add your API keys where they need one.");
+                    }
+                    (text, true)
+                }
+                Err(e) => (format!("Couldn't import it: {e:#}"), false),
+            });
+        }
+        if !list.is_empty() && ui
+            .button(icons::with_label(Icon::FileOutput, "Export as template…"))
+            .on_hover_text("Save these indexers to share. API keys, credential headers and key parameters are left out.")
+            .clicked()
+            && let Some(saved) = save_template(list)
+        {
+            message = Some(saved);
+        }
+    });
+    if let Some((text, ok)) = &message {
+        ui.label(RichText::new(text.as_str()).size(12.5).color(if *ok {
+            MUTED
+        } else {
+            theme::ERROR
+        }));
+    }
+    ui.data_mut(|d| match message {
+        Some(message) => {
+            d.insert_temp(id, message);
+        }
+        None => d.remove::<(String, bool)>(id),
+    });
+}
+
+/// Asks where to save `indexers` as a template, and saves it there; says how it
+/// went, and whether it worked.
+fn save_template(indexers: &[Indexer]) -> Option<(String, bool)> {
+    let name = match indexers {
+        [one] if !one.label().is_empty() => {
+            format!("{}.json", one.label().replace(['/', ':', '\\'], "-"))
+        }
+        _ => "indexers.json".to_owned(),
+    };
+    let path = rfd::FileDialog::new()
+        .add_filter("Sajilo indexer template", &["json"])
+        .set_file_name(name)
+        .save_file()?;
+    let saved = torrent::indexer::template::export(indexers)
+        .and_then(|text| torrent::library::write_atomically(&path, text.as_bytes()));
+    Some(match saved {
+        Ok(()) => (format!("Saved {} without keys.", path.display()), true),
+        Err(e) => (format!("Couldn't save it: {e:#}"), false),
+    })
 }
 
 /// The JSON API description: request, where the results are and what each field
@@ -755,6 +833,13 @@ fn indexer_card(
             {
                 *remove = Some(index);
             }
+            if step_button(ui, Icon::FileOutput, true)
+                .on_hover_text("Save this indexer as a template to share, without its key")
+                .clicked()
+                && let Some(text) = save_template(std::slice::from_ref(indexer))
+            {
+                ui.data_mut(|d| d.insert_temp(id.with("saved"), text));
+            }
             ui.add_space(6.0);
             switch(ui, &mut indexer.enabled);
             ui.label(RichText::new("Use in search").size(12.5).color(MUTED));
@@ -771,6 +856,13 @@ fn indexer_card(
             }
         });
     });
+    if let Some((text, ok)) = ui.data(|d| d.get_temp::<(String, bool)>(id.with("saved"))) {
+        ui.label(
+            RichText::new(text)
+                .size(12.5)
+                .color(if ok { MUTED } else { theme::ERROR }),
+        );
+    }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         let available = ui.available_width();

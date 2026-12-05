@@ -24,6 +24,7 @@ pub mod guard;
 pub mod json;
 mod resolve;
 pub mod rss;
+pub mod template;
 pub mod torznab;
 
 use std::fmt;
