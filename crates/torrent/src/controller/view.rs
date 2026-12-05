@@ -14,6 +14,10 @@ use super::{Controller, episode_label, is_placeholder_name, ratio, shorten};
 
 /// A request from the window.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "UpdateSettings carries the full settings struct"
+)]
 pub enum Command {
     /// Add a magnet link, http(s) torrent URL or local `.torrent` path. When it holds
     /// more than one video, the viewer is asked which ones to keep (see `Snapshot::choosing`).

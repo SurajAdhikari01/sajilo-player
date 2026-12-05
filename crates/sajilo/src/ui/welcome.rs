@@ -18,6 +18,7 @@ pub struct WelcomeState {
     pub addon_url: String,
     pub addon_local: bool,
     pub iptv_enabled: bool,
+    pub tv_country: Option<String>,
     pub imported_indexers: Vec<torrent::indexer::Indexer>,
     pub import_message: Option<String>,
     pub quality_choice: usize,
@@ -31,6 +32,7 @@ impl Default for WelcomeState {
             addon_url: String::new(),
             addon_local: false,
             iptv_enabled: false,
+            tv_country: None,
             imported_indexers: Vec::new(),
             import_message: None,
             quality_choice: 0,
@@ -241,6 +243,30 @@ fn step_sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions:
             }
         });
     });
+    if state.iptv_enabled {
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Your region (for Live TV):")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+            for (code, label) in [
+                (None, "All"),
+                (Some("NP"), "Nepal"),
+                (Some("US"), "US"),
+                (Some("GB"), "UK"),
+                (Some("IN"), "India"),
+                (Some("CA"), "Canada"),
+                (Some("AU"), "Australia"),
+            ] {
+                let selected = state.tv_country.as_deref() == code;
+                if super::theme::pill(ui, label, selected).clicked() {
+                    state.tv_country = code.map(str::to_owned);
+                }
+            }
+        });
+    }
 }
 
 fn step_quality(ui: &mut Ui, state: &mut WelcomeState) {
@@ -336,6 +362,7 @@ fn finish_wizard(state: &WelcomeState, snap: &Snapshot, actions: &mut Vec<Action
     let mut settings = (*snap.settings).clone();
     settings.onboarding_done = true;
     settings.cache_limit_gb = state.cache_limit_gb;
+    settings.tv_country.clone_from(&state.tv_country);
 
     for idx in &state.imported_indexers {
         if !settings

@@ -264,7 +264,7 @@ impl Controller {
             }
         } else {
             self.last_error = Some(format!(
-                "{} failed to play (all feeds offline)",
+                "{} doesn't seem to be working right now.",
                 live.channel.name
             ));
         }

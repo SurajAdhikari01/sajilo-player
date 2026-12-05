@@ -1741,7 +1741,8 @@ impl SajiloApp {
 
         // Where the video lives now; a change animates it from its last spot.
         let playing_here = |screen: &Screen| matches!((screen, &playing), (Screen::Title(id), Some((show, _))) if id == show);
-        let on_playing_page = playing_here(&self.screen);
+        let on_playing_page = playing_here(&self.screen)
+            || (self.screen == Screen::Tv && snap.now_playing_live.is_some());
         let mode = match (&active, self.mpv) {
             (Some(()), Some(_)) if self.fullscreen => Some(VideoMode::Full),
             (Some(()), Some(_)) if on_playing_page => Some(VideoMode::Page),
@@ -1859,7 +1860,29 @@ impl SajiloApp {
                                 detail::show(ui, &snap, id, detail_focus, &mut actions);
                             }
                             Screen::Library => library::show(ui, &snap, &mut actions),
-                            Screen::Tv => tv::show(ui, &snap, &mut actions),
+                            Screen::Tv => {
+                                let mut video =
+                                    mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
+                                        mpv,
+                                        texture,
+                                        render_px: &mut *render_px,
+                                        thumbnails,
+                                        pieces: &playing_pieces,
+                                        has_next,
+                                        episodes: &drawer,
+                                        fit,
+                                        slot: &slot,
+                                        floating,
+                                        moving,
+                                        marks,
+                                        subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                                        live: snap
+                                            .now_playing_live
+                                            .as_ref()
+                                            .map(|ch| (ch, snap.tv.channels.as_slice())),
+                                    });
+                                tv::show(ui, &snap, video.as_mut(), &mut actions);
+                            }
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
                                     let before = draft.clone();
