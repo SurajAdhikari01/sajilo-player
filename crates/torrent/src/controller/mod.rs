@@ -42,6 +42,10 @@ struct StreamTarget {
     title: crate::library::Title,
     video_key: String,
     file_idx: Option<usize>,
+    /// The release to fetch later episodes in, for a single-episode stream.
+    binge: Option<crate::planner::Binge>,
+    /// Play it once loaded; false for an episode fetched ahead.
+    play: bool,
 }
 
 enum CatalogReply {
@@ -58,6 +62,8 @@ enum CatalogReply {
     TitleDetails(String, anyhow::Result<Box<crate::library::Title>>),
     AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
+    /// Streams found for an episode to fetch ahead of a binge.
+    BingeStreams(Box<StreamTarget>, crate::streams::Found),
     TmdbShelves(anyhow::Result<Vec<(String, Vec<crate::discovery::TitleCard>)>>),
     SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
     /// A subtitle ready to load: a saved file's path or a checked link.
@@ -151,11 +157,7 @@ pub async fn run(
         file: FileState::default(),
         inspecting: HashSet::new(),
         choosing: Vec::new(),
-        addons: crate::addon::store::AddonStore::load(&data_dir.join("addons.json"))
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "couldn't read the add-on list; starting empty");
-                crate::addon::store::AddonStore::default()
-            }),
+        addons: load_addons(&data_dir.join("addons.json")),
         addons_path: data_dir.join("addons.json"),
         streams: StreamsView::default(),
         title_search: TitleSearchView::default(),
@@ -163,6 +165,7 @@ pub async fn run(
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
         stream_targets: HashMap::new(),
+        binge_pending: HashSet::new(),
         playing_direct: None,
         addon_install: false,
         addon_busy: Vec::new(),
@@ -203,6 +206,8 @@ struct Controller {
     streams: StreamsView,
     /// Stream torrents being added, by source.
     stream_targets: HashMap<String, StreamTarget>,
+    /// Episodes being looked for to continue a binge, as (title id, video key).
+    binge_pending: HashSet<(String, String)>,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
     addons: crate::addon::store::AddonStore,
@@ -644,6 +649,9 @@ impl Controller {
             CatalogReply::StreamLink(target, resolved) => {
                 return self.stream_link(*target, resolved).await;
             }
+            CatalogReply::BingeStreams(target, found) => {
+                return self.binge_found(*target, found).await;
+            }
             CatalogReply::AddonTested(id, result) => {
                 self.addon_busy.retain(|b| *b != id);
                 self.addon_tests.insert(id, result);
@@ -693,7 +701,8 @@ impl Controller {
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)
             | CatalogReply::AddonShelves(..)
-            | CatalogReply::StreamLink(..) => {}
+            | CatalogReply::StreamLink(..)
+            | CatalogReply::BingeStreams(..) => {}
         }
         Ok(())
     }
@@ -839,6 +848,14 @@ fn episode_label(video_key: &str) -> String {
 
 /// Deletes a `.torrent` Sajilo saved in its data folder. One that is already gone
 /// is fine; any other failure is logged, since the file is left behind.
+/// The installed add-ons, or none when the list can't be read.
+fn load_addons(path: &std::path::Path) -> crate::addon::store::AddonStore {
+    crate::addon::store::AddonStore::load(path).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "couldn't read the add-on list; starting empty");
+        crate::addon::store::AddonStore::default()
+    })
+}
+
 async fn remove_saved_torrent(path: &str) {
     match tokio::fs::remove_file(path).await {
         Ok(()) => {}

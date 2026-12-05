@@ -182,13 +182,17 @@ impl Controller {
                 entry.position_secs = 0.0;
                 entry.last_watched_at = now_secs();
                 self.dirty = true;
-                let next = self.loaded.get(&show).and_then(|l| {
-                    let index = l.videos.iter().position(|v| v.file_id == file_id)?;
-                    l.videos.get(index + 1).map(|v| v.file_id)
-                });
+                let next = self
+                    .loaded
+                    .get(&show)
+                    .and_then(|l| {
+                        let index = l.videos.iter().position(|v| v.file_id == file_id)?;
+                        l.videos.get(index + 1).map(|v| (show.clone(), v.file_id))
+                    })
+                    .or_else(|| self.next_elsewhere(&show, file_id));
                 match next {
-                    Some(next) if self.library.settings.autoplay_next => {
-                        self.play(&show, next).await?;
+                    Some((next_show, next)) if self.library.settings.autoplay_next => {
+                        self.play(&next_show, next).await?;
                     }
                     _ => {
                         self.playing = None;
@@ -213,6 +217,36 @@ impl Controller {
         {
             tracing::warn!(error = format!("{e:#}"), "loudness leveling");
         }
+    }
+
+    /// Where to start `file_id` of `show`: a little before where the viewer left
+    /// off, or the start when it was finished or barely begun.
+    fn resume_at(&self, show: &str, file_id: usize) -> f64 {
+        self.library.progress(show, file_id).map_or(0.0, |p| {
+            let near_end = p.duration_secs > 0.0
+                && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
+            if p.watched || near_end || p.position_secs < 15.0 {
+                0.0
+            } else {
+                p.position_secs - 5.0
+            }
+        })
+    }
+
+    /// The episode after `file_id` of `show` when another of the title's loaded
+    /// downloads holds it, as one fetched ahead of a binge does.
+    fn next_elsewhere(&self, show: &str, file_id: usize) -> Option<(String, usize)> {
+        let title = self.library.title_of(show)?;
+        let current = self.library.download(show)?.video_key(file_id);
+        let order = titles::watch_order(title, self.library.downloads_of(&title.id));
+        let next = order.get(order.iter().position(|k| *k == current)? + 1)?;
+        self.library
+            .downloads_of(&title.id)
+            .filter(|d| d.id != show && self.loaded.contains_key(&d.id))
+            .find_map(|d| {
+                let file = d.file_for(next)?;
+                (!d.deleted.contains(&file)).then(|| (d.id.clone(), file))
+            })
     }
 
     /// A new file is loading: its tracks and chapters are not known yet.
@@ -390,15 +424,7 @@ impl Controller {
             .display_name(show)
             .context("show is not in the library")?;
         let title = format!("{name} — {}", video.label());
-        let start = self.library.progress(show, file_id).map_or(0.0, |p| {
-            let near_end = p.duration_secs > 0.0
-                && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
-            if p.watched || near_end || p.position_secs < 15.0 {
-                0.0
-            } else {
-                p.position_secs - 5.0
-            }
-        });
+        let start = self.resume_at(show, file_id);
 
         let stats = Engine::stats(&loaded.handle);
         let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
@@ -426,6 +452,7 @@ impl Controller {
             };
             player.load(&url, start, &title, &subtitle_urls, &languages)?;
         }
+        self.binge_ahead(show, file_id);
         Ok(())
     }
 

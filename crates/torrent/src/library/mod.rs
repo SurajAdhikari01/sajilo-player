@@ -272,6 +272,10 @@ pub struct Download {
     /// file list to know which episode each file is.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pending: BTreeMap<usize, Progress>,
+    /// For a single episode the viewer streamed, the release to fetch the next
+    /// episodes in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binge: Option<crate::planner::Binge>,
 }
 
 impl Download {
