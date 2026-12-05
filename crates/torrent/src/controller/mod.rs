@@ -10,6 +10,7 @@ mod auto_subtitles;
 mod catalog;
 mod failover;
 mod follow;
+mod iptv;
 mod library;
 mod playback;
 mod streams;
@@ -37,7 +38,7 @@ pub use view::{
     AddonView, AddonsView, ChoiceFile, Command, DetailView, DiscoverView, EpisodeView, FileChoice,
     HISTORY_SECS, LabView, LocalVideo, Notice, ServerStatus, ShowView, Snapshot, StreamRequest,
     StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView,
-    UpcomingView, VideoRef,
+    TvChannelView, TvView, UpcomingView, VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -98,6 +99,8 @@ enum CatalogReply {
     /// A subtitle found by itself for the video playing as the token says: a
     /// path or link and what it is, or nothing suitable.
     AutoSubtitle(String, anyhow::Result<Option<(String, SubtitleHit)>>),
+    IptvLoaded(crate::iptv::Catalog, Vec<(String, String)>),
+    IptvProbed(Vec<(String, bool)>),
 }
 
 struct Loaded {
@@ -119,6 +122,10 @@ struct Added {
 /// # Errors
 /// Fails when the library cannot be read, or the torrent session or stream server
 /// cannot start.
+#[expect(
+    clippy::too_many_lines,
+    reason = "wires controller dependencies, channels, and initial state"
+)]
 pub async fn run(
     data_dir: PathBuf,
     commands: mpsc::Receiver<Command>,
@@ -151,6 +158,9 @@ pub async fn run(
         Vec::new()
     });
 
+    let iptv_cache_path = data_dir.join("iptv_cache.json");
+    let iptv_liveness_path = data_dir.join("iptv_liveness.json");
+    let iptv_liveness = crate::iptv::liveness::LivenessStore::load(&iptv_liveness_path);
     let mut controller = Controller {
         engine,
         stream_addr,
@@ -207,6 +217,14 @@ pub async fn run(
         refreshing: None,
         last_grab_check: Instant::now(),
         playing_direct: None,
+        playing_live: None,
+        iptv_cache_path,
+        iptv_liveness_path,
+        iptv_liveness,
+        iptv_catalog: crate::iptv::Catalog::default(),
+        iptv_errors: Vec::new(),
+        iptv_loading: false,
+        iptv_probing: false,
         addon_install: false,
         addon_busy: Vec::new(),
         addon_message: None,
@@ -257,6 +275,14 @@ struct Controller {
     last_grab_check: Instant,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
+    playing_live: Option<iptv::LiveSession>,
+    iptv_cache_path: PathBuf,
+    iptv_liveness_path: PathBuf,
+    iptv_liveness: crate::iptv::liveness::LivenessStore,
+    iptv_catalog: crate::iptv::Catalog,
+    iptv_errors: Vec<(String, String)>,
+    iptv_loading: bool,
+    iptv_probing: bool,
     addons: crate::addon::store::AddonStore,
     addons_path: PathBuf,
     addon_install: bool,
@@ -450,6 +476,9 @@ impl Controller {
                 if let Some(player) = &self.player {
                     player.stop()?;
                 }
+                self.playing = None;
+                self.playing_direct = None;
+                self.playing_live = None;
             }
             Command::SetShowLookahead { show, lookahead } => {
                 if let Some(title) = self.library.title_of_mut(&show) {
@@ -563,6 +592,11 @@ impl Controller {
                     self.save_addons();
                 }
             }
+            Command::LoadIptv { refresh } => self.load_iptv(refresh),
+            Command::ProbeIptv(ids) => self.probe_iptv(&ids),
+            Command::PlayChannel(id) => self.play_channel(&id)?,
+            Command::ToggleFavoriteChannel(id) => self.toggle_favorite_channel(&id),
+            Command::ClearIptvOffline => self.clear_iptv_offline(),
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
@@ -767,6 +801,8 @@ impl Controller {
                 }
             }
             CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
+            CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
+            CatalogReply::IptvProbed(results) => self.on_iptv_probed(results),
             CatalogReply::SubtitleDownload(file_id, saved) => {
                 self.subtitle_search.loading = false;
                 let added = saved.and_then(|path| {
@@ -796,6 +832,7 @@ impl Controller {
 
     async fn on_tick(&mut self) -> anyhow::Result<()> {
         self.sample_swarms();
+        self.check_live_timeout();
         self.check_failover().await?;
         self.check_follows();
         self.apply_all_plans().await?;
