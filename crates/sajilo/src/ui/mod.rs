@@ -218,6 +218,10 @@ impl Screen {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent window and UI state flags"
+)]
 pub struct SajiloApp {
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
@@ -248,6 +252,8 @@ pub struct SajiloApp {
     /// Pixel size the video was drawn at last frame; mpv renders at this size.
     render_px: [i32; 2],
     fullscreen: bool,
+    pip: bool,
+    pip_saved_rect: Option<(egui::Pos2, egui::Vec2)>,
     last_playing: Option<(String, usize)>,
     /// Archive card under the pointer and since when, for hover preloading.
     /// Open subtitle search panel and its query.
@@ -298,6 +304,8 @@ impl SajiloApp {
             video,
             render_px: [1280, 720],
             fullscreen: false,
+            pip: false,
+            pip_saved_rect: None,
             last_playing: None,
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),
@@ -339,6 +347,40 @@ impl SajiloApp {
         }
     }
 
+    fn set_pip(&mut self, ctx: &egui::Context, on: bool) {
+        if self.pip == on {
+            return;
+        }
+        self.pip = on;
+        if on {
+            self.set_fullscreen(ctx, false);
+            let (outer, monitor) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.outer_rect, v.monitor_size)
+            });
+            if let Some(rect) = outer {
+                self.pip_saved_rect = Some((rect.min, rect.size()));
+            }
+            let pip_size = vec2(420.0, 236.0);
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(pip_size));
+            if let Some(mon) = monitor {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+                    (mon.x - pip_size.x - 24.0).max(0.0),
+                    (mon.y - pip_size.y - 48.0).max(0.0),
+                )));
+            }
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            if let Some((pos, size)) = self.pip_saved_rect.take() {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
+        }
+    }
+
     fn send(&mut self, command: Command) {
         if let Err(e) = self.commands.try_send(command) {
             self.toast = Some((format!("Sajilo is busy, try again ({e})"), Instant::now()));
@@ -368,19 +410,28 @@ impl SajiloApp {
                 self.season = None;
             }
             Action::Video(PlayerAction::Close) => {
+                self.set_pip(ctx, false);
                 self.set_fullscreen(ctx, false);
                 self.send(Command::StopPlayback);
+            }
+            Action::Video(PlayerAction::TogglePip) => {
+                self.set_pip(ctx, !self.pip);
             }
             // Full screen steps back to the page; the page steps back home and the
             // video carries on in the mini player.
             Action::Video(PlayerAction::Back) => {
-                if self.fullscreen {
+                if self.pip {
+                    self.set_pip(ctx, false);
+                } else if self.fullscreen {
                     self.set_fullscreen(ctx, false);
                 } else {
                     self.go(Screen::Home);
                 }
             }
             Action::Video(PlayerAction::ToggleFullscreen) => {
+                if self.pip {
+                    self.set_pip(ctx, false);
+                }
                 self.set_fullscreen(ctx, !self.fullscreen);
             }
             Action::Video(PlayerAction::SearchSubtitles) => {
@@ -414,6 +465,7 @@ impl SajiloApp {
                 }
             }
             Action::Video(PlayerAction::Expand) => {
+                self.set_pip(ctx, false);
                 if let Some((show, _)) = &snap.now_playing {
                     self.screen = Screen::Title(show.clone());
                 } else if let Some((title, _)) = &snap.now_playing_direct {
@@ -1630,10 +1682,20 @@ impl SajiloApp {
             (Some(video), Some(())) => video.texture(frame, self.render_px),
             _ => None,
         };
-        if let (Some(mpv), Some(())) = (self.mpv, &active)
-            && player_view::handle_keys(&ctx, mpv)
-        {
-            self.set_fullscreen(&ctx, !self.fullscreen);
+        if let (Some(mpv), Some(())) = (self.mpv, &active) {
+            let keys = player_view::handle_keys(&ctx, mpv);
+            if keys.toggle_fullscreen {
+                if self.pip {
+                    self.set_pip(&ctx, false);
+                }
+                self.set_fullscreen(&ctx, !self.fullscreen);
+            }
+            if keys.toggle_pip {
+                self.set_pip(&ctx, !self.pip);
+            }
+        }
+        if active.is_none() && self.pip {
+            self.set_pip(&ctx, false);
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open {
             if self.fullscreen {
@@ -1662,7 +1724,45 @@ impl SajiloApp {
         let slot = std::cell::Cell::new(None);
 
         let mut actions = Vec::new();
-        if mode == Some(VideoMode::Full) && !moving {
+        if self.pip
+            && let (Some(mpv), Some(())) = (self.mpv, &active)
+        {
+            let rect = ctx.content_rect();
+            CentralPanel::no_frame()
+                .frame(Frame::new().fill(Color32::BLACK))
+                .show(ui, |ui| {
+                    let drag =
+                        ui.interact(rect, ui.make_persistent_id("pip-drag"), egui::Sense::drag());
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    let unused = std::cell::Cell::new(None);
+                    let mut video = VideoFrame {
+                        mpv,
+                        texture,
+                        render_px: &mut self.render_px,
+                        thumbnails: &self.thumbnails,
+                        pieces: &playing_pieces,
+                        has_next,
+                        episodes: &drawer,
+                        fit,
+                        slot: &unused,
+                        floating: false,
+                        moving: false,
+                        marks,
+                        subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                        live: snap
+                            .now_playing_live
+                            .as_ref()
+                            .map(|ch| (ch, snap.tv.channels.as_slice())),
+                    };
+                    actions.extend(
+                        player_view::show(ui, &mut video, rect.size(), true, false)
+                            .into_iter()
+                            .map(Action::Video),
+                    );
+                });
+        } else if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
                 .show(ui, |_| {});

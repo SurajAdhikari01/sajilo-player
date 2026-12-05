@@ -13,6 +13,8 @@ use super::theme::{self, ACCENT};
 pub enum PlayerAction {
     Close,
     ToggleFullscreen,
+    /// Toggle the borderless desktop Mini-Player (`PiP`) window.
+    TogglePip,
     /// Open the title page of what is playing (from the mini player).
     Expand,
     /// Open the online subtitle search.
@@ -211,6 +213,13 @@ pub fn show(
         compact_controls(&controls, rect, mpv, &status, &mut actions);
     } else {
         full_controls(&controls, rect, video, &status, fullscreen, &mut actions);
+        let help_id = egui::Id::NULL.with("player-shortcuts-open");
+        if ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(help_id).unwrap_or(false))
+        {
+            shortcuts_overlay(&mut controls, rect, help_id);
+        }
     }
     actions
 }
@@ -413,14 +422,14 @@ fn full_controls(
         );
     }
 
-    // Right group, laid out from the right edge: full screen, subtitles, audio,
-    // picture fit, speed, screenshot, and episodes/channels.
+    // Right group, laid out from the right edge: full screen, mini-player,
+    // subtitles, audio, picture fit, speed, screenshot, shortcuts, and episodes/channels.
     let has_episodes = video.episodes.len() > 1;
     let has_live_channels = video.live.is_some_and(|(_, chs)| !chs.is_empty());
     let slots: f32 = if has_episodes || has_live_channels {
-        7.0
+        9.0
     } else {
-        6.0
+        8.0
     };
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-44.0, rect.right() - 16.0) - 8.0, row_top),
@@ -443,7 +452,11 @@ fn full_controls(
         actions.push(PlayerAction::ToggleFullscreen);
     }
 
-    let subs = icon_button(ui, slot(1.0), Icon::Captions, "Subtitles");
+    if icon_button(ui, slot(1.0), Icon::PictureInPicture2, "Mini-Player (P)").clicked() {
+        actions.push(PlayerAction::TogglePip);
+    }
+
+    let subs = icon_button(ui, slot(2.0), Icon::Captions, "Subtitles");
     // Stays open while adjusting timing or sliders; closes on a click outside or Esc.
     let keep_open = egui::PopupCloseBehavior::CloseOnClickOutside;
     let menu_height = (rect.height() - 140.0).max(160.0);
@@ -493,7 +506,7 @@ fn full_controls(
                 });
         });
 
-    let audio = icon_button(ui, slot(2.0), Icon::AudioLines, "Audio track");
+    let audio = icon_button(ui, slot(3.0), Icon::AudioLines, "Audio track");
     egui::Popup::menu(&audio)
         .align(egui::RectAlign::TOP_END)
         .width(MENU_WIDTH)
@@ -504,7 +517,7 @@ fn full_controls(
                 .show(ui, |ui| track_menu(ui, mpv, "audio", "Audio"));
         });
 
-    let fit = icon_button(ui, slot(3.0), Icon::Scaling, "Picture size");
+    let fit = icon_button(ui, slot(4.0), Icon::Scaling, "Picture size");
     egui::Popup::menu(&fit)
         .align(egui::RectAlign::TOP)
         .width(190.0)
@@ -524,7 +537,7 @@ fn full_controls(
         });
 
     let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-    let speed_rect = slot(4.0);
+    let speed_rect = slot(5.0);
     let speed_button = ui
         .interact(speed_rect, ui.scope_id().with("speed"), Sense::click())
         .on_hover_text("Playback speed ([ and ])")
@@ -558,12 +571,20 @@ fn full_controls(
             }
         });
 
-    if icon_button(ui, slot(5.0), Icon::Camera, "Screenshot to Pictures/Sajilo").clicked() {
+    if icon_button(ui, slot(6.0), Icon::Camera, "Screenshot to Pictures/Sajilo").clicked() {
         screenshot(mpv);
     }
 
+    if icon_button(ui, slot(7.0), Icon::CircleHelp, "Keyboard shortcuts (?)").clicked() {
+        let help_id = egui::Id::NULL.with("player-shortcuts-open");
+        ui.ctx().data_mut(|d| {
+            let cur = d.get_temp::<bool>(help_id).unwrap_or(false);
+            d.insert_temp(help_id, !cur);
+        });
+    }
+
     if has_episodes {
-        let list = icon_button(ui, slot(6.0), Icon::ListVideo, "Episodes");
+        let list = icon_button(ui, slot(8.0), Icon::ListVideo, "Episodes");
         let scrolled = list.id.with("scrolled");
         let shown = egui::Popup::menu(&list)
             .align(egui::RectAlign::TOP_END)
@@ -583,7 +604,7 @@ fn full_controls(
     } else if let Some((current_ch, channels)) = video.live
         && !channels.is_empty()
     {
-        let ch_btn = icon_button(ui, slot(6.0), Icon::Tv, "Switch channel");
+        let ch_btn = icon_button(ui, slot(8.0), Icon::Tv, "Switch channel");
         egui::Popup::menu(&ch_btn)
             .align(egui::RectAlign::TOP_END)
             .width(340.0)
@@ -1906,20 +1927,39 @@ const fn alpha(value: f32) -> u8 {
 }
 
 /// Keyboard shortcuts while a video is playing. Returns true when F was pressed.
-pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> bool {
+/// Result of handling player keyboard shortcuts for one frame.
+#[derive(Default)]
+pub struct KeyResult {
+    pub toggle_fullscreen: bool,
+    pub toggle_pip: bool,
+}
+
+pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     if ctx.egui_wants_keyboard_input() {
-        return false;
+        return KeyResult::default();
     }
     // Read the keys first and act after: calling into egui (or mpv, whose callbacks
     // ask egui to repaint) while `ctx.input` holds its lock deadlocked the app.
-    let (now, keys) = ctx.input(|i| {
+    let (now, keys, question) = ctx.input(|i| {
         let keys: Vec<egui::Key> = egui::Key::ALL
             .iter()
             .copied()
             .filter(|&k| i.key_pressed(k))
             .collect();
-        (i.time, keys)
+        let question = i.key_pressed(egui::Key::Questionmark)
+            || (i.key_pressed(egui::Key::Slash) && i.modifiers.shift)
+            || i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
+        (i.time, keys, question)
     });
+    if question {
+        let help_id = egui::Id::NULL.with("player-shortcuts-open");
+        ctx.data_mut(|d| {
+            let cur = d.get_temp::<bool>(help_id).unwrap_or(false);
+            d.insert_temp(help_id, !cur);
+        });
+    }
     let pressed = |key: egui::Key| keys.contains(&key);
     if pressed(egui::Key::Space) {
         toggle_pause(mpv, mpv.get_property("pause").unwrap_or(false));
@@ -1957,7 +1997,62 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> bool {
     if pressed(egui::Key::M) {
         let _ignored = mpv.command("cycle", &["mute"]);
     }
-    pressed(egui::Key::F)
+    KeyResult {
+        toggle_fullscreen: pressed(egui::Key::F),
+        toggle_pip: pressed(egui::Key::P),
+    }
+}
+
+fn shortcuts_overlay(ui: &mut Ui, rect: Rect, help_id: egui::Id) {
+    let box_rect = Rect::from_center_size(rect.center(), vec2(360.0, 310.0));
+    ui.painter()
+        .rect_filled(box_rect, 14, Color32::from_black_alpha(230));
+    ui.painter().rect_stroke(
+        box_rect,
+        14,
+        Stroke::new(1.0, Color32::from_white_alpha(36)),
+        egui::StrokeKind::Inside,
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(box_rect.shrink(20.0)));
+    child.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Keyboard shortcuts")
+                .size(16.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button(icons::icon(Icon::X)).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(help_id, false));
+            }
+        });
+    });
+    child.add_space(10.0);
+    for (key, desc) in [
+        ("Space", "Play / Pause"),
+        ("← / →", "Seek back / forward 10s"),
+        ("↑ / ↓", "Volume up / down"),
+        ("M", "Mute / Unmute"),
+        ("F", "Toggle Full screen"),
+        ("P", "Toggle Mini-Player (PiP)"),
+        ("[ / ]", "Playback speed"),
+        ("Z / X", "Subtitle timing (-/+ 0.1s)"),
+        (", / .", "Previous / Next frame"),
+        ("?", "Show / Hide this list"),
+        ("Esc", "Back / Exit full screen"),
+    ] {
+        child.horizontal(|ui| {
+            ui.label(egui::RichText::new(key).size(13.0).strong().color(ACCENT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(desc)
+                        .size(13.0)
+                        .color(Color32::from_gray(220)),
+                );
+            });
+        });
+        child.add_space(4.0);
+    }
 }
 
 #[expect(
