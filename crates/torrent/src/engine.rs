@@ -153,8 +153,12 @@ impl Engine {
             .await
     }
 
-    /// Stops a torrent's priming reads and forgets which files were primed.
+    /// Drops what the engine tracks for a torrent's files: read positions, and
+    /// priming reads, which are stopped.
     fn forget_reads(&self, torrent_id: usize) {
+        if let Ok(mut heads) = self.read_heads.lock() {
+            heads.retain(|&(t, _), _| t != torrent_id);
+        }
         if let Ok(mut primed) = self.primed.lock() {
             primed.retain(|&(t, _), reads| {
                 if t == torrent_id {
@@ -321,7 +325,7 @@ impl Engine {
         }
     }
 
-    /// Remembers where the player last read in a file.
+    /// Remembers where the player last read in a file (until the torrent is removed).
     pub fn record_read(&self, torrent_id: usize, file_id: usize, offset: u64) {
         if let Ok(mut heads) = self.read_heads.lock() {
             heads.insert((torrent_id, file_id), offset);
