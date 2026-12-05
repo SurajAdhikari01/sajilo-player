@@ -114,9 +114,26 @@ impl Controller {
                     from_indexer: false,
                     binge_group: None,
                     rejected: None,
+                    blocked: None,
                 })
             })
             .collect()
+    }
+
+    /// Sorts `candidates` for `video_key` of title `title_id` by the title's
+    /// quality profile, with its blocked releases last.
+    pub(super) fn rank_streams(
+        &self,
+        title_id: &str,
+        video_key: &str,
+        candidates: &mut [crate::streams::Candidate],
+    ) {
+        crate::streams::rank(candidates, &self.library.profile_for(title_id));
+        crate::streams::mark_blocked(candidates, |c| {
+            self.library
+                .blocked(title_id, video_key, &c.key())
+                .map(|b| b.reason.clone())
+        });
     }
 
     pub(super) async fn play_stream(
@@ -136,6 +153,8 @@ impl Controller {
             .title(&request.title.id)
             .cloned()
             .unwrap_or_else(|| request.title.clone());
+        self.attempts += 1;
+        self.watch_stream(&request, &candidate);
         match candidate.source {
             crate::streams::Source::Http { url } => {
                 let allow_local = self
@@ -164,6 +183,7 @@ impl Controller {
                     file_idx,
                     binge: (!season_pack && binge.is_usable()).then_some(binge),
                     play: true,
+                    attempt: self.attempts,
                 };
                 self.streams.message = Some("Loading the torrent…".to_owned());
                 self.fetch_torrent(infohash, link, target).await
@@ -269,6 +289,7 @@ impl Controller {
                 file_idx: None,
                 binge: Some(binge.clone()),
                 play: false,
+                attempt: 0,
             };
             let tx = self.catalog_tx.clone();
             tokio::spawn(async move {
@@ -304,8 +325,8 @@ impl Controller {
                 )
             })
             .collect();
-        crate::streams::rank(&mut candidates, &self.library.profile_for(&target.title.id));
-        candidates.retain(|c| c.rejected.is_none());
+        self.rank_streams(&target.title.id, &target.video_key, &mut candidates);
+        candidates.retain(|c| c.rejected.is_none() && c.blocked.is_none());
         let groups: Vec<Option<String>> = candidates
             .iter()
             .map(|c| crate::streams::release_group(&c.title))
@@ -362,6 +383,10 @@ impl Controller {
         target: StreamTarget,
         resolved: anyhow::Result<indexer::Resolved>,
     ) -> anyhow::Result<()> {
+        if target.play && target.attempt != self.attempts {
+            // Another stream was chosen (or took over) meanwhile.
+            return Ok(());
+        }
         let source = match resolved {
             Ok(indexer::Resolved::Magnet(magnet)) => magnet,
             Ok(indexer::Resolved::Torrent(bytes)) => self.save_torrent(&bytes).await?,
@@ -392,8 +417,7 @@ impl Controller {
         let mut candidates = self.local_candidates(title_id, video_key);
         candidates.extend(found.candidates);
         let mut candidates = crate::streams::merge(candidates);
-        let profile = self.library.profile_for(title_id);
-        crate::streams::rank(&mut candidates, &profile);
+        self.rank_streams(title_id, video_key, &mut candidates);
         self.streams.candidates = candidates;
         self.streams.failures = found.failures;
         self.streams.loading = false;
@@ -408,7 +432,7 @@ impl Controller {
         let Some(best) = crate::streams::best(&self.streams.candidates).cloned() else {
             self.streams.message = Some(format!(
                 "No stream fits the “{}” profile, so pick one yourself.",
-                profile.name
+                self.streams.profile
             ));
             return Ok(());
         };
@@ -518,6 +542,7 @@ impl Controller {
         if !target.play {
             return self.apply_plan(download_id).await;
         }
+        self.stream_loaded(target.attempt, download_id, file);
         self.streams.message = None;
         self.play(download_id, file).await
     }

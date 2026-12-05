@@ -361,6 +361,14 @@ impl Controller {
                 "the video player didn't start; check that mpv is installed (`brew install mpv`) and restart Sajilo"
             );
         }
+        if self.failover.as_ref().is_some_and(|f| {
+            f.loaded
+                .as_ref()
+                .is_none_or(|(s, file)| s != show || *file != file_id)
+        }) {
+            // Something else was chosen; the stream being watched is no longer wanted.
+            self.failover = None;
+        }
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());

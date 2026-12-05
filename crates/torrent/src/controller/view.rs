@@ -129,6 +129,23 @@ pub enum Command {
         /// The chosen stream.
         candidate: Box<crate::streams::Candidate>,
     },
+    /// Never pick this release again for the video (for the whole title, when it
+    /// is a season pack).
+    BlockStream {
+        /// The film or episode.
+        request: Box<StreamRequest>,
+        /// The release.
+        candidate: Box<crate::streams::Candidate>,
+    },
+    /// Lift a block: release `key` (see `Candidate::key`) for title `title`.
+    Unblock {
+        /// Title id.
+        title: String,
+        /// The release.
+        key: String,
+    },
+    /// Hide the notice.
+    DismissNotice,
     /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
     InstallAddon {
         /// What the viewer pasted.
@@ -600,6 +617,21 @@ pub struct Snapshot {
     pub choosing: Vec<FileChoice>,
     /// The opening and end credits of what is playing, from its chapters.
     pub marks: crate::player::Marks,
+    /// Something done for the viewer that they may want to undo.
+    pub notice: Option<Notice>,
+    /// Releases blocked for titles.
+    pub blocklist: Vec<crate::library::Blocked>,
+}
+
+/// Something done for the viewer, such as failing over from a stalled stream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Notice {
+    /// Tells the window a new notice from an old one.
+    pub id: u64,
+    /// What happened.
+    pub text: String,
+    /// The block to lift on Undo: title id and release key.
+    pub undo_block: Option<(String, String)>,
 }
 
 impl Controller {
@@ -701,6 +733,8 @@ impl Controller {
             lab,
             subtitle_search: self.subtitle_search.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
+            notice: self.notice.clone(),
+            blocklist: self.library.blocklist.clone(),
         });
     }
 

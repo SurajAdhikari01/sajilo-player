@@ -425,6 +425,9 @@ pub struct Library {
     pub titles: Vec<Title>,
     /// Torrents in the order they were added.
     pub downloads: Vec<Download>,
+    /// Releases never to pick again for a title or one of its videos.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocklist: Vec<Blocked>,
 }
 
 impl Default for Library {
@@ -434,8 +437,28 @@ impl Default for Library {
             settings: Settings::default(),
             titles: Vec::new(),
             downloads: Vec::new(),
+            blocklist: Vec::new(),
         }
     }
+}
+
+/// A release blocked for a title: it stalled, or the viewer turned it down.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blocked {
+    /// The title it is blocked for.
+    pub title_id: String,
+    /// The video it is blocked for; `None` for every video (a season pack).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_key: Option<String>,
+    /// The release: an info hash, else its link.
+    pub key: String,
+    /// The release's name, to show.
+    pub name: String,
+    /// Why it was blocked.
+    pub reason: String,
+    /// When, in seconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// What loading found.
@@ -535,6 +558,30 @@ impl Library {
     pub fn profile_for(&self, id: &str) -> crate::planner::QualityProfile {
         self.settings
             .profile(self.title(id).and_then(|t| t.profile.as_deref()))
+    }
+
+    /// Why release `key` is blocked for `video_key` of title `title_id`, if it is.
+    #[must_use]
+    pub fn blocked(&self, title_id: &str, video_key: &str, key: &str) -> Option<&Blocked> {
+        self.blocklist.iter().find(|b| {
+            b.title_id == title_id
+                && b.key == key
+                && b.video_key.as_deref().is_none_or(|v| v == video_key)
+        })
+    }
+
+    /// Blocks a release, replacing an earlier block of it for the same title.
+    pub fn block(&mut self, blocked: Blocked) {
+        self.unblock(&blocked.title_id, &blocked.key);
+        self.blocklist.push(blocked);
+    }
+
+    /// Lifts every block of release `key` for title `title_id`; true if there was one.
+    pub fn unblock(&mut self, title_id: &str, key: &str) -> bool {
+        let before = self.blocklist.len();
+        self.blocklist
+            .retain(|b| b.title_id != title_id || b.key != key);
+        self.blocklist.len() != before
     }
 
     /// A title by id, for changing it.
@@ -759,6 +806,38 @@ mod tests {
                 .enumerate()
                 .map(|(i, n)| (i + 10, (*n).to_owned(), 1_000)),
         )
+    }
+
+    #[test]
+    fn blocks_releases_per_video_or_title() {
+        let mut library = Library::default();
+        library.block(Blocked {
+            title_id: "tt1".to_owned(),
+            video_key: Some("1:2".to_owned()),
+            key: "abc".to_owned(),
+            ..Blocked::default()
+        });
+        library.block(Blocked {
+            title_id: "tt1".to_owned(),
+            key: "pack".to_owned(),
+            ..Blocked::default()
+        });
+        assert!(library.blocked("tt1", "1:2", "abc").is_some());
+        assert!(
+            library.blocked("tt1", "1:3", "abc").is_none(),
+            "another episode"
+        );
+        assert!(
+            library.blocked("tt2", "1:2", "abc").is_none(),
+            "another title"
+        );
+        assert!(
+            library.blocked("tt1", "5:1", "pack").is_some(),
+            "a pack, everywhere"
+        );
+        assert!(library.unblock("tt1", "abc"));
+        assert!(!library.unblock("tt1", "abc"));
+        assert!(library.blocked("tt1", "1:2", "abc").is_none());
     }
 
     fn library_with(download: &str) -> Library {

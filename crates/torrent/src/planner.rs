@@ -331,6 +331,60 @@ fn contains_words(name: &[String], phrase: &str) -> bool {
     !phrase.is_empty() && name.windows(phrase.len()).any(|w| w == phrase.as_slice())
 }
 
+/// How long a stream may go without its torrent's file list before it fails over.
+pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// How long a stream's video may go without a new byte before it fails over,
+/// whether or not any peer is connected.
+pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What is known about a stream that was just started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamWatch {
+    /// Time since the stream was chosen.
+    pub since_start: std::time::Duration,
+    /// The torrent's file list is known (it loaded).
+    pub has_metadata: bool,
+    /// Time since the video last gained a byte (or since it loaded).
+    pub idle_for: std::time::Duration,
+    /// The whole video is on disk.
+    pub complete: bool,
+    /// The viewer is still picking which file is the episode.
+    pub waiting_on_viewer: bool,
+}
+
+/// Why a stream is given up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+    /// The torrent's file list never arrived.
+    NoMetadata,
+    /// The video stopped downloading (or never started).
+    NoData,
+}
+
+impl Stall {
+    /// Why, for the viewer.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NoMetadata => "no peers sent its file list in 45 s",
+            Self::NoData => "nothing downloaded for 60 s",
+        }
+    }
+}
+
+/// Whether a stream has stalled for good and should fail over to the next one.
+#[must_use]
+pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
+    if watch.complete || watch.waiting_on_viewer {
+        return None;
+    }
+    if !watch.has_metadata {
+        return (watch.since_start >= METADATA_TIMEOUT).then_some(Stall::NoMetadata);
+    }
+    (watch.idle_for >= STALL_TIMEOUT).then_some(Stall::NoData)
+}
+
 #[cfg(test)]
 mod tests {
     fn release(name: &str) -> Release<'_> {
@@ -630,5 +684,56 @@ mod tests {
     fn pinned_downloads_are_never_evicted() {
         let all = [cached("kept", 500, 1, true), cached("other", 50, 2, false)];
         assert_eq!(evict(&all, 100), ["other"]);
+    }
+
+    #[test]
+    fn streams_fail_over_when_dead_or_stalled() {
+        let secs = std::time::Duration::from_secs;
+        let fresh = StreamWatch {
+            since_start: secs(10),
+            has_metadata: false,
+            idle_for: secs(10),
+            complete: false,
+            waiting_on_viewer: false,
+        };
+        assert_eq!(stalled(&fresh), None);
+        let no_metadata = StreamWatch {
+            since_start: secs(45),
+            idle_for: secs(45),
+            ..fresh
+        };
+        assert_eq!(stalled(&no_metadata), Some(Stall::NoMetadata));
+        let loaded = StreamWatch {
+            since_start: secs(100),
+            has_metadata: true,
+            idle_for: secs(59),
+            ..fresh
+        };
+        assert_eq!(stalled(&loaded), None, "moving within the minute");
+        let dead = StreamWatch {
+            idle_for: secs(60),
+            ..loaded
+        };
+        assert_eq!(
+            stalled(&dead),
+            Some(Stall::NoData),
+            "even with no peers at all"
+        );
+        assert_eq!(
+            stalled(&StreamWatch {
+                complete: true,
+                ..dead
+            }),
+            None,
+            "a finished file can't stall"
+        );
+        assert_eq!(
+            stalled(&StreamWatch {
+                waiting_on_viewer: true,
+                ..dead
+            }),
+            None,
+            "the viewer is picking the file"
+        );
     }
 }

@@ -137,6 +137,9 @@ pub struct Candidate {
     /// Why the title's quality profile turns it down; set by [`rank`]. It can
     /// still be played from the picker, but Auto-Play passes it over.
     pub rejected: Option<String>,
+    /// Why the release is blocked for this video (it stalled, or the viewer
+    /// blocked it); set by [`mark_blocked`]. Auto-Play and failover pass it over.
+    pub blocked: Option<String>,
 }
 
 impl Candidate {
@@ -145,6 +148,31 @@ impl Candidate {
             Source::Torrent { infohash, .. } => infohash.as_deref(),
             Source::Http { .. } => None,
         }
+    }
+
+    /// What names the release in a blocklist: its info hash, else its link.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match &self.source {
+            Source::Torrent {
+                infohash: Some(hash),
+                ..
+            } => hash.to_ascii_lowercase(),
+            Source::Torrent { link, .. } => link.clone(),
+            Source::Http { url } => url.clone(),
+        }
+    }
+
+    /// A whole season (or more) rather than one video.
+    #[must_use]
+    pub const fn is_pack(&self) -> bool {
+        matches!(
+            self.source,
+            Source::Torrent {
+                season_pack: true,
+                ..
+            }
+        )
     }
 }
 
@@ -223,6 +251,7 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 from_indexer: false,
                 binge_group: stream.behavior_hints.binge_group,
                 rejected: None,
+                blocked: None,
             })
         })
         .collect()
@@ -421,6 +450,7 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
                 from_indexer: true,
                 binge_group: None,
                 rejected: None,
+                blocked: None,
             })
         })
         .collect()
@@ -532,10 +562,24 @@ fn verdict(c: &Candidate, profile: &QualityProfile) -> Result<Score, String> {
         })
 }
 
-/// The best candidate the profile accepts, once `rank`ed.
+/// The best candidate the profile accepts and nobody blocked, once `rank`ed.
 #[must_use]
 pub fn best(candidates: &[Candidate]) -> Option<&Candidate> {
-    candidates.iter().find(|c| c.rejected.is_none())
+    candidates
+        .iter()
+        .find(|c| c.rejected.is_none() && c.blocked.is_none())
+}
+
+/// Marks the blocked candidates, with why (`why_blocked` says), and moves them
+/// last, keeping the rest in order.
+pub fn mark_blocked(
+    candidates: &mut [Candidate],
+    why_blocked: impl Fn(&Candidate) -> Option<String>,
+) {
+    for candidate in candidates.iter_mut() {
+        candidate.blocked = why_blocked(candidate);
+    }
+    candidates.sort_by_key(|c| c.blocked.is_some());
 }
 
 /// An add-on to ask: name, base URL and whether it may be local.
@@ -833,6 +877,7 @@ mod tests {
             from_indexer: false,
             binge_group: None,
             rejected: None,
+            blocked: None,
         };
         let profile = QualityProfile {
             resolutions: vec!["1080p".to_owned(), "720p".to_owned()],
@@ -861,6 +906,10 @@ mod tests {
         rank(&mut all, &profile);
         assert_eq!(all[0].rejected, None, "a downloaded copy always plays");
         assert!(all[0].local);
+
+        mark_blocked(&mut all, |c| c.local.then(|| "stalled".to_owned()));
+        assert!(all.last().is_some_and(|c| c.local), "blocked go last");
+        assert!(best(&all).is_none(), "and are never picked");
     }
 
     #[test]

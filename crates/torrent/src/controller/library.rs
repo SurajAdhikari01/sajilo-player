@@ -140,7 +140,18 @@ impl Controller {
         self.loading.remove(&id);
         self.load_errors.remove(&id);
         // Taken now, so a failure below doesn't leave it behind.
-        let stream_target = self.stream_targets.remove(source);
+        let mut stream_target = self.stream_targets.remove(source);
+        if stream_target
+            .as_ref()
+            .is_some_and(|t| t.play && t.attempt != self.attempts)
+        {
+            // Another stream was chosen, or took over from this stalled one.
+            if self.library.download(&id).is_none() {
+                tracing::info!(torrent = %id, "dropping a stream replaced while it loaded");
+                return self.engine.remove(&handle, true).await;
+            }
+            stream_target = None;
+        }
         let mut videos = Engine::videos(&handle)?;
         let name = handle.name().unwrap_or_else(|| id.clone());
 

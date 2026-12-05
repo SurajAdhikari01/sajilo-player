@@ -85,7 +85,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             let fits = streams
                 .candidates
                 .iter()
-                .filter(|c| c.rejected.is_none())
+                .filter(|c| c.rejected.is_none() && c.blocked.is_none())
                 .count();
             let text = if fits == streams.candidates.len() {
                 format!("{fits} found")
@@ -182,7 +182,37 @@ fn row(
     width: f32,
     actions: &mut Vec<Action>,
 ) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+    response.context_menu(|ui| {
+        let (label, command) = if candidate.blocked.is_some() {
+            (
+                icons::with_label(Icon::Undo2, "Unblock this release"),
+                torrent::controller::Command::Unblock {
+                    title: request.title.id.clone(),
+                    key: candidate.key(),
+                },
+            )
+        } else {
+            (
+                icons::with_label(
+                    Icon::Ban,
+                    if candidate.is_pack() {
+                        "Block this release for every episode"
+                    } else {
+                        "Block this release"
+                    },
+                ),
+                torrent::controller::Command::BlockStream {
+                    request: Box::new(request.clone()),
+                    candidate: Box::new(candidate.clone()),
+                },
+            )
+        };
+        if ui.button(label).clicked() {
+            actions.push(Action::Send(command));
+            ui.close();
+        }
+    });
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with(("stream", index)),
         response.hovered(),
@@ -258,12 +288,17 @@ fn row(
     if let Some(why) = &candidate.rejected {
         tags.insert(0, format!("Not in profile: {why}"));
     }
+    if let Some(why) = &candidate.blocked {
+        tags.insert(0, format!("Blocked: {why} (right-click to unblock)"));
+    }
     ui.painter().text(
         pos2(text_left, rect.bottom() - 11.0),
         egui::Align2::LEFT_BOTTOM,
         tags.join("  ·  "),
         FontId::proportional(11.5),
-        if candidate.local {
+        if candidate.blocked.is_some() {
+            theme::ERROR
+        } else if candidate.local {
             GOOD
         } else if candidate.rejected.is_some() {
             theme::WARN

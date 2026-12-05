@@ -1,0 +1,207 @@
+//! Watching a chosen torrent stream, and moving to the next one when it stalls.
+
+use std::time::Instant;
+
+use crate::library::{Blocked, now_secs};
+use crate::planner::{Stall, StreamWatch};
+use crate::streams::Candidate;
+
+use super::{Controller, Failover, Notice, StreamRequest};
+
+impl Controller {
+    /// Starts watching a torrent stream just chosen. Direct links, copies already
+    /// downloaded and torrents already in the library aren't watched.
+    pub(super) fn watch_stream(&mut self, request: &StreamRequest, candidate: &Candidate) {
+        let in_library = matches!(
+            &candidate.source,
+            crate::streams::Source::Torrent { infohash: Some(hash), .. }
+                if self.library.download(hash).is_some()
+        );
+        let torrent = matches!(candidate.source, crate::streams::Source::Torrent { .. });
+        self.failover = (torrent && !candidate.local && !in_library).then(|| Failover {
+            attempt: self.attempts,
+            request: request.clone(),
+            candidate: candidate.clone(),
+            started: Instant::now(),
+            loaded: None,
+            bytes: 0,
+            grew_at: Instant::now(),
+        });
+    }
+
+    /// The watched stream's torrent loaded, and `file` is its video.
+    pub(super) fn stream_loaded(&mut self, attempt: u64, download_id: &str, file: usize) {
+        if let Some(failover) = self.failover.as_mut().filter(|f| f.attempt == attempt) {
+            failover.loaded = Some((download_id.to_owned(), file));
+            failover.grew_at = Instant::now();
+        }
+    }
+
+    /// Checks the watched stream, once a second; fails over when it stalled.
+    pub(super) async fn check_failover(&mut self) -> anyhow::Result<()> {
+        let Some(failover) = self.failover.as_mut() else {
+            return Ok(());
+        };
+        let mut complete = false;
+        if let Some((id, file)) = &failover.loaded {
+            let current = Some(&(id.clone(), *file));
+            if self.playing.as_ref() != current && self.pending_play.as_ref() != current {
+                // The viewer moved on.
+                self.failover = None;
+                return Ok(());
+            }
+            if let Some(loaded) = self.loaded.get(id) {
+                let stats = crate::engine::Engine::stats(&loaded.handle);
+                let bytes = stats.file_progress.get(*file).copied().unwrap_or(0);
+                let len = loaded
+                    .videos
+                    .iter()
+                    .find(|v| v.file_id == *file)
+                    .map_or(u64::MAX, |v| v.len);
+                if bytes > failover.bytes {
+                    failover.bytes = bytes;
+                    failover.grew_at = Instant::now();
+                }
+                complete = bytes >= len;
+            }
+        }
+        if complete {
+            self.failover = None;
+            return Ok(());
+        }
+        let attempt = failover.attempt;
+        let waiting_on_viewer = self.choosing.iter().any(|(choice, _)| {
+            self.stream_targets
+                .get(&choice.source)
+                .is_some_and(|t| t.attempt == attempt)
+        });
+        let watch = StreamWatch {
+            since_start: failover.started.elapsed(),
+            has_metadata: failover.loaded.is_some(),
+            idle_for: failover.grew_at.elapsed(),
+            complete,
+            waiting_on_viewer,
+        };
+        match crate::planner::stalled(&watch) {
+            Some(stall) => self.fail_over(stall).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Blocks the stalled stream, drops its torrent and plays the next stream the
+    /// profile accepts, if the picker still lists any.
+    async fn fail_over(&mut self, stall: Stall) -> anyhow::Result<()> {
+        let Some(failed) = self.failover.take() else {
+            return Ok(());
+        };
+        tracing::warn!(
+            release = %failed.candidate.title,
+            reason = stall.reason(),
+            "stream stalled; failing over"
+        );
+        self.block_stream(&failed.request, &failed.candidate, stall.reason());
+        // Anything still loading for it is dropped when it arrives.
+        self.attempts += 1;
+        let dropped: Vec<String> = self
+            .stream_targets
+            .iter()
+            .filter(|(_, t)| t.attempt == failed.attempt)
+            .map(|(source, _)| source.clone())
+            .collect();
+        self.adding.retain(|s| !dropped.contains(s));
+        if let Some((id, _)) = &failed.loaded {
+            if self.playing.as_ref().is_some_and(|(s, _)| s == id)
+                && let Some(player) = &self.player
+            {
+                player.stop()?;
+            }
+            if self.pending_play.as_ref().is_some_and(|(s, _)| s == id) {
+                self.pending_play = None;
+            }
+            self.remove_show(id, true).await?;
+        }
+
+        let same_video = self.streams.title_id == failed.request.title.id
+            && self.streams.video_key == failed.request.video_key;
+        let next = same_video
+            .then(|| crate::streams::best(&self.streams.candidates).cloned())
+            .flatten();
+        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
+        let Some(next) = next else {
+            let text = format!(
+                "“{}” stalled ({}), so it's blocked. No other stream fits; pick one.",
+                failed.candidate.title,
+                stall.reason()
+            );
+            self.streams.message = Some(text.clone());
+            self.set_notice(text, undo_block);
+            return Ok(());
+        };
+        self.set_notice(
+            format!(
+                "“{}” stalled ({}), so it's blocked. Trying “{}”.",
+                failed.candidate.title,
+                stall.reason(),
+                next.title
+            ),
+            undo_block,
+        );
+        self.play_stream(failed.request, next).await
+    }
+
+    fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
+        let id = self.notice.as_ref().map_or(1, |n| n.id + 1);
+        self.notice = Some(Notice {
+            id,
+            text,
+            undo_block,
+        });
+    }
+
+    /// Blocks `candidate` for the request's video (for the whole title when it
+    /// is a season pack), and marks it in the picker.
+    pub(super) fn block_stream(
+        &mut self,
+        request: &StreamRequest,
+        candidate: &Candidate,
+        reason: &str,
+    ) {
+        let title_id = request.title.id.clone();
+        self.library.block(Blocked {
+            title_id: title_id.clone(),
+            video_key: (!candidate.is_pack()).then(|| request.video_key.clone()),
+            key: candidate.key(),
+            name: candidate.title.clone(),
+            reason: reason.to_owned(),
+            at: now_secs(),
+        });
+        self.dirty = true;
+        self.remark_streams(&title_id);
+    }
+
+    /// Lifts the block of release `key` for title `title_id`.
+    pub(super) fn unblock_stream(&mut self, title_id: &str, key: &str) {
+        if self.library.unblock(title_id, key) {
+            self.dirty = true;
+        }
+        if self
+            .notice
+            .as_ref()
+            .and_then(|n| n.undo_block.as_ref())
+            .is_some_and(|(t, k)| t == title_id && k == key)
+        {
+            self.notice = None;
+        }
+        self.remark_streams(title_id);
+    }
+
+    /// Ranks the picker's streams again after the blocklist changed.
+    fn remark_streams(&mut self, title_id: &str) {
+        if self.streams.title_id != title_id {
+            return;
+        }
+        let mut candidates = std::mem::take(&mut self.streams.candidates);
+        self.rank_streams(title_id, &self.streams.video_key.clone(), &mut candidates);
+        self.streams.candidates = candidates;
+    }
+}

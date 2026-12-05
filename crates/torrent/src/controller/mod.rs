@@ -7,6 +7,7 @@
 
 mod addons;
 mod catalog;
+mod failover;
 mod library;
 mod playback;
 mod streams;
@@ -32,7 +33,7 @@ use crate::subtitles::{self, SubtitleHit};
 
 pub use view::{
     AddonView, AddonsView, ChoiceFile, Command, DetailView, DiscoverView, EpisodeView, FileChoice,
-    HISTORY_SECS, LabView, LocalVideo, ServerStatus, ShowView, Snapshot, StreamRequest,
+    HISTORY_SECS, LabView, LocalVideo, Notice, ServerStatus, ShowView, Snapshot, StreamRequest,
     StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView, VideoRef,
 };
 
@@ -46,6 +47,24 @@ struct StreamTarget {
     binge: Option<crate::planner::Binge>,
     /// Play it once loaded; false for an episode fetched ahead.
     play: bool,
+    /// Which `play_stream` call it is from; a stream to play is dropped once a
+    /// later one replaced it.
+    attempt: u64,
+}
+
+/// A stream just chosen, watched for stalling so another can take over.
+#[derive(Debug, Clone)]
+struct Failover {
+    /// The `play_stream` call it is from.
+    attempt: u64,
+    request: StreamRequest,
+    candidate: crate::streams::Candidate,
+    started: Instant,
+    /// Its torrent and video once loaded.
+    loaded: Option<(String, usize)>,
+    /// Bytes of the video on disk at the last check, and when that last grew.
+    bytes: u64,
+    grew_at: Instant,
 }
 
 enum CatalogReply {
@@ -169,6 +188,9 @@ pub async fn run(
         stream_targets: HashMap::new(),
         binge_pending: HashSet::new(),
         auto_play: None,
+        failover: None,
+        attempts: 0,
+        notice: None,
         playing_direct: None,
         addon_install: false,
         addon_busy: Vec::new(),
@@ -204,6 +226,12 @@ struct Controller {
     binge_pending: HashSet<(String, String)>,
     /// A search whose best stream plays by itself when it ends.
     auto_play: Option<StreamRequest>,
+    /// The torrent stream just chosen, until it plays through or is replaced.
+    failover: Option<Failover>,
+    /// `play_stream` calls so far.
+    attempts: u64,
+    /// What the window shows with an Undo button.
+    notice: Option<Notice>,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
     addons: crate::addon::store::AddonStore,
@@ -468,6 +496,11 @@ impl Controller {
                 self.last_error = None;
                 self.play_stream(*request, *candidate).await?;
             }
+            Command::BlockStream { request, candidate } => {
+                self.block_stream(&request, &candidate, "Blocked by you");
+            }
+            Command::Unblock { title, key } => self.unblock_stream(&title, &key),
+            Command::DismissNotice => self.notice = None,
             Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
                 Ok(url) => {
                     self.addon_install = true;
@@ -717,6 +750,7 @@ impl Controller {
 
     async fn on_tick(&mut self) -> anyhow::Result<()> {
         self.sample_swarms();
+        self.check_failover().await?;
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {

@@ -118,6 +118,9 @@ pub fn show(
             section(ui, width, Icon::SlidersHorizontal, "Quality profiles", |ui| {
                 profiles(ui, &mut draft.profiles);
             });
+            section(ui, width, Icon::Ban, "Blocked releases", |ui| {
+                blocklist(ui, snap, actions);
+            });
 
             section(ui, width, Icon::Languages, "Languages", |ui| {
                 row(ui, "Subtitles", "Preferred first, as language codes such as en, es, ne.", |ui| {
@@ -166,6 +169,51 @@ pub fn show(
             ui.add_space(40.0);
         });
     });
+}
+
+/// Releases that stalled or were blocked from the stream picker, newest first,
+/// each with an Unblock button.
+fn blocklist(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    ui.add_space(14.0);
+    if snap.blocklist.is_empty() {
+        ui.label(
+            RichText::new(
+                "Nothing blocked. Streams that stall are blocked here so Auto-Play skips them; \
+                 right-click a stream in the picker to block it yourself.",
+            )
+            .size(12.5)
+            .color(MUTED),
+        );
+        ui.add_space(14.0);
+        return;
+    }
+    for (index, blocked) in snap.blocklist.iter().rev().enumerate() {
+        if index > 0 {
+            divider(ui);
+        }
+        let title = snap
+            .titles
+            .iter()
+            .find(|t| t.id == blocked.title_id)
+            .map_or(blocked.title_id.as_str(), |t| t.name.as_str());
+        let scope = blocked.video_key.as_deref().map_or_else(
+            || "every episode".to_owned(),
+            super::stream_picker::episode_label,
+        );
+        row(
+            ui,
+            &blocked.name,
+            &format!("{title} · {scope} · {}", blocked.reason),
+            |ui| {
+                if theme::secondary_button(ui, "Unblock").clicked() {
+                    actions.push(Action::Send(Command::Unblock {
+                        title: blocked.title_id.clone(),
+                        key: blocked.key.clone(),
+                    }));
+                }
+            },
+        );
+    }
 }
 
 /// The viewer's indexers for the Search page: each a Torznab API or an RSS feed,

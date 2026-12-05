@@ -237,6 +237,8 @@ pub struct SajiloApp {
     settings_draft: Option<Settings>,
     confirm_remove: Option<String>,
     toast: Option<(String, Instant)>,
+    /// The controller's notice shown last, and since when.
+    notice_seen: Option<(u64, Instant)>,
     last_error_seen: Option<String>,
     mpv: Option<&'static Mpv>,
     video: Option<VideoSurface>,
@@ -286,6 +288,7 @@ impl SajiloApp {
             settings_draft: None,
             confirm_remove: None,
             toast: None,
+            notice_seen: None,
             last_error_seen: None,
             mpv,
             video,
@@ -1388,6 +1391,59 @@ impl SajiloApp {
         }
     }
 
+    /// What the controller did for the viewer (failing over from a stalled
+    /// stream), with Undo; it goes away after a while.
+    fn notice(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let Some(notice) = &snap.notice else {
+            return;
+        };
+        if self.notice_seen.is_none_or(|(id, _)| id != notice.id) {
+            self.notice_seen = Some((notice.id, Instant::now()));
+        }
+        if self
+            .notice_seen
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(20))
+        {
+            return;
+        }
+        let mut command = None;
+        egui::Area::new(egui::Id::NULL.with("sajilo-notice"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .corner_radius(10)
+                    .inner_margin(12)
+                    .stroke((1.0, theme::WARN))
+                    .show(ui, |ui| {
+                        ui.set_max_width(560.0);
+                        ui.horizontal(|ui| {
+                            ui.label(icons::sized(Icon::RefreshCw, 15.0).color(theme::WARN));
+                            ui.add(egui::Label::new(RichText::new(&notice.text)).wrap());
+                            if let Some((title, key)) = &notice.undo_block
+                                && theme::secondary_button(
+                                    ui,
+                                    &icons::with_label(Icon::Undo2, "Undo"),
+                                )
+                                .on_hover_text("Unblock the stalled release.")
+                                .clicked()
+                            {
+                                command = Some(Command::Unblock {
+                                    title: title.clone(),
+                                    key: key.clone(),
+                                });
+                            }
+                            if ui.small_button(icons::icon(Icon::X)).clicked() {
+                                command = Some(Command::DismissNotice);
+                            }
+                        });
+                    });
+            });
+        if let Some(command) = command {
+            self.send(command);
+        }
+    }
+
     fn toasts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         if snap.last_error != self.last_error_seen {
             self.last_error_seen.clone_from(&snap.last_error);
@@ -1731,6 +1787,7 @@ impl SajiloApp {
         self.remove_dialog(&ctx, &snap);
         self.subtitle_window(&ctx, &snap);
         self.toasts(&ctx, &snap);
+        self.notice(&ctx, &snap);
         self.update_banner(&ctx, &snap);
     }
 }
