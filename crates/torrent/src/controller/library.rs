@@ -316,7 +316,8 @@ impl Controller {
     }
 
     /// librqbit still believes it has a deleted file's pieces, so to download it again
-    /// the torrent is removed (keeping files) and added back, which re-checks the data.
+    /// the torrent is removed (keeping files) and added back with those pieces dropped
+    /// from its saved piece map: only a sample of the rest is checked again.
     pub(super) async fn reload_show(
         &mut self,
         show_id: &str,
@@ -331,7 +332,7 @@ impl Controller {
         self.dirty = true;
         self.loaded.remove(show_id);
         self.loading.insert(show_id.to_owned());
-        self.engine.remove(handle, false).await?;
+        self.engine.remove_keeping_state(handle, revive).await?;
         let source = self
             .library
             .download(show_id)

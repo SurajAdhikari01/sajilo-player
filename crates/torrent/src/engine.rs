@@ -1,8 +1,8 @@
 //! A thin layer over librqbit: adding torrents, choosing files, reading stats.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,6 +68,8 @@ pub struct Engine {
     /// Files whose start and end are being or were fetched early, per (torrent id,
     /// file id), with the reads still running.
     primed: Arc<Mutex<HashMap<(usize, usize), Vec<tokio::task::AbortHandle>>>>,
+    /// Where the session keeps its torrents and their piece maps.
+    state_dir: PathBuf,
 }
 
 impl Engine {
@@ -78,19 +80,36 @@ impl Engine {
     /// re-hashing everything on disk: only a sample of pieces is checked, and a
     /// full check runs only when that sample finds data missing.
     ///
+    /// `deleted` lists, per info hash, the files Sajilo removed from disk. Their
+    /// pieces are dropped from the saved piece maps first: a map that still claims
+    /// them fails librqbit's sample check and costs a full re-check of the torrent.
+    ///
     /// # Errors
     /// Fails when a folder cannot be created or the session cannot start (for
     /// example when no port can be bound).
-    pub async fn start(download_dir: PathBuf, state_dir: PathBuf) -> anyhow::Result<Self> {
+    pub async fn start(
+        download_dir: PathBuf,
+        state_dir: PathBuf,
+        deleted: &HashMap<String, BTreeSet<usize>>,
+    ) -> anyhow::Result<Self> {
         for dir in [&download_dir, &state_dir] {
             tokio::fs::create_dir_all(dir)
                 .await
                 .with_context(|| format!("creating {}", dir.display()))?;
         }
+        for (info_hash, files) in deleted.iter().filter(|(_, f)| !f.is_empty()) {
+            if let Err(e) = forget_saved_pieces(&state_dir, info_hash, files).await {
+                tracing::warn!(
+                    info_hash,
+                    error = format!("{e:#}"),
+                    "updating a saved piece map"
+                );
+            }
+        }
         let opts = SessionOptions {
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
-                folder: Some(state_dir),
+                folder: Some(state_dir.clone()),
             }),
             ..SessionOptions::default()
         };
@@ -101,6 +120,7 @@ impl Engine {
             session,
             read_heads: Arc::default(),
             primed: Arc::default(),
+            state_dir,
         })
     }
 
@@ -151,6 +171,42 @@ impl Engine {
         self.session
             .delete(TorrentIdOrHash::Id(handle.id()), delete_files)
             .await
+    }
+
+    /// Removes a torrent from the session, keeping its files and its saved piece map
+    /// less the pieces of `forget`, so adding it back checks only a sample of
+    /// pieces and downloads `forget` again.
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot remove it.
+    pub async fn remove_keeping_state(
+        &self,
+        handle: &TorrentHandle,
+        forget: &BTreeSet<usize>,
+    ) -> anyhow::Result<()> {
+        let path = self.bitv_path(&handle.info_hash().as_string());
+        // Read while live: librqbit keeps the file current, and deletes it on removal.
+        let saved = tokio::fs::read(&path).await.ok();
+        let ranges: Vec<Range<u32>> = handle
+            .with_metadata(|meta| {
+                forget
+                    .iter()
+                    .filter_map(|&f| meta.file_infos.get(f).map(|i| i.piece_range.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.remove(handle, false).await?;
+        if let Some(mut bits) = saved {
+            forget_pieces(&mut bits, ranges);
+            if let Err(e) = tokio::fs::write(&path, &bits).await {
+                tracing::warn!(path = %path.display(), error = %e, "keeping a piece map; the torrent will be fully re-checked");
+            }
+        }
+        Ok(())
+    }
+
+    fn bitv_path(&self, info_hash: &str) -> PathBuf {
+        self.state_dir.join(format!("{info_hash}.bitv"))
     }
 
     /// Drops what the engine tracks for a torrent's files: read positions, and
@@ -423,6 +479,68 @@ impl Engine {
     }
 }
 
+/// Drops the pieces of `files` from the piece map saved for `info_hash` in
+/// `state_dir`, reading the file layout from the `.torrent` saved beside it.
+/// Nothing to do when either file is missing.
+async fn forget_saved_pieces(
+    state_dir: &Path,
+    info_hash: &str,
+    files: &BTreeSet<usize>,
+) -> anyhow::Result<()> {
+    let map_path = state_dir.join(format!("{info_hash}.bitv"));
+    let (Ok(torrent), Ok(mut bits)) = (
+        tokio::fs::read(state_dir.join(format!("{info_hash}.torrent"))).await,
+        tokio::fs::read(&map_path).await,
+    ) else {
+        return Ok(());
+    };
+    let ranges = file_piece_ranges(&torrent, files)?;
+    if forget_pieces(&mut bits, ranges) {
+        tokio::fs::write(&map_path, &bits)
+            .await
+            .with_context(|| format!("writing {}", map_path.display()))?;
+        tracing::debug!(
+            info_hash,
+            ?files,
+            "dropped deleted files from the piece map"
+        );
+    }
+    Ok(())
+}
+
+/// The pieces each of `files` spans, from a `.torrent`'s bytes.
+fn file_piece_ranges(torrent: &[u8], files: &BTreeSet<usize>) -> anyhow::Result<Vec<Range<u32>>> {
+    let meta = librqbit::torrent_from_bytes(torrent)
+        .map_err(|e| anyhow::anyhow!("reading the .torrent: {e}"))?;
+    let info = meta
+        .info
+        .data
+        .validate()
+        .map_err(|e| anyhow::anyhow!("reading the .torrent's files: {e}"))?;
+    Ok(info
+        .iter_file_details_ext()
+        .enumerate()
+        .filter(|(i, _)| files.contains(i))
+        .map(|(_, f)| f.pieces)
+        .collect())
+}
+
+/// Clears `ranges` of pieces in a most-significant-bit-first bitfield. Pieces a
+/// deleted file shares with its neighbours go too: their bytes on disk no longer
+/// hash right. Returns whether any bit changed.
+fn forget_pieces(bits: &mut [u8], ranges: impl IntoIterator<Item = Range<u32>>) -> bool {
+    let mut changed = false;
+    for piece in ranges.into_iter().flatten() {
+        let index = piece as usize;
+        if let Some(byte) = bits.get_mut(index / 8) {
+            let mask = 0x80 >> (index % 8);
+            changed |= *byte & mask != 0;
+            *byte &= !mask;
+        }
+    }
+    changed
+}
+
 /// Whether piece `index` is set in a most-significant-bit-first bitfield.
 fn has_piece(bits: &[u8], index: u32) -> bool {
     let index = index as usize;
@@ -489,6 +607,17 @@ async fn read_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgets_the_pieces_of_deleted_files() {
+        let mut bits = vec![0xFF, 0xFF, 0x0F];
+        // Pieces 3..=9 and 20 (past the end of the map is ignored).
+        assert!(forget_pieces(&mut bits, [3..10, 20..21, 30..31]));
+        assert_eq!(bits, [0b1110_0000, 0b0011_1111, 0b0000_0111]);
+        // Already clear: nothing changes.
+        assert!(!forget_pieces(&mut bits, std::iter::once(4..8)));
+        assert!(!forget_pieces(&mut bits, std::iter::empty()));
+    }
 
     #[test]
     fn primes_the_start_and_end_of_a_file() {

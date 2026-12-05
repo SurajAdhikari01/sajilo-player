@@ -105,6 +105,7 @@ pub async fn run(
     let engine = Engine::start(
         library.settings.download_dir.clone(),
         data_dir.join("session"),
+        &deleted_files(&library),
     )
     .await?;
     engine
@@ -848,6 +849,15 @@ fn episode_label(video_key: &str) -> String {
 
 /// Deletes a `.torrent` Sajilo saved in its data folder. One that is already gone
 /// is fine; any other failure is logged, since the file is left behind.
+/// The files removed from disk after watching, per download.
+fn deleted_files(library: &Library) -> HashMap<String, std::collections::BTreeSet<usize>> {
+    library
+        .downloads
+        .iter()
+        .map(|d| (d.id.clone(), d.deleted.clone()))
+        .collect()
+}
+
 /// The installed add-ons, or none when the list can't be read.
 fn load_addons(path: &std::path::Path) -> crate::addon::store::AddonStore {
     crate::addon::store::AddonStore::load(path).unwrap_or_else(|e| {
