@@ -1713,7 +1713,6 @@ impl eframe::App for SajiloApp {
     }
 }
 
-/// The episode after the one playing, in watch order.
 /// The playing series' episodes, for the player's episode list.
 fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
     let Some((show_id, file_id)) = &snap.now_playing else {
@@ -1730,11 +1729,35 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
             title: e.title.clone(),
             watched: e.watched,
             playing: e.file_id == *file_id,
-            ready: e.size > 0 && e.downloaded >= e.size,
+            ready: e.size > 0 && e.downloaded >= e.size && !e.deleted,
+            season: e.season,
+            episode: e.episode,
+            progress: if e.watched || e.duration_secs <= 0.0 {
+                0.0
+            } else {
+                fraction(e.position_secs, e.duration_secs)
+            },
+            downloaded: fraction(e.downloaded as f64, e.size as f64),
+            deleted: e.deleted,
+            duration: e.duration_secs,
         })
         .collect()
 }
 
+/// `part` of `whole`, from 0 to 1.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a share for drawing needs no more than f32"
+)]
+fn fraction(part: f64, whole: f64) -> f32 {
+    if whole > 0.0 {
+        (part / whole).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+/// The episode after the one playing, in watch order.
 fn next_episode(snap: &Snapshot) -> Option<(String, usize)> {
     let (show_id, file_id) = snap.now_playing.as_ref()?;
     let show = snap.shows.iter().find(|s| &s.id == show_id)?;

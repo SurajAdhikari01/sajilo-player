@@ -53,6 +53,10 @@ pub struct VideoFrame<'a> {
 }
 
 /// One episode in the player's episode list.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one row of the list"
+)]
 pub struct DrawerEpisode {
     pub file_id: usize,
     /// `S01E02`.
@@ -63,6 +67,16 @@ pub struct DrawerEpisode {
     pub playing: bool,
     /// On disk, so it starts straight away.
     pub ready: bool,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    /// How far it was watched, 0 to 1; 0 when not started or finished.
+    pub progress: f32,
+    /// Share of the file on disk, 0 to 1.
+    pub downloaded: f32,
+    /// Removed after watching; playing it fetches it again.
+    pub deleted: bool,
+    /// Length in seconds, once known.
+    pub duration: f64,
 }
 
 /// Playback state read from mpv each frame.
@@ -494,38 +508,235 @@ fn full_controls(
 
     if has_episodes {
         let list = icon_button(ui, slot(6.0), Icon::ListVideo, "Episodes");
-        egui::Popup::menu(&list)
+        let scrolled = list.id.with("scrolled");
+        let shown = egui::Popup::menu(&list)
             .align(egui::RectAlign::TOP_END)
-            .width(MENU_WIDTH + 40.0)
+            .width(EPISODE_MENU_WIDTH)
             .show(|ui| {
                 menu_style(ui);
-                menu_heading(ui, "Episodes");
+                episode_heading(ui, video.episodes);
+                let first = !ui.data(|d| d.get_temp::<bool>(scrolled).unwrap_or(false));
+                ui.data_mut(|d| d.insert_temp(scrolled, true));
                 egui::ScrollArea::vertical()
                     .max_height(menu_height)
-                    .show(ui, |ui| episode_list(ui, video.episodes, actions));
+                    .show(ui, |ui| episode_list(ui, video.episodes, first, actions));
             });
+        if shown.is_none() {
+            ui.data_mut(|d| d.remove::<bool>(scrolled));
+        }
     }
 }
 
-/// The series' episodes; the one playing is marked, and clicking another plays it.
-fn episode_list(ui: &mut Ui, episodes: &[DrawerEpisode], actions: &mut Vec<PlayerAction>) {
-    for episode in episodes {
-        let mut detail = String::new();
-        if episode.watched {
-            detail.push_str("Watched");
-        } else if episode.ready {
-            detail.push_str("Ready");
-        }
-        let name = episode.title.as_deref().map_or_else(
-            || episode.label.clone(),
-            |t| format!("{}  {t}", episode.label),
+/// Width of the episode list.
+const EPISODE_MENU_WIDTH: f32 = 400.0;
+
+/// "Episodes" with how many of them are watched.
+fn episode_heading(ui: &mut Ui, episodes: &[DrawerEpisode]) {
+    let watched = episodes.iter().filter(|e| e.watched).count();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new("Episodes")
+                .size(17.0)
+                .strong()
+                .color(Color32::WHITE),
         );
-        let icon = episode.playing.then_some(Icon::Play);
-        let row = menu_row(ui, episode.playing, icon, &name, &detail);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new(format!("{watched} of {} watched", episodes.len()))
+                    .size(12.0)
+                    .color(theme::MUTED),
+            );
+        });
+    });
+    ui.add_space(6.0);
+}
+
+/// The series' episodes, under a heading per season. The one playing stands out,
+/// watched ones fade back, and clicking another plays it. When `scroll` is set the
+/// list scrolls to the episode playing.
+fn episode_list(
+    ui: &mut Ui,
+    episodes: &[DrawerEpisode],
+    scroll: bool,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let seasons = episodes
+        .iter()
+        .filter_map(|e| e.season)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut season = None;
+    for episode in episodes {
+        if seasons.len() > 1 && episode.season != season {
+            season = episode.season;
+            if let Some(number) = season {
+                menu_heading(ui, &format!("Season {number}"));
+            }
+        }
+        let row = episode_row(ui, episode);
+        if episode.playing && scroll {
+            row.scroll_to_me(Some(egui::Align::Center));
+        }
         if !episode.playing && row.clicked() {
             actions.push(PlayerAction::PlayEpisode(episode.file_id));
             ui.close();
         }
+    }
+}
+
+/// One episode: a number tile, the name, a status line, and a bar for how far it
+/// was watched (or, while it downloads, how much is on disk).
+fn episode_row(ui: &mut Ui, episode: &DrawerEpisode) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+    let response = if episode.playing {
+        response
+    } else {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    let painter = ui.painter();
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.1);
+    if episode.playing {
+        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.16));
+    } else if hover > 0.0 {
+        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(16.0 * hover)));
+    }
+    let faded = episode.watched && !episode.playing;
+    let strength = if faded { 0.55 } else { 1.0 };
+
+    // Number tile.
+    let tile = Rect::from_center_size(pos2(rect.left() + 32.0, rect.center().y), vec2(40.0, 40.0));
+    let (tile_fill, tile_text, tile_color) = if episode.playing {
+        (ACCENT, icons::icon(Icon::AudioLines), Color32::WHITE)
+    } else if hover > 0.5 {
+        (
+            Color32::from_white_alpha(30),
+            icons::icon(Icon::Play),
+            Color32::WHITE,
+        )
+    } else {
+        let number = episode
+            .episode
+            .map_or_else(|| episode.label.clone(), |n| n.to_string());
+        (
+            Color32::from_white_alpha(14),
+            number,
+            Color32::from_white_alpha(alpha(225.0 * strength)),
+        )
+    };
+    painter.rect_filled(tile, 8, tile_fill);
+    painter.text(
+        tile.center(),
+        Align2::CENTER_CENTER,
+        tile_text,
+        FontId::proportional(if episode.episode.is_some() {
+            16.0
+        } else {
+            11.0
+        }),
+        tile_color,
+    );
+
+    // Name and status.
+    let left = tile.right() + 14.0;
+    let max_width = rect.right() - left - 40.0;
+    let name = episode.title.as_deref().map_or_else(
+        || episode.label.clone(),
+        |t| format!("{}  ·  {t}", episode.label),
+    );
+    let name_color = Color32::from_white_alpha(alpha(if episode.playing {
+        255.0
+    } else {
+        230.0 * strength
+    }));
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.5), name_color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let galley = painter.layout_job(job);
+    painter.galley(pos2(left, rect.top() + 11.0), galley, name_color);
+    let (status, status_color) = episode_status(episode);
+    painter.text(
+        pos2(left, rect.bottom() - 12.0),
+        Align2::LEFT_BOTTOM,
+        status,
+        FontId::proportional(12.0),
+        status_color.gamma_multiply(strength),
+    );
+
+    // Right-hand mark.
+    if episode.watched && !episode.playing {
+        painter.text(
+            pos2(rect.right() - 20.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::CircleCheck),
+            FontId::proportional(16.0),
+            theme::GOOD.gamma_multiply(0.8),
+        );
+    }
+
+    // Progress bar along the bottom of the text.
+    let fraction = if episode.progress > 0.0 {
+        Some((episode.progress, ACCENT))
+    } else if !episode.ready && !episode.deleted && episode.downloaded > 0.0 {
+        Some((episode.downloaded, theme::INFO))
+    } else {
+        None
+    };
+    if let Some((fraction, color)) = fraction {
+        let track = Rect::from_min_max(
+            pos2(left, rect.bottom() - 7.0),
+            pos2(rect.right() - 40.0, rect.bottom() - 4.0),
+        );
+        painter.rect_filled(track, 2, Color32::from_white_alpha(20));
+        let mut done = track;
+        done.set_width(track.width() * fraction.clamp(0.0, 1.0));
+        painter.rect_filled(done, 2, color);
+    }
+    response
+}
+
+/// The muted line under an episode's name, and its colour.
+fn episode_status(episode: &DrawerEpisode) -> (String, Color32) {
+    let length = (episode.duration > 0.0).then(|| format_minutes(episode.duration));
+    let with_length = |text: &str| {
+        length
+            .as_ref()
+            .map_or_else(|| text.to_owned(), |l| format!("{text}  ·  {l}"))
+    };
+    if episode.playing {
+        ("Now playing".to_owned(), ACCENT)
+    } else if episode.progress > 0.0 {
+        let left = episode.duration * (1.0 - f64::from(episode.progress));
+        (format!("{} left", format_minutes(left)), theme::TEXT_SOFT)
+    } else if episode.watched {
+        (with_length("Watched"), theme::MUTED)
+    } else if episode.ready {
+        (with_length("Downloaded"), theme::GOOD)
+    } else if episode.downloaded > 0.0 && !episode.deleted {
+        (
+            format!("Downloading  {:.0}%", episode.downloaded * 100.0),
+            theme::INFO,
+        )
+    } else {
+        (with_length("Streams when played"), theme::MUTED)
+    }
+}
+
+/// `42 min`, or `1 h 5 min`.
+fn format_minutes(secs: f64) -> String {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an episode's length in minutes is small and not negative"
+    )]
+    let minutes = (secs / 60.0).round().max(1.0) as u32;
+    if minutes < 60 {
+        format!("{minutes} min")
+    } else {
+        format!("{} h {} min", minutes / 60, minutes % 60)
     }
 }
 
