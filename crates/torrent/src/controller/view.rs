@@ -178,6 +178,19 @@ pub enum Command {
     SearchSubtitles(SubtitleQuery),
     /// Download a found subtitle and switch to it while the video keeps playing.
     DownloadSubtitle(SubtitleHit),
+    /// Load or refresh the Live TV catalog.
+    LoadIptv {
+        /// Ignore the 24h disk cache and fetch fresh playlists.
+        refresh: bool,
+    },
+    /// Lazily probe liveness for a visible slice of channel IDs.
+    ProbeIptv(Vec<String>),
+    /// Start playing a Live TV channel by ID.
+    PlayChannel(String),
+    /// Toggle a Live TV channel as a favorite.
+    ToggleFavoriteChannel(String),
+    /// Clear the 24h offline cache so failed channels can be retried.
+    ClearIptvOffline,
 }
 
 /// A torrent whose metadata is loaded, waiting for the viewer to pick its videos.
@@ -660,6 +673,10 @@ pub struct Snapshot {
     pub lab: LabView,
     /// Subtitle search results.
     pub subtitle_search: SubtitleSearchView,
+    /// Live TV catalog and liveness state.
+    pub tv: TvView,
+    /// Currently playing Live TV channel, if any.
+    pub now_playing_live: Option<TvChannelView>,
     /// Torrents waiting for the viewer to choose which videos to add.
     pub choosing: Vec<FileChoice>,
     /// The opening and end credits of what is playing, from its chapters.
@@ -672,6 +689,52 @@ pub struct Snapshot {
     pub subtitle_style: crate::player::SubtitleStyle,
     /// What is playing has a subtitle style of its own.
     pub subtitle_style_own: bool,
+}
+
+/// A Live TV channel shown on the TV screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TvChannelView {
+    /// Channel identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// ISO country code.
+    pub country_code: String,
+    /// Country name.
+    pub country_name: String,
+    /// Categories / groups.
+    pub categories: Vec<String>,
+    /// Optional logo URL.
+    pub logo: Option<String>,
+    /// Optional quality label.
+    pub quality: Option<String>,
+    /// Source label.
+    pub source: String,
+    /// Whether the user favorited this channel.
+    pub favorite: bool,
+    /// True when every stream URL for this channel is marked offline.
+    pub offline: bool,
+    /// True when at least one stream URL has been verified live recently.
+    pub live_verified: bool,
+    /// Number of stream URLs available for fallback.
+    pub stream_count: usize,
+}
+
+/// Snapshot of the Live TV catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TvView {
+    /// Whether a catalog refresh is in flight.
+    pub loading: bool,
+    /// Whether a lazy liveness probe batch is in flight.
+    pub probing: bool,
+    /// All channels in the catalog.
+    pub channels: Vec<TvChannelView>,
+    /// Recently watched channel IDs (most recent first).
+    pub recent: Vec<String>,
+    /// Source fetch errors as `(source_label, message)`.
+    pub errors: Vec<(String, String)>,
+    /// Unix timestamp of the loaded catalog, if any.
+    pub last_updated: Option<u64>,
 }
 
 /// Something done for the viewer, such as failing over from a stalled stream.
@@ -789,6 +852,8 @@ impl Controller {
             marks: crate::player::marks(&self.file.chapters, self.file.duration),
             lab,
             subtitle_search: self.subtitle_search.clone(),
+            tv: self.tv_view(),
+            now_playing_live: self.now_playing_live_view(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),

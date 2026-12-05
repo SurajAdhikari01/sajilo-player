@@ -71,6 +71,7 @@ impl Controller {
         )?;
         self.finish_measurement();
         self.playing = None;
+        self.playing_live = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.apply_subtitle_style();
         self.position_trusted = false;
@@ -140,7 +141,9 @@ impl Controller {
             other => other,
         };
         let Some((show, file_id)) = self.playing.clone() else {
-            self.handle_direct_player(&event);
+            if !self.handle_live_player(&event) {
+                self.handle_direct_player(&event);
+            }
             return Ok(());
         };
         let threshold = self.library.settings.watched_threshold;
@@ -264,7 +267,7 @@ impl Controller {
     }
 
     /// A new file is loading: its tracks and chapters are not known yet.
-    fn forget_file(&mut self) {
+    pub(super) fn forget_file(&mut self) {
         self.file = super::FileState::default();
     }
 
@@ -406,6 +409,7 @@ impl Controller {
                 .await;
         }
         self.playing_direct = None;
+        self.playing_live = None;
         let previous = self.playing.replace((show.to_owned(), file_id));
         self.apply_plan(show).await?;
         if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {

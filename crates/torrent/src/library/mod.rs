@@ -93,6 +93,12 @@ pub struct Settings {
     pub video_fit: VideoFit,
     /// Play a muted clip in a card while the pointer rests on it.
     pub hover_previews: bool,
+    /// Configured Live TV (IPTV) sources.
+    #[serde(default)]
+    pub iptv_sources: Vec<crate::iptv::IptvSource>,
+    /// Whether to include NSFW channels from `iptv-org`.
+    #[serde(default)]
+    pub iptv_show_nsfw: bool,
 }
 
 /// How the picture fills the player when their shapes differ.
@@ -144,6 +150,8 @@ impl Default for Settings {
             compact: false,
             video_fit: VideoFit::Fit,
             hover_previews: false,
+            iptv_sources: Vec::new(),
+            iptv_show_nsfw: false,
         }
     }
 }
@@ -461,6 +469,12 @@ pub struct Library {
     /// Releases never to pick again for a title or one of its videos.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocklist: Vec<Blocked>,
+    /// Favorite Live TV channel IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub iptv_favorites: Vec<String>,
+    /// Recently watched Live TV channel IDs (most recent first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub iptv_recent: Vec<String>,
 }
 
 impl Default for Library {
@@ -471,6 +485,8 @@ impl Default for Library {
             titles: Vec::new(),
             downloads: Vec::new(),
             blocklist: Vec::new(),
+            iptv_favorites: Vec::new(),
+            iptv_recent: Vec::new(),
         }
     }
 }

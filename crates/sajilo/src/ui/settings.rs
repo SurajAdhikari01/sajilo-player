@@ -169,6 +169,9 @@ pub fn show(
             section(ui, width, Icon::Radio, "Torznab server", |ui| {
                 server(ui, &mut draft.torznab_server, server_status);
             });
+            section(ui, width, Icon::Tv, "Live TV", |ui| {
+                live_tv(ui, draft, snap, actions);
+            });
 
             section(ui, width, Icon::RefreshCw, "Updates", |ui| {
                 row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
@@ -1438,6 +1441,130 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
         },
     );
     delete
+}
+
+fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::iptv::IptvSource;
+
+    let has_iptv_org = draft
+        .iptv_sources
+        .iter()
+        .any(|s| matches!(s, IptvSource::IptvOrg));
+    row(
+        ui,
+        "Public directory",
+        "Free, publicly listed IPTV channels from iptv-org (only channels with working feeds appear).",
+        |ui| {
+            if has_iptv_org {
+                if ui
+                    .button(icons::with_label(Icon::Trash2, "Remove iptv-org"))
+                    .clicked()
+                {
+                    draft
+                        .iptv_sources
+                        .retain(|s| !matches!(s, IptvSource::IptvOrg));
+                }
+            } else if theme::primary_button(
+                ui,
+                &icons::with_label(Icon::Plus, "Add iptv-org public directory"),
+            )
+            .clicked()
+            {
+                draft.iptv_sources.push(IptvSource::IptvOrg);
+            }
+        },
+    );
+    divider(ui);
+
+    let m3u_id = ui.scope_id().with("live-tv-m3u-input");
+    let mut loc: String = ui.data_mut(|d| d.get_temp(m3u_id)).unwrap_or_default();
+    row(
+        ui,
+        "Custom M3U / M3U8",
+        "Add any M3U playlist URL or local .m3u file.",
+        |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut loc)
+                    .hint_text("https://... or /path/to/list.m3u")
+                    .desired_width(240.0),
+            );
+            if ui.button("Browse…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Playlists", &["m3u", "m3u8"])
+                    .pick_file()
+            {
+                loc = path.display().to_string();
+            }
+            let trimmed = loc.trim().to_owned();
+            if ui
+                .add_enabled(!trimmed.is_empty(), egui::Button::new("Add"))
+                .clicked()
+            {
+                draft.iptv_sources.push(IptvSource::M3u {
+                    name: String::new(),
+                    location: trimmed,
+                });
+                loc.clear();
+            }
+        },
+    );
+    ui.data_mut(|d| d.insert_temp(m3u_id, loc));
+
+    let mut remove_idx = None;
+    for (idx, source) in draft.iptv_sources.iter().enumerate() {
+        if matches!(source, IptvSource::IptvOrg) {
+            continue;
+        }
+        divider(ui);
+        row(ui, source.label(), "M3U playlist", |ui| {
+            if ui
+                .button(icons::with_label(Icon::Trash2, "Remove"))
+                .clicked()
+            {
+                remove_idx = Some(idx);
+            }
+        });
+    }
+    if let Some(idx) = remove_idx {
+        draft.iptv_sources.remove(idx);
+    }
+
+    divider(ui);
+    row(
+        ui,
+        "Include NSFW channels",
+        "Show adult channels from iptv-org (off by default).",
+        |ui| {
+            switch(ui, &mut draft.iptv_show_nsfw);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Catalog",
+        &format!(
+            "{} channels loaded{}",
+            snap.tv.channels.len(),
+            if snap.tv.loading {
+                " (refreshing…)"
+            } else {
+                ""
+            }
+        ),
+        |ui| {
+            if ui
+                .add_enabled(
+                    !snap.tv.loading && !draft.iptv_sources.is_empty(),
+                    egui::Button::new(icons::with_label(Icon::RefreshCw, "Refresh now")),
+                )
+                .clicked()
+            {
+                actions.push(Action::Send(torrent::controller::Command::LoadIptv {
+                    refresh: true,
+                }));
+            }
+        },
+    );
 }
 
 fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&mut Ui)) {

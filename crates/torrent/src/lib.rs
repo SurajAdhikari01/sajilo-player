@@ -21,6 +21,7 @@ pub mod discovery;
 pub mod engine;
 pub mod episode;
 pub mod indexer;
+pub mod iptv;
 pub mod lab;
 pub mod library;
 pub mod metadata;
