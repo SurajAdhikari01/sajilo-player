@@ -52,12 +52,9 @@ impl Filter {
 pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut Vec<Action>) {
     let streams = &snap.streams;
     let label = episode_label(&request.video_key);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("Streams for {label}"))
-                .size(18.0)
-                .strong(),
-        );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.label(RichText::new(label).size(18.0).strong());
         if streams.loading && streams.auto_play {
             ui.spinner();
             ui.label(
@@ -129,27 +126,41 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
     let mut filter: Filter = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let raw_id = ui.scope_id().with("stream-raw-names");
     let mut show_raw: bool = ui.data_mut(|d| d.get_temp(raw_id)).unwrap_or(false);
-    ui.horizontal_wrapped(|ui| {
-        for (option, name) in Filter::ALL {
-            let count = streams
-                .candidates
+    for (group, options) in [
+        ("quality", &Filter::ALL[..4]),
+        ("source", &Filter::ALL[4..]),
+    ] {
+        ui.horizontal(|ui| {
+            let labels: Vec<String> = options.iter().map(|(_, name)| (*name).to_owned()).collect();
+            let selected = options
                 .iter()
-                .filter(|c| option.keeps(c))
-                .count();
-            let text = if option == Filter::All {
-                name.to_owned()
-            } else {
-                format!("{name} {count}")
-            };
-            if theme::pill(ui, &text, filter == option).clicked() {
-                filter = option;
+                .position(|(option, _)| *option == filter)
+                .unwrap_or(usize::MAX);
+            if let Some(index) = theme::segmented_tabs(
+                ui,
+                id.with(group),
+                &labels,
+                selected,
+                false,
+                false,
+                0.0,
+                26.0,
+            ) {
+                let option = options[index].0;
+                filter = if filter == option {
+                    Filter::All
+                } else {
+                    option
+                };
             }
-        }
+        });
         ui.add_space(6.0);
-        if theme::pill(ui, "Show file names", show_raw).clicked() {
-            show_raw = !show_raw;
-        }
-    });
+    }
+    ui.add_space(6.0);
+    ui.checkbox(
+        &mut show_raw,
+        RichText::new("Show file names").size(12.0).color(MUTED),
+    );
     ui.data_mut(|d| {
         d.insert_temp(id, filter);
         d.insert_temp(raw_id, show_raw);
@@ -192,7 +203,9 @@ fn row(
     show_raw: bool,
     actions: &mut Vec<Action>,
 ) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+    let compact = width < 600.0;
+    let height = if compact { 94.0 } else { ROW_HEIGHT };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.context_menu(|ui| {
         let (label, command) = if candidate.blocked.is_some() {
             (
@@ -239,7 +252,7 @@ fn row(
         _ => "SD",
     });
     let badge = Rect::from_min_size(
-        pos2(rect.left() + 12.0, rect.center().y - 12.0),
+        pos2(rect.left() + 12.0, rect.top() + 10.0),
         vec2(52.0, 24.0),
     );
     let badge_color = match quality {
@@ -259,12 +272,23 @@ fn row(
 
     // Play button.
     let play = Rect::from_min_size(
-        pos2(rect.right() - 92.0, rect.center().y - 17.0),
+        pos2(
+            rect.right() - 92.0,
+            if compact {
+                rect.top() + 10.0
+            } else {
+                rect.center().y - 17.0
+            },
+        ),
         vec2(80.0, 34.0),
     );
     let stats_right = play.left() - 16.0;
     let text_left = badge.right() + 12.0;
-    let text_right = stats_right - 190.0;
+    let text_right = if compact {
+        play.left() - 8.0
+    } else {
+        stats_right - 190.0
+    };
 
     let title_rect = Rect::from_min_max(
         pos2(text_left, rect.top() + 9.0),
@@ -310,8 +334,19 @@ fn row(
     if let Some(why) = &candidate.blocked {
         tags.insert(0, format!("Blocked: {why} (right-click to unblock)"));
     }
-    ui.painter().text(
-        pos2(text_left, rect.bottom() - 11.0),
+    let tags_painter = ui.painter().with_clip_rect(Rect::from_min_max(
+        pos2(text_left, rect.top()),
+        pos2(text_right.max(text_left), rect.bottom()),
+    ));
+    tags_painter.text(
+        pos2(
+            text_left,
+            if compact {
+                rect.top() + 51.0
+            } else {
+                rect.bottom() - 11.0
+            },
+        ),
         egui::Align2::LEFT_BOTTOM,
         tags.join("  ·  "),
         FontId::proportional(11.5),
@@ -329,7 +364,18 @@ fn row(
     // Size and seeders, or "Direct" for an HTTP link.
     let size = candidate.size.map_or_else(String::new, theme::format_bytes);
     ui.painter().text(
-        pos2(stats_right - 90.0, rect.center().y),
+        pos2(
+            if compact {
+                rect.right() - 116.0
+            } else {
+                stats_right - 90.0
+            },
+            if compact {
+                rect.bottom() - 18.0
+            } else {
+                rect.center().y
+            },
+        ),
         egui::Align2::RIGHT_CENTER,
         size,
         FontId::proportional(13.0),
@@ -346,7 +392,18 @@ fn row(
         (_, None) => ("—".to_owned(), MUTED),
     };
     ui.painter().text(
-        pos2(stats_right, rect.center().y),
+        pos2(
+            if compact {
+                rect.right() - 12.0
+            } else {
+                stats_right
+            },
+            if compact {
+                rect.bottom() - 18.0
+            } else {
+                rect.center().y
+            },
+        ),
         egui::Align2::RIGHT_CENTER,
         swarm,
         FontId::proportional(13.0),

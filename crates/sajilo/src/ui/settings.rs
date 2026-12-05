@@ -18,6 +18,26 @@ use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE};
 /// Widest the settings column grows, so rows stay easy to scan on big screens.
 const MAX_WIDTH: f32 = 920.0;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Sources,
+    Playback,
+    Storage,
+    Profiles,
+    Advanced,
+}
+
+impl SettingsTab {
+    const ALL: [(Self, Icon, &'static str); 5] = [
+        (Self::Sources, Icon::Puzzle, "Sources"),
+        (Self::Playback, Icon::Play, "Playback & Subs"),
+        (Self::Storage, Icon::Download, "Storage"),
+        (Self::Profiles, Icon::SlidersHorizontal, "Profiles"),
+        (Self::Advanced, Icon::ServerCog, "Advanced"),
+    ];
+}
+
 pub fn show(
     ui: &mut Ui,
     draft: &mut Settings,
@@ -27,174 +47,195 @@ pub fn show(
 ) {
     let server_status = &snap.server;
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(MAX_WIDTH);
-    ui.add_space(28.0);
+    ui.add_space(20.0);
     // Centred on wide windows.
     let indent = ((ui.available_width() - width) / 2.0).max(MARGIN);
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(RichText::new("Settings").size(30.0).strong());
-            ui.label(RichText::new("Changes are saved as you make them.").size(14.0).color(MUTED));
-            ui.add_space(16.0);
-
-            let tab_id = ui.make_persistent_id("settings_advanced_tab");
-            let mut advanced = ui.data_mut(|d| d.get_temp::<bool>(tab_id).unwrap_or(false));
-            ui.horizontal(|ui| {
-                if theme::pill(ui, "Basic", !advanced).clicked() {
-                    advanced = false;
+            let tab_id = ui.make_persistent_id("settings_active_tab");
+            let mut tab = ui.data_mut(|d| d.get_temp::<SettingsTab>(tab_id).unwrap_or_default());
+            ui.horizontal_wrapped(|ui| {
+                let labels: Vec<String> = SettingsTab::ALL
+                    .iter()
+                    .map(|(_, icon, label)| icons::with_label(*icon, label))
+                    .collect();
+                let selected = SettingsTab::ALL
+                    .iter()
+                    .position(|(opt, _, _)| *opt == tab)
+                    .unwrap_or(0);
+                if let Some(idx) = theme::segmented_tabs(
+                    ui,
+                    tab_id,
+                    &labels,
+                    selected,
+                    false,
+                    true,
+                    0.0,
+                    28.0,
+                ) {
+                    tab = SettingsTab::ALL[idx].0;
                 }
-                ui.add_space(6.0);
-                if theme::pill(ui, "Advanced", advanced).clicked() {
-                    advanced = true;
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Changes are saved automatically")
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                });
             });
-            ui.data_mut(|d| d.insert_temp(tab_id, advanced));
-            ui.add_space(18.0);
+            ui.data_mut(|d| d.insert_temp(tab_id, tab));
+            ui.add_space(20.0);
 
-            #[expect(clippy::if_not_else, reason = "Basic tab is the primary branch")]
-            if !advanced {
-                section(ui, width, Icon::Puzzle, "Sources", |ui| {
-                    addons(ui, &snap.addons, actions);
-                    ui.add_space(12.0);
-                    divider(ui);
-                    live_tv(ui, draft, snap, actions);
-                    ui.add_space(12.0);
-                    divider(ui);
-                    key_row(
-                        ui,
-                        "OpenSubtitles",
-                        "Search and download subtitles while watching.",
-                        &mut draft.opensubtitles_api_key,
-                        "https://www.opensubtitles.com/en/consumers",
-                    );
-                    divider(ui);
-                    key_row(
-                        ui,
-                        "TMDB",
-                        "Posters, backdrops, episode names and pictures. Release builds include a key; add your own to use it instead.",
-                        &mut draft.tmdb_api_key,
-                        "https://www.themoviedb.org/settings/api",
-                    );
-                });
-
-                section(ui, width, Icon::Play, "Playback & Subtitles", |ui| {
-                    row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
-                        switch(ui, &mut draft.autoplay_next);
+            match tab {
+                SettingsTab::Sources => {
+                    section(ui, width, Icon::Puzzle, "Sources", |ui| {
+                        addons(ui, &snap.addons, actions);
+                        ui.add_space(12.0);
+                        divider(ui);
+                        live_tv(ui, draft, snap, actions);
+                        ui.add_space(12.0);
+                        divider(ui);
+                        key_row(
+                            ui,
+                            "OpenSubtitles",
+                            "Search and download subtitles while watching.",
+                            &mut draft.opensubtitles_api_key,
+                            "https://www.opensubtitles.com/en/consumers",
+                        );
+                        divider(ui);
+                        key_row(
+                            ui,
+                            "TMDB",
+                            "Posters, backdrops, episode names and pictures. Release builds include a key; add your own to use it instead.",
+                            &mut draft.tmdb_api_key,
+                            "https://www.themoviedb.org/settings/api",
+                        );
                     });
-                    divider(ui);
-                    row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
-                        switch(ui, &mut draft.level_loudness);
-                    });
-                    divider(ui);
-                    row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
-                        switch(ui, &mut draft.lan_streaming);
-                    });
-                    divider(ui);
-                    row(ui, "Counts as watched at", "After this much of an episode, it is marked watched.", |ui| {
-                        ui.label(RichText::new(format!("{:.0}%", draft.watched_threshold * 100.0)).size(14.0).strong());
-                        ui.add(egui::Slider::new(&mut draft.watched_threshold, 0.5..=1.0).show_value(false));
-                    });
-                    divider(ui);
-                    row(
-                        ui,
-                        "Find missing subtitles",
-                        "When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.",
-                        |ui| switch(ui, &mut draft.auto_subtitles),
-                    );
-                    divider(ui);
-                    subtitle_style(ui, &mut draft.subtitle_style);
-                    divider(ui);
-                    row(ui, "Subtitles", "Preferred first, as language codes such as en, es, ne.", |ui| {
-                        field(ui, &mut draft.subtitle_languages, "en,eng", false);
-                    });
-                    divider(ui);
-                    row(ui, "Audio", "Leave empty to keep each video's original audio.", |ui| {
-                        field(ui, &mut draft.audio_languages, "original", false);
-                    });
-                    divider(ui);
-                    row(ui, "Interface size", "Scales text, posters and controls together.", |ui| {
-                        for scale in [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75] {
-                            let text = format!("{:.0}%", scale * 100.0);
-                            if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
-                                draft.ui_scale = scale;
+                }
+                SettingsTab::Playback => {
+                    section(ui, width, Icon::Play, "Playback & Subtitles", |ui| {
+                        row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
+                            switch(ui, &mut draft.autoplay_next);
+                        });
+                        divider(ui);
+                        row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
+                            switch(ui, &mut draft.level_loudness);
+                        });
+                        divider(ui);
+                        row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
+                            switch(ui, &mut draft.lan_streaming);
+                        });
+                        divider(ui);
+                        row(ui, "Counts as watched at", "After this much of an episode, it is marked watched.", |ui| {
+                            ui.label(RichText::new(format!("{:.0}%", draft.watched_threshold * 100.0)).size(14.0).strong());
+                            ui.add(egui::Slider::new(&mut draft.watched_threshold, 0.5..=1.0).show_value(false));
+                        });
+                        divider(ui);
+                        row(
+                            ui,
+                            "Find missing subtitles",
+                            "When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.",
+                            |ui| switch(ui, &mut draft.auto_subtitles),
+                        );
+                        divider(ui);
+                        subtitle_style(ui, &mut draft.subtitle_style);
+                        divider(ui);
+                        row(ui, "Subtitles", "Preferred first, as language codes such as en, es, ne.", |ui| {
+                            field(ui, &mut draft.subtitle_languages, "en,eng", false);
+                        });
+                        divider(ui);
+                        row(ui, "Audio", "Leave empty to keep each video's original audio.", |ui| {
+                            field(ui, &mut draft.audio_languages, "original", false);
+                        });
+                        divider(ui);
+                        row(ui, "Interface size", "Scales text, posters and controls together.", |ui| {
+                            for scale in [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75] {
+                                let text = format!("{:.0}%", scale * 100.0);
+                                if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
+                                    draft.ui_scale = scale;
+                                }
                             }
-                        }
+                        });
+                        divider(ui);
+                        row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
+                            switch(ui, &mut draft.compact);
+                        });
+                        divider(ui);
+                        row(ui, "Preview on hover", "Play a muted clip in a card while the pointer rests on it.", |ui| {
+                            switch(ui, &mut draft.hover_previews);
+                        });
                     });
-                    divider(ui);
-                    row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
-                        switch(ui, &mut draft.compact);
+                }
+                SettingsTab::Storage => {
+                    section(ui, width, Icon::Download, "Storage & Offline", |ui| {
+                        storage_usage_bar(ui, draft, snap, actions);
+                        divider(ui);
+                        row(ui, "Download the whole show", "Fetch every episode in the background.", |ui| {
+                            switch(ui, &mut draft.prefetch_whole_show);
+                        });
+                        divider(ui);
+                        row(ui, "Download ahead", "Episodes to fetch after the one you are on. Each show can override this from its ⋯ menu.", |ui| {
+                            ui.add_enabled_ui(!draft.prefetch_whole_show, |ui| stepper(ui, &mut draft.lookahead, 0, 10));
+                        });
+                        divider(ui);
+                        row(ui, "Clean up watched episodes", "Delete an episode's file once you have watched it.", |ui| {
+                            switch(ui, &mut draft.delete_watched);
+                        });
+                        divider(ui);
+                        row(ui, "Space limit", "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.", |ui| {
+                            let was_limited = draft.cache_limit_gb > 0;
+                            let mut limited = was_limited;
+                            switch(ui, &mut limited);
+                            if limited != was_limited {
+                                draft.cache_limit_gb = if limited { 20 } else { 0 };
+                            }
+                            if limited {
+                                ui.label(RichText::new(format!("{} GB", draft.cache_limit_gb)).size(14.0).strong());
+                                ui.add(egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000).logarithmic(true).show_value(false));
+                            }
+                        });
+                        divider(ui);
+                        row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
+                            if ui.button(icons::with_label(Icon::FolderOpen, "Change…")).clicked()
+                                && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
+                            {
+                                draft.download_dir = dir;
+                            }
+                            let path = draft.download_dir.display().to_string();
+                            let home = torrent::library::home_dir().display().to_string();
+                            let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
+                            ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
+                        });
                     });
-                    divider(ui);
-                    row(ui, "Preview on hover", "Play a muted clip in a card while the pointer rests on it.", |ui| {
-                        switch(ui, &mut draft.hover_previews);
+                }
+                SettingsTab::Profiles => {
+                    section(ui, width, Icon::SlidersHorizontal, "Profiles", |ui| {
+                        household_profiles(ui, snap, actions);
+                        ui.add_space(12.0);
+                        divider(ui);
+                        profiles(ui, &mut draft.profiles);
+                        ui.add_space(12.0);
+                        divider(ui);
+                        blocklist(ui, snap, actions);
                     });
-                });
-
-                section(ui, width, Icon::Download, "Storage & Offline", |ui| {
-                    storage_usage_bar(ui, draft, snap, actions);
-                    divider(ui);
-                    row(ui, "Download the whole show", "Fetch every episode in the background.", |ui| {
-                        switch(ui, &mut draft.prefetch_whole_show);
+                }
+                SettingsTab::Advanced => {
+                    section(ui, width, Icon::ServerCog, "Indexers & JSON templates", |ui| {
+                        indexers(ui, &mut draft.indexers);
                     });
-                    divider(ui);
-                    row(ui, "Download ahead", "Episodes to fetch after the one you are on. Each show can override this from its ⋯ menu.", |ui| {
-                        ui.add_enabled_ui(!draft.prefetch_whole_show, |ui| stepper(ui, &mut draft.lookahead, 0, 10));
+                    section(ui, width, Icon::Radio, "Torznab server", |ui| {
+                        server(ui, &mut draft.torznab_server, server_status);
                     });
-                    divider(ui);
-                    row(ui, "Clean up watched episodes", "Delete an episode's file once you have watched it.", |ui| {
-                        switch(ui, &mut draft.delete_watched);
+                    section(ui, width, Icon::RefreshCw, "Updates", |ui| {
+                        row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
+                            switch(ui, &mut draft.check_updates);
+                        });
+                        divider(ui);
+                        update_row(ui, updater);
                     });
-                    divider(ui);
-                    row(ui, "Space limit", "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.", |ui| {
-                        let was_limited = draft.cache_limit_gb > 0;
-                        let mut limited = was_limited;
-                        switch(ui, &mut limited);
-                        if limited != was_limited {
-                            draft.cache_limit_gb = if limited { 20 } else { 0 };
-                        }
-                        if limited {
-                            ui.label(RichText::new(format!("{} GB", draft.cache_limit_gb)).size(14.0).strong());
-                            ui.add(egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000).logarithmic(true).show_value(false));
-                        }
-                    });
-                    divider(ui);
-                    row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
-                        if ui.button(icons::with_label(Icon::FolderOpen, "Change…")).clicked()
-                            && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
-                        {
-                            draft.download_dir = dir;
-                        }
-                        let path = draft.download_dir.display().to_string();
-                        let home = torrent::library::home_dir().display().to_string();
-                        let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
-                        ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
-                    });
-                });
-
-                section(ui, width, Icon::SlidersHorizontal, "Profiles", |ui| {
-                    household_profiles(ui, snap, actions);
-                    ui.add_space(12.0);
-                    divider(ui);
-                    profiles(ui, &mut draft.profiles);
-                    ui.add_space(12.0);
-                    divider(ui);
-                    blocklist(ui, snap, actions);
-                });
-            } else {
-                section(ui, width, Icon::ServerCog, "Indexers & JSON templates", |ui| {
-                    indexers(ui, &mut draft.indexers);
-                });
-                section(ui, width, Icon::Radio, "Torznab server", |ui| {
-                    server(ui, &mut draft.torznab_server, server_status);
-                });
-                section(ui, width, Icon::RefreshCw, "Updates", |ui| {
-                    row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
-                        switch(ui, &mut draft.check_updates);
-                    });
-                    divider(ui);
-                    update_row(ui, updater);
-                });
+                }
             }
             ui.add_space(40.0);
         });
@@ -1697,15 +1738,15 @@ fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&m
     });
     ui.add_space(8.0);
     egui::Frame::new()
-        .fill(SURFACE)
-        .corner_radius(16)
-        .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(8)))
-        .inner_margin(egui::Margin::symmetric(24, 8))
+        .fill(theme::SIDEBAR_BG)
+        .corner_radius(12)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .inner_margin(egui::Margin::symmetric(20, 6))
         .show(ui, |ui| {
-            ui.set_width(width - 48.0);
+            ui.set_width(width - 40.0);
             add(ui);
         });
-    ui.add_space(28.0);
+    ui.add_space(24.0);
 }
 
 /// Title and explanation on the left, the control right-aligned.
@@ -1717,10 +1758,10 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.add_space(14.0);
-                ui.label(RichText::new(title).size(15.0));
+                ui.add_space(12.0);
+                ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
                 ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
-                ui.add_space(14.0);
+                ui.add_space(12.0);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), control);
         },
@@ -1730,26 +1771,23 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
 fn divider(ui: &Ui) {
     let rect = ui.max_rect();
     let y = ui.cursor().top();
-    ui.painter().hline(
-        rect.x_range(),
-        y,
-        egui::Stroke::new(1.0, Color32::from_white_alpha(10)),
-    );
+    ui.painter()
+        .hline(rect.x_range(), y, egui::Stroke::new(1.0, theme::BORDER));
 }
 
 /// An animated on/off switch.
 fn switch(ui: &mut Ui, on: &mut bool) {
-    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         *on = !*on;
     }
-    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.15);
-    let track = Color32::from_white_alpha(40).lerp_to_gamma(ACCENT, t);
-    ui.painter().rect_filled(rect, 12, track);
-    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.12);
+    let track = theme::SURFACE_HIGHEST.lerp_to_gamma(ACCENT, t);
+    ui.painter().rect_filled(rect, 11, track);
+    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
     ui.painter()
-        .circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+        .circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
 }
 
 /// − value + with the value in the middle.
@@ -1826,9 +1864,9 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 
 fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     egui::Frame::new()
-        .fill(theme::SUNKEN)
-        .corner_radius(10)
-        .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(16)))
+        .fill(SURFACE)
+        .corner_radius(8)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.add(

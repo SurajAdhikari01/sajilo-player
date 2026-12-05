@@ -12,7 +12,7 @@ use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
 
 use super::Action;
-use super::discover::{Owned, poster};
+use super::discover::Owned;
 use super::icons::{self, Icon};
 use super::library;
 use super::theme::{self, MARGIN, MUTED};
@@ -151,12 +151,49 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     ui.add_space(14.0);
     let gap = 18.0;
     let per_row = super::posters::per_row(width, gap);
-    let owned = Owned::new(&snap.titles);
+
     for row in cards.chunks(per_row) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for card in row {
-                poster(ui, "titles", card, super::posters::WIDTH, &owned, actions);
+                let response = super::posters::sized(ui, "titles", card, super::posters::WIDTH);
+                let button_rect = eframe::egui::Rect::from_center_size(
+                    response.rect.center_top()
+                        + eframe::egui::vec2(0.0, super::posters::WIDTH * 0.75),
+                    eframe::egui::vec2(40.0, 40.0),
+                );
+                let hovered = ui.rect_contains_pointer(response.rect);
+                let mut played = false;
+                if hovered {
+                    let play = ui.interact(
+                        button_rect,
+                        ui.scope_id().with(("quick-play", &card.id)),
+                        eframe::egui::Sense::click(),
+                    );
+                    ui.painter()
+                        .circle_filled(button_rect.center(), 20.0, theme::ACCENT);
+                    ui.painter().text(
+                        button_rect.center(),
+                        eframe::egui::Align2::CENTER_CENTER,
+                        icons::icon(Icon::Play),
+                        eframe::egui::FontId::proportional(20.0),
+                        eframe::egui::Color32::WHITE,
+                    );
+                    if play.on_hover_text("Play best stream").clicked() {
+                        actions.push(Action::QuickPlay(Box::new(card.clone())));
+                        played = true;
+                    }
+                }
+                if response.clicked()
+                    && !played
+                    && !ui.input(|i| {
+                        i.pointer
+                            .interact_pos()
+                            .is_some_and(|p| button_rect.contains(p))
+                    })
+                {
+                    actions.push(Action::OpenTitle(Box::new(card.clone())));
+                }
             }
         });
         ui.add_space(gap);

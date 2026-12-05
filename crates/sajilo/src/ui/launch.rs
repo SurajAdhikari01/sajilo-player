@@ -4,12 +4,12 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::Snapshot;
 use torrent::library::Title;
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, BG, ERROR, MUTED, TEXT, TEXT_SOFT};
+use super::theme::{self, BG, ERROR, MUTED, TEXT, TEXT_SOFT};
 
 /// A video being started.
 pub struct Launch {
@@ -20,6 +20,9 @@ pub struct Launch {
     detail: String,
     backdrop: Option<String>,
     since: Instant,
+    poster: Option<String>,
+    overview: String,
+    cast: Vec<torrent::metadata::CastMember>,
     /// The last error when this started, so only a new one counts.
     error_before: Option<String>,
 }
@@ -48,13 +51,28 @@ impl Launch {
                 )
             },
         );
+        let episode_still = torrent::library::parse_episode_key(video_key).and_then(|(s, e)| {
+            meta.and_then(|m| {
+                m.episodes
+                    .iter()
+                    .find(|ep| ep.season == s && ep.episode == e)
+                    .and_then(|ep| ep.still_url.clone())
+            })
+        });
         Self {
             title_id: title.id.clone(),
             video_key: video_key.to_owned(),
             name: title.name.clone(),
             detail,
-            backdrop: meta.and_then(|m| m.backdrop_url.clone().or_else(|| m.poster_url.clone())),
+            backdrop: episode_still.or_else(|| {
+                meta.and_then(|m| m.backdrop_url.clone().or_else(|| m.poster_url.clone()))
+            }),
             since: Instant::now(),
+            poster: meta.and_then(|m| m.poster_url.clone()),
+            overview: meta.map(|m| m.overview.clone()).unwrap_or_default(),
+            cast: meta
+                .map(|m| m.cast.iter().take(8).cloned().collect())
+                .unwrap_or_default(),
             error_before: snap.last_error.clone(),
         }
     }
@@ -108,11 +126,15 @@ pub fn show(ui: &mut Ui, launch: &Launch, snap: &Snapshot) -> Outcome {
     ui.allocate_rect(rect, Sense::hover());
     ui.painter().rect_filled(rect, 0, Color32::BLACK);
     if let Some(url) = &launch.backdrop {
-        theme::paint_cover(ui, url, rect, 16.0 / 9.0, 0);
+        let elapsed = launch.since.elapsed().as_secs_f32();
+        let zoom = (elapsed * 0.15).sin().abs().mul_add(0.035, 1.0);
+        let bg_rect = Rect::from_center_size(rect.center(), rect.size() * zoom);
+        theme::paint_cover(ui, url, bg_rect, 16.0 / 9.0, 0);
+        ui.ctx().request_repaint();
     }
     // Darken the picture, most of all in the middle where the text sits.
     ui.painter()
-        .rect_filled(rect, 0, Color32::from_black_alpha(170));
+        .rect_filled(rect, 0, Color32::from_black_alpha(175));
     theme::vertical_gradient(
         ui,
         Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max),
@@ -122,7 +144,10 @@ pub fn show(ui: &mut Ui, launch: &Launch, snap: &Snapshot) -> Outcome {
 
     let stage = stage(launch, snap);
     let mut outcome = Outcome::Wait;
-    let column = Rect::from_center_size(rect.center(), vec2(rect.width().min(560.0), 320.0));
+    let column = Rect::from_center_size(
+        rect.center(),
+        vec2(rect.width().min(560.0), rect.height().min(620.0)),
+    );
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(column));
     ui.vertical_centered(|ui| {
         ui.label(RichText::new(&launch.name).size(30.0).strong().color(TEXT));
@@ -148,27 +173,114 @@ pub fn show(ui: &mut Ui, launch: &Launch, snap: &Snapshot) -> Outcome {
                 }
             }
             Stage::Finding | Stage::Connecting => {
-                ui.add(egui::Spinner::new().size(38.0).color(ACCENT));
-                ui.add_space(14.0);
-                let (text, hint) = if matches!(stage, Stage::Finding) {
-                    ("Finding the best stream…", "Asking your add-ons")
-                } else {
-                    ("Connecting to peers…", "Getting the first minutes ready")
-                };
-                ui.label(RichText::new(text).size(17.0).strong().color(TEXT));
-                ui.add_space(2.0);
-                let slow = launch.since.elapsed().as_secs() >= 15;
-                ui.label(
-                    RichText::new(if slow {
-                        "Taking a while: torrents with few seeders start slower."
+                let elapsed = launch.since.elapsed().as_secs_f32();
+                ui.ctx().request_repaint();
+                if let Some(poster) = &launch.poster {
+                    let (cover, _) = ui.allocate_exact_size(vec2(120.0, 180.0), Sense::hover());
+                    let scale = (elapsed * 0.65).sin().mul_add(0.025, 1.0);
+                    theme::paint_cover(
+                        ui,
+                        poster,
+                        Rect::from_center_size(cover.center(), cover.size() * scale),
+                        2.0 / 3.0,
+                        8,
+                    );
+                    ui.add_space(20.0);
+                }
+                let meta = snap
+                    .detail
+                    .title
+                    .as_ref()
+                    .filter(|t| t.id == launch.title_id)
+                    .and_then(|t| t.metadata.as_ref());
+                let cast = meta
+                    .map(|m| m.cast.as_slice())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or(&launch.cast);
+                let overview = meta
+                    .map(|m| m.overview.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&launch.overview);
+                let page_id = ui.scope_id().with(("launch-preview", &launch.title_id));
+                let automatic_cast =
+                    !cast.is_empty() && (launch.since.elapsed().as_secs() / 7) % 2 == 1;
+                let mut show_cast = ui
+                    .data_mut(|d| d.get_temp::<bool>(page_id))
+                    .unwrap_or(automatic_cast);
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(!show_cast, "The story").clicked() {
+                        show_cast = false;
+                        ui.data_mut(|d| d.insert_temp(page_id, false));
+                    }
+                    if !cast.is_empty() && ui.selectable_label(show_cast, "Meet the cast").clicked()
+                    {
+                        show_cast = true;
+                        ui.data_mut(|d| d.insert_temp(page_id, true));
+                    }
+                });
+                ui.add_space(10.0);
+                // Reserve the same space for each preview so controls never jump.
+                ui.allocate_ui(vec2(ui.available_width(), 112.0), |ui| {
+                    ui.set_min_height(112.0);
+                    if show_cast && !cast.is_empty() {
+                        let count = [330.0, 220.0, 110.0]
+                            .iter()
+                            .filter(|width| ui.available_width() >= **width + 110.0)
+                            .count()
+                            + 1;
+                        ui.horizontal(|ui| {
+                            for actor in cast.iter().take(count) {
+                                ui.allocate_ui(vec2(100.0, 112.0), |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        if let Some(url) = &actor.profile_url {
+                                            let (portrait, _) = ui.allocate_exact_size(
+                                                vec2(46.0, 60.0),
+                                                Sense::hover(),
+                                            );
+                                            theme::paint_cover(ui, url, portrait, 2.0 / 3.0, 6);
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&actor.name).size(12.0).color(TEXT),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&actor.name);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&actor.role).size(11.0).color(MUTED),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&actor.role);
+                                    });
+                                });
+                            }
+                        });
+                    } else if !overview.is_empty() {
+                        let mut job = egui::text::LayoutJob::simple(
+                            overview.to_owned(),
+                            FontId::proportional(14.0),
+                            TEXT_SOFT,
+                            ui.available_width().min(480.0),
+                        );
+                        job.wrap.max_rows = 4;
+                        ui.label(job);
                     } else {
-                        hint
-                    })
-                    .size(13.0)
-                    .color(MUTED),
-                );
-                ui.add_space(16.0);
-                steps(ui, matches!(stage, Stage::Connecting));
+                        ui.label(
+                            RichText::new("Your next watch is on its way.")
+                                .size(14.0)
+                                .color(TEXT_SOFT),
+                        );
+                    }
+                });
+                ui.add_space(12.0);
+                let status = if matches!(stage, Stage::Finding) {
+                    "Finding a stream for your profile"
+                } else {
+                    "Connecting to your stream"
+                };
+                ui.label(RichText::new(status).size(12.0).color(MUTED));
                 ui.add_space(22.0);
                 if theme::secondary_button(ui, "  Cancel  ").clicked() {
                     outcome = Outcome::Cancel;
@@ -183,40 +295,4 @@ pub fn show(ui: &mut Ui, launch: &Launch, snap: &Snapshot) -> Outcome {
         };
     }
     outcome
-}
-
-/// Three dots for find, connect, play; the done ones lit.
-fn steps(ui: &mut Ui, connecting: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(240.0, 34.0), Sense::hover());
-    let labels = ["Stream", "Peers", "Play"];
-    let done = if connecting { 2 } else { 1 };
-    let step = rect.width() / 3.0;
-    for (i, label) in labels.iter().enumerate() {
-        #[expect(clippy::cast_precision_loss, reason = "three steps")]
-        let x = (i as f32 + 0.5).mul_add(step, rect.left());
-        let lit = i < done;
-        let color = if lit {
-            ACCENT
-        } else {
-            Color32::from_white_alpha(50)
-        };
-        if i > 0 {
-            ui.painter().line_segment(
-                [
-                    pos2(x - step + 8.0, rect.top() + 6.0),
-                    pos2(x - 8.0, rect.top() + 6.0),
-                ],
-                egui::Stroke::new(2.0, color),
-            );
-        }
-        ui.painter()
-            .circle_filled(pos2(x, rect.top() + 6.0), 5.0, color);
-        ui.painter().text(
-            pos2(x, rect.top() + 18.0),
-            Align2::CENTER_TOP,
-            *label,
-            FontId::proportional(11.5),
-            if lit { TEXT_SOFT } else { MUTED },
-        );
-    }
 }

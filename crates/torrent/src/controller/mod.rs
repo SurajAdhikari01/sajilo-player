@@ -285,7 +285,7 @@ struct Controller {
     /// are dropped.
     streams_search: u64,
     /// Halves of the current stream search still out.
-    streams_pending: u8,
+    streams_pending: usize,
     /// The torrent stream just chosen, until it plays through or is replaced.
     failover: Option<Failover>,
     /// `play_stream` calls so far.

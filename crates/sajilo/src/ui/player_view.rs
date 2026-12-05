@@ -1912,7 +1912,7 @@ fn preview(
     chapter: Option<&str>,
 ) {
     const SIZE: Vec2 = Vec2::new(240.0, 135.0);
-    let left = (x - SIZE.x / 2.0).clamp(track.left(), track.right() - SIZE.x);
+    let left = (x - SIZE.x / 2.0).clamp(track.left(), (track.right() - SIZE.x).max(track.left()));
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
         ui.scope_id().with("seek-preview"),

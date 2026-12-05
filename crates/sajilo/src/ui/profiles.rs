@@ -251,126 +251,241 @@ impl Picker {
         } else {
             "Add profile"
         };
-        ui.label(RichText::new(heading).size(34.0).strong().color(TEXT));
-        ui.add_space(28.0);
-        let preview = ProfileView {
-            name: if draft.name.trim().is_empty() {
-                "?".to_owned()
-            } else {
-                draft.name.clone()
-            },
-            avatar: draft.avatar,
-            kids_safe: draft.kids,
-            ..ProfileView::default()
-        };
-        let (rect, _) = ui.allocate_exact_size(vec2(104.0, 104.0), Sense::hover());
-        paint_avatar(ui, rect, &preview, 40.0);
-        ui.add_space(20.0);
-        ui.add(
-            TextEdit::singleline(&mut draft.name)
-                .hint_text("Name")
-                .font(FontId::proportional(18.0))
-                .desired_width(320.0)
-                .char_limit(24),
-        );
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            let swatches = 8.0f32.mul_add(40.0, 0.0);
-            ui.add_space(((ui.available_width() - swatches) / 2.0).max(0.0));
-            ui.spacing_mut().item_spacing.x = 10.0;
-            for (i, color) in COLORS.iter().enumerate() {
-                let index = u8::try_from(i).unwrap_or_default();
-                let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().circle_filled(rect.center(), 14.0, *color);
-                if draft.avatar == index {
-                    ui.painter().circle_stroke(
-                        rect.center(),
-                        17.0,
-                        Stroke::new(2.0, Color32::WHITE),
-                    );
-                }
-                if response.clicked() {
-                    draft.avatar = index;
-                }
-            }
-        });
-        ui.add_space(18.0);
-        let column = 320.0;
-        ui.allocate_ui_with_layout(vec2(column, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.checkbox(&mut draft.kids, "Kids profile")
-                .on_hover_text("Hides adult Live TV channels.");
-            ui.add_space(6.0);
-            ui.checkbox(&mut draft.lock, "Lock with a PIN");
-            if draft.lock {
-                ui.add_space(6.0);
-                let hint = if draft.had_pin {
-                    "New 4-digit PIN (empty keeps it)"
-                } else {
-                    "4-digit PIN"
-                };
-                ui.add(
-                    TextEdit::singleline(&mut draft.pin)
-                        .password(true)
-                        .hint_text(hint)
-                        .char_limit(PIN_DIGITS)
-                        .font(FontId::proportional(16.0))
-                        .desired_width(column),
-                );
-                draft.pin.retain(|c| c.is_ascii_digit());
-                ui.label(
-                    RichText::new("Asked before anyone opens this profile.")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            }
-        });
-        ui.add_space(26.0);
-        let can_save = !draft.name.trim().is_empty() && draft.pin_ok();
         let mut back = escape;
-        ui.horizontal(|ui| {
-            let deletable = draft
-                .id
-                .as_deref()
-                .is_some_and(|id| id != DEFAULT_PROFILE_ID);
-            let width = if deletable { 430.0 } else { 270.0 };
-            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-            if ui
-                .add_enabled_ui(can_save, |ui| theme::primary_button(ui, "Save"))
-                .inner
-                .clicked()
-            {
-                save(&draft, commands);
-                back = true;
-            }
-            if theme::secondary_button(ui, "  Cancel  ").clicked() {
-                back = true;
-            }
-            if deletable && let Some(id) = draft.id.clone() {
-                let text = if draft.confirm_delete {
-                    "Delete for good?"
-                } else {
-                    "Delete"
-                };
-                let delete = ui.add(
-                    egui::Button::new(
-                        RichText::new(icons::with_label(Icon::Trash2, text)).color(ERROR),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::new(1.0, ERROR.gamma_multiply(0.5)))
-                    .corner_radius(10)
-                    .min_size(vec2(0.0, 44.0)),
-                );
-                if delete.clicked() {
-                    if draft.confirm_delete {
-                        commands.push(Command::DeleteProfile(id));
-                        back = true;
+        let card_w = 420.0;
+        let mut save_clicked = false;
+
+        egui::Frame::new()
+            .fill(theme::SIDEBAR_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(16)
+            .inner_margin(vec2(28.0, 24.0))
+            .show(ui, |ui| {
+                ui.set_width(card_w - 56.0);
+                let inner_w = ui.available_width();
+
+                // Header
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(heading).size(20.0).strong().color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close = ui.add(
+                            egui::Button::new(
+                                RichText::new(icons::icon(Icon::X)).size(16.0).color(MUTED),
+                            )
+                            .fill(SURFACE)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(6)
+                            .min_size(vec2(28.0, 28.0)),
+                        );
+                        if close
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            back = true;
+                        }
+                    });
+                });
+
+                ui.add_space(20.0);
+                // Avatar preview centered
+                let preview = ProfileView {
+                    name: if draft.name.trim().is_empty() {
+                        "?".to_owned()
                     } else {
-                        draft.confirm_delete = true;
+                        draft.name.clone()
+                    },
+                    avatar: draft.avatar,
+                    kids_safe: draft.kids,
+                    ..ProfileView::default()
+                };
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
+                    paint_avatar(ui, rect, &preview, 34.0);
+                });
+
+                ui.add_space(16.0);
+                // Color swatches
+                ui.horizontal(|ui| {
+                    let swatches_w = 8.0f32.mul_add(26.0, 7.0 * 10.0);
+                    ui.add_space(((inner_w - swatches_w) / 2.0).max(0.0));
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for (i, color) in COLORS.iter().enumerate() {
+                        let index = u8::try_from(i).unwrap_or_default();
+                        let (rect, response) =
+                            ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().circle_filled(rect.center(), 11.5, *color);
+                        if draft.avatar == index {
+                            ui.painter().circle_stroke(
+                                rect.center(),
+                                14.5,
+                                Stroke::new(2.0, Color32::WHITE),
+                            );
+                        }
+                        if response.clicked() {
+                            draft.avatar = index;
+                        }
                     }
-                }
-            }
-        });
+                });
+
+                ui.add_space(20.0);
+                // Name input
+                ui.label(RichText::new("Profile name").size(12.5).color(MUTED));
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(8)
+                    .inner_margin(vec2(12.0, 9.0))
+                    .show(ui, |ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut draft.name)
+                                .frame(egui::Frame::NONE)
+                                .hint_text("Enter name")
+                                .font(FontId::proportional(14.5))
+                                .desired_width(inner_w - 24.0)
+                                .char_limit(24),
+                        );
+                    });
+
+                ui.add_space(16.0);
+                // Options card
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(10)
+                    .inner_margin(vec2(14.0, 12.0))
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w - 28.0);
+                        option_toggle_row(
+                            ui,
+                            "Kids profile",
+                            "Hides adult Live TV channels",
+                            &mut draft.kids,
+                        );
+                        ui.add_space(10.0);
+                        let (div, _) =
+                            ui.allocate_exact_size(vec2(inner_w - 28.0, 1.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [div.left_center(), div.right_center()],
+                            Stroke::new(1.0, BORDER),
+                        );
+                        ui.add_space(10.0);
+                        option_toggle_row(
+                            ui,
+                            "Lock with a PIN",
+                            "Asked before opening this profile",
+                            &mut draft.lock,
+                        );
+                        if draft.lock {
+                            ui.add_space(10.0);
+                            let hint = if draft.had_pin {
+                                "New 4-digit PIN (empty keeps current)"
+                            } else {
+                                "Enter 4-digit PIN"
+                            };
+                            egui::Frame::new()
+                                .fill(BG)
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(8)
+                                .inner_margin(vec2(12.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        TextEdit::singleline(&mut draft.pin)
+                                            .frame(egui::Frame::NONE)
+                                            .password(true)
+                                            .hint_text(hint)
+                                            .char_limit(PIN_DIGITS)
+                                            .font(FontId::proportional(14.0))
+                                            .desired_width(inner_w - 52.0),
+                                    );
+                                });
+                            draft.pin.retain(|c| c.is_ascii_digit());
+                        }
+                    });
+
+                ui.add_space(22.0);
+                // Footer actions
+                let can_save = !draft.name.trim().is_empty() && draft.pin_ok();
+                let deletable = draft
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| id != DEFAULT_PROFILE_ID);
+
+                ui.horizontal(|ui| {
+                    if deletable && let Some(id) = draft.id.clone() {
+                        let text = if draft.confirm_delete {
+                            "Confirm delete?"
+                        } else {
+                            "Delete"
+                        };
+                        let delete = ui.add(
+                            egui::Button::new(
+                                RichText::new(icons::with_label(Icon::Trash2, text))
+                                    .size(13.0)
+                                    .color(ERROR),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::new(1.0, ERROR.gamma_multiply(0.45)))
+                            .corner_radius(8)
+                            .min_size(vec2(0.0, 36.0)),
+                        );
+                        if delete
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            if draft.confirm_delete {
+                                commands.push(Command::DeleteProfile(id));
+                                back = true;
+                            } else {
+                                draft.confirm_delete = true;
+                            }
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let save_btn = ui.add_enabled(
+                            can_save,
+                            egui::Button::new(
+                                RichText::new("Save")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::ACCENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(8)
+                            .min_size(vec2(84.0, 36.0)),
+                        );
+                        if save_btn
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            save_clicked = true;
+                        }
+
+                        let cancel_btn = ui.add(
+                            egui::Button::new(RichText::new("Cancel").size(13.5).color(TEXT))
+                                .fill(SURFACE)
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(8)
+                                .min_size(vec2(80.0, 36.0)),
+                        );
+                        if cancel_btn
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            back = true;
+                        }
+                    });
+                });
+            });
+
+        if save_clicked {
+            save(&draft, commands);
+            back = true;
+        }
         self.mode = if back {
             Mode::Manage
         } else {
@@ -399,37 +514,70 @@ impl Picker {
         } else {
             Mode::Pick
         };
-        let (rect, _) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
-        paint_avatar(ui, rect, profile, 38.0);
-        ui.add_space(18.0);
-        let ask = if then == Then::Edit {
-            format!("Enter the PIN to edit {}", profile.name)
-        } else {
-            format!("Enter the PIN for {}", profile.name)
-        };
-        ui.label(RichText::new(ask).size(22.0).strong().color(TEXT));
-        ui.add_space(20.0);
-        let field = ui.add(
-            TextEdit::singleline(&mut entered)
-                .password(true)
-                .char_limit(PIN_DIGITS)
-                .align(Align2::CENTER_CENTER)
-                .font(FontId::proportional(34.0))
-                .desired_width(180.0),
-        );
-        field.request_focus();
-        entered.retain(|c| c.is_ascii_digit());
-        if field.changed() {
-            wrong = false;
-        }
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(if wrong { "Wrong PIN. Try again." } else { " " })
-                .size(13.5)
-                .color(ERROR),
-        );
-        ui.add_space(18.0);
-        let cancel = theme::secondary_button(ui, "  Cancel  ").clicked() || escape;
+        let mut cancel = escape;
+        let card_w = 360.0;
+
+        egui::Frame::new()
+            .fill(theme::SIDEBAR_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(16)
+            .inner_margin(vec2(28.0, 28.0))
+            .show(ui, |ui| {
+                ui.set_width(card_w - 56.0);
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(76.0, 76.0), Sense::hover());
+                    paint_avatar(ui, rect, profile, 30.0);
+                    ui.add_space(16.0);
+                    let ask = if then == Then::Edit {
+                        format!("Enter PIN to edit {}", profile.name)
+                    } else {
+                        format!("Enter PIN for {}", profile.name)
+                    };
+                    ui.label(RichText::new(ask).size(18.0).strong().color(TEXT));
+                    ui.add_space(18.0);
+                    egui::Frame::new()
+                        .fill(SURFACE)
+                        .stroke(Stroke::new(1.0, if wrong { ERROR } else { BORDER }))
+                        .corner_radius(10)
+                        .inner_margin(vec2(14.0, 10.0))
+                        .show(ui, |ui| {
+                            let field = ui.add(
+                                TextEdit::singleline(&mut entered)
+                                    .frame(egui::Frame::NONE)
+                                    .password(true)
+                                    .char_limit(PIN_DIGITS)
+                                    .align(Align2::CENTER_CENTER)
+                                    .font(FontId::monospace(28.0))
+                                    .desired_width(150.0),
+                            );
+                            field.request_focus();
+                            entered.retain(|c| c.is_ascii_digit());
+                            if field.changed() {
+                                wrong = false;
+                            }
+                        });
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(if wrong { "Wrong PIN. Try again." } else { " " })
+                            .size(12.5)
+                            .color(ERROR),
+                    );
+                    ui.add_space(14.0);
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Cancel").size(13.5).color(TEXT))
+                                .fill(SURFACE)
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(8)
+                                .min_size(vec2(100.0, 36.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
         if entered.len() == PIN_DIGITS {
             if profile.pin.as_deref() == Some(pin_hash(&profile.id, &entered).as_str()) {
                 match then {
@@ -467,6 +615,29 @@ fn pin_mode(profile: &ProfileView, then: Then) -> Mode {
         wrong: false,
         then,
     }
+}
+
+fn option_toggle_row(ui: &mut Ui, title: &str, subtitle: &str, on: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(title).size(13.5).strong().color(TEXT));
+            ui.label(RichText::new(subtitle).size(11.5).color(MUTED));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                *on = !*on;
+            }
+            let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.12);
+            let bg = theme::SURFACE_HIGHEST.lerp_to_gamma(theme::ACCENT, t);
+            ui.painter().rect_filled(rect, 11.0, bg);
+            let knob_x = t.mul_add(rect.width() - 22.0, rect.left() + 11.0);
+            ui.painter()
+                .circle_filled(pos2(knob_x, rect.center().y), 8.0, Color32::WHITE);
+        });
+    });
 }
 
 fn save(draft: &Draft, commands: &mut Vec<Command>) {
@@ -607,20 +778,20 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
     }
 }
 
-/// The profile button in the top bar: a small avatar and the name.
+/// The profile button in the sidebar footer: avatar, name, and chevron spanning up to Settings.
 pub fn top_button(ui: &mut Ui, profile: &ProfileView) -> egui::Response {
     let galley =
         ui.painter()
-            .layout_no_wrap(profile.name.clone(), FontId::proportional(14.0), TEXT);
-    let size = vec2(galley.size().x + 26.0 + 22.0, 34.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            .layout_no_wrap(profile.name.clone(), FontId::proportional(13.5), TEXT);
+    let width = (ui.available_width() - 40.0).max(galley.size().x + 68.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Switch or manage profiles");
     if response.hovered() {
-        ui.painter().rect_filled(rect, 17, SURFACE_HOVER);
+        ui.painter().rect_filled(rect, 8, SURFACE_HOVER);
     }
-    let avatar = Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 4.0), vec2(26.0, 26.0));
+    let avatar = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 5.0), vec2(26.0, 26.0));
     let small = ProfileView {
         kids_safe: false,
         ..profile.clone()
@@ -628,11 +799,18 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView) -> egui::Response {
     paint_avatar(ui, avatar, &small, 13.0);
     ui.painter().galley(
         pos2(
-            avatar.right() + 9.0,
+            avatar.right() + 10.0,
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
         TEXT,
+    );
+    ui.painter().text(
+        pos2(rect.right() - 10.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        icons::icon(Icon::ChevronsUpDown),
+        FontId::proportional(14.0),
+        MUTED,
     );
     response
 }

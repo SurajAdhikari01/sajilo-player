@@ -87,6 +87,233 @@ pub fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T, f32))
     }
 }
 
+/// Lays `items` out as full-width horizontal episode rows at the page margin.
+pub fn list<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T, f32)) {
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(MIN_WIDTH);
+    for (index, item) in items.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.push_id(("episode-row", index), |ui| draw(ui, item, width));
+        });
+        if index + 1 < items.len() {
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().line_segment(
+                [
+                    pos2(line.left() + MARGIN, line.center().y),
+                    pos2(line.right() - MARGIN, line.center().y),
+                ],
+                Stroke::new(1.0, theme::BORDER.gamma_multiply(0.6)),
+            );
+        }
+    }
+}
+
+/// Draws one episode as a horizontal list row `width` wide.
+pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
+    const ROW_HEIGHT: f32 = 122.0;
+    const THUMB_W: f32 = 176.0;
+    const THUMB_H: f32 = 99.0;
+
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(tip) = tile.tip {
+        response = response.on_hover_text(tip);
+    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.15);
+    let painter = ui.painter();
+    let active = tile.up_next || tile.playing || tile.selected;
+    if active {
+        painter.rect_filled(
+            rect,
+            8,
+            theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+        );
+    } else if hover > 0.0 {
+        painter.rect_filled(rect, 8, theme::SURFACE.gamma_multiply(hover));
+    }
+
+    let num_x = rect.left() + 20.0;
+    if let Some(n) = tile.number {
+        painter.text(
+            pos2(num_x, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            n.to_string(),
+            FontId::monospace(12.5),
+            if tile.up_next || tile.playing {
+                ACCENT
+            } else {
+                MUTED
+            },
+        );
+    }
+
+    let thumb = Rect::from_min_size(
+        pos2(rect.left() + 44.0, rect.center().y - THUMB_H / 2.0),
+        vec2(THUMB_W, THUMB_H),
+    );
+    if let Some(url) = tile.still.as_deref().or(tile.artwork) {
+        theme::paint_cover(ui, url, thumb, 16.0 / 9.0, 8);
+    } else {
+        let (top, bottom) = theme::title_colors(tile.show);
+        painter.rect_filled(thumb, 8, bottom);
+        theme::vertical_gradient(ui, thumb.shrink2(vec2(0.0, 8.0)), top, bottom);
+    }
+    let dim = if tile.watched && !tile.playing {
+        0.35
+    } else {
+        0.10
+    };
+    painter.rect_filled(
+        thumb,
+        8,
+        Color32::BLACK.gamma_multiply((dim - 0.10f32).mul_add(-hover, dim)),
+    );
+
+    if tile.up_next || tile.playing {
+        let center = thumb.center();
+        painter.circle_filled(center, 17.0, ACCENT);
+        painter.text(
+            center + vec2(1.5, 0.0),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(Icon::Play),
+            FontId::proportional(15.0),
+            Color32::WHITE,
+        );
+    } else if hover > 0.0 {
+        let center = thumb.center();
+        painter.circle_filled(center, 18.0, Color32::BLACK.gamma_multiply(0.55 * hover));
+        painter.text(
+            center + vec2(1.5, 0.0),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(Icon::Play),
+            FontId::proportional(15.0),
+            Color32::WHITE.gamma_multiply(hover),
+        );
+    }
+
+    let fill_frac = if tile.watched {
+        1.0
+    } else {
+        tile.progress.clamp(0.0, 1.0)
+    };
+    if fill_frac > 0.0 {
+        let bar = Rect::from_min_max(
+            pos2(thumb.left(), thumb.bottom() - 3.5),
+            pos2(thumb.right(), thumb.bottom()),
+        );
+        painter.rect_filled(bar, 0, Color32::from_white_alpha(45));
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, vec2(bar.width() * fill_frac, bar.height())),
+            0,
+            ACCENT,
+        );
+    }
+
+    let text_left = thumb.right() + 20.0;
+    let text_right = rect.right() - 16.0;
+    let text_width = (text_right - text_left).max(120.0);
+
+    // Right-aligned metadata first so we know how much space the title has.
+    let mut meta_parts = tile.details.clone();
+    if let Some((state_text, _)) = &tile.state {
+        meta_parts.push(state_text.clone());
+    }
+    let meta_str = meta_parts.join("  ·  ");
+    let meta_color = if tile.up_next || tile.playing {
+        ACCENT
+    } else {
+        MUTED
+    };
+    let meta_galley = painter.layout_no_wrap(meta_str, FontId::monospace(12.0), meta_color);
+    let meta_w = meta_galley.size().x;
+    let title_y = thumb.top() + 22.0;
+    painter.galley(
+        pos2(text_right - meta_w, title_y + 2.0),
+        meta_galley,
+        meta_color,
+    );
+
+    let title_max_w = (text_width - meta_w - 16.0).max(80.0);
+    let mut title_job = egui::text::LayoutJob::simple(
+        tile.name.clone(),
+        FontId::proportional(15.0),
+        TEXT,
+        title_max_w,
+    );
+    title_job.wrap.max_rows = 1;
+    let title_galley = painter.layout_job(title_job);
+    let title_w = title_galley.size().x;
+    painter.galley(pos2(text_left, title_y), title_galley, TEXT);
+
+    let row_tag = if tile.playing {
+        Some("PLAYING")
+    } else if tile.progress > 0.0 && !tile.watched {
+        Some("WATCHING")
+    } else if tile.up_next {
+        Some("UP NEXT")
+    } else {
+        None
+    };
+    if let Some(tag) = row_tag {
+        theme::badge(
+            ui,
+            pos2(text_left + title_w + 10.0, title_y - 1.0),
+            tag,
+            ACCENT,
+        );
+    }
+
+    if let Some(overview) = tile.overview.filter(|o| !o.is_empty()) {
+        let mut job = egui::text::LayoutJob::simple(
+            overview.to_owned(),
+            FontId::proportional(13.0),
+            MUTED,
+            text_width.min(680.0),
+        );
+        job.wrap.max_rows = 2;
+        painter.galley(
+            pos2(text_left, title_y + 26.0),
+            painter.layout_job(job),
+            MUTED,
+        );
+    }
+
+    if hover > 0.0 {
+        let spot = |x: f32| Rect::from_center_size(pos2(x, thumb.top() + 18.0), vec2(26.0, 26.0));
+        let tip = if tile.watched {
+            "Mark as not watched"
+        } else {
+            "Mark as watched"
+        };
+        let right = thumb.right() - 18.0;
+        if round_toggle(ui, spot(right), Icon::Check, tile.watched, tip).clicked() {
+            return Clicked::ToggleWatched;
+        }
+        if tile.can_delete
+            && round_toggle(
+                ui,
+                spot(right - 32.0),
+                Icon::Trash2,
+                false,
+                "Delete this episode's file now",
+            )
+            .clicked()
+        {
+            return Clicked::Delete;
+        }
+    }
+
+    if response.clicked() {
+        Clicked::Play
+    } else if response.secondary_clicked() {
+        Clicked::Streams
+    } else {
+        Clicked::Nothing
+    }
+}
+
 /// Draws one tile `width` wide and says what was clicked.
 pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     let still_height = width * 9.0 / 16.0;
@@ -136,9 +363,11 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         );
     }
 
-    // A tag for the playing or next episode; a check for watched ones.
+    // A tag for the playing, in-progress, or next episode; a check for watched ones.
     let tag = if tile.playing {
         Some(("Playing", ACCENT))
+    } else if tile.progress > 0.0 && !tile.watched {
+        Some(("Watching", ACCENT))
     } else if tile.up_next {
         Some(("Up next", Color32::from_black_alpha(190)))
     } else {

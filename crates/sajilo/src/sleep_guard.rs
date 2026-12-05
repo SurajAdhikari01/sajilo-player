@@ -41,7 +41,11 @@ fn run(mpv: &'static Mpv) {
         let just_closed = lid_closed && !lid_was_closed;
         lid_was_closed = lid_closed;
         // With a screen plugged in, a shut lid is how people watch on it.
-        if should_pause(slept, just_closed && !external_display()) {
+        let pause = should_pause(slept, just_closed && !external_display());
+        // ioreg/system_profiler can take seconds. Exclude our own queries from
+        // the next sleep-gap measurement, or a slow query pauses the video.
+        last = SystemTime::now();
+        if pause {
             tracing::info!(slept, lid_closed, "pausing for sleep");
             let _ignored = mpv.set_property("pause", true);
         }

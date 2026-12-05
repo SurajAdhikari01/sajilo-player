@@ -148,9 +148,18 @@ impl Controller {
         );
         let lookup = self.imdb_lookup(&title, &target);
         self.streams_search += 1;
-        self.streams_pending = 2;
         let search = self.streams_search;
-        let halves = [(addons, Vec::new(), lookup), (Vec::new(), indexers, None)];
+        let mut halves = vec![(Vec::new(), indexers, None)];
+        if lookup.is_some() {
+            halves.push((addons, Vec::new(), lookup));
+        } else {
+            halves.extend(
+                addons
+                    .into_iter()
+                    .map(|addon| (vec![addon], Vec::new(), None)),
+            );
+        }
+        self.streams_pending = halves.len();
         for (addons, indexers, lookup) in halves {
             let (tx, mut target) = (self.catalog_tx.clone(), target.clone());
             let (title_id, key) = (title.id.clone(), request.video_key.clone());

@@ -27,6 +27,7 @@ pub const TEXT_SOFT: Color32 = Color32::from_rgb(196, 198, 208);
 pub const MUTED: Color32 = Color32::from_rgb(142, 144, 154);
 pub const ACCENT: Color32 = Color32::from_rgb(229, 72, 77);
 /// The accent, darkened for fills behind white text.
+#[expect(dead_code, reason = "palette token kept for dark accents")]
 pub const ACCENT_DEEP: Color32 = Color32::from_rgb(177, 33, 45);
 pub const GOOD: Color32 = Color32::from_rgb(52, 211, 153);
 /// Emerald, darkened for fills behind white text.
@@ -271,6 +272,7 @@ pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
 }
 
 /// Badge text and colour for where a title stands: playing, downloading or ready.
+#[expect(dead_code, reason = "helper kept for show status badges")]
 pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
     if show.loading {
         return Some(("Loading".to_owned(), SURFACE_HOVER));
@@ -326,6 +328,7 @@ pub fn seasons(show: &ShowView) -> Vec<u32> {
 }
 
 /// How far through the show or movie the viewer is, for progress bars.
+#[expect(dead_code, reason = "helper kept for show progress")]
 pub fn watch_fraction(show: &ShowView) -> f32 {
     if show.is_series {
         let watched = show.episodes.iter().filter(|e| e.watched).count();
@@ -391,6 +394,7 @@ pub fn ratio(part: u64, whole: u64) -> f32 {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
+#[expect(dead_code, reason = "helper kept for ratio calculation")]
 fn ratio_usize(part: usize, whole: usize) -> f32 {
     if whole == 0 {
         0.0
@@ -467,6 +471,90 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
             ui.ctx().data_mut(|d| d.insert_temp(id, open));
         }
     }
+}
+
+/// Renders a segmented tab bar with a smooth sliding active pill, returning the
+/// newly clicked index if the user switched tabs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared segmented tab styling parameters"
+)]
+pub fn segmented_tabs(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    labels: &[String],
+    selected: usize,
+    accent: bool,
+    border: bool,
+    min_tab_width: f32,
+    height: f32,
+) -> Option<usize> {
+    let mut clicked = None;
+    let mut frame = egui::Frame::new()
+        .fill(SURFACE)
+        .corner_radius(8)
+        .inner_margin(vec2(3.0, 3.0));
+    if border {
+        frame = frame.stroke(egui::Stroke::new(1.0, BORDER));
+    }
+    frame.show(ui, |ui| {
+        let origin_x = ui.cursor().min.x;
+        let pill_slot = ui.painter().add(egui::Shape::Noop);
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let mut target_rect = None;
+        for (idx, label) in labels.iter().enumerate() {
+            let active = idx == selected;
+            let t = ui
+                .ctx()
+                .animate_bool_with_time(id.with(("tab-text", idx)), active, 0.14);
+            let active_color = if accent { Color32::WHITE } else { TEXT };
+            let color = MUTED.lerp_to_gamma(active_color, t);
+            let resp = ui
+                .add(
+                    egui::Button::new(egui::RichText::new(label).size(12.5).color(color))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(6)
+                        .min_size(vec2(min_tab_width, height)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if active {
+                target_rect = Some(resp.rect);
+            }
+            if resp.clicked() && !active {
+                clicked = Some(idx);
+            }
+        }
+        if let Some(target) = target_rect {
+            let rel_x = ui.ctx().animate_value_with_time(
+                id.with("pill-rel-x"),
+                target.min.x - origin_x,
+                0.16,
+            );
+            let w = ui
+                .ctx()
+                .animate_value_with_time(id.with("pill-w"), target.width(), 0.16);
+            let sliding = Rect::from_min_size(
+                pos2(origin_x + rel_x, target.min.y),
+                vec2(w, target.height()),
+            );
+            let fill = if accent { ACCENT } else { SURFACE_HIGHEST };
+            ui.painter()
+                .set(pill_slot, egui::Shape::rect_filled(sliding, 6.0, fill));
+        }
+    });
+    clicked
+}
+
+/// Paints a skeleton placeholder with a smooth horizontal shimmer sweep.
+pub fn shimmer_rect(ui: &egui::Ui, rect: Rect, radius: impl Into<egui::CornerRadius>) {
+    let radius = radius.into();
+    let t = ui.ctx().input(|i| i.time);
+    ui.ctx().request_repaint();
+    #[expect(clippy::cast_possible_truncation, reason = "animation phase 0..1")]
+    let phase = (t * 0.85).sin().mul_add(0.5, 0.5) as f32;
+    let fill = SURFACE.lerp_to_gamma(SURFACE_HIGHEST, phase * 0.85);
+    ui.painter().rect_filled(rect, radius, fill);
 }
 
 #[cfg(test)]

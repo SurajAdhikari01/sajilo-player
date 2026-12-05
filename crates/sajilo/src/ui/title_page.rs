@@ -2,7 +2,7 @@
 //! the episodes as a grid of stills, and the stream's details folded away.
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+    self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
 };
 use torrent::controller::{EpisodeView, ShowView, Snapshot};
 
@@ -15,9 +15,6 @@ use super::player_view::VideoFrame;
 use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, TEXT_SOFT};
 use crate::thumbnails::Thumbnailer;
 
-/// Widest the text under the playing video runs, to stay readable.
-const READ_WIDTH: f32 = 860.0;
-
 pub fn show(
     ui: &mut Ui,
     snap: &Snapshot,
@@ -28,13 +25,11 @@ pub fn show(
     actions: &mut Vec<Action>,
 ) {
     let playing = video.is_some();
-    match video {
-        Some(video) => {
-            super::watch_view::show(ui, show, season, video, actions);
-            now_playing(ui, show, actions);
-        }
-        None => banner(ui, show, actions),
+    if let Some(video) = video {
+        super::watch_view::show(ui, snap, show, season, video, actions);
+        return;
     }
+    banner(ui, show, actions);
 
     if let Some(error) = &show.load_error {
         load_failed(ui, show, error, actions);
@@ -338,178 +333,6 @@ fn legend(ui: &mut Ui, color: Color32, text: &str) {
     ui.add_space(10.0);
 }
 
-/// Under the playing video: which episode this is, its name, details and
-/// synopsis, and what to do next.
-fn now_playing(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
-    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(320.0);
-    let index = show.episodes.iter().position(|e| e.playing);
-    let current = index.and_then(|i| show.episodes.get(i));
-    let episode = current.filter(|_| show.is_series);
-    let next = index
-        .filter(|_| show.is_series)
-        .and_then(|i| show.episodes.get(i + 1));
-    ui.add_space(26.0);
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        ui.vertical(|ui| {
-            ui.set_max_width(width.min(READ_WIDTH));
-            let eyebrow = match episode.map(|e| (e.season, e.episode)) {
-                Some((Some(season), Some(number))) => format!(
-                    "{}   ·   SEASON {season}, EPISODE {number}",
-                    show.title.to_uppercase()
-                ),
-                Some(_) => show.title.to_uppercase(),
-                None => "NOW PLAYING".to_owned(),
-            };
-            ui.label(
-                RichText::new(eyebrow)
-                    .size(12.5)
-                    .strong()
-                    .extra_letter_spacing(1.2)
-                    .color(MUTED),
-            );
-            ui.add_space(4.0);
-            let heading = episode.map_or_else(
-                || show.title.clone(),
-                |ep| ep.title.clone().unwrap_or_else(|| ep.label.clone()),
-            );
-            ui.add(Label::new(RichText::new(heading).size(32.0).strong().color(TEXT)).wrap());
-            ui.add_space(6.0);
-            let mut parts = Vec::new();
-            match episode {
-                Some(ep) => {
-                    parts.extend(runtime_label(ep));
-                    parts.extend(ep.aired.as_deref().and_then(episode_tile::aired));
-                }
-                None => parts.extend(show.year.map(|y| y.to_string())),
-            }
-            if let Some(rating) = show.rating {
-                parts.push(format!("★ {rating:.1}"));
-            }
-            meta_row(ui, &parts, show.quality.as_deref());
-            let overview = episode
-                .and_then(|e| e.overview.as_deref())
-                .unwrap_or(&show.overview);
-            if !overview.is_empty() {
-                ui.add_space(12.0);
-                theme::expandable_text(ui, overview, 15.5, TEXT_SOFT, 3);
-            }
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if let Some(ep) = current {
-                    let (icon, label) = if ep.watched {
-                        (Icon::CircleCheck, "Watched")
-                    } else {
-                        (Icon::Check, "Mark watched")
-                    };
-                    if action_pill(ui, icon, label, ep.watched).clicked() {
-                        actions.push(Action::SetWatched {
-                            show: show.id.clone(),
-                            file_id: ep.file_id,
-                            watched: !ep.watched,
-                        });
-                    }
-                }
-                if let Some(next) = next {
-                    let name = next.title.as_deref().map_or_else(
-                        || format!("Next  ·  {}", next.label),
-                        |t| format!("Next  ·  {t}"),
-                    );
-                    if action_pill(ui, Icon::SkipForward, &name, false).clicked() {
-                        actions.push(Action::Play {
-                            show: show.id.clone(),
-                            file_id: next.file_id,
-                        });
-                    }
-                }
-                if round_button(ui, Icon::Trash2, "Remove from library").clicked() {
-                    actions.push(Action::ConfirmRemove(show.id.clone()));
-                }
-            });
-        });
-    });
-}
-
-/// Details in one muted line, then outlined badges such as the quality.
-fn meta_row(ui: &mut Ui, parts: &[String], quality: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        if !parts.is_empty() {
-            ui.label(
-                RichText::new(parts.join("   ·   "))
-                    .size(14.0)
-                    .color(TEXT_SOFT),
-            );
-        }
-        if let Some(quality) = quality {
-            outlined_badge(ui, quality);
-        }
-    });
-}
-
-/// A small outlined label, like the HD and CC marks on streaming apps.
-fn outlined_badge(ui: &mut Ui, text: &str) {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_uppercase(), FontId::proportional(11.0), TEXT_SOFT);
-    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(12.0, 6.0), Sense::hover());
-    ui.painter().rect_stroke(
-        rect,
-        4,
-        Stroke::new(1.0, TEXT_SOFT.gamma_multiply(0.55)),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, TEXT_SOFT);
-}
-
-/// A rounded button with an icon and a label; `on` tints it green.
-fn action_pill(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response {
-    let font = FontId::proportional(14.0);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
-    let size = vec2(galley.size().x + 58.0, 42.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
-    let (fill, stroke, color) = if on {
-        (
-            GOOD.gamma_multiply(0.06f32.mul_add(hover, 0.14)),
-            GOOD.gamma_multiply(0.45),
-            GOOD,
-        )
-    } else {
-        (
-            Color32::WHITE.gamma_multiply(0.05f32.mul_add(hover, 0.07)),
-            Color32::WHITE.gamma_multiply(0.1f32.mul_add(hover, 0.1)),
-            TEXT,
-        )
-    };
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        21,
-        fill,
-        Stroke::new(1.0, stroke),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        pos2(rect.left() + 24.0, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        icons::icon(icon),
-        FontId::proportional(16.0),
-        color,
-    );
-    painter.galley(
-        pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
-    response
-}
-
 /// A round icon-only button with a tooltip.
 fn round_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
@@ -683,7 +506,7 @@ fn episodes(
         .filter(|e| e.season.unwrap_or(1) == current)
         .collect();
     let watched = in_season.iter().filter(|e| e.watched).count();
-    if let Some(picked) = season_header(ui, &seasons, current, watched, in_season.len()) {
+    if let Some(picked) = season_header(ui, &seasons, current, watched, in_season.len(), None) {
         *season = Some(picked);
     }
     let up_next = theme::next_episode(show).map(|e| e.file_id);
@@ -701,36 +524,72 @@ pub fn season_header(
     current: u32,
     watched: usize,
     total: usize,
+    list_view: Option<&mut bool>,
 ) -> Option<u32> {
     let mut picked = None;
     let full = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 34.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 36.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(row)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.label(RichText::new("Episodes").size(22.0).strong().color(TEXT));
+    child.label(RichText::new("Episodes").size(18.0).strong().color(TEXT));
     if seasons.len() > 1 {
-        child.add_space(18.0);
-        child.spacing_mut().item_spacing.x = 6.0;
-        for s in seasons {
-            if theme::pill(&mut child, &format!("Season {s}"), *s == current).clicked() {
-                picked = Some(*s);
-            }
+        child.add_space(16.0);
+        let labels: Vec<String> = seasons
+            .iter()
+            .map(|s| {
+                if *s == current {
+                    format!("Season {s}")
+                } else {
+                    format!("S{s}")
+                }
+            })
+            .collect();
+        let selected = seasons.iter().position(|s| *s == current).unwrap_or(0);
+        let season_tabs_id = child.scope_id().with("season-tabs");
+        if let Some(idx) = theme::segmented_tabs(
+            &mut child,
+            season_tabs_id,
+            &labels,
+            selected,
+            false,
+            false,
+            0.0,
+            26.0,
+        ) {
+            picked = Some(seasons[idx]);
         }
     }
-    if total > 0 {
-        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if let Some(is_list) = list_view {
+            let labels = [icons::icon(Icon::List), icons::icon(Icon::LayoutGrid)];
+            let selected = usize::from(!*is_list);
+            if let Some(idx) = theme::segmented_tabs(
+                ui,
+                ui.scope_id().with("ep-view-tabs"),
+                &labels,
+                selected,
+                false,
+                false,
+                28.0,
+                26.0,
+            ) {
+                *is_list = idx == 0;
+            }
+            ui.add_space(12.0);
+        }
+        if total > 0 {
             ui.label(
                 RichText::new(format!("{watched} of {total} watched"))
-                    .size(13.0)
+                    .size(12.5)
                     .color(MUTED),
             );
-        });
-    }
-    ui.add_space(16.0);
+        }
+    });
+    ui.add_space(14.0);
     picked
 }
 

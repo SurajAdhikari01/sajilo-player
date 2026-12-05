@@ -44,6 +44,7 @@ pub struct Request {
 }
 
 /// The preview frame available this frame, for the card whose URL matches.
+#[expect(dead_code, reason = "kept for hover preview integration")]
 #[derive(Clone)]
 pub struct Showing {
     pub url: String,
@@ -60,6 +61,7 @@ fn showing_id() -> egui::Id {
 
 /// Called by a hovered card: asks for a preview and returns the frame to draw, if
 /// one is ready for this card.
+#[expect(dead_code, reason = "kept for hover preview integration")]
 pub fn ask(ctx: &egui::Context, request: Request) -> Option<egui::TextureId> {
     let showing = ctx.data(|d| d.get_temp::<Showing>(showing_id()));
     let texture = showing.filter(|s| s.url == request.url).map(|s| s.texture);

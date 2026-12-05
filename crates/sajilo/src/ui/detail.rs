@@ -25,10 +25,7 @@ pub fn show(
 ) {
     let detail = &snap.detail;
     let Some(title) = detail.title.as_ref().filter(|_| detail.id == id) else {
-        ui.add_space(80.0);
-        ui.vertical_centered(|ui| {
-            ui.spinner();
-        });
+        loading_skeleton(ui);
         return;
     };
     header(ui, title, detail, &snap.settings.profiles, actions);
@@ -100,6 +97,113 @@ pub fn show(
     ui.add_space(48.0);
 }
 
+fn loading_skeleton(ui: &mut Ui) {
+    let full = ui.available_width();
+    ui.add_space(20.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(full, 224.0), Sense::hover());
+    let poster = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(144.0, 216.0));
+    theme::shimmer_rect(ui, poster, 10);
+
+    let left = poster.right() + 24.0;
+    let max_w = (rect.right() - MARGIN - left).max(200.0);
+    // Title, metadata line, 3 overview lines, action buttons
+    theme::shimmer_rect(
+        ui,
+        Rect::from_min_size(pos2(left, poster.top() + 4.0), vec2(max_w.min(260.0), 28.0)),
+        6,
+    );
+    theme::shimmer_rect(
+        ui,
+        Rect::from_min_size(
+            pos2(left, poster.top() + 44.0),
+            vec2(max_w.min(210.0), 14.0),
+        ),
+        5,
+    );
+    for (idx, w_frac) in [0.92, 0.84, 0.60].iter().enumerate() {
+        #[expect(clippy::cast_precision_loss, reason = "3 lines")]
+        let y = (idx as f32).mul_add(20.0, poster.top() + 78.0);
+        theme::shimmer_rect(
+            ui,
+            Rect::from_min_size(pos2(left, y), vec2((max_w * w_frac).min(560.0), 12.0)),
+            4,
+        );
+    }
+    for (idx, btn_w) in [180.0, 120.0, 110.0].iter().enumerate() {
+        #[expect(clippy::cast_precision_loss, reason = "3 buttons")]
+        let x = (idx as f32).mul_add(132.0, left) + if idx > 0 { 52.0 } else { 0.0 };
+        if x + btn_w < rect.right() - MARGIN {
+            theme::shimmer_rect(
+                ui,
+                Rect::from_min_size(pos2(x, poster.top() + 154.0), vec2(*btn_w, 36.0)),
+                8,
+            );
+        }
+    }
+
+    ui.add_space(28.0);
+    episodes_skeleton(ui);
+}
+
+fn episodes_skeleton(ui: &mut Ui) {
+    let full = ui.available_width();
+    let (hdr, _) = ui.allocate_exact_size(vec2(full, 36.0), Sense::hover());
+    theme::shimmer_rect(
+        ui,
+        Rect::from_min_size(pos2(hdr.left() + MARGIN, hdr.top() + 6.0), vec2(96.0, 22.0)),
+        6,
+    );
+    theme::shimmer_rect(
+        ui,
+        Rect::from_min_size(
+            pos2(hdr.left() + MARGIN + 112.0, hdr.top() + 4.0),
+            vec2(150.0, 28.0),
+        ),
+        8,
+    );
+    ui.add_space(14.0);
+
+    let row_w = 2.0f32.mul_add(-MARGIN, full).max(240.0);
+    for _ in 0..4 {
+        let (row, _) = ui.allocate_exact_size(vec2(full, 116.0), Sense::hover());
+        let row_left = row.left() + MARGIN;
+        theme::shimmer_rect(
+            ui,
+            Rect::from_min_size(
+                pos2(row_left + 44.0, row.center().y - 49.5),
+                vec2(176.0, 99.0),
+            ),
+            8,
+        );
+        let text_x = row_left + 240.0;
+        let text_w = (row_left + row_w - text_x - 16.0).max(120.0);
+        theme::shimmer_rect(
+            ui,
+            Rect::from_min_size(
+                pos2(text_x, row.center().y - 26.0),
+                vec2(text_w.min(220.0), 16.0),
+            ),
+            5,
+        );
+        theme::shimmer_rect(
+            ui,
+            Rect::from_min_size(
+                pos2(text_x, row.center().y + 2.0),
+                vec2(text_w.min(480.0), 12.0),
+            ),
+            4,
+        );
+        theme::shimmer_rect(
+            ui,
+            Rect::from_min_size(
+                pos2(text_x, row.center().y + 20.0),
+                vec2(text_w.min(340.0), 12.0),
+            ),
+            4,
+        );
+    }
+}
+
 /// The copy of `key` a torrent of the open title holds: on disk, else deleted
 /// after watching (playing it downloads it again).
 fn local<'a>(snap: &'a Snapshot, key: &str) -> Option<&'a LocalVideo> {
@@ -137,12 +241,36 @@ fn up_next(
     selected: &mut Option<String>,
     actions: &mut Vec<Action>,
 ) {
-    let Some(next) = snap
+    let next = snap
         .titles
         .iter()
         .find(|t| t.id == title.id)
-        .and_then(|t| t.up_next.as_ref())
-    else {
+        .and_then(|t| t.up_next.as_ref());
+    let Some(next) = next else {
+        let key = if title.kind == TitleKind::Movie {
+            Some(MOVIE_KEY.to_owned())
+        } else {
+            title.metadata.as_ref().and_then(|meta| {
+                meta.episodes
+                    .iter()
+                    .filter(|e| e.season > 0)
+                    .min_by_key(|e| (e.season, e.episode))
+                    .map(|e| episode_key(e.season, e.episode))
+            })
+        };
+        if let Some(key) = key {
+            ui.horizontal(|ui| {
+                ui.add_space(MARGIN);
+                if theme::primary_button(ui, &icons::with_label(Icon::Play, "Play"))
+                    .on_hover_text("Play the best stream using your quality profile and settings")
+                    .clicked()
+                {
+                    *selected = Some(key.clone());
+                    actions.push(find(title, &key, true));
+                }
+            });
+            ui.add_space(14.0);
+        }
         return;
     };
     let on_disk = local(snap, &next.key);
@@ -443,16 +571,16 @@ fn offline_control(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
 
 fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut Vec<Action>) {
     super::widgets::section_header(ui, "Cast & Crew", None);
-    let arrow_y = 60.0;
+    let arrow_y = 87.0;
     super::carousel::show(ui, "detail-cast", 20.0, arrow_y, |ui| {
         for member in cast {
-            let (rect, response) = ui.allocate_exact_size(vec2(124.0, 168.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(116.0, 222.0), Sense::click());
             let response = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("Search filmography for {}", member.name));
-            let img_rect = Rect::from_min_size(rect.min, vec2(124.0, 124.0));
+            let img_rect = Rect::from_min_size(rect.min, vec2(116.0, 174.0));
             if let Some(url) = &member.profile_url {
-                theme::paint_cover(ui, url, img_rect, 1.0, 12);
+                theme::paint_cover(ui, url, img_rect, 2.0 / 3.0, 10);
             } else {
                 ui.painter().rect_filled(img_rect, 12, theme::SURFACE);
                 let initials: String = member
@@ -563,15 +691,19 @@ fn episodes(
     seasons.sort_unstable();
     seasons.dedup();
     if seasons.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            ui.label(
-                RichText::new(
-                    "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
-                )
-                .color(MUTED),
-            );
-        });
+        if snap.detail.loading {
+            episodes_skeleton(ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.add_space(MARGIN);
+                ui.label(
+                    RichText::new(
+                        "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
+                    )
+                    .color(MUTED),
+                );
+            });
+        }
         return;
     }
     let season_id = ui.scope_id().with(("season", id));
@@ -608,12 +740,22 @@ fn episodes(
                 .is_some_and(|p| p.watched)
         })
         .count();
-    if let Some(picked) =
-        super::title_page::season_header(ui, &seasons, season, watched, in_season.len())
-    {
+    let view_id = ui.scope_id().with("episodes-list-view");
+    let mut list_view: bool = ui.data_mut(|d| d.get_temp(view_id)).unwrap_or(true);
+    if let Some(picked) = super::title_page::season_header(
+        ui,
+        &seasons,
+        season,
+        watched,
+        in_season.len(),
+        Some(&mut list_view),
+    ) {
         season = picked;
     }
-    ui.data_mut(|d| d.insert_temp(season_id, season));
+    ui.data_mut(|d| {
+        d.insert_temp(season_id, season);
+        d.insert_temp(view_id, list_view);
+    });
     let next = snap
         .titles
         .iter()
@@ -626,7 +768,7 @@ fn episodes(
         .filter(|(t, _)| *t == title.id)
         .map(|(_, key)| key.clone());
     let artwork = meta.backdrop_url.as_deref().or(meta.poster_url.as_deref());
-    episode_tile::grid(ui, &in_season, |ui, episode, width| {
+    let draw_episode = |ui: &mut Ui, episode: &&torrent::metadata::EpisodeMeta, width: f32| {
         let key = episode_key(episode.season, episode.episode);
         let on_disk = local(snap, &key);
         let progress = title.progress.get(&key);
@@ -644,7 +786,9 @@ fn episodes(
                     .and_then(episode_tile::runtime),
             ),
         }
-        details.extend(episode.aired.as_deref().and_then(episode_tile::aired));
+        if !list_view {
+            details.extend(episode.aired.as_deref().and_then(episode_tile::aired));
+        }
         let state = match on_disk {
             Some(v) if v.deleted => None,
             Some(v) => Some(match downloaded(snap, v) {
@@ -682,7 +826,12 @@ fn episodes(
                 "Play the best stream. Right-click to pick one yourself."
             }),
         };
-        match episode_tile::show(ui, &card, width) {
+        let clicked = if list_view {
+            episode_tile::show_row(ui, &card, width)
+        } else {
+            episode_tile::show(ui, &card, width)
+        };
+        match clicked {
             episode_tile::Clicked::Play => {
                 if let Some(video) = on_disk {
                     play_local(video, actions);
@@ -704,5 +853,10 @@ fn episodes(
             }
             episode_tile::Clicked::Delete | episode_tile::Clicked::Nothing => {}
         }
-    });
+    };
+    if list_view {
+        episode_tile::list(ui, &in_season, draw_episode);
+    } else {
+        episode_tile::grid(ui, &in_season, draw_episode);
+    }
 }

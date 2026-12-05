@@ -1,18 +1,15 @@
 //! Home screen: a banner, then your own rows (Continue watching, Next up,
 //! Upcoming, Watchlist), then rows to browse from TMDB and your add-ons.
 
-use std::collections::HashSet;
-
 use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
 use super::Action;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, BG, MARGIN, MUTED};
-use super::widgets::{self, Card, CardImage};
+use super::widgets;
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
-    ui.data_mut(|d| d.insert_temp(previews_id(), snap.settings.hover_previews));
     let offline = snap.settings.offline_mode || snap.auto_offline;
     if offline {
         indented(ui, |ui| {
@@ -74,7 +71,6 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
     poster_row(ui, "Your watchlist", &watchlist, actions);
-    ready(ui, snap, actions);
 
     for name in &snap.adding {
         indented(ui, |ui| {
@@ -113,6 +109,7 @@ pub fn show_kind(
     poster_row(ui, heading, &owned, actions);
 
     if !offline {
+        let width = super::posters::row_width(ui.available_width(), 20.0);
         for (title, cards) in snap.addon_shelves.iter().chain(&snap.discover.shelves) {
             let matching: Vec<&torrent::discovery::TitleCard> =
                 cards.iter().filter(|c| c.kind == kind).collect();
@@ -120,86 +117,17 @@ pub fn show_kind(
                 continue;
             }
             widgets::section_header(ui, title, None);
-            let arrow_y = widgets::CARD_IMAGE_HEIGHT / 2.0;
-            super::carousel::show(ui, ("kind-row", title), 24.0, arrow_y, |ui| {
+            super::carousel::show(ui, ("kind-row", title), 20.0, width * 0.75, |ui| {
                 for card in matching {
-                    let subtitle = card.year.map(|y| y.to_string()).unwrap_or_default();
-                    let c = Card {
-                        id: &card.id,
-                        title: &card.name,
-                        subtitle: &subtitle,
-                        image: CardImage {
-                            url: card.poster.as_deref(),
-                            aspect: 2.0 / 3.0,
-                        },
-                        badge: card
-                            .rating
-                            .map(|r| (format!("★ {:.1}", f32::from(r) / 10.0), ACCENT)),
-                        progress: None,
-                    };
-                    if widgets::card(ui, title, &c).0.clicked() {
+                    if super::posters::sized(ui, title, card, width).clicked() {
                         actions.push(Action::OpenTitle(Box::new(card.clone())));
                     }
                 }
             });
-            ui.add_space(24.0);
+            ui.add_space(28.0);
         }
     }
     ui.add_space(48.0);
-}
-
-/// Downloads whose next episode is on disk, ready to play offline.
-fn ready(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let mut ready: Vec<&ShowView> = snap
-        .shows
-        .iter()
-        .filter(|s| {
-            theme::next_episode(s)
-                .is_some_and(|e| e.size > 0 && e.downloaded >= e.size && !e.playing)
-        })
-        .collect();
-    if ready.is_empty() {
-        return;
-    }
-    ready.sort_by_key(|s| std::cmp::Reverse(s.added_at));
-    let ready = entries(snap, ready);
-    widgets::section_header(ui, "Ready to watch", None);
-    let arrow_y = widgets::CARD_IMAGE_HEIGHT / 2.0;
-    super::carousel::show(ui, "ready", 24.0, arrow_y, |ui| {
-        for entry in &ready {
-            card_for(ui, "Ready to watch", entry, actions);
-        }
-    });
-    ui.add_space(28.0);
-}
-
-/// A card on Home: a download, standing for its whole title when the title spans
-/// several downloads (a torrent per season, say).
-struct Entry<'a> {
-    show: &'a ShowView,
-    /// Set when the title has more than one download.
-    merged: Option<&'a TitleView>,
-}
-
-/// One entry per title, in the order given: the first download of each title
-/// stands for it.
-fn entries<'a>(
-    snap: &'a Snapshot,
-    shows: impl IntoIterator<Item = &'a ShowView>,
-) -> Vec<Entry<'a>> {
-    let mut seen = HashSet::new();
-    shows
-        .into_iter()
-        .filter(|s| s.title_id.as_ref().is_none_or(|t| seen.insert(t.clone())))
-        .map(|show| Entry {
-            show,
-            merged: show
-                .title_id
-                .as_ref()
-                .and_then(|id| snap.titles.iter().find(|t| &t.id == id))
-                .filter(|t| t.downloads > 1),
-        })
-        .collect()
 }
 
 fn indented<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -265,227 +193,6 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
         );
         job.wrap.max_rows = overview_lines;
         ui.add(egui::Label::new(job).show_tooltip_when_elided(false));
-    }
-}
-
-fn card_for(ui: &mut Ui, row: &str, entry: &Entry<'_>, actions: &mut Vec<Action>) {
-    let show = entry.show;
-    let subtitle = entry.merged.map_or_else(
-        || match (show.is_series, theme::next_episode(show), show.year) {
-            (true, Some(ep), _) => format!("{} · {} episodes", ep.label, show.episodes.len()),
-            (true, None, _) => format!("{} episodes · all watched", show.episodes.len()),
-            (false, _, Some(year)) => format!("Movie · {year}"),
-            (false, _, None) => "Movie".to_owned(),
-        },
-        merged_subtitle,
-    );
-    let image = match (&show.backdrop_url, &show.poster_url) {
-        (Some(url), _) => CardImage {
-            url: Some(url),
-            aspect: 16.0 / 9.0,
-        },
-        (None, Some(url)) => CardImage {
-            url: Some(url),
-            aspect: 2.0 / 3.0,
-        },
-        (None, None) => CardImage {
-            url: None,
-            aspect: 16.0 / 9.0,
-        },
-    };
-    let fraction = entry.merged.map_or_else(
-        || theme::watch_fraction(show),
-        |t| {
-            #[expect(clippy::cast_precision_loss, reason = "episode counts")]
-            let f = t.watched as f32 / t.total.max(1) as f32;
-            f
-        },
-    );
-    let card = Card {
-        id: &show.id,
-        title: &show.title,
-        subtitle: &subtitle,
-        image,
-        badge: theme::show_badge(show),
-        progress: (fraction > 0.0).then_some(fraction),
-    };
-    let (response, image) = widgets::card(ui, row, &card);
-    if response.clicked() {
-        actions.push(entry.merged.map_or_else(
-            || Action::OpenAndPlay(show.id.clone()),
-            // Every season, like a title found on Home or in Search.
-            |t| Action::OpenLibraryTitle(t.id.clone()),
-        ));
-    }
-    if response.hovered() && ui.data_mut(|d| d.get_temp(previews_id()).unwrap_or(false)) {
-        hover_preview(ui, show, image);
-    }
-    // Its options (download ahead, remove) are per download; the title's page has them.
-    if entry.merged.is_none() {
-        card_menu(ui, row, show, image, actions);
-    }
-}
-
-/// `S05E05 · 2 torrents · 12 of 32 watched`, for a title spread over downloads.
-fn merged_subtitle(title: &TitleView) -> String {
-    let mut parts = Vec::new();
-    if let Some(next) = title.up_next.as_ref().filter(|n| !n.label.is_empty()) {
-        parts.push(next.label.clone());
-    }
-    if title.total > 0 && title.watched >= title.total {
-        parts.push(format!("{} episodes · all watched", title.total));
-    } else {
-        parts.push(format!("{} of {} watched", title.watched, title.total));
-    }
-    parts.join(" · ")
-}
-
-/// A ⋯ button on the card's picture (shown on hover or while open) with quick
-/// options: open, play, how much to download ahead, and remove.
-fn card_menu(ui: &Ui, row: &str, show: &ShowView, image: Rect, actions: &mut Vec<Action>) {
-    let button = Rect::from_min_size(image.right_top() + vec2(-42.0, 10.0), vec2(32.0, 32.0));
-    // The same show can sit in several rows, so the row is part of the id.
-    let id = ui.scope_id().with(("card-menu", row, &show.id));
-    let response = ui
-        .interact(button, id, Sense::click())
-        .on_hover_text("More options");
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    if !(open || ui.rect_contains_pointer(image)) {
-        return;
-    }
-    let hot = response.hovered() || open;
-    ui.painter().circle_filled(
-        button.center(),
-        16.0,
-        Color32::from_black_alpha(if hot { 210 } else { 150 }),
-    );
-    ui.painter().text(
-        button.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::icon(Icon::Ellipsis),
-        FontId::proportional(18.0),
-        Color32::WHITE,
-    );
-
-    egui::Popup::menu(&response)
-        .align(egui::RectAlign::BOTTOM_END)
-        .width(230.0)
-        .show(|ui| {
-            if ui.button(icons::with_label(Icon::Play, "Play")).clicked() {
-                actions.push(Action::OpenAndPlay(show.id.clone()));
-            }
-            if ui
-                .button(icons::with_label(Icon::Info, "Details"))
-                .clicked()
-            {
-                actions.push(Action::Open(show.id.clone()));
-            }
-            if show.is_series {
-                ui.separator();
-                ui.label(RichText::new("Download ahead").size(12.0).color(MUTED));
-                let choices: [(Option<usize>, &str); 6] = [
-                    (None, "Default (Settings)"),
-                    (Some(1), "Next episode"),
-                    (Some(2), "Next 2 episodes"),
-                    (Some(3), "Next 3 episodes"),
-                    (Some(5), "Next 5 episodes"),
-                    (Some(usize::MAX), "Whole show"),
-                ];
-                for (lookahead, label) in choices {
-                    if ui
-                        .selectable_label(show.lookahead == lookahead, label)
-                        .clicked()
-                    {
-                        actions.push(Action::SetShowLookahead {
-                            show: show.id.clone(),
-                            lookahead,
-                        });
-                    }
-                }
-            }
-            ui.separator();
-            let remove = egui::Button::new(
-                RichText::new(icons::with_label(Icon::Trash2, "Remove from library…"))
-                    .color(theme::ERROR),
-            );
-            if ui.add(remove).clicked() {
-                actions.push(Action::ConfirmRemove(show.id.clone()));
-            }
-        });
-}
-
-/// The episode and spot to preview: somewhere already on disk, so the preview
-/// starts at once and does not pull pieces away from the real downloads. Prefers
-/// the episode up next and, there, the resume point.
-fn preview_source(show: &ShowView) -> Option<(&torrent::controller::EpisodeView, String)> {
-    let next = theme::next_episode(show);
-    let candidates = next
-        .into_iter()
-        .chain(show.episodes.iter())
-        .filter(|e| !e.deleted && !e.pieces.is_empty());
-    for ep in candidates {
-        let cells = ep.pieces.len() as f32;
-        let have = |at: f32| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "cell index"
-            )]
-            let cell = ((at * cells) as usize).min(ep.pieces.len() - 1);
-            ep.pieces[cell..].iter().take(2).all(|&p| p == u8::MAX)
-        };
-        if ep.position_secs > 30.0 && ep.duration_secs > 0.0 && !ep.watched {
-            #[expect(clippy::cast_possible_truncation, reason = "a fraction")]
-            let at = (ep.position_secs / ep.duration_secs) as f32;
-            if have(at) {
-                return Some((ep, format!("{:.0}", ep.position_secs)));
-            }
-        }
-        // Skip the opening seconds (logos, black) when that part is there.
-        if let Some(at) = [0.08, 0.15, 0.3, 0.02, 0.0, 0.5, 0.7]
-            .into_iter()
-            .find(|&at| have(at))
-        {
-            return Some((ep, format!("{:.1}%", at * 100.0)));
-        }
-    }
-    None
-}
-
-/// Where Home keeps the "Preview on hover" setting for its cards this frame.
-fn previews_id() -> egui::Id {
-    egui::Id::NULL.with("home-hover-previews")
-}
-
-/// Plays the title muted inside its card while the pointer rests on it.
-fn hover_preview(ui: &Ui, show: &ShowView, image: Rect) {
-    let Some((ep, start)) = preview_source(show) else {
-        return;
-    };
-    let ppp = ui.ctx().pixels_per_point();
-    #[expect(clippy::cast_possible_truncation, reason = "card size in pixels")]
-    let size = [
-        (image.width() * ppp).round() as i32,
-        (image.height() * ppp).round() as i32,
-    ];
-    let texture = crate::preview::ask(
-        ui.ctx(),
-        crate::preview::Request {
-            url: ep.stream_url.clone(),
-            start,
-            size,
-        },
-    );
-    let fade = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with(("preview", &show.id)),
-        texture.is_some(),
-        0.3,
-    );
-    if let Some(texture) = texture {
-        egui::Image::new((texture, image.size()))
-            .corner_radius(widgets::RADIUS)
-            .tint(Color32::WHITE.gamma_multiply(fade))
-            .paint_at(ui, image);
     }
 }
 
