@@ -15,6 +15,7 @@
 //! one, so a crash mid-save leaves the previous library intact. Files from older
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
+pub mod profiles;
 pub mod torrent_files;
 pub mod v1;
 pub mod watch;
@@ -486,6 +487,12 @@ pub struct Library {
     /// Recently watched Live TV channel IDs (most recent first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub iptv_recent: Vec<String>,
+    /// Local household profiles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<profiles::HouseholdProfile>,
+    /// Active household profile id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub active_profile: String,
 }
 
 impl Default for Library {
@@ -498,6 +505,8 @@ impl Default for Library {
             blocklist: Vec::new(),
             iptv_favorites: Vec::new(),
             iptv_recent: Vec::new(),
+            profiles: Vec::new(),
+            active_profile: String::new(),
         }
     }
 }

@@ -173,6 +173,9 @@ pub fn show(
                 });
 
                 section(ui, width, Icon::SlidersHorizontal, "Profiles", |ui| {
+                    household_profiles(ui, snap, actions);
+                    ui.add_space(12.0);
+                    divider(ui);
                     profiles(ui, &mut draft.profiles);
                     ui.add_space(12.0);
                     divider(ui);
@@ -279,6 +282,70 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
                 .fill(ACCENT),
         );
     }
+}
+
+fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    ui.add_space(6.0);
+    ui.label(RichText::new("Household profiles").size(15.0).strong());
+    ui.label(
+        RichText::new("Separate Continue Watching, Watchlist, and watched history while sharing downloads and sources.")
+            .size(12.5)
+            .color(MUTED),
+    );
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        for p in &snap.household_profiles {
+            let active = p.id == snap.active_profile.id;
+            let label = if p.kids_safe {
+                format!("{} (Kids)", p.name)
+            } else {
+                p.name.clone()
+            };
+            if theme::pill(ui, &label, active).clicked() && !active {
+                actions.push(Action::Send(Command::SwitchProfile(p.id.clone())));
+            }
+            if p.id != "default"
+                && ui
+                    .small_button(icons::icon(Icon::Trash2))
+                    .on_hover_text("Delete profile")
+                    .clicked()
+            {
+                actions.push(Action::Send(Command::DeleteProfile(p.id.clone())));
+            }
+            ui.add_space(4.0);
+        }
+    });
+    ui.add_space(8.0);
+    let name_id = ui.make_persistent_id("new-household-profile-name");
+    let kids_id = ui.make_persistent_id("new-household-profile-kids");
+    let mut name = ui.data_mut(|d| d.get_temp::<String>(name_id).unwrap_or_default());
+    let mut kids = ui.data_mut(|d| d.get_temp::<bool>(kids_id).unwrap_or(false));
+    ui.horizontal(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut name)
+                .hint_text("New profile name (e.g. Kids)")
+                .desired_width(200.0),
+        );
+        ui.checkbox(&mut kids, "Kids mode (hide NSFW Live TV)");
+        if ui
+            .add_enabled(
+                !name.trim().is_empty(),
+                egui::Button::new(icons::with_label(Icon::Plus, "Add profile")),
+            )
+            .clicked()
+        {
+            actions.push(Action::Send(Command::CreateProfile {
+                name: name.trim().to_owned(),
+                kids_safe: kids,
+            }));
+            name.clear();
+            kids = false;
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(name_id, name);
+        d.insert_temp(kids_id, kids);
+    });
 }
 
 /// Releases that stalled or were blocked from the stream picker, newest first,

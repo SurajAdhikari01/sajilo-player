@@ -666,6 +666,40 @@ impl SajiloApp {
                     self.go(Screen::Settings);
                 }
                 ui.add_space(6.0);
+                let (active_profile, all_profiles) = {
+                    let s = self.snapshot.borrow();
+                    (s.active_profile.clone(), s.household_profiles.clone())
+                };
+                let prof_icon = if active_profile.kids_safe {
+                    Icon::Shield
+                } else {
+                    Icon::User
+                };
+                let prof_btn = ui
+                    .button(icons::with_label(prof_icon, &active_profile.name))
+                    .on_hover_text("Switch household profile");
+                egui::Popup::menu(&prof_btn).show(|ui| {
+                    for p in &all_profiles {
+                        let label = if p.kids_safe {
+                            format!("{} (Kids)", p.name)
+                        } else {
+                            p.name.clone()
+                        };
+                        if ui
+                            .selectable_label(p.id == active_profile.id, label)
+                            .clicked()
+                        {
+                            self.send(Command::SwitchProfile(p.id.clone()));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Manage profiles…").clicked() {
+                        self.go(Screen::Settings);
+                        ui.close();
+                    }
+                });
+                ui.add_space(6.0);
                 let offline_on = self.snapshot.borrow().settings.offline_mode;
                 if theme::pill(
                     ui,

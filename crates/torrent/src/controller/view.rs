@@ -100,6 +100,17 @@ pub enum Command {
     },
     /// Toggle Travel / Offline Mode.
     SetOfflineMode(bool),
+    /// Switch the active local household profile.
+    SwitchProfile(String),
+    /// Create a new local household profile.
+    CreateProfile {
+        /// Display name.
+        name: String,
+        /// Whether to enable Kids/NSFW filtering.
+        kids_safe: bool,
+    },
+    /// Delete a non-default local household profile.
+    DeleteProfile(String),
     /// Mark one video of a title watched or unwatched; `None` marks every known one.
     SetVideoWatched {
         /// Title id.
@@ -708,6 +719,21 @@ pub struct Snapshot {
     pub subtitle_style_own: bool,
     /// True when recent network requests failed (automatic offline detection).
     pub auto_offline: bool,
+    /// All local household profiles.
+    pub household_profiles: Vec<ProfileView>,
+    /// Currently active household profile.
+    pub active_profile: ProfileView,
+}
+
+/// Summary of one local household profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileView {
+    /// Profile identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Whether Kids/NSFW filtering is enabled.
+    pub kids_safe: bool,
 }
 
 /// A Live TV channel shown on the TV screen.
@@ -877,6 +903,25 @@ impl Controller {
             };
             (settings_arc, discover_arc, addons_arc, tv_arc)
         };
+        let active_entry = self.library.active_profile_entry();
+        let active_profile = ProfileView {
+            id: active_entry.id,
+            name: active_entry.name,
+            kids_safe: active_entry.kids_safe,
+        };
+        let household_profiles = if self.library.profiles.is_empty() {
+            vec![active_profile.clone()]
+        } else {
+            self.library
+                .profiles
+                .iter()
+                .map(|p| ProfileView {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    kids_safe: p.kids_safe,
+                })
+                .collect()
+        };
         self.snapshot.send_replace(Snapshot {
             titles,
             upcoming: self.upcoming(),
@@ -909,6 +954,8 @@ impl Controller {
                 .and_then(|id| self.library.title(id))
                 .is_some_and(|t| t.subtitle_style.is_some()),
             auto_offline: self.auto_offline,
+            household_profiles,
+            active_profile,
         });
     }
 

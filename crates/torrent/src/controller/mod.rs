@@ -570,6 +570,30 @@ impl Controller {
                 self.library.settings.offline_mode = on;
                 self.dirty = true;
             }
+            Command::SwitchProfile(id) => {
+                if self.library.switch_profile(&id) {
+                    self.dirty = true;
+                    if !self.library.settings.iptv_sources.is_empty() {
+                        self.load_iptv(false);
+                    }
+                }
+            }
+            Command::CreateProfile { name, kids_safe } => {
+                let id = self.library.create_profile(&name, kids_safe);
+                self.library.switch_profile(&id);
+                self.dirty = true;
+                if !self.library.settings.iptv_sources.is_empty() {
+                    self.load_iptv(false);
+                }
+            }
+            Command::DeleteProfile(id) => {
+                if self.library.delete_profile(&id) {
+                    self.dirty = true;
+                    if !self.library.settings.iptv_sources.is_empty() {
+                        self.load_iptv(false);
+                    }
+                }
+            }
             Command::SetVideoWatched {
                 title,
                 video_key,
