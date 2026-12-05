@@ -27,6 +27,8 @@ pub enum Command {
     },
     /// Drop a torrent from `Snapshot::choosing` without adding it.
     CancelAdd(String),
+    /// Load a library download again after it failed (see `ShowView::load_error`).
+    RetryLoad(String),
     /// How many episodes to download ahead for one show; `None` follows Settings and
     /// `Some(usize::MAX)` downloads the whole show.
     SetShowLookahead {
@@ -454,6 +456,11 @@ pub struct ShowView {
     pub history: Vec<SwarmSample>,
     /// Torrent error, if any.
     pub error: Option<String>,
+    /// While `loading`, how much of the files on disk has been checked, 0 to 1;
+    /// `None` while the torrent itself is still being fetched.
+    pub check_progress: Option<f32>,
+    /// Why loading the torrent failed; `Command::RetryLoad` tries again.
+    pub load_error: Option<String>,
     /// Episodes in watch order.
     pub episodes: Vec<EpisodeView>,
     /// This show's own download-ahead count, if it overrides Settings.
@@ -710,6 +717,12 @@ impl Controller {
             seen: 0,
             history: Vec::new(),
             error: None,
+            check_progress: if self.loading.contains(&show.id) {
+                self.engine.check_progress(&show.id)
+            } else {
+                None
+            },
+            load_error: self.load_errors.get(&show.id).cloned(),
             episodes: Vec::new(),
         };
         let Some(loaded) = self.loaded.get(&show.id) else {

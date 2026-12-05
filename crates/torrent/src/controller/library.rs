@@ -25,6 +25,32 @@ impl Controller {
         });
     }
 
+    /// Starts loading every download in the library.
+    pub(super) fn load_saved(&mut self) {
+        let saved: Vec<String> = self
+            .library
+            .downloads
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        for id in saved {
+            self.retry_load(&id);
+        }
+    }
+
+    /// Loads a library download's torrent (again), unless it is loaded or loading.
+    pub(super) fn retry_load(&mut self, id: &str) {
+        if self.loaded.contains_key(id) || self.loading.contains(id) {
+            return;
+        }
+        let Some(source) = self.library.download(id).map(|d| d.source.clone()) else {
+            return;
+        };
+        self.load_errors.remove(id);
+        self.loading.insert(id.to_owned());
+        self.spawn_add(source);
+    }
+
     /// The title's name, else the torrent's.
     pub(super) fn display_name(&self, download_id: &str) -> Option<String> {
         self.library
@@ -55,6 +81,7 @@ impl Controller {
                     .map(|s| s.id.clone());
                 if let Some(id) = known {
                     self.loading.remove(&id);
+                    self.load_errors.insert(id, format!("{e:#}"));
                 }
                 self.stream_targets.remove(&added.source);
                 return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
@@ -111,6 +138,7 @@ impl Controller {
     ) -> anyhow::Result<()> {
         let id = handle.info_hash().as_string();
         self.loading.remove(&id);
+        self.load_errors.remove(&id);
         // Taken now, so a failure below doesn't leave it behind.
         let stream_target = self.stream_targets.remove(source);
         let mut videos = Engine::videos(&handle)?;

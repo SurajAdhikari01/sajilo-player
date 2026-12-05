@@ -35,14 +35,12 @@ pub fn show(
         None => banner(ui, show, actions),
     }
 
+    if let Some(error) = &show.load_error {
+        load_failed(ui, show, error, actions);
+        return;
+    }
     if show.loading {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            ui.spinner();
-            ui.label(
-                RichText::new("Fetching the torrent and checking files on disk…").color(MUTED),
-            );
-        });
+        loading_status(ui, show);
         return;
     }
     if show.episodes.is_empty() {
@@ -252,6 +250,71 @@ fn playing_header(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
                 }
             });
         });
+    });
+}
+
+/// What loading the torrent is doing: fetching it, or checking the files on disk
+/// with a bar for how far along it is.
+fn loading_status(ui: &mut Ui, show: &ShowView) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.spinner();
+        let text = show.check_progress.map_or_else(
+            || "Fetching the torrent…".to_owned(),
+            |p| format!("Checking files on disk…  {:.0}%", p * 100.0),
+        );
+        ui.label(RichText::new(text).color(MUTED));
+    });
+    if let Some(progress) = show.check_progress {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.add(
+                egui::ProgressBar::new(progress)
+                    .desired_width(320.0)
+                    .desired_height(6.0)
+                    .fill(ACCENT),
+            );
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.label(
+                RichText::new("Episodes on disk play once the check finishes.")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+        });
+    }
+}
+
+/// Loading the torrent failed: why, and a button to try again.
+fn load_failed(ui: &mut Ui, show: &ShowView, error: &str, actions: &mut Vec<Action>) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.label(
+            RichText::new(icons::with_label(
+                Icon::TriangleAlert,
+                "Couldn't load this torrent",
+            ))
+            .size(15.0)
+            .color(theme::ERROR),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.add(Label::new(RichText::new(error).color(MUTED)).wrap());
+    });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        if theme::primary_button(ui, &icons::with_label(Icon::RotateCw, "Retry")).clicked() {
+            actions.push(Action::Send(torrent::controller::Command::RetryLoad(
+                show.id.clone(),
+            )));
+        }
     });
 }
 

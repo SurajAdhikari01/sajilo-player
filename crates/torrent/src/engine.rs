@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
     AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session, SessionOptions,
-    SessionPersistenceConfig,
+    SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -160,6 +160,26 @@ impl Engine {
             .context("torrent was not added")?;
         handle.wait_until_initialized().await?;
         Ok(handle)
+    }
+
+    /// How much of the torrent `info_hash` has been checked against the files on
+    /// disk, from 0 to 1, while it starts up; `None` when it is not being checked
+    /// (not in the session yet, still fetching its metadata, or running).
+    #[must_use]
+    pub fn check_progress(&self, info_hash: &str) -> Option<f32> {
+        let id = TorrentIdOrHash::parse(info_hash).ok()?;
+        let stats = self.session.get(id)?.stats();
+        if !matches!(stats.state, TorrentStatsState::Initializing { .. }) || stats.total_bytes == 0
+        {
+            return None;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            reason = "a share for display"
+        )]
+        let share = (stats.progress_bytes as f64 / stats.total_bytes as f64).clamp(0.0, 1.0) as f32;
+        Some(share)
     }
 
     /// Removes a torrent from the session, optionally deleting its files.

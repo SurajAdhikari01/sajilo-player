@@ -129,6 +129,7 @@ pub async fn run(
         torrents_dir: data_dir.join("torrents"),
         loaded: HashMap::new(),
         loading: HashSet::new(),
+        load_errors: HashMap::new(),
         adding: Vec::new(),
         last_error: player
             .as_ref()
@@ -177,16 +178,7 @@ pub async fn run(
         server_status: ServerStatus::default(),
     };
     controller.sync_server().await;
-    let saved: Vec<(String, String)> = controller
-        .library
-        .downloads
-        .iter()
-        .map(|s| (s.id.clone(), s.source.clone()))
-        .collect();
-    for (id, source) in saved {
-        controller.loading.insert(id);
-        controller.spawn_add(source);
-    }
+    controller.load_saved();
     controller
         .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
         .await;
@@ -230,6 +222,8 @@ struct Controller {
     loaded: HashMap<String, Loaded>,
     /// Shows already in the library that are being (re)loaded.
     loading: HashSet<String>,
+    /// Downloads whose torrent failed to load, with why.
+    load_errors: HashMap<String, String>,
     /// New links being resolved; not in the library yet.
     adding: Vec<String>,
     player: Option<Player>,
@@ -393,6 +387,7 @@ impl Controller {
                 self.dirty = true;
                 self.apply_plan(&show).await?;
             }
+            Command::RetryLoad(show) => self.retry_load(&show),
             Command::RemoveShow { show, delete_files } => {
                 self.remove_show(&show, delete_files).await?;
             }
