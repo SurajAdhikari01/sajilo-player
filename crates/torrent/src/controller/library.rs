@@ -510,6 +510,22 @@ impl Controller {
     }
 
     pub(super) async fn clean_cache_to(&mut self, limit_bytes: u64) -> anyhow::Result<()> {
+        let now = crate::library::now_secs();
+        let mut expired_titles = Vec::new();
+        for title in &self.library.titles {
+            if title.keep_downloaded
+                && !planner::is_offline_pinned(title.keep_downloaded, title.offline_until, now)
+            {
+                expired_titles.push(title.id.clone());
+            }
+        }
+        for id in expired_titles {
+            if let Some(t) = self.library.title_mut(&id) {
+                t.keep_downloaded = false;
+                t.offline_until = None;
+                self.dirty = true;
+            }
+        }
         let busy: HashSet<&str> = self
             .playing
             .iter()
@@ -523,6 +539,9 @@ impl Controller {
             .iter()
             .map(|d| {
                 let title = self.library.title(&d.title_id);
+                let pinned_offline = title.is_some_and(|t| {
+                    planner::is_offline_pinned(t.keep_downloaded, t.offline_until, now)
+                });
                 planner::Cached {
                     id: &d.id,
                     bytes: self.bytes_on_disk(&d.id),
@@ -530,8 +549,7 @@ impl Controller {
                         .last_used_at
                         .max(d.added_at)
                         .max(title.map_or(0, |t| t.last_watched_at)),
-                    pinned: busy.contains(d.id.as_str())
-                        || title.is_some_and(|t| t.keep_downloaded),
+                    pinned: busy.contains(d.id.as_str()) || pinned_offline,
                 }
             })
             .collect();

@@ -340,6 +340,42 @@ impl QualityProfile {
     }
 }
 
+/// How long a title marked for offline playback stays protected from cache eviction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfflineExpiry {
+    /// Keep offline for `N` days from now.
+    Days(u32),
+    /// Keep offline until the user removes it manually.
+    Forever,
+}
+
+impl OfflineExpiry {
+    /// Computes the Unix timestamp (seconds) when protection expires, or `None` for forever.
+    #[must_use]
+    pub const fn until_secs(self, now_secs: u64) -> Option<u64> {
+        match self {
+            Self::Days(days) => Some(now_secs.saturating_add(days as u64 * 86_400)),
+            Self::Forever => None,
+        }
+    }
+}
+
+/// Whether a title's offline protection is still active at `now_secs`.
+#[must_use]
+pub const fn is_offline_pinned(
+    keep_downloaded: bool,
+    offline_until: Option<u64>,
+    now_secs: u64,
+) -> bool {
+    if !keep_downloaded {
+        return false;
+    }
+    match offline_until {
+        Some(until) => now_secs < until,
+        None => true,
+    }
+}
+
 /// What a profile looks at in one release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Release<'a> {
@@ -824,6 +860,20 @@ mod tests {
     fn pinned_downloads_are_never_evicted() {
         let all = [cached("kept", 500, 1, true), cached("other", 50, 2, false)];
         assert_eq!(evict(&all, 100), ["other"]);
+    }
+
+    #[test]
+    fn offline_expiry_controls_pinning() {
+        let now = 1_000_000;
+        let seven_days = OfflineExpiry::Days(7).until_secs(now);
+        assert!(is_offline_pinned(true, seven_days, now + 86_400));
+        assert!(!is_offline_pinned(true, seven_days, now + 8 * 86_400));
+        assert!(is_offline_pinned(
+            true,
+            OfflineExpiry::Forever.until_secs(now),
+            now + 999 * 86_400
+        ));
+        assert!(!is_offline_pinned(false, None, now));
     }
 
     #[test]

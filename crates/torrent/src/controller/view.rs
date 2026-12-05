@@ -91,6 +91,15 @@ pub enum Command {
         /// New value.
         keep: bool,
     },
+    /// Download a title for offline use with an optional auto-expiry (`None` removes offline protection).
+    SetOffline {
+        /// Title id.
+        title: String,
+        /// Expiry window, or `None` to stop keeping offline.
+        expiry: Option<crate::planner::OfflineExpiry>,
+    },
+    /// Toggle Travel / Offline Mode.
+    SetOfflineMode(bool),
     /// Mark one video of a title watched or unwatched; `None` marks every known one.
     SetVideoWatched {
         /// Title id.
@@ -612,6 +621,8 @@ pub struct TitleView {
     pub last_watched_at: u64,
     /// Protected from cleanup.
     pub keep_downloaded: bool,
+    /// Optional Unix timestamp (seconds) when offline protection expires.
+    pub offline_until: Option<u64>,
     /// On the Watchlist.
     pub watchlist: bool,
     /// One of the Favorites.
@@ -635,6 +646,10 @@ pub struct TitleView {
 }
 
 /// Everything the window draws.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent snapshot status flags for the UI"
+)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// Titles in the library.
@@ -691,6 +706,8 @@ pub struct Snapshot {
     pub subtitle_style: crate::player::SubtitleStyle,
     /// What is playing has a subtitle style of its own.
     pub subtitle_style_own: bool,
+    /// True when recent network requests failed (automatic offline detection).
+    pub auto_offline: bool,
 }
 
 /// A Live TV channel shown on the TV screen.
@@ -796,6 +813,7 @@ impl Controller {
                     added_at: title.added_at,
                     last_watched_at: title.last_watched_at,
                     keep_downloaded: title.keep_downloaded,
+                    offline_until: title.offline_until,
                     watchlist: title.watchlist,
                     favorite: title.favorite,
                     follow: title.follow,
@@ -890,6 +908,7 @@ impl Controller {
                 .as_deref()
                 .and_then(|id| self.library.title(id))
                 .is_some_and(|t| t.subtitle_style.is_some()),
+            auto_offline: self.auto_offline,
         });
     }
 

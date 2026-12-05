@@ -607,6 +607,18 @@ impl SajiloApp {
                     self.go(Screen::Settings);
                 }
                 ui.add_space(6.0);
+                let offline_on = self.snapshot.borrow().settings.offline_mode;
+                if theme::pill(
+                    ui,
+                    &icons::with_label(Icon::HardDrive, "Offline"),
+                    offline_on,
+                )
+                .on_hover_text("Travel / Offline Mode: show only titles ready on this device.")
+                .clicked()
+                {
+                    self.send(Command::SetOfflineMode(!offline_on));
+                }
+                ui.add_space(6.0);
                 let add = egui::Button::new(
                     RichText::new(icons::with_label(Icon::Plus, "Add"))
                         .size(13.5)

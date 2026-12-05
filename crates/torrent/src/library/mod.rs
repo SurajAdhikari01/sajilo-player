@@ -102,6 +102,9 @@ pub struct Settings {
     /// Whether the first-run welcome wizard has been completed or skipped.
     #[serde(default)]
     pub onboarding_done: bool,
+    /// Travel / Offline Mode: hide remote-only content and show locally playable files.
+    #[serde(default)]
+    pub offline_mode: bool,
 }
 
 /// How the picture fills the player when their shapes differ.
@@ -156,6 +159,7 @@ impl Default for Settings {
             iptv_sources: Vec::new(),
             iptv_show_nsfw: false,
             onboarding_done: false,
+            offline_mode: false,
         }
     }
 }
@@ -288,6 +292,9 @@ pub struct Title {
     pub subtitle_style: Option<crate::player::SubtitleStyle>,
     /// Never clean up its downloaded files.
     pub keep_downloaded: bool,
+    /// Optional Unix timestamp (seconds) after which offline protection expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_until: Option<u64>,
     /// On the viewer's Watchlist.
     pub watchlist: bool,
     /// One of the viewer's Favorites.

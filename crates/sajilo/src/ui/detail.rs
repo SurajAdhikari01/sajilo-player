@@ -384,6 +384,9 @@ fn header(
                 }));
             }
         }
+        if in_library {
+            offline_control(ui, title, actions);
+        }
         if in_library && profiles.len() > 1 {
             profile_choice(ui, title, profiles, actions);
         }
@@ -397,6 +400,53 @@ fn header(
             TEXT.gamma_multiply(0.85),
             3,
         );
+    }
+}
+
+fn offline_control(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
+    use torrent::planner::OfflineExpiry;
+    if title.keep_downloaded {
+        let label = icons::with_label(Icon::HardDrive, "Saved offline");
+        if theme::pill(ui, &label, true)
+            .on_hover_text("Protected from cache cleanup. Click to remove offline protection.")
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SetOffline {
+                title: title.id.clone(),
+                expiry: None,
+            }));
+        }
+        egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
+            .selected_text(match title.offline_until {
+                Some(_) => "Auto-expire",
+                None => "Until removed",
+            })
+            .show_ui(ui, |ui| {
+                for (label, expiry) in [
+                    ("7 days", OfflineExpiry::Days(7)),
+                    ("30 days", OfflineExpiry::Days(30)),
+                    ("Until removed", OfflineExpiry::Forever),
+                ] {
+                    if ui.button(label).clicked() {
+                        actions.push(Action::Send(Command::SetOffline {
+                            title: title.id.clone(),
+                            expiry: Some(expiry),
+                        }));
+                    }
+                }
+            });
+    } else if theme::pill(
+        ui,
+        &icons::with_label(Icon::Download, "Download for Offline"),
+        false,
+    )
+    .on_hover_text("Keep downloaded files on this device (defaults to 30 days).")
+    .clicked()
+    {
+        actions.push(Action::Send(Command::SetOffline {
+            title: title.id.clone(),
+            expiry: Some(OfflineExpiry::Days(30)),
+        }));
     }
 }
 

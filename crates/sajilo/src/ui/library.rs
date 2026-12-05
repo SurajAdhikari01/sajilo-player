@@ -105,7 +105,12 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let mut sort: Sort = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let shelf_id = id.with("shelf");
     let mut shelf: Shelf = ui.data_mut(|d| d.get_temp(shelf_id)).unwrap_or_default();
-    let mut titles: Vec<&TitleView> = snap.titles.iter().filter(|t| shelf.keeps(t)).collect();
+    let offline = snap.settings.offline_mode || snap.auto_offline;
+    let mut titles: Vec<&TitleView> = snap
+        .titles
+        .iter()
+        .filter(|t| shelf.keeps(t) && (!offline || t.bytes_on_disk > 0))
+        .collect();
 
     ui.add_space(28.0);
     ui.horizontal(|ui| {

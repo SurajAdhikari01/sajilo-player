@@ -234,6 +234,7 @@ pub async fn run(
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
+        auto_offline: false,
     };
     controller.sync_server().await;
     controller.load_saved();
@@ -332,6 +333,8 @@ struct Controller {
     last_publish: Instant,
     /// When the download cache was last trimmed to its size limit.
     last_cleanup: Instant,
+    /// Whether recent network requests failed (automatic offline detection).
+    auto_offline: bool,
     /// When each failed torrent was last started again.
     last_revive: HashMap<String, Instant>,
     /// Links the viewer added by hand, whose videos they get to pick once loaded.
@@ -528,6 +531,9 @@ impl Controller {
             Command::SetKeepDownloaded { title, keep } => {
                 if let Some(t) = self.library.title_mut(&title) {
                     t.keep_downloaded = keep;
+                    if !keep {
+                        t.offline_until = None;
+                    }
                     self.dirty = true;
                 }
                 let ids: Vec<String> = self
@@ -538,6 +544,31 @@ impl Controller {
                 for id in ids {
                     self.apply_plan(&id).await?;
                 }
+            }
+            Command::SetOffline { title, expiry } => {
+                let now = crate::library::now_secs();
+                if let Some(t) = self.library.title_mut(&title) {
+                    if let Some(exp) = expiry {
+                        t.keep_downloaded = true;
+                        t.offline_until = exp.until_secs(now);
+                    } else {
+                        t.keep_downloaded = false;
+                        t.offline_until = None;
+                    }
+                    self.dirty = true;
+                }
+                let ids: Vec<String> = self
+                    .library
+                    .downloads_of(&title)
+                    .map(|d| d.id.clone())
+                    .collect();
+                for id in ids {
+                    self.apply_plan(&id).await?;
+                }
+            }
+            Command::SetOfflineMode(on) => {
+                self.library.settings.offline_mode = on;
+                self.dirty = true;
             }
             Command::SetVideoWatched {
                 title,
@@ -737,6 +768,19 @@ impl Controller {
         Ok(())
     }
 
+    fn handle_title_search_reply(&mut self, query: &str, found: crate::discovery::Found) {
+        if found.results.is_empty() && !found.failures.is_empty() {
+            self.auto_offline = true;
+        } else if !found.results.is_empty() {
+            self.auto_offline = false;
+        }
+        if query == self.title_search.query {
+            self.title_search.loading = false;
+            self.title_search.results = found.results;
+            self.title_search.failures = found.failures;
+        }
+    }
+
     async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
             CatalogReply::AddonManifest {
@@ -752,11 +796,7 @@ impl Controller {
                 return self.streams_found(&title_id, &video_key, found).await;
             }
             CatalogReply::Titles(query, found) => {
-                if query == self.title_search.query {
-                    self.title_search.loading = false;
-                    self.title_search.results = found.results;
-                    self.title_search.failures = found.failures;
-                }
+                self.handle_title_search_reply(&query, found);
                 return Ok(());
             }
             CatalogReply::TitleDetails(id, found) => {
