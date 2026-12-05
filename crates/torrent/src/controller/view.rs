@@ -644,7 +644,7 @@ pub struct Snapshot {
     /// Links still being resolved into torrents.
     pub adding: Vec<String>,
     /// Current settings.
-    pub settings: Settings,
+    pub settings: std::sync::Arc<Settings>,
     /// Whether the video player started; when false, `last_error` says why.
     pub player_ready: bool,
     /// The show id and file id playing now.
@@ -654,11 +654,11 @@ pub struct Snapshot {
     /// Set once startup has finished.
     pub ready: bool,
     /// TMDB rows for Discover.
-    pub discover: DiscoverView,
+    pub discover: std::sync::Arc<DiscoverView>,
     /// Sajilo's own Torznab API.
     pub server: ServerStatus,
     /// Installed Stremio add-ons.
-    pub addons: AddonsView,
+    pub addons: std::sync::Arc<AddonsView>,
     /// The stream picker.
     pub streams: StreamsView,
     /// Title search.
@@ -674,7 +674,7 @@ pub struct Snapshot {
     /// Subtitle search results.
     pub subtitle_search: SubtitleSearchView,
     /// Live TV catalog and liveness state.
-    pub tv: TvView,
+    pub tv: std::sync::Arc<TvView>,
     /// Currently playing Live TV channel, if any.
     pub now_playing_live: Option<TvChannelView>,
     /// Torrents waiting for the viewer to choose which videos to add.
@@ -831,19 +831,45 @@ impl Controller {
         };
         let titles = self.title_views();
         let playing_title = self.playing_title_id();
+        let addons = self.addons_view();
+        let tv = self.tv_view();
+        let (settings_arc, discover_arc, addons_arc, tv_arc) = {
+            let prev = self.snapshot.borrow();
+            let settings_arc = if *prev.settings == self.library.settings {
+                std::sync::Arc::clone(&prev.settings)
+            } else {
+                std::sync::Arc::new(self.library.settings.clone())
+            };
+            let discover_arc = if *prev.discover == self.discover {
+                std::sync::Arc::clone(&prev.discover)
+            } else {
+                std::sync::Arc::new(self.discover.clone())
+            };
+            let addons_arc = if *prev.addons == addons {
+                std::sync::Arc::clone(&prev.addons)
+            } else {
+                std::sync::Arc::new(addons)
+            };
+            let tv_arc = if *prev.tv == tv {
+                std::sync::Arc::clone(&prev.tv)
+            } else {
+                std::sync::Arc::new(tv)
+            };
+            (settings_arc, discover_arc, addons_arc, tv_arc)
+        };
         self.snapshot.send_replace(Snapshot {
             titles,
             upcoming: self.upcoming(),
             shows,
             adding,
-            settings: self.library.settings.clone(),
+            settings: settings_arc,
             player_ready: self.player.is_some(),
             now_playing: self.playing.clone(),
             last_error: self.last_error.clone(),
             ready: true,
-            discover: self.discover.clone(),
+            discover: discover_arc,
             server: self.server_status.clone(),
-            addons: self.addons_view(),
+            addons: addons_arc,
             streams: self.streams.clone(),
             title_search: self.title_search.clone(),
             detail: self.detail_view(),
@@ -852,7 +878,7 @@ impl Controller {
             marks: crate::player::marks(&self.file.chapters, self.file.duration),
             lab,
             subtitle_search: self.subtitle_search.clone(),
-            tv: self.tv_view(),
+            tv: tv_arc,
             now_playing_live: self.now_playing_live_view(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             notice: self.notice.clone(),

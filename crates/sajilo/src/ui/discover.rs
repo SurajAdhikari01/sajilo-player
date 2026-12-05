@@ -84,7 +84,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         }
         let place = (index > 0, index + 1 < shown.len());
         if let Some(change) = row_controls(ui, heading, place) {
-            let mut settings = snap.settings.clone();
+            let mut settings = (*snap.settings).clone();
             match change {
                 RowChange::Up => settings.discover_rows.move_row(&shown, heading, true),
                 RowChange::Down => settings.discover_rows.move_row(&shown, heading, false),
@@ -110,7 +110,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .button(icons::with_label(Icon::Eye, "Show them"))
                 .clicked()
             {
-                let mut settings = snap.settings.clone();
+                let mut settings = (*snap.settings).clone();
                 settings.discover_rows.hidden.clear();
                 actions.push(Action::UpdateSettings(settings));
             }

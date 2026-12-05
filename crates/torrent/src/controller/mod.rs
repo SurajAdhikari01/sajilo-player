@@ -179,6 +179,8 @@ pub async fn run(
         playing: None,
         pending_play: None,
         dirty: false,
+        save_task: None,
+        last_save: Instant::now(),
         snapshot,
         added_tx,
         meta_tx,
@@ -239,7 +241,7 @@ pub async fn run(
         .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
         .await;
     controller.finish_measurement();
-    controller.save();
+    controller.flush_save().await;
     Ok(())
 }
 
@@ -310,6 +312,8 @@ struct Controller {
     playing: Option<(String, usize)>,
     pending_play: Option<(String, usize)>,
     dirty: bool,
+    save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    last_save: Instant,
     last_error: Option<String>,
     snapshot: watch::Sender<Snapshot>,
     added_tx: mpsc::Sender<Added>,
@@ -841,17 +845,53 @@ impl Controller {
             self.last_cleanup = Instant::now();
             self.clean_cache().await?;
         }
-        if self.dirty {
+        if self
+            .save_task
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(task) = self.save_task.take()
+        {
+            self.record_save_result(task.await);
+        }
+        if self.dirty
+            && self.save_task.is_none()
+            && self.last_save.elapsed() >= Duration::from_secs(2)
+        {
             self.save();
         }
         self.publish();
         Ok(())
     }
 
+    fn record_save_result(&mut self, result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => self.last_error = Some(format!("couldn't save library: {e:#}")),
+            Err(e) => self.last_error = Some(format!("library save task failed: {e}")),
+        }
+    }
+
     fn save(&mut self) {
-        match self.library.save(&self.library_path) {
-            Ok(()) => self.dirty = false,
-            Err(e) => self.last_error = Some(format!("couldn't save library: {e:#}")),
+        if self.save_task.is_some() {
+            return;
+        }
+        let library = self.library.clone();
+        let path = self.library_path.clone();
+        self.dirty = false;
+        self.last_save = Instant::now();
+        self.save_task = Some(tokio::task::spawn_blocking(move || library.save(&path)));
+    }
+
+    async fn flush_save(&mut self) {
+        if let Some(task) = self.save_task.take() {
+            self.record_save_result(task.await);
+        }
+        if self.dirty {
+            let library = self.library.clone();
+            let path = self.library_path.clone();
+            self.dirty = false;
+            let result = tokio::task::spawn_blocking(move || library.save(&path)).await;
+            self.record_save_result(result);
         }
     }
 }
