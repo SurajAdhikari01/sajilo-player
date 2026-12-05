@@ -60,13 +60,19 @@ impl Controller {
             card.id.clone(),
         );
         tokio::spawn(async move {
-            let found = crate::discovery::details(base, key, addons).await;
+            let found = crate::discovery::details(base, key, addons)
+                .await
+                .map(Box::new);
             let _closed_receiver_is_fine = tx.send(CatalogReply::TitleDetails(id, found)).await;
         });
     }
 
     /// Details arrived: show them, and fill in the library's copy of the title.
-    pub(super) fn title_details(&mut self, id: &str, found: anyhow::Result<crate::library::Title>) {
+    pub(super) fn title_details(
+        &mut self,
+        id: &str,
+        found: anyhow::Result<Box<crate::library::Title>>,
+    ) {
         if self.detail.id != id {
             return;
         }
@@ -88,7 +94,7 @@ impl Controller {
                     }
                     self.dirty = true;
                 }
-                self.detail.title = Some(title);
+                self.detail.title = Some(*title);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "title details");

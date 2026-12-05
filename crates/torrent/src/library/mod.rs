@@ -225,6 +225,10 @@ pub struct Title {
     pub preferred_audio_lang: Option<String>,
     /// Subtitle language to pick for this title, overriding Settings.
     pub preferred_subtitle_lang: Option<String>,
+    /// The audio and subtitle tracks the viewer last switched to, picked again in
+    /// each episode.
+    #[serde(skip_serializing_if = "crate::player::TrackMemory::is_empty")]
+    pub tracks: crate::player::TrackMemory,
     /// Episodes to download ahead, overriding Settings; `usize::MAX` for all.
     pub lookahead: Option<usize>,
     /// Never clean up its downloaded files.

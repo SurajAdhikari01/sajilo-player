@@ -55,7 +55,7 @@ enum CatalogReply {
     AddonTested(String, Result<String, String>),
     Streams(String, String, crate::streams::Found),
     Titles(String, crate::discovery::Found),
-    TitleDetails(String, anyhow::Result<crate::library::Title>),
+    TitleDetails(String, anyhow::Result<Box<crate::library::Title>>),
     AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
     TmdbShelves(anyhow::Result<Vec<(String, Vec<crate::discovery::TitleCard>)>>),
@@ -109,7 +109,6 @@ pub async fn run(
     let (meta_tx, meta_rx) = mpsc::channel(16);
     let (catalog_tx, catalog_rx) = mpsc::channel(8);
     let lab_path = data_dir.join("lab").join("plays.jsonl");
-    let subtitles_dir = data_dir.join("subtitles");
     let lab_records = lab::load(&lab_path).unwrap_or_else(|e| {
         tracing::warn!(path = %lab_path.display(), error = %e, "reading playback measurements; starting over");
         Vec::new()
@@ -146,9 +145,10 @@ pub async fn run(
         last_publish: Instant::now(),
         last_cleanup: Instant::now(),
         last_revive: HashMap::new(),
-        subtitles_dir,
+        subtitles_dir: data_dir.join("subtitles"),
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
+        tracks: TrackState::default(),
         inspecting: HashSet::new(),
         choosing: Vec::new(),
         addons: crate::addon::store::AddonStore::load(&data_dir.join("addons.json"))
@@ -257,6 +257,17 @@ struct Controller {
     /// The current file has shown its first frame, so positions are real (not the 0
     /// mpv reports before jumping to the resume point).
     position_trusted: bool,
+    tracks: TrackState,
+}
+
+/// The playing file's tracks.
+#[derive(Default)]
+struct TrackState {
+    /// As mpv last reported them.
+    list: Vec<crate::player::Track>,
+    /// The title's remembered tracks were applied, so later switches are the
+    /// viewer's own.
+    settled: bool,
 }
 
 impl Controller {

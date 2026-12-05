@@ -7,6 +7,7 @@
 use anyhow::Context as _;
 use libmpv2::Format;
 use libmpv2::events::{Event, PropertyData};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use libmpv2::Mpv;
@@ -35,6 +36,326 @@ pub enum PlayerEvent {
     Finished,
     /// Playback was stopped and nothing is loaded.
     Closed,
+    /// The file's audio, subtitle and video tracks, or which of them is selected,
+    /// changed.
+    Tracks(Vec<Track>),
+}
+
+/// What a track carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackKind {
+    /// Sound.
+    Audio,
+    /// Subtitles.
+    Subtitle,
+    /// Picture, or anything else mpv lists.
+    Video,
+}
+
+/// One track of the file, as mpv lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    /// mpv's id for the track, unique within its kind.
+    pub id: i64,
+    /// What the track carries.
+    pub kind: TrackKind,
+    /// Language tag, as the file gives it (`en`, `eng`, `jpn`); may be empty.
+    pub lang: String,
+    /// The track's own name, such as "Signs & Songs"; may be empty.
+    pub title: String,
+    /// Codec name, such as `aac` or `ass`.
+    pub codec: String,
+    /// Marked as forced (subtitles for foreign-language lines only).
+    pub forced: bool,
+    /// Loaded from a separate file rather than the video.
+    pub external: bool,
+    /// Playing now.
+    pub selected: bool,
+}
+
+/// What a chosen track looks like, so the same track can be found in the next
+/// episode, whose track ids may differ.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackSignature {
+    /// Language tag; empty when the track has none.
+    pub lang: String,
+    /// The track's own name; empty when it has none or it says nothing.
+    pub title: String,
+    /// Codec name.
+    pub codec: String,
+    /// Marked as forced.
+    pub forced: bool,
+}
+
+/// The viewer's subtitle choice for a title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleChoice {
+    /// Subtitles turned off.
+    Off,
+    /// A track like this one.
+    Track(TrackSignature),
+}
+
+/// The audio and subtitle tracks the viewer picked for a title, applied to each of
+/// its episodes. `None` leaves that choice to the language preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackMemory {
+    /// The audio track.
+    pub audio: Option<TrackSignature>,
+    /// The subtitle track, or Off.
+    pub subtitle: Option<SubtitleChoice>,
+}
+
+impl TrackMemory {
+    /// Whether nothing is remembered.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.audio.is_none() && self.subtitle.is_none()
+    }
+
+    /// Takes in the viewer's switch from `before` to `after`: only a kind whose
+    /// selection changed is remembered, so mpv's own first pick never is. Returns
+    /// whether anything changed.
+    pub fn learn(&mut self, before: &[Track], after: &[Track]) -> bool {
+        let old = self.clone();
+        if let Some(Switch::To(track)) = switched(before, after, TrackKind::Audio)
+            && let Some(signature) = TrackSignature::of(track)
+        {
+            self.audio = Some(signature);
+        }
+        match switched(before, after, TrackKind::Subtitle) {
+            Some(Switch::Off) => self.subtitle = Some(SubtitleChoice::Off),
+            Some(Switch::To(track)) => {
+                if let Some(signature) = TrackSignature::of(track) {
+                    self.subtitle = Some(SubtitleChoice::Track(signature));
+                }
+            }
+            None => {}
+        }
+        *self != old
+    }
+
+    /// The track ids to select in a newly loaded file, for each kind whose remembered
+    /// choice differs from what mpv picked.
+    #[must_use]
+    pub fn selection(&self, tracks: &[Track]) -> Selection {
+        let current = |kind| {
+            tracks
+                .iter()
+                .find(|t| t.kind == kind && t.selected)
+                .map(|t| t.id)
+        };
+        let audio = self
+            .audio
+            .as_ref()
+            .and_then(|want| best_match(tracks, TrackKind::Audio, want))
+            .filter(|&id| current(TrackKind::Audio) != Some(id));
+        let subtitle = match &self.subtitle {
+            None => None,
+            Some(SubtitleChoice::Off) => Some(SubtitleSwitch::Off),
+            Some(SubtitleChoice::Track(want)) => {
+                best_match(tracks, TrackKind::Subtitle, want).map(SubtitleSwitch::To)
+            }
+        }
+        .filter(|switch| current(TrackKind::Subtitle) != switch.id());
+        Selection { audio, subtitle }
+    }
+}
+
+/// Tracks to switch to; `None` leaves a kind as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// The audio track id.
+    pub audio: Option<i64>,
+    /// The subtitle track, or Off.
+    pub subtitle: Option<SubtitleSwitch>,
+}
+
+/// A subtitle track to switch to, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleSwitch {
+    /// Turn subtitles off.
+    Off,
+    /// The track with this id.
+    To(i64),
+}
+
+impl SubtitleSwitch {
+    const fn id(self) -> Option<i64> {
+        match self {
+            Self::Off => None,
+            Self::To(id) => Some(id),
+        }
+    }
+}
+
+/// How the selected track of one kind changed.
+enum Switch<'a> {
+    Off,
+    To(&'a Track),
+}
+
+impl Selection {
+    /// Marks the switched tracks selected in `tracks`, as mpv will soon report them.
+    pub fn apply_to(self, tracks: &mut [Track]) {
+        let mut switch = |kind, id: Option<i64>| {
+            for track in tracks.iter_mut().filter(|t| t.kind == kind) {
+                track.selected = Some(track.id) == id;
+            }
+        };
+        if let Some(id) = self.audio {
+            switch(TrackKind::Audio, Some(id));
+        }
+        if let Some(subtitle) = self.subtitle {
+            switch(TrackKind::Subtitle, subtitle.id());
+        }
+    }
+}
+
+impl TrackSignature {
+    /// The signature of a track, or `None` when nothing could find it again: an
+    /// external file with no language (its name is the episode's file name).
+    #[must_use]
+    pub fn of(track: &Track) -> Option<Self> {
+        let title = if track.external || !meaningful_title(&track.title) {
+            String::new()
+        } else {
+            track.title.trim().to_owned()
+        };
+        let lang = track.lang.trim().to_ascii_lowercase();
+        if lang.is_empty() && title.is_empty() {
+            return None;
+        }
+        Some(Self {
+            lang,
+            title,
+            codec: track.codec.clone(),
+            forced: track.forced,
+        })
+    }
+}
+
+/// How the selected track of `kind` changed between the two lists, if it did.
+fn switched<'a>(before: &[Track], after: &'a [Track], kind: TrackKind) -> Option<Switch<'a>> {
+    let selected = |list: &[Track]| {
+        list.iter()
+            .find(|t| t.kind == kind && t.selected)
+            .map(|t| t.id)
+    };
+    let (was, now) = (selected(before), selected(after));
+    if was == now || after.iter().all(|t| t.kind != kind) {
+        return None;
+    }
+    Some(
+        now.and_then(|id| after.iter().find(|t| t.kind == kind && t.id == id))
+            .map_or(Switch::Off, Switch::To),
+    )
+}
+
+/// The track of `kind` most like `want`. Its language must match (when `want` has
+/// one); then a forced flag, name and codec that match count, in that order.
+fn best_match(tracks: &[Track], kind: TrackKind, want: &TrackSignature) -> Option<i64> {
+    tracks
+        .iter()
+        .filter(|t| t.kind == kind)
+        .filter_map(|t| {
+            let have = TrackSignature::of(t)?;
+            if !same_language(&have.lang, &want.lang) {
+                return None;
+            }
+            let named = !want.title.is_empty() && have.title.eq_ignore_ascii_case(&want.title);
+            if want.lang.is_empty() && !named {
+                return None;
+            }
+            let score = u8::from(have.forced == want.forced) * 4
+                + u8::from(named) * 2
+                + u8::from(have.codec == want.codec);
+            Some((score, t.id))
+        })
+        // The first of equally good tracks wins: files list the main one first.
+        .fold(None, |best: Option<(u8, i64)>, (score, id)| match best {
+            Some((top, _)) if top >= score => best,
+            _ => Some((score, id)),
+        })
+        .map(|(_, id)| id)
+}
+
+/// Whether two language tags name the same language: `en`, `eng` and `en-US`
+/// are all English.
+fn same_language(a: &str, b: &str) -> bool {
+    language_key(a) == language_key(b)
+}
+
+fn language_key(tag: &str) -> String {
+    const TWO_LETTER: &[(&str, &[&str])] = &[
+        ("ar", &["ara"]),
+        ("de", &["ger", "deu"]),
+        ("en", &["eng"]),
+        ("es", &["spa"]),
+        ("fr", &["fre", "fra"]),
+        ("hi", &["hin"]),
+        ("it", &["ita"]),
+        ("ja", &["jpn"]),
+        ("ko", &["kor"]),
+        ("nl", &["dut", "nld"]),
+        ("pl", &["pol"]),
+        ("pt", &["por"]),
+        ("ru", &["rus"]),
+        ("tr", &["tur"]),
+        ("zh", &["chi", "zho"]),
+    ];
+    let tag = tag.trim().to_ascii_lowercase();
+    let base = tag.split(['-', '_']).next().unwrap_or_default();
+    TWO_LETTER
+        .iter()
+        .find(|(_, three)| three.contains(&base))
+        .map_or_else(|| base.to_owned(), |(two, _)| (*two).to_owned())
+}
+
+/// Whether a track's name says something: files often name tracks after their
+/// language or extension, which another episode may not repeat.
+fn meaningful_title(title: &str) -> bool {
+    let title = title.trim().to_ascii_lowercase();
+    !title.is_empty()
+        && !["sub", "srt", "idx", "ass", "subtitle", "subtitles"].contains(&title.as_str())
+}
+
+/// Reads mpv's `track-list`, given as JSON.
+#[must_use]
+pub fn parse_tracks(json: &str) -> Vec<Track> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Raw {
+        id: i64,
+        #[serde(rename = "type")]
+        kind: String,
+        lang: String,
+        title: String,
+        codec: String,
+        forced: bool,
+        external: bool,
+        selected: bool,
+    }
+    let raw: Vec<Raw> = serde_json::from_str(json).unwrap_or_default();
+    raw.into_iter()
+        .map(|r| Track {
+            id: r.id,
+            kind: match r.kind.as_str() {
+                "audio" => TrackKind::Audio,
+                "sub" => TrackKind::Subtitle,
+                _ => TrackKind::Video,
+            },
+            lang: r.lang,
+            title: r.title,
+            codec: r.codec,
+            forced: r.forced,
+            external: r.external,
+            selected: r.selected,
+        })
+        .collect()
 }
 
 /// mpv options: render through the app (`vo=libmpv`), keep the last frame at the end
@@ -76,6 +397,8 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("paused-for-cache", Format::Flag, 3),
     ("eof-reached", Format::Flag, 4),
     ("idle-active", Format::Flag, 5),
+    // Node properties arrive as JSON when observed as strings.
+    ("track-list", Format::String, 6),
 ];
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
@@ -178,6 +501,30 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("adding subtitle: {e}"))
     }
 
+    /// Switches tracks; see [`Selection`].
+    ///
+    /// # Errors
+    /// Fails when mpv rejects a track.
+    pub fn select(&self, selection: Selection) -> anyhow::Result<()> {
+        if let Some(id) = selection.audio {
+            self.mpv
+                .set_property("aid", id)
+                .map_err(|e| anyhow::anyhow!("choosing audio track {id}: {e}"))?;
+        }
+        match selection.subtitle {
+            None => {}
+            Some(SubtitleSwitch::Off) => self
+                .mpv
+                .set_property("sid", "no")
+                .map_err(|e| anyhow::anyhow!("turning subtitles off: {e}"))?,
+            Some(SubtitleSwitch::To(id)) => self
+                .mpv
+                .set_property("sid", id)
+                .map_err(|e| anyhow::anyhow!("choosing subtitle track {id}: {e}"))?,
+        }
+        Ok(())
+    }
+
     /// Stops playback and unloads the file.
     ///
     /// # Errors
@@ -225,6 +572,9 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
             }
             ("eof-reached", PropertyData::Flag(true)) => Some(PlayerEvent::Finished),
             ("idle-active", PropertyData::Flag(true)) => Some(PlayerEvent::Closed),
+            ("track-list", PropertyData::Str(json)) => {
+                Some(PlayerEvent::Tracks(parse_tracks(json)))
+            }
             _ => None,
         },
         _ => None,
@@ -281,6 +631,157 @@ mod tests {
         assert_eq!(
             map_event(&Event::PlaybackRestart),
             Some(PlayerEvent::Started)
+        );
+    }
+
+    fn track(id: i64, kind: TrackKind, lang: &str, title: &str, selected: bool) -> Track {
+        Track {
+            id,
+            kind,
+            lang: lang.to_owned(),
+            title: title.to_owned(),
+            codec: if kind == TrackKind::Audio {
+                "aac"
+            } else {
+                "ass"
+            }
+            .to_owned(),
+            forced: false,
+            external: false,
+            selected,
+        }
+    }
+
+    /// A dual-audio anime episode: Japanese is mpv's pick, English the alternative;
+    /// full subtitles and Signs & Songs.
+    fn anime(audio: i64, sub: Option<i64>) -> Vec<Track> {
+        vec![
+            track(1, TrackKind::Video, "", "", true),
+            track(1, TrackKind::Audio, "jpn", "", audio == 1),
+            track(2, TrackKind::Audio, "eng", "", audio == 2),
+            track(
+                1,
+                TrackKind::Subtitle,
+                "eng",
+                "Full Subtitles",
+                sub == Some(1),
+            ),
+            track(
+                2,
+                TrackKind::Subtitle,
+                "eng",
+                "Signs & Songs",
+                sub == Some(2),
+            ),
+        ]
+    }
+
+    #[test]
+    fn reads_the_track_list() {
+        let json = r#"[{"id":1,"type":"video","codec":"h264","selected":true},
+            {"id":1,"type":"audio","lang":"jpn","codec":"aac","selected":true,"default":true},
+            {"id":2,"type":"sub","lang":"eng","title":"Signs","codec":"ass","forced":true,"external":false,"selected":false}]"#;
+        let tracks = parse_tracks(json);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[1].kind, TrackKind::Audio);
+        assert!(tracks[1].selected);
+        assert_eq!(tracks[2].title, "Signs");
+        assert!(tracks[2].forced);
+        assert_eq!(parse_tracks("not json"), Vec::new());
+        assert_eq!(
+            map_event(&change("track-list", PropertyData::Str("[]"))),
+            Some(PlayerEvent::Tracks(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn remembers_only_what_the_viewer_switched() {
+        let mut memory = TrackMemory::default();
+        // A new file: mpv's own pick is not learned.
+        assert!(!memory.learn(&[], &[]));
+        assert!(!memory.learn(&anime(1, Some(1)), &anime(1, Some(1))));
+        assert!(memory.is_empty());
+        // Switching to English audio remembers only the audio.
+        assert!(memory.learn(&anime(1, Some(1)), &anime(2, Some(1))));
+        assert_eq!(memory.audio.as_ref().map(|a| a.lang.as_str()), Some("eng"));
+        assert_eq!(memory.subtitle, None);
+        // Then Signs & Songs.
+        assert!(memory.learn(&anime(2, Some(1)), &anime(2, Some(2))));
+        assert!(matches!(
+            &memory.subtitle,
+            Some(SubtitleChoice::Track(sub)) if sub.title == "Signs & Songs"
+        ));
+        // And off.
+        assert!(memory.learn(&anime(2, Some(2)), &anime(2, None)));
+        assert_eq!(memory.subtitle, Some(SubtitleChoice::Off));
+    }
+
+    #[test]
+    fn picks_the_remembered_tracks_in_the_next_episode() {
+        let mut memory = TrackMemory::default();
+        memory.learn(&anime(1, Some(1)), &anime(2, Some(1)));
+        memory.learn(&anime(2, Some(1)), &anime(2, Some(2)));
+        // The next episode lists its tracks in another order, with other ids.
+        let mut next = anime(1, Some(1));
+        next.swap(3, 4);
+        next[3].id = 7;
+        assert_eq!(
+            memory.selection(&next),
+            Selection {
+                audio: Some(2),
+                subtitle: Some(SubtitleSwitch::To(7)),
+            }
+        );
+        // Nothing to switch when mpv already picked them.
+        assert_eq!(memory.selection(&anime(2, Some(2))), Selection::default());
+        // Once applied, mpv's report of the switch teaches nothing new.
+        let mut applied = next.clone();
+        memory.selection(&next).apply_to(&mut applied);
+        let before = memory.clone();
+        assert!(!memory.learn(&applied, &applied));
+        assert_eq!(memory, before);
+        // Off is applied as off.
+        memory.subtitle = Some(SubtitleChoice::Off);
+        assert_eq!(
+            memory.selection(&anime(2, Some(1))).subtitle,
+            Some(SubtitleSwitch::Off)
+        );
+        assert_eq!(memory.selection(&anime(2, None)).subtitle, None);
+    }
+
+    #[test]
+    fn matches_languages_loosely_and_prefers_the_same_kind_of_track() {
+        assert!(same_language("en", "eng"));
+        assert!(same_language("en-US", "ENG"));
+        assert!(same_language("fre", "fra"));
+        assert!(!same_language("en", "ja"));
+        let want = TrackSignature {
+            lang: "eng".into(),
+            title: String::new(),
+            codec: "ass".into(),
+            forced: true,
+        };
+        let mut tracks = vec![
+            track(1, TrackKind::Subtitle, "en", "Full", false),
+            track(2, TrackKind::Subtitle, "en", "Forced", false),
+            track(3, TrackKind::Subtitle, "es", "", false),
+        ];
+        tracks[1].forced = true;
+        assert_eq!(best_match(&tracks, TrackKind::Subtitle, &want), Some(2));
+        // No English at all: leave it to the language preferences.
+        tracks.retain(|t| t.lang == "es");
+        assert_eq!(best_match(&tracks, TrackKind::Subtitle, &want), None);
+    }
+
+    #[test]
+    fn external_tracks_without_a_language_are_not_remembered() {
+        let mut external = track(5, TrackKind::Subtitle, "", "Show.S01E02.srt", true);
+        external.external = true;
+        assert_eq!(TrackSignature::of(&external), None);
+        external.lang = "en".into();
+        assert_eq!(
+            TrackSignature::of(&external).map(|s| s.title),
+            Some(String::new())
         );
     }
 }

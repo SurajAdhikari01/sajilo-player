@@ -8,7 +8,7 @@ use anyhow::Context as _;
 use crate::engine::Engine;
 use crate::lab::{self, Measurement, PlayRecord};
 use crate::library::{now_secs, watch as titles};
-use crate::player::{Languages, PlayerEvent};
+use crate::player::{Languages, PlayerEvent, Selection, Track};
 use crate::stream_server;
 
 use super::{Controller, HISTORY_SECS, SwarmSample, episode_label, ratio};
@@ -73,6 +73,7 @@ impl Controller {
         self.playing = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.position_trusted = false;
+        self.forget_tracks();
         self.streams.message = None;
         // A streamed title joins the library so its progress is kept.
         let mut saved = title.clone();
@@ -92,6 +93,7 @@ impl Controller {
         };
         if matches!(event, PlayerEvent::Started) {
             self.position_trusted = true;
+            self.settle_tracks();
             return;
         }
         let threshold = self.library.settings.watched_threshold;
@@ -121,6 +123,13 @@ impl Controller {
     }
 
     pub(super) async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
+        let event = match event {
+            PlayerEvent::Tracks(tracks) => {
+                self.on_tracks(tracks);
+                return Ok(());
+            }
+            other => other,
+        };
         let Some((show, file_id)) = self.playing.clone() else {
             self.handle_direct_player(&event);
             return Ok(());
@@ -138,8 +147,11 @@ impl Controller {
             }
         }
         match event {
-            PlayerEvent::Started => self.position_trusted = true,
-            PlayerEvent::Buffering { .. } => {}
+            PlayerEvent::Started => {
+                self.position_trusted = true;
+                self.settle_tracks();
+            }
+            PlayerEvent::Buffering { .. } | PlayerEvent::Tracks(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
                 let crossed =
@@ -184,6 +196,65 @@ impl Controller {
             }
         }
         Ok(())
+    }
+
+    /// A new file is loading: its tracks are not known yet.
+    fn forget_tracks(&mut self) {
+        self.tracks = super::TrackState::default();
+    }
+
+    /// The title playing now, streamed or downloaded.
+    fn playing_title_id(&self) -> Option<String> {
+        match (&self.playing, &self.playing_direct) {
+            (Some((show, _)), _) => self.library.title_of(show).map(|t| t.id.clone()),
+            (None, Some((title, _))) => Some(title.clone()),
+            (None, None) => None,
+        }
+    }
+
+    /// mpv listed the tracks again: once the title's remembered tracks are applied,
+    /// a switch is the viewer's choice and is remembered for the title.
+    fn on_tracks(&mut self, tracks: Vec<Track>) {
+        let before = std::mem::replace(&mut self.tracks.list, tracks);
+        if !self.tracks.settled {
+            self.settle_tracks();
+            return;
+        }
+        let Some(id) = self.playing_title_id() else {
+            return;
+        };
+        if let Some(title) = self.library.title_mut(&id)
+            && title.tracks.learn(&before, &self.tracks.list)
+        {
+            tracing::debug!(title = %id, memory = ?title.tracks, "remembered tracks");
+            self.dirty = true;
+        }
+    }
+
+    /// Switches a newly started file to the title's remembered tracks, once both its
+    /// first frame and its track list are in.
+    fn settle_tracks(&mut self) {
+        if self.tracks.settled || !self.position_trusted || self.tracks.list.is_empty() {
+            return;
+        }
+        self.tracks.settled = true;
+        let Some(title) = self
+            .playing_title_id()
+            .and_then(|id| self.library.title(&id))
+        else {
+            return;
+        };
+        let selection = title.tracks.selection(&self.tracks.list);
+        if selection == Selection::default() {
+            return;
+        }
+        let Some(player) = &self.player else {
+            return;
+        };
+        match player.select(selection) {
+            Ok(()) => selection.apply_to(&mut self.tracks.list),
+            Err(e) => tracing::warn!(error = format!("{e:#}"), "choosing remembered tracks"),
+        }
     }
 
     /// Records a second of swarm stats and refreshes piece maps for every loaded torrent.
@@ -325,6 +396,7 @@ impl Controller {
             ..PlayRecord::default()
         };
         self.position_trusted = false;
+        self.forget_tracks();
         let measurement = Measurement::new(record, Instant::now(), start);
         self.finish_measurement();
         self.measurement = Some((show.to_owned(), file_id, measurement));
