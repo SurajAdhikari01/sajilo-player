@@ -618,6 +618,11 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         mpv.set_property("alang", languages.audio)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Reset any Live TV headers so they never leak onto normal playback.
+        mpv.set_property("referrer", "")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("user-agent", "libmpv")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         // `sub-files` applies to the next file loaded; `change-list ... append` takes one
         // item verbatim, so URLs with ':' are safe.
         mpv.command("change-list", &["sub-files", "clr", ""])
@@ -628,6 +633,35 @@ impl Player {
         }
         mpv.command("loadfile", &[url, "replace"])
             .map_err(|e| anyhow::anyhow!("loading video: {e}"))?;
+        mpv.set_property("pause", false)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(())
+    }
+
+    /// Loads a Live TV stream with optional `Referer` and `User-Agent` headers.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects a property or the `loadfile` command.
+    pub fn load_live(
+        &self,
+        url: &str,
+        title: &str,
+        referrer: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mpv = self.mpv;
+        mpv.set_property("start", "0")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("force-media-title", title)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("referrer", referrer.unwrap_or(""))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("user-agent", user_agent.unwrap_or("libmpv"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.command("change-list", &["sub-files", "clr", ""])
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.command("loadfile", &[url, "replace"])
+            .map_err(|e| anyhow::anyhow!("loading live stream: {e}"))?;
         mpv.set_property("pause", false)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
