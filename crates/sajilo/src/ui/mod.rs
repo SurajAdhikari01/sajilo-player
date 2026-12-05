@@ -1897,6 +1897,7 @@ fn subtitle_query_for(snap: &Snapshot) -> SubtitleQuery {
         },
         season: playing.and_then(|(show, ep)| ep.season.filter(|_| show.is_series)),
         episode: playing.and_then(|(show, ep)| ep.episode.filter(|_| show.is_series)),
+        imdb_id: None,
     }
 }
 

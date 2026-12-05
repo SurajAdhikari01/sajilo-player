@@ -1,0 +1,199 @@
+//! Finding and loading subtitles by themselves when a video has none in the
+//! viewer's languages.
+
+use crate::player::SubtitleChoice;
+use crate::subtitles::{self, SubtitleHit, SubtitleQuery};
+
+use super::{CatalogReply, Controller};
+
+/// What a background search needs, gathered while the controller is borrowed.
+struct Ask {
+    api_key: String,
+    query: SubtitleQuery,
+    release: String,
+    addons: Option<(
+        crate::library::TitleKind,
+        String,
+        Vec<subtitles::AddonSource>,
+    )>,
+    local_addons: Vec<String>,
+}
+
+impl Controller {
+    /// Names what is playing, so a late answer for another video is ignored.
+    fn playing_token(&self) -> Option<String> {
+        match (&self.playing, &self.playing_direct) {
+            (Some((show, file)), _) => Some(format!("{show}#{file}")),
+            (None, Some((title, key))) => Some(format!("{title}#{key}")),
+            (None, None) => None,
+        }
+    }
+
+    /// Once a video's tracks are in: when it has no subtitles in a preferred
+    /// language (and the viewer didn't turn them off for the title), looks for
+    /// some, once per video per run.
+    pub(super) fn fetch_missing_subtitles(&mut self) {
+        let languages = self.library.settings.subtitle_languages.clone();
+        if !self.library.settings.auto_subtitles
+            || subtitles::has_wanted_track(&self.file.tracks, &languages)
+        {
+            return;
+        }
+        let Some(token) = self.playing_token() else {
+            return;
+        };
+        if self.auto_subtitled.contains(&token) {
+            return;
+        }
+        let Some(ask) = self.subtitle_ask(&languages) else {
+            return;
+        };
+        self.auto_subtitled.insert(token.clone());
+        tracing::info!(video = %token, "no subtitles in a preferred language; looking for some");
+        let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
+        tokio::spawn(async move {
+            let found = find_and_fetch(ask, &languages, &dir).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::AutoSubtitle(token, found)).await;
+        });
+    }
+
+    /// Where and what to search for the playing video; `None` when the title's
+    /// subtitles are off or there is nowhere to search.
+    fn subtitle_ask(&self, languages: &str) -> Option<Ask> {
+        let title_id = self.playing_title_id()?;
+        let title = self.library.title(&title_id)?;
+        if matches!(title.tracks.subtitle, Some(SubtitleChoice::Off)) {
+            return None;
+        }
+        let (release, key) = match (&self.playing, &self.playing_direct) {
+            (Some((download, file)), _) => {
+                let d = self.library.download(download)?;
+                let path = self
+                    .loaded
+                    .get(download)
+                    .and_then(|l| l.videos.iter().find(|v| v.file_id == *file))
+                    .map_or_else(|| d.name.clone(), |v| v.path.clone());
+                (path, d.video_key(*file))
+            }
+            (None, Some((_, key))) => (title.name.clone(), key.clone()),
+            (None, None) => return None,
+        };
+        let api_key = self
+            .library
+            .settings
+            .opensubtitles_api_key
+            .trim()
+            .to_owned();
+        let addons = self.playing_video().map(|(kind, video_id)| {
+            let addons: Vec<subtitles::AddonSource> = self
+                .addons
+                .serving("subtitles", kind.stremio(), &video_id)
+                .map(|a| subtitles::AddonSource {
+                    name: a.manifest.name.clone(),
+                    base: a.base(),
+                    allow_local: a.allow_local,
+                })
+                .collect();
+            (kind, video_id, addons)
+        });
+        if api_key.is_empty() && addons.as_ref().is_none_or(|(_, _, a)| a.is_empty()) {
+            return None;
+        }
+        let episode = crate::library::parse_episode_key(&key);
+        Some(Ask {
+            api_key,
+            query: SubtitleQuery {
+                text: title.name.clone(),
+                languages: languages.to_owned(),
+                season: episode.map(|(s, _)| s),
+                episode: episode.map(|(_, e)| e),
+                imdb_id: title
+                    .imdb_id
+                    .clone()
+                    .or_else(|| title.id.starts_with("tt").then(|| title.id.clone())),
+            },
+            release,
+            addons,
+            local_addons: self
+                .addons
+                .addons
+                .iter()
+                .filter(|a| a.allow_local)
+                .map(|a| a.manifest.name.clone())
+                .collect(),
+        })
+    }
+
+    /// Loads the subtitle found for the video `token` names, if it still plays.
+    pub(super) fn auto_subtitle_found(
+        &mut self,
+        token: &str,
+        found: anyhow::Result<Option<(String, SubtitleHit)>>,
+    ) {
+        if self.playing_token().as_deref() != Some(token) {
+            return;
+        }
+        let (path, hit) = match found {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                tracing::info!(video = %token, "no subtitles found in a preferred language");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(video = %token, error = format!("{e:#}"), "fetching subtitles");
+                return;
+            }
+        };
+        let Some(player) = &self.player else {
+            return;
+        };
+        match player.add_subtitle(&path) {
+            Ok(()) => {
+                let language = if hit.language.is_empty() {
+                    "Subtitles".to_owned()
+                } else {
+                    format!("{} subtitles", hit.language.to_uppercase())
+                };
+                self.set_notice(format!("Added {language} from {}.", hit.source), None);
+            }
+            Err(e) => tracing::warn!(error = format!("{e:#}"), "loading fetched subtitles"),
+        }
+    }
+}
+
+/// Searches OpenSubtitles and add-ons, picks the best hit and fetches it: a saved
+/// file's path, or an add-on's checked link.
+async fn find_and_fetch(
+    ask: Ask,
+    languages: &str,
+    dir: &std::path::Path,
+) -> anyhow::Result<Option<(String, SubtitleHit)>> {
+    let mut hits = Vec::new();
+    if !ask.api_key.is_empty() {
+        match subtitles::search(&ask.api_key, &ask.query).await {
+            Ok(found) => hits.extend(found),
+            Err(e) => tracing::warn!(error = format!("{e:#}"), "OpenSubtitles search"),
+        }
+    }
+    if let Some((kind, video_id, addons)) = ask.addons.filter(|(_, _, a)| !a.is_empty()) {
+        hits.extend(subtitles::from_addons(addons, kind.stremio(), &video_id, languages).await);
+    }
+    let Some(best) = subtitles::pick_best(&hits, &ask.release, languages).cloned() else {
+        return Ok(None);
+    };
+    let path = match &best.url {
+        Some(url) => {
+            let parsed = reqwest::Url::parse(url)
+                .map_err(|_| anyhow::anyhow!("the subtitle's link isn't valid"))?;
+            crate::indexer::guard::check(&parsed, ask.local_addons.contains(&best.source))
+                .await
+                .map_err(|e| anyhow::anyhow!("won't open that subtitle: {e}"))?;
+            url.clone()
+        }
+        None => subtitles::download(&ask.api_key, &best, dir)
+            .await?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    Ok(Some((path, best)))
+}

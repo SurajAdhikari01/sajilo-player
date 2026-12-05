@@ -161,7 +161,7 @@ impl Controller {
         self.play_stream(failed.request, next).await
     }
 
-    fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
+    pub(super) fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
         let id = self.notice.as_ref().map_or(1, |n| n.id + 1);
         self.notice = Some(Notice {
             id,

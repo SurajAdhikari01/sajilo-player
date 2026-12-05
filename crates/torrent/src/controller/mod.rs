@@ -6,6 +6,7 @@
 //! being watched and finished episodes are cleaned up.
 
 mod addons;
+mod auto_subtitles;
 mod catalog;
 mod failover;
 mod library;
@@ -87,6 +88,9 @@ enum CatalogReply {
     SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
     /// A subtitle ready to load: a saved file's path or a checked link.
     SubtitleDownload(i64, anyhow::Result<String>),
+    /// A subtitle found by itself for the video playing as the token says: a
+    /// path or link and what it is, or nothing suitable.
+    AutoSubtitle(String, anyhow::Result<Option<(String, SubtitleHit)>>),
 }
 
 struct Loaded {
@@ -191,6 +195,7 @@ pub async fn run(
         failover: None,
         attempts: 0,
         notice: None,
+        auto_subtitled: HashSet::new(),
         playing_direct: None,
         addon_install: false,
         addon_busy: Vec::new(),
@@ -232,6 +237,8 @@ struct Controller {
     attempts: u64,
     /// What the window shows with an Undo button.
     notice: Option<Notice>,
+    /// Videos subtitles were already looked for this run, by playing token.
+    auto_subtitled: HashSet<String>,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
     addons: crate::addon::store::AddonStore,
@@ -739,6 +746,7 @@ impl Controller {
                     Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
                 }
             }
+            CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
             CatalogReply::SubtitleDownload(file_id, saved) => {
                 self.subtitle_search.loading = false;
                 let added = saved.and_then(|path| {

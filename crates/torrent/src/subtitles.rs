@@ -115,6 +115,71 @@ fn wanted_language(lang: &str, languages: &str) -> bool {
         .any(|w| *w == lang || prefix(w) == prefix(&lang))
 }
 
+/// Whether the file already has a subtitle track in one of `languages`.
+///
+/// Forced tracks (only the foreign-language lines) don't count; an unlabelled
+/// track does, as it may well be in the right language. Nothing is missing when
+/// no language is wanted.
+#[must_use]
+pub fn has_wanted_track(tracks: &[crate::player::Track], languages: &str) -> bool {
+    languages.split(',').all(|l| l.trim().is_empty())
+        || tracks.iter().any(|t| {
+            t.kind == crate::player::TrackKind::Subtitle
+                && !t.forced
+                && (t.lang.is_empty() || wanted_language(&t.lang, languages))
+        })
+}
+
+/// The hit to load for a video from release `release`: in the first of
+/// `languages` that any hit has, then made for the most similar release, then
+/// not for the hard of hearing, then the most downloaded.
+#[must_use]
+pub fn pick_best<'a>(
+    hits: &'a [SubtitleHit],
+    release: &str,
+    languages: &str,
+) -> Option<&'a SubtitleHit> {
+    let wanted: Vec<&str> = languages
+        .split(',')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let ours = release_tokens(release);
+    hits.iter()
+        .filter_map(|hit| {
+            let order = if wanted.is_empty() {
+                0
+            } else {
+                wanted
+                    .iter()
+                    .position(|w| wanted_language(&hit.language, w))?
+            };
+            let shared = release_tokens(&hit.release)
+                .iter()
+                .filter(|t| ours.contains(t))
+                .count();
+            Some((order, std::cmp::Reverse(shared), hit))
+        })
+        .min_by_key(|(order, shared, hit)| {
+            (
+                *order,
+                *shared,
+                hit.hearing_impaired,
+                std::cmp::Reverse(hit.downloads),
+            )
+        })
+        .map(|(_, _, hit)| hit)
+}
+
+/// The lowercase words of a release name worth comparing (`1080p`, `web`, `ntb`).
+fn release_tokens(release: &str) -> Vec<String> {
+    release
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
 /// What to search for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SubtitleQuery {
@@ -126,6 +191,8 @@ pub struct SubtitleQuery {
     pub season: Option<u32>,
     /// Episode number, for episodes.
     pub episode: Option<u32>,
+    /// The film's or series' IMDB id (`tt…`); searched instead of `text` when given.
+    pub imdb_id: Option<String>,
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
@@ -140,10 +207,19 @@ fn client() -> anyhow::Result<reqwest::Client> {
 /// # Errors
 /// Fails on network errors or when the key is rejected.
 pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<SubtitleHit>> {
-    let mut params: Vec<(&str, String)> = vec![
-        ("query", query.text.clone()),
-        ("order_by", "download_count".to_owned()),
-    ];
+    let mut params: Vec<(&str, String)> = vec![("order_by", "download_count".to_owned())];
+    let imdb = query
+        .imdb_id
+        .as_deref()
+        .and_then(|id| id.strip_prefix("tt"))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map(|n| n.trim_start_matches('0').to_owned());
+    match imdb {
+        // An episode's own IMDb id is rarely known; its series' one is.
+        Some(id) if query.season.is_some() => params.push(("parent_imdb_id", id)),
+        Some(id) => params.push(("imdb_id", id)),
+        None => params.push(("query", query.text.clone())),
+    }
     let languages = normalize_languages(&query.languages);
     if !languages.is_empty() {
         params.push(("languages", languages));
@@ -328,5 +404,62 @@ mod tests {
             "My.Show..S1.E2.7.en.srt"
         );
         assert_eq!(safe_file_name("x.ass", "../bad", 1), "x.1.und.ass");
+    }
+
+    fn track(lang: &str, forced: bool) -> crate::player::Track {
+        crate::player::Track {
+            id: 1,
+            kind: crate::player::TrackKind::Subtitle,
+            lang: lang.to_owned(),
+            title: String::new(),
+            codec: "subrip".to_owned(),
+            forced,
+            external: false,
+            selected: false,
+        }
+    }
+
+    #[test]
+    fn notices_missing_subtitle_languages() {
+        assert!(!has_wanted_track(&[], "en"));
+        assert!(has_wanted_track(&[track("eng", false)], "en,eng"));
+        assert!(
+            !has_wanted_track(&[track("eng", true)], "en"),
+            "forced only"
+        );
+        assert!(!has_wanted_track(&[track("jpn", false)], "en"));
+        assert!(
+            has_wanted_track(&[track("", false)], "en"),
+            "unlabelled counts"
+        );
+        assert!(has_wanted_track(&[], " "), "nothing wanted");
+    }
+
+    #[test]
+    fn picks_the_best_subtitle() {
+        let hit = |id, lang: &str, release: &str, downloads, hi| SubtitleHit {
+            file_id: id,
+            language: lang.to_owned(),
+            release: release.to_owned(),
+            downloads,
+            hearing_impaired: hi,
+            ..SubtitleHit::default()
+        };
+        let hits = [
+            hit(1, "es", "Suits.S04E02.1080p.WEB.h264-NTb", 9000, false),
+            hit(2, "en", "Suits.S04E02.HDTV.x264-KILLERS", 5000, false),
+            hit(3, "en", "Suits.S04E02.1080p.WEB.h264-NTb", 100, true),
+            hit(4, "en", "Suits.S04E02.1080p.WEB.h264-NTb", 90, false),
+        ];
+        let release = "Suits.S04E02.1080p.WEB.h264-NTb.mkv";
+        let best = |langs| pick_best(&hits, release, langs).map(|h| h.file_id);
+        assert_eq!(best("en,es"), Some(4), "same release, not SDH");
+        assert_eq!(best("es,en"), Some(1), "language order first");
+        assert_eq!(best("fr"), None);
+        assert_eq!(
+            best(""),
+            Some(1),
+            "any language: same release, most downloaded"
+        );
     }
 }

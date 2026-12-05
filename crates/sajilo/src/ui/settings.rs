@@ -123,6 +123,13 @@ pub fn show(
             });
 
             section(ui, width, Icon::Captions, "Subtitles", |ui| {
+                row(
+                    ui,
+                    "Find missing subtitles",
+                    "When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.",
+                    |ui| switch(ui, &mut draft.auto_subtitles),
+                );
+                divider(ui);
                 subtitle_style(ui, &mut draft.subtitle_style);
             });
 
