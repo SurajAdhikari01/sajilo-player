@@ -16,6 +16,7 @@
 
 pub mod addon;
 pub mod calendar;
+pub mod cast;
 pub mod controller;
 pub mod discovery;
 pub mod engine;
