@@ -186,7 +186,7 @@ fn ease(t: f32) -> f32 {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 enum Screen {
     Home,
     Title(String),
@@ -1437,8 +1437,27 @@ impl SajiloApp {
     }
 }
 
+/// A frame slower than this freezes the window noticeably, so it is logged.
+const SLOW_FRAME: Duration = Duration::from_millis(250);
+
 impl eframe::App for SajiloApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let started = Instant::now();
+        self.draw(ui, frame);
+        let took = started.elapsed();
+        if took > SLOW_FRAME {
+            tracing::warn!(
+                ms = took.as_millis(),
+                screen = ?self.screen,
+                frame = ui.ctx().cumulative_frame_nr(),
+                "slow frame"
+            );
+        }
+    }
+}
+
+impl SajiloApp {
+    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(500));
         let snap = self.snapshot.borrow().clone();
