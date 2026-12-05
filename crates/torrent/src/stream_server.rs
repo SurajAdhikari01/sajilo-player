@@ -26,15 +26,17 @@ use std::task::{Context, Poll};
 
 use anyhow::Context as _;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, ReadBuf};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
 
+use crate::cast::web_player::{ProgressUpdate, WebPlayerParams, render_html};
 use crate::engine::Engine;
 
 /// Starts the server on a free localhost port and returns its address.
@@ -361,6 +363,8 @@ mod tests {
             token: "secret-token".to_owned(),
             subtitles: Arc::new(RwLock::new(HashMap::from([("en".to_owned(), srt_path)]))),
             caption_url: Arc::new(RwLock::new(None)),
+            watch_params: Arc::new(RwLock::new(None)),
+            progress_tx: Arc::new(RwLock::new(None)),
         };
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
@@ -422,6 +426,69 @@ mod tests {
         task.abort();
         Ok(())
     }
+
+    #[tokio::test]
+    async fn lan_watch_and_progress_routes_work_and_enforce_token() -> anyhow::Result<()> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let params = WebPlayerParams {
+            title: "Test Show".to_owned(),
+            subtitle_label: Some("English".to_owned()),
+            stream_url: "http://192.168.1.10:9000/stream/secret/0/0/ep.mp4".to_owned(),
+            vtt_url: Some("http://192.168.1.10:9000/subtitles/secret/en.vtt".to_owned()),
+            progress_url: "http://192.168.1.10:9000/api/progress/secret".to_owned(),
+            start_secs: 42.0,
+        };
+        let state = LanState {
+            engine: None,
+            token: "secret".to_owned(),
+            subtitles: Arc::new(RwLock::new(HashMap::new())),
+            caption_url: Arc::new(RwLock::new(None)),
+            watch_params: Arc::new(RwLock::new(Some(params))),
+            progress_tx: Arc::new(RwLock::new(Some(tx))),
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let app = lan_router(state);
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let bad_watch = client
+            .get(format!("http://{addr}/watch/nope"))
+            .send()
+            .await?;
+        assert_eq!(bad_watch.status(), StatusCode::FORBIDDEN);
+
+        let watch = client
+            .get(format!("http://{addr}/watch/secret"))
+            .send()
+            .await?;
+        assert_eq!(watch.status(), StatusCode::OK);
+        let html = watch.text().await?;
+        assert!(html.contains("Test Show"));
+        assert!(html.contains("sendBeacon"));
+
+        let post = client
+            .post(format!("http://{addr}/api/progress/secret"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"position_secs":123.5,"duration_secs":1400.0,"paused":true}"#)
+            .send()
+            .await?;
+        assert_eq!(post.status(), StatusCode::NO_CONTENT);
+        let update = rx.recv().await.context("missing progress update")?;
+        assert_eq!(
+            update,
+            ProgressUpdate {
+                position_secs: 123.5,
+                duration_secs: 1400.0,
+                paused: true,
+            }
+        );
+
+        task.abort();
+        Ok(())
+    }
 }
 
 /// Running opt-in LAN HTTP server for casting to TVs and mobile browsers.
@@ -432,6 +499,8 @@ pub struct LanServer {
     pub token: String,
     subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
     caption_url: Arc<RwLock<Option<String>>>,
+    watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
+    progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
     task: JoinHandle<()>,
 }
 
@@ -477,6 +546,32 @@ impl LanServer {
             crate::webseed::encode_segment(name)
         )
     }
+
+    /// Returns the tokenized LAN web player URL (`GET /watch/{token}`).
+    #[must_use]
+    pub fn watch_url(&self) -> String {
+        format!("http://{}/watch/{}", self.addr, self.token)
+    }
+
+    /// Returns the tokenized progress endpoint (`POST /api/progress/{token}`).
+    #[must_use]
+    pub fn progress_url(&self) -> String {
+        format!("http://{}/api/progress/{}", self.addr, self.token)
+    }
+
+    /// Updates the active web player parameters and progress channel.
+    pub fn set_watch_session(
+        &self,
+        params: Option<WebPlayerParams>,
+        tx: Option<mpsc::UnboundedSender<ProgressUpdate>>,
+    ) {
+        if let Ok(mut w) = self.watch_params.write() {
+            *w = params;
+        }
+        if let Ok(mut p) = self.progress_tx.write() {
+            *p = tx;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -485,6 +580,8 @@ struct LanState {
     token: String,
     subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
     caption_url: Arc<RwLock<Option<String>>>,
+    watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
+    progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
 }
 
 /// Detects the active outbound LAN IPv4 address without sending any packets.
@@ -510,11 +607,15 @@ pub async fn start_lan(engine: Engine) -> anyhow::Result<LanServer> {
     let token = crate::torznab_server::new_api_key();
     let subtitles = Arc::new(RwLock::new(HashMap::new()));
     let caption_url = Arc::new(RwLock::new(None));
+    let watch_params = Arc::new(RwLock::new(None));
+    let progress_tx = Arc::new(RwLock::new(None));
     let state = LanState {
         engine: Some(engine),
         token: token.clone(),
         subtitles: Arc::clone(&subtitles),
         caption_url: Arc::clone(&caption_url),
+        watch_params: Arc::clone(&watch_params),
+        progress_tx: Arc::clone(&progress_tx),
     };
     let app = lan_router(state);
     let task = tokio::spawn(async move {
@@ -527,6 +628,8 @@ pub async fn start_lan(engine: Engine) -> anyhow::Result<LanServer> {
         token,
         subtitles,
         caption_url,
+        watch_params,
+        progress_tx,
         task,
     })
 }
@@ -539,7 +642,42 @@ fn lan_router(state: LanState) -> Router {
             get(lan_stream_named_file),
         )
         .route("/subtitles/{token}/{id}", get(lan_subtitle))
+        .route("/watch/{token}", get(lan_watch))
+        .route("/api/progress/{token}", post(lan_progress))
         .with_state(state)
+}
+
+async fn lan_watch(State(state): State<LanState>, Path(token): Path<String>) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let params = state.watch_params.read().ok().and_then(|w| w.clone());
+    let Some(params) = params else {
+        return (StatusCode::NOT_FOUND, "nothing is playing").into_response();
+    };
+    Html(render_html(&params)).into_response()
+}
+
+async fn lan_progress(
+    State(state): State<LanState>,
+    Path(token): Path<String>,
+    body: Bytes,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    if body.len() > 4096 {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response();
+    }
+    let Ok(update) = serde_json::from_slice::<ProgressUpdate>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid progress json").into_response();
+    };
+    if let Ok(guard) = state.progress_tx.read()
+        && let Some(tx) = guard.as_ref()
+    {
+        let _closed = tx.send(update);
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 fn token_matches(given: &str, expected: &str) -> bool {
