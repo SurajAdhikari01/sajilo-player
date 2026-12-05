@@ -39,8 +39,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Home leads with **Continue watching**, **Next up** and **Your watchlist**.
 - Optional space limit: past it, the least recently used downloads are deleted;
   titles marked Keep downloaded are never touched and progress is always kept.
-- Player: an episode list, picture size (fit, fill or stretch, remembered), and
-  the clock time the video ends.
+- Player: an episode list, picture size (fit, fill or stretch, remembered), the
+  clock time the video ends, and a **Cast** menu to hand playback off to local
+  DLNA TVs (with Play/Pause/Seek remote controls and **Move back to Laptop**) or
+  phones and tablets via a scannable QR code and self-contained LAN web player.
+- Opt-in LAN streaming (Settings → Playback): binds a tokenized local network
+  stream and subtitle server (SRT and WebVTT, with DLNA `HEAD`/`Range` and
+  caption headers) and syncs TV and mobile browser progress back to the library.
 - Appearance settings: interface size from 75% to 175% and a compact density;
   press `/` to search your library from anywhere.
 - Quality profiles (Settings → Quality profiles): resolutions in order, size
