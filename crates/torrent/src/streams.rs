@@ -5,17 +5,22 @@
 //!
 //! - add-ons get the Stremio video id (`tt1632701` or `tt1632701:4:2`);
 //! - indexers get text searches: `Name Year` for a film, and for an episode both
-//!   `Name S04E02` and `Name S04` (season packs).
+//!   `Name S04E02`, `Name S04` (season packs) and `Name Complete` (packs of
+//!   several seasons or the whole series).
 //!
 //! Answers become [`Candidate`]s: a direct HTTP(S) link, or a torrent (magnet or
 //! `.torrent` link, with the file index and trackers an add-on gave). Indexer
-//! releases for another episode or another show are dropped; season packs are
-//! kept and marked, and the episode's file is found once the torrent's file list
-//! is known. Duplicates are merged by info hash, keeping every source, and the
+//! releases for another episode or another show are dropped; packs holding the
+//! episode's season (one season, a range such as `S01-S05` or `Season 1-3`, or the
+//! complete series) are kept and marked, and the episode's file is found once the
+//! torrent's file list is known. Duplicates are merged by info hash, keeping every source, and the
 //! list is ranked: already downloaded first, then quality, seeders and size.
 
-use std::sync::Arc;
+use std::ops::RangeInclusive;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+
+use regex::Regex;
 
 use crate::addon::Stream;
 use crate::indexer::{self, Category, Query, SearchResult, aggregate};
@@ -62,6 +67,7 @@ impl Target {
             (TitleKind::Series, Some((season, episode))) => vec![
                 format!("{name} S{season:02}E{episode:02}"),
                 format!("{name} S{season:02}"),
+                format!("{name} Complete"),
             ],
             _ => vec![
                 self.year
@@ -232,8 +238,11 @@ fn seeders_in(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Whether a release name fits the target: the show's words are in it, and for an
-/// episode it is that episode or a pack of its season. Returns `Some(is_pack)`.
+/// Whether a release name fits the target. Returns `Some(is_pack)`.
+///
+/// The show's words must be in it, and for an episode it must be that episode or a
+/// pack holding its season: that season alone, a range of seasons, or the complete
+/// series.
 #[must_use]
 pub fn fits(release: &str, target: &Target) -> Option<bool> {
     let name_words = aggregate::words(&target.name);
@@ -252,9 +261,58 @@ pub fn fits(release: &str, target: &Target) -> Option<bool> {
         return Some(false);
     }
     // A season pack names the season without episodes ("S04", "Season 4").
+    let span = season_span(release);
     let pack = tags.iter().any(|&(s, e)| s == season && e.is_none())
-        || (tags.is_empty() && parse_release_name(release).season == Some(season));
+        || (tags.is_empty() && parse_release_name(release).season == Some(season))
+        || span.as_ref().is_some_and(|r| r.contains(&season))
+        || (span.is_none() && complete_series(release, &tags));
     pack.then_some(true)
+}
+
+/// `S01-S05`, `S01 to S05`; the second season needs its `S` too, since `S2 - 05`
+/// is how some releases name episode 5.
+static SEASON_RANGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,2})[\s._]*(?:-|–|~|to)[\s._]*s(\d{1,2})(?:[^a-z0-9]|$)")
+        .ok()
+});
+
+/// `Season 1-3`, `Seasons 1 to 5`, `Season 1 - Season 3`.
+static SEASONS_RANGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[^a-z0-9])seasons?[\s._]*(\d{1,2})[\s._]*(?:-|–|~|to|thru|through)[\s._]*(?:seasons?[\s._]*)?(\d{1,2})(?:[^a-z0-9]|$)",
+    )
+    .ok()
+});
+
+/// `Complete Series`, `All Seasons`.
+static WHOLE_SERIES: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:complete[\s._-]*series|all[\s._-]*seasons)(?:[^a-z0-9]|$)")
+        .ok()
+});
+
+/// The seasons a multi-season pack names (`S01-S05`, `Season 1-3`), if it does.
+#[must_use]
+pub fn season_span(release: &str) -> Option<RangeInclusive<u32>> {
+    [&SEASON_RANGE, &SEASONS_RANGE]
+        .into_iter()
+        .filter_map(|re| re.as_ref())
+        .find_map(|re| {
+            let caps = re.captures(release)?;
+            let from: u32 = caps.get(1)?.as_str().parse().ok()?;
+            let to: u32 = caps.get(2)?.as_str().parse().ok()?;
+            (from < to).then_some(from..=to)
+        })
+}
+
+/// Whether the release is the whole series: it says so (`Complete Series`, `All
+/// Seasons`), or it is `Complete` and names no season or episode at all.
+fn complete_series(release: &str, tags: &[(u32, Option<u32>)]) -> bool {
+    if WHOLE_SERIES.as_ref().is_some_and(|re| re.is_match(release)) {
+        return true;
+    }
+    tags.is_empty()
+        && parse_release_name(release).season.is_none()
+        && aggregate::words(release).iter().any(|w| w == "complete")
 }
 
 /// `s04e02` → (4, Some(2)), `s04` → (4, None).
@@ -488,7 +546,10 @@ mod tests {
     fn builds_ids_and_queries() {
         let target = episode();
         assert_eq!(target.video_id().as_deref(), Some("tt1632701:4:2"));
-        assert_eq!(target.queries(), ["Suits S04E02", "Suits S04"]);
+        assert_eq!(
+            target.queries(),
+            ["Suits S04E02", "Suits S04", "Suits Complete"]
+        );
         let film = Target {
             kind: TitleKind::Movie,
             name: "Sintel".to_owned(),
@@ -509,11 +570,48 @@ mod tests {
         assert_eq!(fits("Suits.S04E03.1080p", &target), None, "another episode");
         assert_eq!(fits("Suits.S05.1080p", &target), None, "another season");
         assert_eq!(fits("Lawsuits.S04E02", &target), None, "another show");
+    }
+
+    #[test]
+    fn keeps_packs_of_several_seasons_that_hold_the_episode() {
+        let target = episode();
+        for pack in [
+            "Suits.S01-S09.Complete.1080p",
+            "Suits S01 - S05 720p",
+            "Suits.S1-S4.WEB",
+            "Suits Season 1-4 1080p",
+            "Suits.Seasons.2.to.6.720p",
+            "Suits Season 1 - Season 9 Complete",
+            "Suits Complete Series 1080p",
+            "Suits.All.Seasons.720p",
+            "Suits.COMPLETE.1080p.BluRay",
+        ] {
+            assert_eq!(fits(pack, &target), Some(true), "{pack}");
+        }
+        for other in [
+            "Suits.S01-S03.1080p",
+            "Suits Season 5-9 720p",
+            "Suits Complete Series S01-S03",
+            "Suits.S05.Complete.1080p",
+        ] {
+            assert_eq!(fits(other, &target), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn reads_season_spans() {
+        assert_eq!(season_span("Suits.S01-S09.Complete"), Some(1..=9));
+        assert_eq!(season_span("Suits_S01_S03"), None, "a list, not a range");
+        assert_eq!(season_span("Suits S01 to S03"), Some(1..=3));
+        assert_eq!(season_span("Suits Seasons 1-3"), Some(1..=3));
         assert_eq!(
-            fits("Suits.S01-S09.Complete", &target),
+            season_span("[Group] Show S2 - 05 (1080p)"),
             None,
-            "multi-season packs need care"
+            "an episode"
         );
+        assert_eq!(season_span("Suits S04E02-E03"), None, "a double episode");
+        assert_eq!(season_span("Suits.S03-S01"), None, "backwards");
+        assert_eq!(season_span("Suits S04 1080p"), None);
     }
 
     #[test]
