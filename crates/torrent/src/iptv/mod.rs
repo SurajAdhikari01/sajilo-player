@@ -1,6 +1,7 @@
 //! Live TV (IPTV) catalogs: `iptv-org` directory, M3U/M3U8 playlists, and disk cache.
 
 pub mod iptv_org;
+pub mod liveness;
 pub mod m3u;
 
 use std::collections::HashMap;
