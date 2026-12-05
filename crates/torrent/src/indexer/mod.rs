@@ -212,7 +212,7 @@ pub fn matches_categories(have: &[u32], wanted: &[u32]) -> bool {
 }
 
 /// One search request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Query {
     /// What to look for.
     pub text: String,
@@ -345,6 +345,10 @@ pub type SourceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SourceError
 pub trait Source: Send + Sync {
     /// The name shown next to its results.
     fn name(&self) -> &str;
+    /// Stable cache key distinguishing this source (defaults to [`Self::name`]).
+    fn cache_key(&self) -> &str {
+        self.name()
+    }
     /// One page of results for `query`.
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page>;
     /// Checks that it answers; returns a short description of what it is.
@@ -376,6 +380,94 @@ pub struct IndexerAnswer {
     pub results: Result<Page, SourceError>,
 }
 
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(90);
+
+#[derive(Clone)]
+enum SearchCacheEntry {
+    InFlight(tokio::sync::watch::Receiver<Option<Result<Page, SourceError>>>),
+    Ready {
+        fetched_at: std::time::Instant,
+        page: Page,
+    },
+}
+
+static SEARCH_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, Query), SearchCacheEntry>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+async fn search_one(
+    source: &Arc<dyn Source>,
+    query: &Query,
+    timeout: Duration,
+) -> Result<Page, SourceError> {
+    let key = (source.cache_key().to_owned(), query.clone());
+    let (in_flight_rx, owner_tx) = {
+        let mut cache = SEARCH_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match cache.get(&key) {
+            Some(SearchCacheEntry::Ready { fetched_at, page })
+                if fetched_at.elapsed() < SEARCH_CACHE_TTL =>
+            {
+                return Ok(page.clone());
+            }
+            Some(SearchCacheEntry::InFlight(rx)) => (Some(rx.clone()), None),
+            _ => {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                cache.insert(key.clone(), SearchCacheEntry::InFlight(rx));
+                drop(cache);
+                (None, Some(tx))
+            }
+        }
+    };
+
+    if let Some(mut rx) = in_flight_rx {
+        loop {
+            if let Some(res) = rx.borrow().as_ref() {
+                return res.clone();
+            }
+            if rx.changed().await.is_err() {
+                return Err(SourceError::TimedOut);
+            }
+        }
+    }
+
+    let result = tokio::time::timeout(timeout, source.search(query))
+        .await
+        .unwrap_or(Err(SourceError::TimedOut));
+    {
+        let mut cache = SEARCH_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &result {
+            Ok(page) => {
+                if cache.len() > 256 {
+                    cache.retain(|_, entry| match entry {
+                        SearchCacheEntry::InFlight(_) => true,
+                        SearchCacheEntry::Ready { fetched_at, .. } => {
+                            fetched_at.elapsed() < SEARCH_CACHE_TTL
+                        }
+                    });
+                }
+                cache.insert(
+                    key,
+                    SearchCacheEntry::Ready {
+                        fetched_at: std::time::Instant::now(),
+                        page: page.clone(),
+                    },
+                );
+            }
+            Err(_) => {
+                cache.remove(&key);
+            }
+        }
+    }
+    if let Some(tx) = owner_tx {
+        let _ = tx.send(Some(result.clone()));
+    }
+    result
+}
+
 /// Searches every source at once, giving each `timeout`; answers come back in the
 /// order the sources were given.
 pub async fn search(
@@ -387,9 +479,7 @@ pub async fn search(
     for (index, source) in sources.into_iter().enumerate() {
         let query = query.clone();
         jobs.spawn(async move {
-            let results = tokio::time::timeout(timeout, source.search(&query))
-                .await
-                .unwrap_or(Err(SourceError::TimedOut));
+            let results = search_one(&source, &query, timeout).await;
             if let Err(e) = &results {
                 tracing::warn!(indexer = source.name(), error = %e, "indexer search failed");
             }
@@ -707,5 +797,54 @@ mod tests {
         assert_eq!(unnamed.label(), "localhost:9696");
         assert!(unnamed.usable());
         assert!(!Indexer::default().usable());
+    }
+
+    #[tokio::test]
+    async fn caches_and_deduplicates_identical_searches() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingSource {
+            name: String,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl Source for CountingSource {
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            fn search<'a>(&'a self, _query: &'a Query) -> SourceFuture<'a, Page> {
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Page::default())
+                })
+            }
+
+            fn test(&self) -> SourceFuture<'_, String> {
+                Box::pin(async { Ok("ok".to_owned()) })
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let source: Arc<dyn Source> = Arc::new(CountingSource {
+            name: "counting-cache-test".to_owned(),
+            calls: Arc::clone(&calls),
+        });
+        let query = Query::new("debian-cache-test", Vec::new());
+
+        // Concurrent identical searches share a single in-flight call.
+        let (a, b) = tokio::join!(
+            search(vec![Arc::clone(&source)], &query, Duration::from_secs(2)),
+            search(vec![Arc::clone(&source)], &query, Duration::from_secs(2)),
+        );
+        assert!(a[0].results.is_ok());
+        assert!(b[0].results.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Subsequent search within TTL hits the cache without calling the source.
+        let c = search(vec![source], &query, Duration::from_secs(2)).await;
+        assert!(c[0].results.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

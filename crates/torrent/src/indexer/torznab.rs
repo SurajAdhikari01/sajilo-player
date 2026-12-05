@@ -47,6 +47,10 @@ impl Source for TorznabSource {
         &self.name
     }
 
+    fn cache_key(&self) -> &str {
+        &self.endpoint
+    }
+
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page> {
         Box::pin(async move {
             let mut params = vec![

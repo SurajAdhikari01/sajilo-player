@@ -414,6 +414,10 @@ impl Source for JsonSource {
         &self.name
     }
 
+    fn cache_key(&self) -> &str {
+        &self.base
+    }
+
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page> {
         Box::pin(self.request(query))
     }

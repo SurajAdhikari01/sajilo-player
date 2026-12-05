@@ -42,6 +42,10 @@ impl Source for RssSource {
         &self.name
     }
 
+    fn cache_key(&self) -> &str {
+        &self.url
+    }
+
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page> {
         Box::pin(async move {
             // A feed declared as, say, software has nothing for a TV search.

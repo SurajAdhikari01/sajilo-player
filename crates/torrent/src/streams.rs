@@ -487,6 +487,7 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
         kept.binge_group = kept.binge_group.take().or(candidate.binge_group);
         if let (
             Source::Torrent {
+                link,
                 file_idx,
                 trackers,
                 season_pack,
@@ -502,9 +503,34 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
         {
             *file_idx = file_idx.or(other_idx);
             *season_pack = *season_pack && other_pack;
+            let mut added_tracker = false;
             for tracker in other_trackers {
                 if !trackers.contains(&tracker) {
                     trackers.push(tracker);
+                    added_tracker = true;
+                }
+            }
+            if added_tracker
+                && link.starts_with("magnet:")
+                && let Ok(mut parsed) = reqwest::Url::parse(link)
+            {
+                let existing_tr: Vec<String> = parsed
+                    .query_pairs()
+                    .filter(|(k, _)| k == "tr")
+                    .map(|(_, v)| v.into_owned())
+                    .collect();
+                let mut changed = false;
+                {
+                    let mut pairs = parsed.query_pairs_mut();
+                    for tracker in trackers.iter() {
+                        if !existing_tr.contains(tracker) {
+                            pairs.append_pair("tr", tracker);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    *link = parsed.into();
                 }
             }
         }
@@ -631,18 +657,36 @@ pub async fn find(
     }
     let mut found = Found::default();
     if !indexers.is_empty() {
+        const MAX_CONCURRENT_QUERIES: usize = 4;
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_QUERIES));
+        let mut query_jobs = tokio::task::JoinSet::new();
         for text in target.queries() {
-            let query = Query::new(&text, target.category().ids());
-            let answers = indexer::search(indexers.clone(), &query, TIMEOUT).await;
-            let combined = aggregate::combine(answers, &text, 0, query.limit);
-            for failure in combined.failures {
-                if !found.failures.contains(&failure) {
-                    found.failures.push(failure);
+            let indexers = indexers.clone();
+            let target = target.clone();
+            let sem = Arc::clone(&sem);
+            query_jobs.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (Vec::new(), Vec::new());
+                };
+                let query = Query::new(&text, target.category().ids());
+                let answers = indexer::search(indexers, &query, TIMEOUT).await;
+                let combined = aggregate::combine(answers, &text, 0, query.limit);
+                let candidates = from_indexers(combined.results, &target);
+                (candidates, combined.failures)
+            });
+        }
+        while let Some(joined) = query_jobs.join_next().await {
+            match joined {
+                Ok((candidates, failures)) => {
+                    for failure in failures {
+                        if !found.failures.contains(&failure) {
+                            found.failures.push(failure);
+                        }
+                    }
+                    found.candidates.extend(candidates);
                 }
+                Err(e) => tracing::error!(error = %e, "indexer query task failed"),
             }
-            found
-                .candidates
-                .extend(from_indexers(combined.results, target));
         }
     }
     while let Some(joined) = jobs.join_next().await {
@@ -656,6 +700,7 @@ pub async fn find(
         }
     }
     found.candidates = merge(found.candidates);
+    rank(&mut found.candidates, &QualityProfile::default());
     found
 }
 
@@ -856,7 +901,7 @@ mod tests {
         assert_eq!(merged.sources, ["Addon", "Mine"]);
         assert_eq!(merged.seeders, Some(80));
         assert!(
-            matches!(&merged.source, Source::Torrent { file_idx: Some(2), trackers, .. } if trackers.len() == 1)
+            matches!(&merged.source, Source::Torrent { link, file_idx: Some(2), trackers, .. } if trackers.len() == 1 && link.contains("tr=udp%3A%2F%2F"))
         );
     }
 
