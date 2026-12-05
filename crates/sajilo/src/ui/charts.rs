@@ -225,34 +225,6 @@ pub fn piece_grid(ui: &mut Ui, cells: &[u8], read_head: Option<f32>, width: f32)
         }
     }
 }
-/// A horizontal bar chart: (label, value) pairs.
-pub fn bar_chart(ui: &mut Ui, bars: &[(String, Option<f64>)], unit: &str, width: f32) {
-    let max = bars
-        .iter()
-        .filter_map(|(_, v)| *v)
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    for (label, value) in bars {
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [110.0, 22.0],
-                egui::Label::new(egui::RichText::new(label).size(13.0)),
-            );
-            let (rect, _) = ui.allocate_exact_size(vec2(width - 220.0, 18.0), Sense::hover());
-            ui.painter()
-                .rect_filled(rect, 4.0, super::theme::SURFACE_HOVER);
-            if let Some(v) = value {
-                let filled = Rect::from_min_size(
-                    rect.min,
-                    vec2(rect.width() * f32_from(v / max), rect.height()),
-                );
-                ui.painter().rect_filled(filled, 4.0, ACCENT);
-            }
-            let text = value.map_or_else(|| "no data".to_owned(), |v| format_value(v, unit));
-            ui.label(egui::RichText::new(text).size(13.0).color(MUTED));
-        });
-    }
-}
 
 fn format_value(value: f64, unit: &str) -> String {
     match unit {

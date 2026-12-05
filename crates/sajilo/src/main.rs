@@ -12,6 +12,7 @@
 )]
 
 mod app_icon;
+mod artwork;
 mod preview;
 mod thumbnails;
 mod ui;
@@ -84,6 +85,7 @@ fn main() -> anyhow::Result<()> {
     torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
+    let artwork_dir = data_dir.join("artwork");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -133,6 +135,7 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            artwork::install(&cc.egui_ctx, artwork_dir);
             ui::icons::install(&cc.egui_ctx);
             ui::theme::apply(&cc.egui_ctx, false);
             let video = mpv.and_then(|mpv| {

@@ -291,6 +291,23 @@ impl Download {
             })
             .map(|(f, _)| *f)
     }
+
+    /// The videos this download still holds, as (file id, video key): every
+    /// video it was mapped to, less files deleted after watching and files the
+    /// viewer chose not to keep.
+    #[must_use]
+    pub fn kept_videos(&self) -> Vec<(usize, String)> {
+        self.episodes
+            .keys()
+            .chain(self.overrides.keys())
+            .copied()
+            .collect::<BTreeSet<usize>>()
+            .into_iter()
+            .filter(|f| !self.deleted.contains(f))
+            .filter(|f| self.files.as_ref().is_none_or(|keep| keep.contains(f)))
+            .map(|f| (f, self.video_key(f)))
+            .collect()
+    }
 }
 
 /// The key for a file with no episode number.
@@ -790,6 +807,27 @@ mod tests {
         assert!(progress.record_position(91.0, 0.9, 8));
         assert!(progress.watched && !progress.in_progress());
         assert!(!progress.record_position(95.0, 0.9, 9), "only once");
+    }
+
+    #[test]
+    fn kept_videos_skip_deleted_and_unchosen_files() {
+        let download = Download {
+            episodes: BTreeMap::from([
+                (0, "1:1".to_owned()),
+                (1, "1:2".to_owned()),
+                (2, "1:3".to_owned()),
+                (3, "1:4".to_owned()),
+            ]),
+            overrides: BTreeMap::from([(2, "1:9".to_owned())]),
+            deleted: BTreeSet::from([0]),
+            files: Some(BTreeSet::from([0, 1, 2])),
+            ..Download::default()
+        };
+        assert_eq!(
+            download.kept_videos(),
+            vec![(1, "1:2".to_owned()), (2, "1:9".to_owned())],
+            "file 0 was deleted, file 3 wasn't chosen, and file 2's override wins"
+        );
     }
 
     #[test]

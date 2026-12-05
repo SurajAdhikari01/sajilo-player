@@ -1003,6 +1003,7 @@ fn sized_field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool, width: 
                     .hint_text(hint)
                     .password(secret)
                     .frame(egui::Frame::NONE)
+                    .align(egui::Align2::LEFT_CENTER)
                     .desired_width(width - 24.0),
             );
         });
@@ -1196,6 +1197,7 @@ fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
                     .hint_text(hint)
                     .password(secret)
                     .frame(egui::Frame::NONE)
+                    .align(egui::Align2::LEFT_CENTER)
                     .desired_width(220.0),
             );
         });

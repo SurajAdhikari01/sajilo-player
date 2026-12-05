@@ -6,6 +6,7 @@
 //! - [`details`] fills in a title: an add-on's `meta` when one serves that id
 //!   (episodes come from its `videos`), else TMDB with every season's episodes.
 //! - [`shelves`] loads the browsable catalogs of add-ons for the Discover page.
+//! - [`tmdb_shelves`] loads TMDB's trending and popular rows for the Discover page.
 
 use std::time::Duration;
 
@@ -154,14 +155,16 @@ pub async fn search_tmdb(api_key: &str, query: &str) -> anyhow::Result<Vec<Title
         .json()
         .await
         .context("reading TMDB's answer")?;
-    Ok(cards_from_multi(body))
+    Ok(cards_from_multi(body, None))
 }
 
-fn cards_from_multi(body: MultiResponse) -> Vec<TitleCard> {
+/// Cards from a TMDB list. `media` is the type of every hit for lists of one
+/// kind (`movie` or `tv`), whose hits don't say it; `None` for mixed lists.
+fn cards_from_multi(body: MultiResponse, media: Option<&str>) -> Vec<TitleCard> {
     body.results
         .into_iter()
         .filter_map(|hit| {
-            let (kind, tmdb) = match hit.media_type.as_deref() {
+            let (kind, tmdb) = match hit.media_type.as_deref().or(media) {
                 Some("movie") => (TitleKind::Movie, "movie"),
                 Some("tv") => (TitleKind::Series, "tv"),
                 _ => return None,
@@ -324,6 +327,68 @@ pub async fn shelves(addons: Vec<Addon>) -> Vec<(String, Vec<TitleCard>)> {
     }
     rows.sort_by_key(|(rank, ..)| *rank);
     rows.into_iter().map(|(_, h, cards)| (h, cards)).collect()
+}
+
+/// TMDB rows for Discover: (heading, list path, media type of its hits).
+const TMDB_SHELVES: &[(&str, &str, &str)] = &[
+    ("Trending films · TMDB", "trending/movie/week", "movie"),
+    ("Trending series · TMDB", "trending/tv/week", "tv"),
+    ("Popular films · TMDB", "movie/popular", "movie"),
+    ("Popular series · TMDB", "tv/popular", "tv"),
+    ("Top rated films · TMDB", "movie/top_rated", "movie"),
+    ("Top rated series · TMDB", "tv/top_rated", "tv"),
+];
+
+async fn tmdb_list(api_key: &str, path: &str, media: &str) -> anyhow::Result<Vec<TitleCard>> {
+    let request = client()?.get(format!("{}/{path}", metadata::API));
+    let body: MultiResponse = metadata::authorize(request, api_key)
+        .send()
+        .await
+        .context("contacting TMDB")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB's answer")?;
+    Ok(cards_from_multi(body, Some(media)))
+}
+
+/// TMDB's trending, popular and top rated films and series, as rows. Rows that
+/// fail or come back empty are left out.
+///
+/// # Errors
+/// Fails only when every row fails, with the first error.
+pub async fn tmdb_shelves(api_key: String) -> anyhow::Result<Vec<(String, Vec<TitleCard>)>> {
+    let mut jobs = tokio::task::JoinSet::new();
+    for (rank, (heading, path, media)) in TMDB_SHELVES.iter().enumerate() {
+        let key = api_key.clone();
+        jobs.spawn(async move {
+            let cards = tokio::time::timeout(TIMEOUT, tmdb_list(&key, path, media))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("TMDB didn't answer in time")));
+            (rank, (*heading).to_owned(), cards)
+        });
+    }
+    let mut rows = Vec::new();
+    let mut first_error = None;
+    while let Some(joined) = jobs.join_next().await {
+        match joined {
+            Ok((rank, heading, Ok(cards))) if !cards.is_empty() => {
+                rows.push((rank, heading, cards));
+            }
+            Ok((_, _, Err(e))) => {
+                first_error.get_or_insert(e);
+            }
+            Err(e) => {
+                first_error.get_or_insert_with(|| e.into());
+            }
+            Ok(_) => {}
+        }
+    }
+    if let (true, Some(e)) = (rows.is_empty(), first_error) {
+        return Err(e);
+    }
+    rows.sort_by_key(|(rank, ..)| *rank);
+    Ok(rows.into_iter().map(|(_, h, cards)| (h, cards)).collect())
 }
 
 #[derive(Deserialize)]
@@ -520,7 +585,7 @@ mod tests {
                 {"id": 45745, "media_type": "movie", "title": "Sintel", "release_date": "2010-09-27"}
             ]}"#,
         )?;
-        let cards = cards_from_multi(body);
+        let cards = cards_from_multi(body, None);
         assert_eq!(cards.len(), 2, "people are skipped");
         assert_eq!(cards[0].id, "tmdb:tv:37680");
         assert_eq!(
@@ -532,6 +597,22 @@ mod tests {
             Some("https://image.tmdb.org/t/p/w342/p.jpg")
         );
         assert_eq!(cards[1].id, "tmdb:movie:45745");
+        Ok(())
+    }
+
+    #[test]
+    fn reads_tmdb_lists_of_one_kind() -> anyhow::Result<()> {
+        let body: MultiResponse = serde_json::from_str(
+            r#"{"results": [
+                {"id": 1399, "name": "Game of Thrones", "first_air_date": "2011-04-17"},
+                {"id": 2, "media_type": "movie", "title": "Said otherwise"}
+            ]}"#,
+        )?;
+        let cards = cards_from_multi(body, Some("tv"));
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].id, "tmdb:tv:1399", "lists of series don't say tv");
+        assert_eq!(cards[0].kind, TitleKind::Series);
+        assert_eq!(cards[1].id, "tmdb:movie:2", "a hit's own type wins");
         Ok(())
     }
 

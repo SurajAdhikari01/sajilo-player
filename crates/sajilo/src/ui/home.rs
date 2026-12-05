@@ -1,7 +1,6 @@
 //! Home screen: a split banner (big title left, preview card right), then card rows.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2,
@@ -42,6 +41,7 @@ pub fn show(
     if let Some(featured) = featured(snap) {
         hero(ui, featured, actions);
     }
+    ui.add_space(8.0);
 
     let mut resume: Vec<&TitleView> = snap
         .titles
@@ -49,14 +49,14 @@ pub fn show(
         .filter(|t| t.up_next.as_ref().is_some_and(|n| n.resume))
         .collect();
     resume.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    up_next_row(ui, "Continue watching", &resume, actions);
+    poster_row(ui, "Continue watching", &resume, actions);
     let mut next: Vec<&TitleView> = snap
         .titles
         .iter()
         .filter(|t| t.up_next.as_ref().is_some_and(|n| !n.resume))
         .collect();
     next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    up_next_row(ui, "Next up", &next, actions);
+    poster_row(ui, "Next up", &next, actions);
     let mut watchlist: Vec<&TitleView> = snap
         .titles
         .iter()
@@ -104,159 +104,6 @@ fn indented<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         ui.vertical(add).inner
     })
     .inner
-}
-
-/// Big uppercase title and actions on the left; a 16:9 preview of what plays next on the right.
-fn hero(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
-    let total = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    // The banner never takes more than about a third of the window, so the rows
-    // below it stay in view.
-    let max_height = ui.ctx().content_rect().height() * 0.36;
-    let preview_width = (total * 0.46)
-        .clamp(320.0, 760.0)
-        .min(max_height * 16.0 / 9.0);
-    let text_width = total - preview_width - 48.0;
-    let preview_height = preview_width * 9.0 / 16.0;
-    ui.add_space(24.0);
-    ui.horizontal_top(|ui| {
-        ui.add_space(MARGIN);
-        ui.allocate_ui_with_layout(
-            vec2(text_width, preview_height + 40.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.set_width(text_width);
-                ui.add_space(8.0);
-                banner_text(ui, show, 3, 60.0);
-                ui.add_space(22.0);
-                ui.horizontal(|ui| {
-                    if theme::primary_button(ui, &theme::play_label(show)).clicked() {
-                        actions.push(Action::OpenAndPlay(show.id.clone()));
-                    }
-                    if theme::secondary_button(ui, &icons::with_label(Icon::Info, "More info"))
-                        .clicked()
-                    {
-                        actions.push(Action::Open(show.id.clone()));
-                    }
-                });
-            },
-        );
-        ui.add_space(48.0);
-        ui.vertical(|ui| {
-            preview_card(ui, show, vec2(preview_width, preview_height), actions);
-            ui.add_space(12.0);
-            let caption = theme::next_episode(show)
-                .filter(|_| show.is_series)
-                .map_or_else(
-                    || show.title.clone(),
-                    |ep| format!("{} · {}", show.title, ep.label),
-                );
-            ui.label(RichText::new(caption).size(16.0));
-        });
-    });
-    ui.add_space(36.0);
-}
-
-/// The right side of the banner: artwork with a player-style bar along the bottom.
-fn preview_card(ui: &mut Ui, show: &ShowView, size: egui::Vec2, actions: &mut Vec<Action>) {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let radius = 22;
-    let (top, bottom) = theme::title_colors(&show.title);
-    ui.painter().rect_filled(rect, radius, bottom);
-    match (&show.backdrop_url, &show.poster_url) {
-        (Some(url), _) => theme::paint_cover(ui, url, rect, 16.0 / 9.0, radius),
-        (None, Some(url)) => theme::paint_cover(ui, url, rect, 2.0 / 3.0, radius),
-        (None, None) => {
-            theme::vertical_gradient(ui, rect.shrink2(vec2(0.0, f32::from(radius))), top, bottom);
-        }
-    }
-    let shade = Rect::from_min_max(
-        pos2(
-            rect.left(),
-            f32::mul_add(rect.height(), -0.45, rect.bottom()),
-        ),
-        rect.max,
-    );
-    theme::vertical_gradient(
-        ui,
-        shade.shrink2(vec2(0.0, 0.0)),
-        Color32::TRANSPARENT,
-        Color32::from_black_alpha(200),
-    );
-
-    let ep = theme::next_episode(show).or_else(|| show.episodes.first());
-    let (headline, big) = match ep {
-        Some(ep) if ep.position_secs > 15.0 && !ep.watched && ep.duration_secs > 0.0 => (
-            "Continue from".to_owned(),
-            theme::format_time(ep.position_secs),
-        ),
-        Some(ep) if show.is_series => ("Up next".to_owned(), ep.label.clone()),
-        _ => ("Ready when you are".to_owned(), "PLAY".to_owned()),
-    };
-    let center = rect.center() - vec2(0.0, rect.height() * 0.08);
-    ui.painter().text(
-        center - vec2(0.0, 38.0),
-        egui::Align2::CENTER_CENTER,
-        headline,
-        FontId::proportional(20.0),
-        Color32::from_white_alpha(220),
-    );
-    ui.painter().text(
-        center + vec2(0.0, 14.0),
-        egui::Align2::CENTER_CENTER,
-        big,
-        FontId::proportional(64.0),
-        Color32::WHITE,
-    );
-
-    // Player-style bar: progress, controls glyphs, status pill and time.
-    let bar_y = rect.bottom() - 54.0;
-    let line = Rect::from_min_max(
-        pos2(rect.left() + 24.0, bar_y),
-        pos2(rect.right() - 24.0, bar_y + 3.0),
-    );
-    theme::progress_line(ui, line, ep.map_or(0.0, theme::episode_fraction), ACCENT);
-    let controls_y = rect.bottom() - 28.0;
-    let glyphs = [Icon::Play, Icon::SkipForward, Icon::Volume2]
-        .map(icons::icon)
-        .join("    ");
-    ui.painter().text(
-        pos2(rect.left() + 28.0, controls_y),
-        egui::Align2::LEFT_CENTER,
-        glyphs,
-        FontId::proportional(18.0),
-        Color32::WHITE,
-    );
-    if let Some((text, color)) = theme::show_badge(show) {
-        theme::badge(
-            ui,
-            pos2(rect.left() + 130.0, controls_y - 12.0),
-            &text,
-            color,
-        );
-    }
-    let time = ep.map_or_else(String::new, |ep| {
-        if ep.duration_secs > 0.0 {
-            format!(
-                "{} / {}",
-                theme::format_time(ep.position_secs),
-                theme::format_time(ep.duration_secs)
-            )
-        } else {
-            theme::format_bytes(ep.size)
-        }
-    });
-    ui.painter().text(
-        pos2(rect.right() - 28.0, controls_y),
-        egui::Align2::RIGHT_CENTER,
-        time,
-        FontId::proportional(14.0),
-        Color32::WHITE,
-    );
-
-    if response.clicked() && ep.is_some() {
-        actions.push(Action::OpenAndPlay(show.id.clone()));
-    }
 }
 
 /// Backdrop image (or generated colours) with fades, used behind the title page banner.
@@ -541,7 +388,7 @@ fn row(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 24.0;
-                    ui.add_space(MARGIN - 24.0);
+                    ui.add_space(MARGIN);
                     for show in shows {
                         card_for(ui, title, show, actions);
                     }
@@ -565,121 +412,6 @@ fn grid(ui: &mut Ui, row: &str, shows: &[&ShowView], actions: &mut Vec<Action>) 
     });
 }
 
-const UP_NEXT_WIDTH: f32 = 300.0;
-
-/// A row of 16:9 cards for titles to resume or continue.
-fn up_next_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
-    if titles.is_empty() {
-        return;
-    }
-    widgets::section_header(ui, heading, None);
-    ScrollArea::horizontal()
-        .id_salt(heading)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                ui.add_space(MARGIN - 20.0);
-                for title in titles {
-                    up_next_card(ui, heading, title, actions);
-                }
-                ui.add_space(MARGIN);
-            });
-        });
-    ui.add_space(28.0);
-}
-
-fn up_next_card(ui: &mut Ui, row: &str, title: &TitleView, actions: &mut Vec<Action>) {
-    let Some(next) = &title.up_next else {
-        return;
-    };
-    let size = vec2(UP_NEXT_WIDTH, UP_NEXT_WIDTH * 9.0 / 16.0);
-    let (outer, response) = ui.allocate_exact_size(size + vec2(0.0, 48.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with((row, &title.id)),
-        response.hovered(),
-        0.14,
-    );
-    let image = Rect::from_min_size(outer.min, size);
-    let radius = 10;
-    let (top, bottom) = theme::title_colors(&title.name);
-    ui.painter().rect_filled(image, radius, bottom);
-    match (&next.still_url, &title.backdrop_url, &title.poster_url) {
-        (Some(url), _, _) | (None, Some(url), _) => {
-            theme::paint_cover(ui, url, image, 16.0 / 9.0, radius);
-        }
-        (None, None, Some(url)) => theme::paint_cover(ui, url, image, 2.0 / 3.0, radius),
-        (None, None, None) => {
-            theme::vertical_gradient(ui, image.shrink(f32::from(radius)), top, bottom);
-        }
-    }
-    // A play button fades in on hover; the progress sits along the bottom edge.
-    ui.painter().rect_filled(
-        image,
-        radius,
-        Color32::from_black_alpha(60).lerp_to_gamma(Color32::from_black_alpha(120), hover),
-    );
-    let center = image.center();
-    ui.painter().circle_filled(
-        center,
-        24.0,
-        Color32::from_black_alpha(150).lerp_to_gamma(ACCENT, hover),
-    );
-    ui.painter().text(
-        center + vec2(2.0, 0.0),
-        egui::Align2::CENTER_CENTER,
-        icons::icon(Icon::Play),
-        FontId::proportional(20.0),
-        Color32::WHITE,
-    );
-    if next.resume && next.duration_secs > 0.0 {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a 0–1 fraction for display"
-        )]
-        let fraction = (next.position_secs / next.duration_secs).clamp(0.0, 1.0) as f32;
-        let line = Rect::from_min_max(
-            pos2(image.left(), image.bottom() - 4.0),
-            pos2(image.right(), image.bottom()),
-        );
-        theme::progress_line(ui, line, fraction, ACCENT);
-    }
-
-    let text = Rect::from_min_size(
-        pos2(outer.left(), image.bottom() + 8.0),
-        vec2(UP_NEXT_WIDTH, 40.0),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(text)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    child.spacing_mut().item_spacing.y = 2.0;
-    child.add(Label::new(RichText::new(&title.name).size(14.0).strong()).truncate());
-    let mut line = next.label.clone();
-    if let Some(name) = &next.name {
-        if !line.is_empty() {
-            line.push_str(" · ");
-        }
-        line.push_str(name);
-    }
-    if next.resume && next.duration_secs > 0.0 {
-        let left = ((next.duration_secs - next.position_secs) / 60.0)
-            .ceil()
-            .max(1.0);
-        if !line.is_empty() {
-            line.push_str(" · ");
-        }
-        let _ = write!(line, "{left:.0} min left");
-    }
-    child.add(Label::new(RichText::new(line).size(12.5).color(MUTED)).truncate());
-
-    if response.clicked() {
-        actions.push(Action::ResumeTitle(title.id.clone()));
-    }
-}
-
 /// A row of library titles as posters.
 fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
     if titles.is_empty() {
@@ -692,15 +424,84 @@ fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut V
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 20.0;
-                ui.add_space(MARGIN - 20.0);
+                ui.add_space(MARGIN);
                 for title in titles {
                     let card = super::library::card_of(title);
-                    if super::posters::card(ui, heading, &card).clicked() {
-                        actions.push(Action::OpenLibraryTitle(title.id.clone()));
+                    let response = super::posters::card(ui, heading, &card);
+                    progress_under(ui, title, response.rect);
+                    if response.clicked() {
+                        // Resume where it left off; else open it.
+                        actions.push(if title.up_next.is_some() {
+                            Action::ResumeTitle(title.id.clone())
+                        } else {
+                            Action::OpenLibraryTitle(title.id.clone())
+                        });
                     }
                 }
                 ui.add_space(MARGIN);
             });
         });
     ui.add_space(28.0);
+}
+
+/// A thin crimson bar under a poster: how far into the episode or film, else how
+/// much of the series is watched.
+fn progress_under(ui: &Ui, title: &TitleView, card: Rect) {
+    let fraction = match &title.up_next {
+        Some(next) if next.resume && next.duration_secs > 0.0 => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a 0–1 fraction for display"
+            )]
+            let f = (next.position_secs / next.duration_secs).clamp(0.0, 1.0) as f32;
+            f
+        }
+        _ if title.total > 0 => {
+            #[expect(clippy::cast_precision_loss, reason = "episode counts")]
+            let f = title.watched as f32 / title.total as f32;
+            f
+        }
+        _ => 0.0,
+    };
+    if fraction <= 0.0 {
+        return;
+    }
+    let image_bottom = super::posters::WIDTH.mul_add(1.5, card.top());
+    let line = Rect::from_min_max(
+        pos2(card.left(), image_bottom + 3.0),
+        pos2(card.right(), image_bottom + 6.0),
+    );
+    theme::progress_line(ui, line, fraction, ACCENT);
+}
+
+/// A full-bleed cinematic banner: the backdrop across the window, fading into the
+/// page, with the title and actions low on the left.
+fn hero(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
+    let width = ui.available_width();
+    let height = (ui.ctx().content_rect().height() * 0.42).clamp(260.0, 520.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    backdrop(ui, show, rect);
+    let text = Rect::from_min_max(
+        pos2(rect.left() + MARGIN, rect.bottom() - 190.0),
+        pos2(rect.left() + (width * 0.5).max(420.0), rect.bottom() - 16.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.add(Label::new(RichText::new(&show.title).size(44.0).strong()).truncate());
+    let meta = theme::meta_line(show);
+    if !meta.is_empty() {
+        child.label(RichText::new(meta).size(14.0).color(theme::TEXT_SOFT));
+    }
+    child.add_space(14.0);
+    child.horizontal(|ui| {
+        if theme::primary_button(ui, &theme::play_label(show)).clicked() {
+            actions.push(Action::OpenAndPlay(show.id.clone()));
+        }
+        if theme::secondary_button(ui, &icons::with_label(Icon::Info, "More info")).clicked() {
+            actions.push(Action::Open(show.id.clone()));
+        }
+    });
 }

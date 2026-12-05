@@ -5,7 +5,6 @@ mod detail;
 mod discover;
 mod home;
 pub mod icons;
-mod lab;
 mod library;
 mod player_view;
 mod posters;
@@ -14,6 +13,7 @@ mod settings;
 mod stream_picker;
 pub mod theme;
 mod title_page;
+mod watch_view;
 mod widgets;
 
 use std::time::{Duration, Instant};
@@ -28,7 +28,6 @@ use icons::Icon;
 use libmpv2::Mpv;
 use player_view::{PlayerAction, VideoFrame};
 use tokio::sync::{mpsc, watch};
-use torrent::catalog::CatalogItem;
 use torrent::controller::{Command, Snapshot};
 use torrent::library::Settings;
 use torrent::subtitles::SubtitleQuery;
@@ -74,25 +73,6 @@ pub enum Action {
         show: String,
         lookahead: Option<usize>,
     },
-    AddFromCatalog {
-        item: CatalogItem,
-        play: bool,
-    },
-    /// The pointer is over an Archive card this frame.
-    HoverCatalog(CatalogItem),
-    SearchCatalog(String),
-    /// Search the viewer's indexers, from result `offset`.
-    SearchIndexers {
-        query: String,
-        category: torrent::indexer::Category,
-        offset: u32,
-    },
-    /// Add an indexer result by its link, playing it once loaded when `play` is set.
-    AddFromIndexer {
-        link: String,
-        play: bool,
-    },
-    OpenSettings,
     UpdateSettings(Settings),
 }
 
@@ -212,12 +192,9 @@ enum Screen {
     Title(String),
     /// A title found through search or an add-on, by id.
     Detail(String),
-    /// An Archive title that was just clicked; its torrent is still loading.
-    Pending(CatalogItem),
     Discover,
     Search,
     Library,
-    Lab,
     Settings,
 }
 
@@ -228,11 +205,9 @@ impl Screen {
             Self::Home => "home".to_owned(),
             Self::Title(id) => format!("title:{id}"),
             Self::Detail(id) => format!("detail:{id}"),
-            Self::Pending(item) => format!("pending:{}", item.torrent_url),
             Self::Discover => "discover".to_owned(),
             Self::Search => "search".to_owned(),
             Self::Library => "library".to_owned(),
-            Self::Lab => "lab".to_owned(),
             Self::Settings => "settings".to_owned(),
         }
     }
@@ -244,9 +219,8 @@ pub struct SajiloApp {
     screen: Screen,
     season: Option<u32>,
     search: String,
-    discover_query: String,
     /// Text in the Search page's field.
-    indexer_search: search::State,
+    title_search: search::State,
     /// When a search result was sent to play: its title page opens when it starts.
     awaiting_play: Option<Instant>,
     /// A title page to open on a given video (title id, video key).
@@ -271,8 +245,6 @@ pub struct SajiloApp {
     fullscreen: bool,
     last_playing: Option<(String, usize)>,
     /// Archive card under the pointer and since when, for hover preloading.
-    hovering: Option<(String, Instant)>,
-    preload_sent: std::collections::HashSet<String>,
     /// Open subtitle search panel and its query.
     subtitle_query: Option<SubtitleQuery>,
     thumbnails: crate::thumbnails::Thumbnailer,
@@ -302,8 +274,7 @@ impl SajiloApp {
             screen: Screen::Home,
             season: None,
             search: String::new(),
-            discover_query: String::new(),
-            indexer_search: search::State::default(),
+            title_search: search::State::default(),
             awaiting_play: None,
             detail_focus: None,
             look: None,
@@ -321,8 +292,6 @@ impl SajiloApp {
             render_px: [1280, 720],
             fullscreen: false,
             last_playing: None,
-            hovering: None,
-            preload_sent: std::collections::HashSet::new(),
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),
             picking: None,
@@ -453,57 +422,6 @@ impl SajiloApp {
             Action::SetShowLookahead { show, lookahead } => {
                 self.send(Command::SetShowLookahead { show, lookahead });
             }
-            Action::AddFromCatalog { item, play } => {
-                self.preload_sent.insert(item.id.clone());
-                if play {
-                    self.screen = Screen::Pending(item.clone());
-                } else {
-                    self.toast = Some((
-                        format!("Adding “{}” to My Library…", item.title),
-                        Instant::now(),
-                    ));
-                }
-                self.send(Command::AddFromCatalog { item, play });
-            }
-            Action::HoverCatalog(item) => {
-                // Preload after a short, deliberate hover, once per item.
-                const HOVER_DELAY: Duration = Duration::from_millis(350);
-                match &self.hovering {
-                    Some((id, since)) if *id == item.id => {
-                        if since.elapsed() >= HOVER_DELAY
-                            && self.preload_sent.insert(item.id.clone())
-                        {
-                            self.send(Command::Preload(item));
-                        }
-                    }
-                    _ => self.hovering = Some((item.id, Instant::now())),
-                }
-            }
-            Action::SearchCatalog(query) => self.send(Command::SearchCatalog(query)),
-            Action::SearchIndexers {
-                query,
-                category,
-                offset,
-            } => {
-                self.send(Command::SearchIndexers {
-                    query,
-                    category,
-                    offset,
-                });
-            }
-            Action::AddFromIndexer { link, play } => {
-                self.send(Command::AddFromIndexer { link, play });
-                if play {
-                    self.awaiting_play = Some(Instant::now());
-                }
-                let message = if play {
-                    "Loading… it starts playing as soon as the first pieces arrive."
-                } else {
-                    "Adding to your library… it appears on Home when ready."
-                };
-                self.toast = Some((message.to_owned(), Instant::now()));
-            }
-            Action::OpenSettings => self.go(Screen::Settings),
             Action::Send(command) => self.send(command),
             Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
             Action::ResumeTitle(id) => {
@@ -636,13 +554,26 @@ impl SajiloApp {
             {
                 self.go(Screen::Home);
             }
-            ui.add_space(28.0);
+            // The links sit in the middle of the window.
+            let links = ["Home", "Discover", "Search", "Library"];
+            let links_width: f32 = links
+                .iter()
+                .map(|l| {
+                    ui.painter()
+                        .layout_no_wrap((*l).to_owned(), egui::FontId::proportional(14.0), TEXT)
+                        .size()
+                        .x
+                        + 24.0
+                        + ui.spacing().item_spacing.x
+                })
+                .sum();
+            let centered = ui.max_rect().center().x - links_width / 2.0;
+            ui.add_space((centered - ui.cursor().left()).max(28.0));
             for (label, screen) in [
                 ("Home", Screen::Home),
                 ("Discover", Screen::Discover),
                 ("Search", Screen::Search),
                 ("Library", Screen::Library),
-                ("Lab", Screen::Lab),
             ] {
                 let active = self.screen == screen
                     || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)))
@@ -687,6 +618,7 @@ impl SajiloApp {
                 let search = ui.add(
                     TextEdit::singleline(&mut self.search)
                         .id(search_id)
+                        .align(Align2::LEFT_CENTER)
                         .hint_text(icons::with_label(Icon::Search, "Search your library    /"))
                         .desired_width(search_width)
                         .margin(vec2(12.0, 8.0))
@@ -760,7 +692,7 @@ impl SajiloApp {
                 {
                     self.add_open = true;
                 }
-                if theme::secondary_button(ui, "Browse open films").clicked() {
+                if theme::secondary_button(ui, "Discover titles").clicked() {
                     self.screen = Screen::Discover;
                     self.send(Command::LoadDiscover);
                 }
@@ -862,6 +794,10 @@ impl SajiloApp {
                                         .frame(Frame::NONE)
                                         .font(egui::FontId::proportional(15.0))
                                         .desired_width(f32::INFINITY)
+                                        // The field fills the row's height; keep the
+                                        // text in its middle, level with the icon.
+                                        .min_size(vec2(0.0, 48.0))
+                                        .align(egui::Align2::LEFT_CENTER)
                                         .margin(vec2(6.0, 0.0)),
                                 );
                                 field.request_focus();
@@ -1045,6 +981,7 @@ impl SajiloApp {
                     ui.add(
                         TextEdit::singleline(filter)
                             .hint_text("Filter by name or episode…")
+                            .align(Align2::LEFT_CENTER)
                             .desired_width(300.0)
                             .margin(vec2(8.0, 6.0)),
                     );
@@ -1177,11 +1114,13 @@ impl SajiloApp {
                     let field = ui.add(
                         TextEdit::singleline(&mut query.text)
                             .hint_text("Title or release name")
+                            .align(Align2::LEFT_CENTER)
                             .desired_width(250.0),
                     );
                     ui.add(
                         TextEdit::singleline(&mut query.languages)
                             .hint_text("en,es")
+                            .align(Align2::LEFT_CENTER)
                             .desired_width(70.0),
                     );
                     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -1520,15 +1459,6 @@ impl eframe::App for SajiloApp {
             self.screen = Screen::Home;
         }
 
-        // A clicked Archive title becomes a normal title page once its torrent is loaded.
-        if let Screen::Pending(item) = &self.screen
-            && let Some(show) = snap
-                .shows
-                .iter()
-                .find(|s| s.source == item.torrent_url && !s.loading)
-        {
-            self.screen = Screen::Title(show.id.clone());
-        }
         // Leave full screen when the video stops.
         if snap.now_playing != self.last_playing {
             if snap.now_playing.is_none() {
@@ -1631,8 +1561,7 @@ impl eframe::App for SajiloApp {
                     let season = &mut self.season;
                     let search = &self.search;
                     let expanded = &mut self.expanded;
-                    let discover_query = &mut self.discover_query;
-                    let indexer_search = &mut self.indexer_search;
+                    let title_search = &mut self.title_search;
                     let thumbnails = &self.thumbnails;
                     let settings_draft = &mut self.settings_draft;
                     let updater = &mut self.updater;
@@ -1645,12 +1574,11 @@ impl eframe::App for SajiloApp {
                         .show(ui, |ui| match &self.screen {
                             Screen::Home => home::show(ui, &snap, search, expanded, &mut actions),
                             Screen::Discover => {
-                                discover::show(ui, &snap, discover_query, &mut actions);
+                                discover::show(ui, &snap, &mut actions);
                             }
                             Screen::Search => {
-                                search::show(ui, &snap, indexer_search, &mut actions);
+                                search::show(ui, &snap, title_search, &mut actions);
                             }
-                            Screen::Lab => lab::show(ui, &snap, &mut actions),
                             Screen::Detail(id) => {
                                 detail::show(ui, &snap, id, detail_focus, &mut actions);
                             }
@@ -1663,9 +1591,6 @@ impl eframe::App for SajiloApp {
                                         actions.push(Action::UpdateSettings(draft.clone()));
                                     }
                                 }
-                            }
-                            Screen::Pending(item) => {
-                                title_page::pending(ui, item, &snap, &mut actions);
                             }
                             Screen::Title(id) => {
                                 if let Some(show) = snap.shows.iter().find(|s| &s.id == id) {

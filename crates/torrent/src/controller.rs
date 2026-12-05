@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use tokio::sync::{mpsc, watch};
 
-use crate::catalog::{self, CatalogItem, Shelf};
 use crate::engine::{Engine, PieceMap, TorrentHandle};
 use crate::episode::{SubtitleFile, VideoFile, match_subtitles};
 use crate::indexer;
@@ -83,20 +82,8 @@ pub enum Command {
     UpdateSettings(Settings),
     /// Stop the video and close the player.
     StopPlayback,
-    /// Add an Internet Archive item, optionally playing it once it is ready.
-    AddFromCatalog {
-        /// The item to add.
-        item: CatalogItem,
-        /// Start playing as soon as the torrent is loaded.
-        play: bool,
-    },
-    /// The viewer is hovering an Archive item: fetch its torrent and start downloading
-    /// its video in the background, without adding it to the library yet.
-    Preload(CatalogItem),
-    /// Load the Discover rows, if they are not loaded yet.
+    /// Load the Discover rows (add-on catalogs and TMDB), if they are not loaded yet.
     LoadDiscover,
-    /// Search the Internet Archive's open collections.
-    SearchCatalog(String),
     /// Search the viewer's indexers.
     SearchIndexers {
         /// What to look for.
@@ -243,18 +230,14 @@ pub struct SwarmSample {
 /// Seconds of swarm history kept per torrent.
 pub const HISTORY_SECS: usize = 300;
 
-/// State of the Discover page.
+/// TMDB's rows on the Discover page. Add-on rows are in `Snapshot::addon_shelves`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscoverView {
-    /// A request is in flight.
+    /// TMDB rows are loading.
     pub loading: bool,
-    /// Themed rows shown before searching.
-    pub shelves: Vec<Shelf>,
-    /// Query of the last search, empty when not searching.
-    pub query: String,
-    /// Results of the last search.
-    pub results: Vec<CatalogItem>,
-    /// Problem talking to the Archive.
+    /// Trending, popular and top rated rows from TMDB.
+    pub shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
+    /// Problem talking to TMDB.
     pub error: Option<String>,
 }
 
@@ -307,6 +290,19 @@ pub struct DetailView {
     pub in_library: bool,
     /// Why details couldn't be loaded.
     pub error: Option<String>,
+    /// Films and episodes of this title that its torrents hold, playable from disk.
+    pub local: Vec<LocalVideo>,
+}
+
+/// A film or episode of a title held by one of its torrents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalVideo {
+    /// Video key (`1:2`, `movie`).
+    pub key: String,
+    /// The torrent (show id) holding it.
+    pub show: String,
+    /// Its file in that torrent.
+    pub file_id: usize,
 }
 
 /// A film or episode to find streams for.
@@ -610,7 +606,7 @@ pub struct Snapshot {
     pub last_error: Option<String>,
     /// Set once startup has finished.
     pub ready: bool,
-    /// Internet Archive browsing.
+    /// TMDB rows for Discover.
     pub discover: DiscoverView,
     /// Indexer search.
     pub search: SearchView,
@@ -652,8 +648,7 @@ enum CatalogReply {
     StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
     Indexers(String, u32, indexer::aggregate::Combined),
     Resolved(String, bool, anyhow::Result<indexer::Resolved>),
-    Shelves(anyhow::Result<Vec<Shelf>>),
-    Search(String, anyhow::Result<Vec<CatalogItem>>),
+    TmdbShelves(anyhow::Result<Vec<(String, Vec<crate::discovery::TitleCard>)>>),
     SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
     /// A subtitle ready to load: a saved file's path or a checked link.
     SubtitleDownload(i64, anyhow::Result<String>),
@@ -691,7 +686,14 @@ pub async fn run(
         tracing::info!("library migrated to version 2:\n{report}");
     }
     let library = loaded.library;
-    let engine = Engine::start(library.settings.download_dir.clone()).await?;
+    let engine = Engine::start(
+        library.settings.download_dir.clone(),
+        data_dir.join("session"),
+    )
+    .await?;
+    engine
+        .forget_others(&library.downloads.iter().map(|d| d.id.clone()).collect())
+        .await;
     let stream_addr = stream_server::start(engine.clone()).await?;
     let (added_tx, added_rx) = mpsc::channel(16);
     let (meta_tx, meta_rx) = mpsc::channel(16);
@@ -724,7 +726,6 @@ pub async fn run(
         catalog_tx,
         discover: DiscoverView::default(),
         search: SearchView::default(),
-        pending_catalog: HashMap::new(),
         play_sources: HashSet::new(),
         history: HashMap::new(),
         piece_cache: HashMap::new(),
@@ -733,12 +734,10 @@ pub async fn run(
         measurement: None,
         last_publish: Instant::now(),
         last_cleanup: Instant::now(),
-        preloading: HashSet::new(),
-        preloaded: HashMap::new(),
+        last_revive: HashMap::new(),
         subtitles_dir,
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
-        hover_prefetched: HashSet::new(),
         inspecting: HashSet::new(),
         choosing: Vec::new(),
         addons: crate::addon::store::AddonStore::load(&data_dir.join("addons.json"))
@@ -829,7 +828,6 @@ struct Controller {
     discover: DiscoverView,
     search: SearchView,
     /// Archive items being added, keyed by torrent URL, with whether to play them.
-    pending_catalog: HashMap<String, (CatalogItem, bool)>,
     /// Sources added from search with Play: played as soon as they are registered.
     play_sources: HashSet<String>,
     history: HashMap<String, VecDeque<SwarmSample>>,
@@ -838,17 +836,13 @@ struct Controller {
     lab_path: PathBuf,
     lab_records: Vec<PlayRecord>,
     measurement: Option<(String, usize, Measurement)>,
-    /// Archive torrents being fetched because the viewer hovered them.
-    preloading: HashSet<String>,
-    /// Hover-fetched torrents not in the library yet, with when they arrived.
-    preloaded: HashMap<String, (TorrentHandle, Instant)>,
-    /// Shows that were promoted from a hover preload, for the Lab.
-    hover_prefetched: HashSet<String>,
     subtitles_dir: PathBuf,
     subtitle_search: SubtitleSearchView,
     last_publish: Instant,
     /// When the download cache was last trimmed to its size limit.
     last_cleanup: Instant,
+    /// When each failed torrent was last started again.
+    last_revive: HashMap<String, Instant>,
     /// Links the viewer added by hand, whose videos they get to pick once loaded.
     inspecting: HashSet<String>,
     /// Loaded torrents waiting on that pick.
@@ -933,7 +927,7 @@ impl Controller {
                 if let Some(target) = self.stream_targets.get_mut(&source) {
                     target.file_idx = files.first().copied();
                 }
-                self.register(&source, handle, None, Some(files.into_iter().collect()))
+                self.register(&source, handle, Some(files.into_iter().collect()))
                     .await?;
             }
             Command::CancelAdd(source) => {
@@ -998,6 +992,7 @@ impl Controller {
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
                 self.library.settings = settings;
                 if key_changed {
+                    self.discover = DiscoverView::default();
                     self.meta_requested.clear();
                     let ids: Vec<String> = self.loaded.keys().cloned().collect();
                     for id in ids {
@@ -1007,34 +1002,6 @@ impl Controller {
                 self.dirty = true;
                 self.sync_server().await;
                 self.apply_all_plans().await?;
-            }
-            Command::AddFromCatalog { item, play } => {
-                self.last_error = None;
-                if let Some(show) = self.show_for_source(&item.torrent_url) {
-                    if play {
-                        let first = self
-                            .loaded
-                            .get(&show)
-                            .and_then(|l| l.videos.first().map(|v| v.file_id));
-                        if let Some(file_id) = first {
-                            self.play(&show, file_id).await?;
-                        }
-                    }
-                    return Ok(());
-                }
-                let source = item.torrent_url.clone();
-                if let Some((handle, _)) = self.preloaded.remove(&source) {
-                    self.hover_prefetched.insert(handle.info_hash().as_string());
-                    self.register(&source, handle, Some((item, play)), None)
-                        .await?;
-                    return Ok(());
-                }
-                let in_flight = self.preloading.remove(&source);
-                self.pending_catalog.insert(source.clone(), (item, play));
-                self.adding.push(source.clone());
-                if !in_flight {
-                    self.spawn_add(source);
-                }
             }
             Command::FindStreams(request) => self.find_streams(*request),
             Command::SearchTitles(query) => self.search_titles(&query),
@@ -1214,29 +1181,9 @@ impl Controller {
                         .await;
                 });
             }
-            Command::Preload(item) => {
-                let source = item.torrent_url;
-                let known = self.show_for_source(&source).is_some()
-                    || self.preloading.contains(&source)
-                    || self.preloaded.contains_key(&source)
-                    || self.pending_catalog.contains_key(&source);
-                if !known {
-                    self.preloading.insert(source.clone());
-                    self.spawn_add(source);
-                }
-            }
             Command::LoadDiscover => {
                 self.load_addon_shelves();
-                if self.discover.shelves.is_empty() && !self.discover.loading {
-                    self.discover.loading = true;
-                    self.discover.error = None;
-                    let tx = self.catalog_tx.clone();
-                    tokio::spawn(async move {
-                        let _closed_receiver_is_fine = tx
-                            .send(CatalogReply::Shelves(catalog::shelves().await))
-                            .await;
-                    });
-                }
+                self.load_tmdb_shelves();
             }
             Command::SearchIndexers {
                 query,
@@ -1285,21 +1232,6 @@ impl Controller {
                         let resolved = indexer::resolve(&link).await;
                         let _closed_receiver_is_fine =
                             tx.send(CatalogReply::Resolved(link, play, resolved)).await;
-                    });
-                }
-            }
-            Command::SearchCatalog(query) => {
-                let query = query.trim().to_owned();
-                self.discover.query.clone_from(&query);
-                self.discover.results.clear();
-                self.discover.error = None;
-                if !query.is_empty() {
-                    self.discover.loading = true;
-                    let tx = self.catalog_tx.clone();
-                    tokio::spawn(async move {
-                        let found = catalog::search(&query).await;
-                        let _closed_receiver_is_fine =
-                            tx.send(CatalogReply::Search(query, found)).await;
                     });
                 }
             }
@@ -1728,6 +1660,20 @@ impl Controller {
             title.favorite = saved.favorite;
             view.in_library = true;
         }
+        // Newest torrent first, so its copy of an episode wins.
+        let mut downloads: Vec<_> = self.library.downloads_of(&view.id).collect();
+        downloads.sort_by_key(|d| std::cmp::Reverse(d.added_at));
+        for download in downloads {
+            for (file_id, key) in download.kept_videos() {
+                if !view.local.iter().any(|v| v.key == key) {
+                    view.local.push(LocalVideo {
+                        key,
+                        show: download.id.clone(),
+                        file_id,
+                    });
+                }
+            }
+        }
         view
     }
 
@@ -1744,6 +1690,23 @@ impl Controller {
         tokio::spawn(async move {
             let rows = crate::discovery::shelves(addons).await;
             let _closed_receiver_is_fine = tx.send(CatalogReply::AddonShelves(rows)).await;
+        });
+    }
+
+    /// Fetches TMDB's Discover rows, once, when there is a key.
+    fn load_tmdb_shelves(&mut self) {
+        if self.discover.loading || !self.discover.shelves.is_empty() {
+            return;
+        }
+        let Some(key) = metadata::tmdb_key(&self.library.settings.tmdb_api_key) else {
+            return;
+        };
+        self.discover.loading = true;
+        self.discover.error = None;
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let rows = crate::discovery::tmdb_shelves(key).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::TmdbShelves(rows)).await;
         });
     }
 
@@ -2025,14 +1988,14 @@ impl Controller {
             }
             _ => {}
         }
-        self.discover.loading = false;
         match reply {
-            CatalogReply::Shelves(Ok(shelves)) => self.discover.shelves = shelves,
-            CatalogReply::Search(query, Ok(results)) if query == self.discover.query => {
-                self.discover.results = results;
+            CatalogReply::TmdbShelves(Ok(shelves)) => {
+                self.discover.loading = false;
+                self.discover.shelves = shelves;
             }
-            CatalogReply::Shelves(Err(e)) => {
-                self.discover.error = Some(format!("Couldn't reach the Internet Archive: {e:#}"));
+            CatalogReply::TmdbShelves(Err(e)) => {
+                self.discover.loading = false;
+                self.discover.error = Some(format!("Couldn't reach TMDB: {e:#}"));
             }
             CatalogReply::SubtitleSearch(found) => {
                 self.subtitle_search.loading = false;
@@ -2061,8 +2024,7 @@ impl Controller {
                 }
             }
             // Handled above, or a search that is no longer current.
-            CatalogReply::Search(..)
-            | CatalogReply::Indexers(..)
+            CatalogReply::Indexers(..)
             | CatalogReply::Resolved(..)
             | CatalogReply::AddonManifest { .. }
             | CatalogReply::AddonTested(..)
@@ -2076,21 +2038,7 @@ impl Controller {
     }
 
     async fn handle_added(&mut self, added: Added) -> anyhow::Result<()> {
-        if self.preloading.remove(&added.source) {
-            // Hover preload: keep it out of the library and start on the first video.
-            if let Ok(handle) = added.result {
-                if let Some(first) = Engine::videos(&handle)?.first() {
-                    self.engine
-                        .select_files(&handle, &HashSet::from([first.file_id]))
-                        .await?;
-                }
-                self.preloaded
-                    .insert(added.source, (handle, Instant::now()));
-            }
-            return Ok(());
-        }
         self.adding.retain(|s| s != &added.source);
-        let catalog_item = self.pending_catalog.remove(&added.source);
         let handle = match added.result {
             Ok(handle) => handle,
             Err(e) => {
@@ -2107,7 +2055,7 @@ impl Controller {
                 return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
             }
         };
-        if self.inspecting.remove(&added.source) && catalog_item.is_none() {
+        if self.inspecting.remove(&added.source) {
             let videos = Engine::videos(&handle)?;
             if videos.len() > 1 {
                 let id = handle.info_hash().as_string();
@@ -2134,19 +2082,13 @@ impl Controller {
                 return Ok(());
             }
         }
-        self.register(&added.source, handle, catalog_item, None)
-            .await
+        self.register(&added.source, handle, None).await
     }
 
     /// Removes a torrent that was only loaded to look inside, unless something else uses it.
     async fn drop_unused(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
         let id = handle.info_hash().as_string();
-        let in_use = self.library.download(&id).is_some()
-            || self
-                .preloaded
-                .values()
-                .any(|(h, _)| h.info_hash() == handle.info_hash());
-        if !in_use {
+        if self.library.download(&id).is_none() {
             self.engine.remove(handle, false).await?;
         }
         Ok(())
@@ -2160,7 +2102,6 @@ impl Controller {
         &mut self,
         source: &str,
         handle: TorrentHandle,
-        catalog_item: Option<(CatalogItem, bool)>,
         files: Option<std::collections::BTreeSet<usize>>,
     ) -> anyhow::Result<()> {
         let id = handle.info_hash().as_string();
@@ -2213,20 +2154,6 @@ impl Controller {
         if let Some(keep) = self.library.download(&id).and_then(|d| d.files.as_ref()) {
             videos.retain(|v| keep.contains(&v.file_id));
         }
-        if let (Some((item, _)), Some(title)) = (&catalog_item, self.library.title_of_mut(&id))
-            && title.metadata.is_none()
-        {
-            title.metadata = Some(Metadata {
-                title: item.title.clone(),
-                overview: item.description.clone(),
-                poster_url: Some(item.poster_url.clone()),
-                backdrop_url: None,
-                year: item.year,
-                ..Metadata::default()
-            });
-            item.title.clone_into(&mut title.name);
-            self.dirty = true;
-        }
         let first_video = videos.first().map(|v| v.file_id);
         let subtitles = match_subtitles(&videos, &Engine::files(&handle)?);
         self.loaded.insert(
@@ -2242,7 +2169,7 @@ impl Controller {
         if let Some(target) = self.stream_targets.remove(source) {
             return self.finish_stream(&id, source, target).await;
         }
-        let play_now = matches!(catalog_item, Some((_, true))) | self.play_sources.remove(source);
+        let play_now = self.play_sources.remove(source);
         if let (true, Some(file_id)) = (play_now, first_video) {
             self.play(&id, file_id).await?;
         }
@@ -2356,8 +2283,8 @@ impl Controller {
 
     async fn on_tick(&mut self) -> anyhow::Result<()> {
         self.sample_swarms();
-        self.expire_preloads().await;
         self.apply_all_plans().await?;
+        self.revive_failed(false).await;
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();
             self.clean_cache().await?;
@@ -2393,24 +2320,6 @@ impl Controller {
         self.history.retain(|id, _| self.loaded.contains_key(id));
         self.piece_cache
             .retain(|id, _| self.loaded.contains_key(id));
-    }
-
-    /// Drops hover-fetched torrents the viewer did not open within two minutes,
-    /// deleting what they downloaded.
-    async fn expire_preloads(&mut self) {
-        let expired: Vec<String> = self
-            .preloaded
-            .iter()
-            .filter(|(_, (_, at))| at.elapsed() > Duration::from_secs(120))
-            .map(|(source, _)| source.clone())
-            .collect();
-        for source in expired {
-            if let Some((handle, _)) = self.preloaded.remove(&source)
-                && let Err(e) = self.engine.remove(&handle, true).await
-            {
-                tracing::debug!(error = %e, "removing expired preload");
-            }
-        }
     }
 
     /// Closes the current playback measurement and logs it.
@@ -2450,6 +2359,9 @@ impl Controller {
             title.last_watched_at = now;
             self.dirty = true;
         }
+        // A torrent that stopped on an error (a full disk, say) is started again
+        // first; otherwise every read of the stream fails and mpv closes at once.
+        self.revive_failed(true).await;
         let was_deleted = self.library.is_deleted(show, file_id);
         if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
             // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
@@ -2518,7 +2430,6 @@ impl Controller {
             file_size: video.len,
             ready_fraction: ratio(downloaded, video.len),
             down_mibps_at_start: stats.down_mibps,
-            hover_prefetched: self.hover_prefetched.remove(show),
             ..PlayRecord::default()
         };
         self.position_trusted = false;
@@ -2735,6 +2646,43 @@ impl Controller {
             .clone();
         self.spawn_add(source);
         Ok(())
+    }
+
+    /// Starts again any torrent that stopped on an error, at most every 30 seconds
+    /// each (or right away when `now`), and tells the viewer what went wrong.
+    async fn revive_failed(&mut self, now: bool) {
+        let failed: Vec<(String, TorrentHandle, String)> = self
+            .loaded
+            .iter()
+            .filter_map(|(id, loaded)| {
+                let error = Engine::stats(&loaded.handle).error?;
+                Some((id.clone(), loaded.handle.clone(), error))
+            })
+            .collect();
+        for (id, handle, error) in failed {
+            let due = now
+                || self
+                    .last_revive
+                    .get(&id)
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+            if !due {
+                continue;
+            }
+            self.last_revive.insert(id.clone(), Instant::now());
+            let disk_full = error.contains("ENOSPC") || error.contains("No space left");
+            self.last_error = Some(if disk_full {
+                format!(
+                    "Your disk is full, so downloading stopped. Free some space on the drive with {} and Sajilo carries on by itself.",
+                    self.library.settings.download_dir.display()
+                )
+            } else {
+                format!("A download stopped: {error}. Retrying…")
+            });
+            match self.engine.resume(&handle).await {
+                Ok(()) => tracing::info!(show = %id, "restarted a torrent after an error"),
+                Err(e) => tracing::warn!(show = %id, error = %e, "couldn't restart a torrent"),
+            }
+        }
     }
 
     /// Marks one video, or every known one, watched or unwatched.
@@ -3012,15 +2960,7 @@ impl Controller {
             .iter()
             .map(|show| self.show_view(show))
             .collect();
-        let adding = self
-            .adding
-            .iter()
-            .map(|s| {
-                self.pending_catalog
-                    .get(s)
-                    .map_or_else(|| shorten(s), |(item, _)| item.title.clone())
-            })
-            .collect();
+        let adding = self.adding.iter().map(|s| shorten(s)).collect();
         let lab = LabView {
             summary: lab::summarize(&self.lab_records),
             recent: self.lab_records.iter().rev().take(50).cloned().collect(),

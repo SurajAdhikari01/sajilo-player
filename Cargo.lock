@@ -4874,6 +4874,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui_extras",
+ "ehttp",
  "glow",
  "image",
  "jiff 1.0.3",

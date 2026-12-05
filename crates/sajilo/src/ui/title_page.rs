@@ -9,7 +9,7 @@ use super::Action;
 use super::charts::{self, Series};
 use super::home::{backdrop, banner_text};
 use super::icons::{self, Icon};
-use super::player_view::{self, VideoFrame};
+use super::player_view::VideoFrame;
 use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER};
 use crate::thumbnails::Thumbnailer;
 
@@ -26,8 +26,12 @@ pub fn show(
     thumbs: &Thumbnailer,
     actions: &mut Vec<Action>,
 ) {
+    let playing = video.is_some();
     match video {
-        Some(video) => playing_header(ui, show, video, actions),
+        Some(video) => {
+            super::watch_view::show(ui, show, season, video, actions);
+            playing_header(ui, show, actions);
+        }
         None => banner(ui, show, actions),
     }
 
@@ -50,9 +54,12 @@ pub fn show(
     }
 
     ui.add_space(8.0);
-    if show.is_series {
+    // While playing, the episode column beside the video lists them.
+    if show.is_series && !playing {
         episodes(ui, show, season, thumbs, actions);
-    } else if let Some(ep) = show.episodes.first() {
+    } else if !show.is_series
+        && let Some(ep) = show.episodes.first()
+    {
         movie_file(ui, show, ep, thumbs, actions);
     }
     ui.add_space(24.0);
@@ -205,111 +212,11 @@ fn legend(ui: &mut Ui, color: Color32, text: &str) {
     ui.add_space(10.0);
 }
 
-/// Shown the moment an Archive title is clicked: its artwork and description right
-/// away, with pulsing placeholders where the player and file list will appear.
-pub fn pending(
-    ui: &mut Ui,
-    item: &torrent::catalog::CatalogItem,
-    snap: &torrent::controller::Snapshot,
-    actions: &mut Vec<Action>,
-) {
-    ui.add_space(12.0);
-    let available = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let max_height = (ui.clip_rect().height() * 0.72).max(240.0);
-    let width = available.min(max_height * 16.0 / 9.0).max(320.0);
-    let size = vec2(width, width * 9.0 / 16.0);
-    let still_adding = snap.adding.iter().any(|a| a == &item.title);
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN + (available - width).max(0.0) / 2.0);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect_filled(rect, 18, Color32::BLACK);
-        theme::paint_cover(ui, &item.poster_url, rect, 4.0 / 3.0, 18);
-        ui.painter()
-            .rect_filled(rect, 18, Color32::from_black_alpha(160));
-        let level = theme::pulse(ui);
-        ui.painter()
-            .circle_filled(rect.center(), 34.0, ACCENT.gamma_multiply(level));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icons::icon(Icon::Play),
-            FontId::proportional(28.0),
-            Color32::WHITE,
-        );
-        let status = if still_adding {
-            "Fetching the torrent…"
-        } else {
-            "Getting ready…"
-        };
-        ui.painter().text(
-            rect.center() + vec2(0.0, 58.0),
-            egui::Align2::CENTER_CENTER,
-            status,
-            FontId::proportional(15.0),
-            theme::TEXT_SOFT,
-        );
-    });
-    ui.add_space(18.0);
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        ui.vertical(|ui| {
-            ui.set_max_width(available);
-            ui.add(Label::new(RichText::new(&item.title).size(34.0).strong()).wrap());
-            let meta = item.year.map_or_else(
-                || "Internet Archive".to_owned(),
-                |y| format!("{y}  ·  Internet Archive"),
-            );
-            ui.label(RichText::new(meta).size(14.0).color(MUTED));
-            ui.add_space(6.0);
-            if item.description.is_empty() {
-                for fraction in [1.0, 0.92, 0.6] {
-                    let (line, _) = ui.allocate_exact_size(
-                        vec2(available.min(720.0) * fraction, 14.0),
-                        Sense::hover(),
-                    );
-                    theme::skeleton(ui, line, 6);
-                }
-            } else {
-                theme::expandable_text(ui, &item.description, 15.0, theme::TEXT_SOFT, 4);
-            }
-            if let Some(error) = snap.last_error.as_ref().filter(|_| !still_adding) {
-                ui.add_space(8.0);
-                ui.colored_label(theme::ERROR, error);
-            }
-            ui.add_space(10.0);
-            if theme::secondary_button(ui, &icons::with_label(Icon::ArrowLeft, "Back")).clicked() {
-                actions.push(Action::Home);
-            }
-            ui.add_space(22.0);
-            ui.label(RichText::new("File").size(21.0).strong());
-            ui.add_space(6.0);
-            let (row, _) = ui.allocate_exact_size(vec2(available, 99.0), Sense::hover());
-            theme::skeleton(ui, row, 10);
-        });
-    });
-}
-
 /// While this title plays: the video across the top, then a compact header.
-fn playing_header(
-    ui: &mut Ui,
-    show: &ShowView,
-    video: &mut VideoFrame<'_>,
-    actions: &mut Vec<Action>,
-) {
-    // Edge to edge, as tall as 16:9 allows while still fitting the window; the
-    // details follow below and scroll into view.
-    let width = ui.available_width().max(320.0);
-    let height = (width * 9.0 / 16.0).min(ui.clip_rect().height()).max(200.0);
-    let size = vec2(width, height);
-    let available = 2.0f32.mul_add(-MARGIN, width);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    actions.extend(
-        player_view::show(ui, video, size, false, false)
-            .into_iter()
-            .map(Action::Video),
-    );
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.add_space(18.0);
+/// The title, details and actions under the playing video.
+fn playing_header(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
+    let available = 2.0f32.mul_add(-MARGIN, ui.available_width().max(320.0));
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
         ui.vertical(|ui| {

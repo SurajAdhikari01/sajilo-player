@@ -14,7 +14,7 @@ const RADIUS: u8 = 8;
 /// A poster card for `card`; clicking it opens the title.
 pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
     let height = WIDTH * 1.5;
-    let (outer, response) = ui.allocate_exact_size(vec2(WIDTH, height + 46.0), Sense::click());
+    let (outer, response) = ui.allocate_exact_size(vec2(WIDTH, height + 54.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, &card.id)),
@@ -47,7 +47,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
             egui::StrokeKind::Outside,
         );
     }
-    let text = Rect::from_min_size(pos2(outer.left(), image.bottom() + 8.0), vec2(WIDTH, 36.0));
+    let text = Rect::from_min_size(pos2(outer.left(), image.bottom() + 12.0), vec2(WIDTH, 40.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
     child.add(egui::Label::new(egui::RichText::new(&card.name).size(13.5).color(TEXT)).truncate());
     let kind = match card.kind {
@@ -58,7 +58,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
         .year
         .map_or_else(|| kind.to_owned(), |y| format!("{y} · {kind}"));
     ui.painter().text(
-        pos2(text.left(), text.top() + 22.0),
+        pos2(text.left(), text.top() + 24.0),
         egui::Align2::LEFT_TOP,
         line,
         FontId::proportional(12.0),

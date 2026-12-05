@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
-use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
+use librqbit::{
+    AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session, SessionOptions,
+    SessionPersistenceConfig,
+};
 
 use crate::episode::{VideoFile, order_episodes};
 
@@ -55,16 +58,30 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts a session writing into `download_dir`.
+    /// Starts a session writing into `download_dir`, remembering its torrents and
+    /// which pieces they have in `state_dir`.
+    ///
+    /// With that state (fast resume), torrents come back on the next start without
+    /// re-hashing everything on disk: only a sample of pieces is checked, and a
+    /// full check runs only when that sample finds data missing.
     ///
     /// # Errors
-    /// Fails when the folder cannot be created or the session cannot start (for
+    /// Fails when a folder cannot be created or the session cannot start (for
     /// example when no port can be bound).
-    pub async fn start(download_dir: PathBuf) -> anyhow::Result<Self> {
-        tokio::fs::create_dir_all(&download_dir)
-            .await
-            .with_context(|| format!("creating {}", download_dir.display()))?;
-        let session = Session::new(download_dir)
+    pub async fn start(download_dir: PathBuf, state_dir: PathBuf) -> anyhow::Result<Self> {
+        for dir in [&download_dir, &state_dir] {
+            tokio::fs::create_dir_all(dir)
+                .await
+                .with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let opts = SessionOptions {
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json {
+                folder: Some(state_dir),
+            }),
+            ..SessionOptions::default()
+        };
+        let session = Session::new_with_opts(download_dir, opts)
             .await
             .context("starting torrent session")?;
         Ok(Self {
@@ -119,6 +136,32 @@ impl Engine {
         self.session
             .delete(TorrentIdOrHash::Id(handle.id()), delete_files)
             .await
+    }
+
+    /// Starts a torrent again after it stopped on an error (such as a full disk):
+    /// its data on disk is checked, then it carries on.
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot restart it.
+    pub async fn resume(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        self.session.unpause(handle).await
+    }
+
+    /// Removes torrents the session restored from its saved state that `keep`
+    /// (info hashes) doesn't list, such as ones only opened to look inside. Their
+    /// files stay on disk.
+    pub async fn forget_others(&self, keep: &HashSet<String>) {
+        let others: Vec<TorrentHandle> = self.session.with_torrents(|torrents| {
+            torrents
+                .filter(|(_, t)| !keep.contains(&t.info_hash().as_string()))
+                .map(|(_, t)| t.clone())
+                .collect()
+        });
+        for handle in others {
+            if let Err(e) = self.remove(&handle, false).await {
+                tracing::warn!(error = %e, "forgetting a torrent not in the library");
+            }
+        }
     }
 
     /// Looks up a loaded torrent by its session id.

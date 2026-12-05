@@ -28,6 +28,8 @@ glow = "0.17"
 libmpv2 = "7"
 lucide-icons = "1.83"
 egui_extras = { version = "0.37", features = ["file", "http", "image"] }
+# Already used by egui_extras for images; Sajilo uses it to keep artwork on disk.
+ehttp = "0.7.3"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rfd = "0.18"

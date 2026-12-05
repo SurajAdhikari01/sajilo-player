@@ -168,26 +168,14 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
             pos2(f32::midpoint(1.0, visible), 1.0),
         )
     };
-    Image::new(url)
+    // Nothing until the artwork is on disk; the placeholder underneath shows.
+    let Some(uri) = crate::artwork::uri(url) else {
+        return;
+    };
+    Image::new(uri)
         .uv(uv)
         .corner_radius(radius)
         .paint_at(ui, rect);
-}
-
-/// A slow 0.35–1.0 pulse for loading placeholders; keeps the window repainting.
-pub fn pulse(ui: &Ui) -> f32 {
-    ui.ctx().request_repaint();
-    let t = ui.input(|i| i.time);
-    #[expect(clippy::cast_possible_truncation, reason = "a brightness factor")]
-    let wave = (t * 3.2).sin() as f32;
-    0.325f32.mul_add(wave, 0.675)
-}
-
-/// A rounded placeholder block that pulses while content loads.
-pub fn skeleton(ui: &Ui, rect: Rect, radius: u8) {
-    let level = pulse(ui);
-    ui.painter()
-        .rect_filled(rect, radius, SURFACE_HOVER.gamma_multiply(level));
 }
 
 /// Draws wrapped text inside `width`, returning its height.
