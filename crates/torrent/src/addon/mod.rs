@@ -179,6 +179,33 @@ pub struct MetaPreview {
     pub description: Option<String>,
     /// Year or range, e.g. `2019` or `2019-2022`.
     pub release_info: Option<String>,
+    /// `IMDb` rating out of 10, as the add-on wrote it (`"7.4"` or `7.4`).
+    #[serde(deserialize_with = "text_or_number")]
+    pub imdb_rating: Option<String>,
+}
+
+/// A value add-ons write as text or as a number, kept as text.
+fn text_or_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+/// A rating out of 10 in tenths (7.4 → 74), when it is one.
+#[must_use]
+pub fn rating_tenths(text: &str) -> Option<u8> {
+    let rating: f32 = text.trim().parse().ok()?;
+    (rating > 0.0 && rating <= 10.0).then(|| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked to be within 0–10"
+        )]
+        let tenths = (rating * 10.0).round() as u8;
+        tenths
+    })
 }
 
 /// Full details of a title.
@@ -202,6 +229,9 @@ pub struct Meta {
     pub release_info: Option<String>,
     /// The `IMDb` id, when the add-on gives it separately.
     pub imdb_id: Option<String>,
+    /// `IMDb` rating out of 10, as the add-on wrote it.
+    #[serde(deserialize_with = "text_or_number")]
+    pub imdb_rating: Option<String>,
     /// Episodes (series) or parts.
     pub videos: Vec<Video>,
 }

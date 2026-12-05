@@ -99,14 +99,52 @@ fn rows(ui: &mut Ui, snap: &Snapshot, owned: &Owned, actions: &mut Vec<Action>) 
     // A title already shown in an earlier add-on or TMDB row is left out of later ones.
     let mut ids = HashSet::new();
     let mut seen = HashSet::new();
-    let shelves = snap.addon_shelves.iter().chain(&snap.discover.shelves);
-    for (heading, cards) in shelves {
+    let prefs = &snap.settings.discover_rows;
+    let shelves = prefs.arrange(snap.addon_shelves.iter().chain(&snap.discover.shelves));
+    let shown: Vec<&str> = shelves.iter().map(|(h, _)| h.as_str()).collect();
+    for (index, (heading, cards)) in shelves.iter().enumerate() {
         let cards: Vec<TitleCard> = cards
             .iter()
             .filter(|c| ids.insert(c.id.clone()) && seen.insert(Same::of(c)))
             .cloned()
             .collect();
-        row(ui, heading, &cards, owned, actions);
+        if cards.is_empty() {
+            continue;
+        }
+        let place = (index > 0, index + 1 < shown.len());
+        if let Some(change) = row_controls(ui, heading, place) {
+            let mut settings = snap.settings.clone();
+            match change {
+                RowChange::Up => settings.discover_rows.move_row(&shown, heading, true),
+                RowChange::Down => settings.discover_rows.move_row(&shown, heading, false),
+                RowChange::Hide => settings.discover_rows.hide(heading),
+            }
+            actions.push(Action::UpdateSettings(settings));
+        }
+        cards_row(ui, heading, &cards, owned, actions);
+    }
+    if !prefs.hidden.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            let count = prefs.hidden.len();
+            ui.label(
+                RichText::new(if count == 1 {
+                    "1 row hidden.".to_owned()
+                } else {
+                    format!("{count} rows hidden.")
+                })
+                .color(MUTED),
+            );
+            if ui
+                .button(icons::with_label(Icon::Eye, "Show them"))
+                .clicked()
+            {
+                let mut settings = snap.settings.clone();
+                settings.discover_rows.hidden.clear();
+                actions.push(Action::UpdateSettings(settings));
+            }
+        });
+        ui.add_space(10.0);
     }
 
     if let Some(error) = &snap.discover.error {
@@ -131,11 +169,58 @@ fn rows(ui: &mut Ui, snap: &Snapshot, owned: &Owned, actions: &mut Vec<Action>) 
     }
 }
 
+/// A change the viewer asked of a row.
+enum RowChange {
+    Up,
+    Down,
+    Hide,
+}
+
+/// A row's heading with buttons to move it up or down, or hide it; `place`
+/// says whether it can go up and down.
+fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowChange> {
+    let mut change = None;
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.label(RichText::new(heading).size(24.0));
+        ui.add_space(10.0);
+        let (up, down) = place;
+        for (icon, enabled, tip, what) in [
+            (Icon::ChevronUp, up, "Move this row up", RowChange::Up),
+            (
+                Icon::ChevronDown,
+                down,
+                "Move this row down",
+                RowChange::Down,
+            ),
+            (Icon::EyeOff, true, "Hide this row", RowChange::Hide),
+        ] {
+            let button =
+                egui::Button::new(RichText::new(icons::icon(icon)).color(MUTED)).frame(false);
+            if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() {
+                change = Some(what);
+            }
+        }
+    });
+    ui.add_space(8.0);
+    change
+}
+
 fn row(ui: &mut Ui, heading: &str, cards: &[TitleCard], owned: &Owned, actions: &mut Vec<Action>) {
     if cards.is_empty() {
         return;
     }
     widgets::section_header(ui, heading, None);
+    cards_row(ui, heading, cards, owned, actions);
+}
+
+fn cards_row(
+    ui: &mut Ui,
+    heading: &str,
+    cards: &[TitleCard],
+    owned: &Owned,
+    actions: &mut Vec<Action>,
+) {
     ScrollArea::horizontal()
         .id_salt(("discover", heading))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)

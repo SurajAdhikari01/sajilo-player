@@ -174,8 +174,23 @@ impl Controller {
         self.discover.loading = true;
         self.discover.error = None;
         let tx = self.catalog_tx.clone();
+        // What the viewer watched last, for a "Because you watched" row.
+        let seed = self
+            .library
+            .titles
+            .iter()
+            .filter(|t| t.last_watched_at > 0)
+            .max_by_key(|t| t.last_watched_at)
+            .cloned();
         tokio::spawn(async move {
-            let rows = crate::discovery::tmdb_shelves(key).await;
+            let mut rows = crate::discovery::tmdb_shelves(key.clone()).await;
+            if let (Ok(rows), Some(seed)) = (rows.as_mut(), seed) {
+                match crate::discovery::because_you_watched(&key, &seed).await {
+                    Ok(Some(row)) if !row.1.is_empty() => rows.insert(0, row),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = format!("{e:#}"), "TMDB recommendations"),
+                }
+            }
             let _closed_receiver_is_fine = tx.send(CatalogReply::TmdbShelves(rows)).await;
         });
     }

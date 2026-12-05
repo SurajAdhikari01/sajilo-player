@@ -64,6 +64,15 @@ pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
         FontId::proportional(12.0),
         MUTED,
     );
+    if let Some(rating) = card.rating {
+        ui.painter().text(
+            pos2(text.right(), text.top() + 24.0),
+            egui::Align2::RIGHT_TOP,
+            format!("★ {}.{}", rating / 10, rating % 10),
+            FontId::proportional(12.0),
+            super::theme::WARN,
+        );
+    }
     response.on_hover_text(if card.overview.is_empty() {
         format!("{} · from {}", card.name, card.source)
     } else {

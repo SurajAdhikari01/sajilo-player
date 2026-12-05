@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::addon::client::Target;
 use crate::addon::{Meta, MetaPreview};
@@ -41,6 +41,9 @@ pub struct TitleCard {
     pub overview: String,
     /// Where it was found (TMDB or an add-on's name).
     pub source: String,
+    /// Rating out of 10 in tenths (74 is 7.4): the `IMDb` rating from an add-on,
+    /// else TMDB's score.
+    pub rating: Option<u8>,
 }
 
 impl TitleCard {
@@ -60,6 +63,70 @@ impl TitleCard {
                 ..Metadata::default()
             }),
             ..Title::default()
+        }
+    }
+}
+
+/// How the viewer arranged Discover's rows, by heading.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscoverRows {
+    /// Rows left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+    /// Rows in the order to show them; rows not listed follow, as they came.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+}
+
+impl DiscoverRows {
+    /// `rows` without the hidden ones, in the viewer's order.
+    #[must_use]
+    pub fn arrange<'a, T>(
+        &self,
+        rows: impl IntoIterator<Item = &'a (String, T)>,
+    ) -> Vec<&'a (String, T)>
+    where
+        T: 'a,
+    {
+        let mut shown: Vec<&(String, T)> = rows
+            .into_iter()
+            .filter(|(heading, _)| !self.hidden.contains(heading))
+            .collect();
+        shown.sort_by_key(|(heading, _)| {
+            self.order
+                .iter()
+                .position(|h| h == heading)
+                .unwrap_or(usize::MAX)
+        });
+        shown
+    }
+
+    /// Moves row `heading` one place up or down among the `shown` rows.
+    pub fn move_row(&mut self, shown: &[&str], heading: &str, up: bool) {
+        let mut order: Vec<String> = shown.iter().map(|h| (*h).to_owned()).collect();
+        let Some(at) = order.iter().position(|h| h == heading) else {
+            return;
+        };
+        let to = if up { at.checked_sub(1) } else { Some(at + 1) };
+        let Some(to) = to.filter(|to| *to < order.len()) else {
+            return;
+        };
+        order.swap(at, to);
+        // Rows not loaded now (an add-on that didn't answer) keep their place.
+        order.extend(
+            self.order
+                .iter()
+                .filter(|h| !shown.contains(&h.as_str()))
+                .cloned(),
+        );
+        self.order = order;
+    }
+
+    /// Leaves row `heading` out.
+    pub fn hide(&mut self, heading: &str) {
+        if !self.hidden.iter().any(|h| h == heading) {
+            self.hidden.push(heading.to_owned());
         }
     }
 }
@@ -109,6 +176,10 @@ fn card_from_meta(meta: MetaPreview, source: &str) -> Option<TitleCard> {
         poster: meta.poster,
         overview: meta.description.unwrap_or_default(),
         source: source.to_owned(),
+        rating: meta
+            .imdb_rating
+            .as_deref()
+            .and_then(crate::addon::rating_tenths),
     })
     .filter(|c| !c.id.is_empty() && !c.name.trim().is_empty())
 }
@@ -130,6 +201,7 @@ struct MultiHit {
     poster_path: Option<String>,
     release_date: Option<String>,
     first_air_date: Option<String>,
+    vote_average: Option<f32>,
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
@@ -179,6 +251,9 @@ fn cards_from_multi(body: MultiResponse, media: Option<&str>) -> Vec<TitleCard> 
                     .map(|p| format!("{}/w342{p}", metadata::IMAGES)),
                 overview: hit.overview,
                 source: "TMDB".to_owned(),
+                rating: hit
+                    .vote_average
+                    .and_then(|v| crate::addon::rating_tenths(&v.to_string())),
             })
         })
         .collect()
@@ -260,20 +335,26 @@ pub async fn search(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -
 }
 
 /// Drops repeats: the same id, or the same kind, name and year from another
-/// source. A dropped card's id still counts, so its later copies go too.
+/// source. A dropped card's id still counts, so its later copies go too. A
+/// repeat's `IMDb` rating from an add-on replaces TMDB's score.
 fn dedupe(cards: Vec<TitleCard>) -> Vec<TitleCard> {
     let mut kept: Vec<TitleCard> = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
     for card in cards {
         let name = crate::indexer::aggregate::words(&card.name);
-        let repeat = seen_ids.contains(&card.id)
-            || kept.iter().any(|k| {
-                k.kind == card.kind
+        let same = kept.iter().position(|k| {
+            k.id == card.id
+                || (k.kind == card.kind
                     && k.year == card.year
-                    && crate::indexer::aggregate::words(&k.name) == name
-            });
+                    && crate::indexer::aggregate::words(&k.name) == name)
+        });
+        let repeat = seen_ids.contains(&card.id) || same.is_some();
         seen_ids.insert(card.id.clone());
-        if !repeat {
+        if let Some(kept) = same.and_then(|i| kept.get_mut(i)) {
+            if card.rating.is_some() && (kept.rating.is_none() || kept.source == "TMDB") {
+                kept.rating = card.rating;
+            }
+        } else if !repeat {
             kept.push(card);
         }
     }
@@ -389,6 +470,55 @@ pub async fn tmdb_shelves(api_key: String) -> anyhow::Result<Vec<(String, Vec<Ti
     }
     rows.sort_by_key(|(rank, ..)| *rank);
     Ok(rows.into_iter().map(|(_, h, cards)| (h, cards)).collect())
+}
+
+/// TMDB's recommendations for `title`, as a "Because you watched" row; `None`
+/// when TMDB doesn't know it.
+///
+/// # Errors
+/// Fails on network errors or a rejected key.
+pub async fn because_you_watched(
+    api_key: &str,
+    title: &Title,
+) -> anyhow::Result<Option<(String, Vec<TitleCard>)>> {
+    let known = title
+        .metadata
+        .as_ref()
+        .and_then(|m| m.tmdb_id)
+        .or_else(|| tmdb_id_of(&title.id));
+    let tmdb_id = if let Some(id) = known {
+        id
+    } else {
+        let imdb = title
+            .imdb_id
+            .clone()
+            .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()));
+        let Some(imdb) = imdb else {
+            return Ok(None);
+        };
+        let Some(id) = find_by_imdb(api_key, &imdb, title.kind).await? else {
+            return Ok(None);
+        };
+        id
+    };
+    let media = title.kind.tmdb();
+    let cards = tokio::time::timeout(
+        TIMEOUT,
+        tmdb_list(
+            api_key,
+            &format!("{media}/{tmdb_id}/recommendations"),
+            media,
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("TMDB didn't answer in time")))?;
+    let name = title
+        .metadata
+        .as_ref()
+        .map(|m| m.title.as_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&title.name);
+    Ok(Some((format!("Because you watched {name}"), cards)))
 }
 
 #[derive(Deserialize)]
@@ -572,6 +702,12 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
         backdrop_url: meta.background.or(previous.backdrop_url),
         year: year_of(meta.release_info.as_deref()).or(previous.year),
         imdb_id: title.imdb_id.clone(),
+        rating: meta
+            .imdb_rating
+            .as_deref()
+            .and_then(crate::addon::rating_tenths)
+            .map(|r| f32::from(r) / 10.0)
+            .or(previous.rating),
         episodes,
         ..previous
     });
@@ -632,20 +768,66 @@ mod tests {
             source: source.to_owned(),
             ..TitleCard::default()
         };
+        let rated = |rating, mut card: TitleCard| {
+            card.rating = Some(rating);
+            card
+        };
         let kept = dedupe(vec![
-            card("tmdb:tv:37680", "Suits", "TMDB"),
-            card("tt1632701", "Suits", "Add-on"),
+            rated(81, card("tmdb:tv:37680", "Suits", "TMDB")),
+            rated(84, card("tt1632701", "Suits", "Add-on")),
             card("tt1632701", "Suits (US)", "Other"),
             card("tt0000002", "Suitcase", "Add-on"),
         ]);
         let ids: Vec<_> = kept.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["tmdb:tv:37680", "tt0000002"]);
+        assert_eq!(kept[0].rating, Some(84), "the IMDb rating wins over TMDB's");
+    }
+
+    #[test]
+    fn arranges_rows_as_the_viewer_asked() {
+        let rows: Vec<(String, ())> = ["A", "B", "C", "D"]
+            .iter()
+            .map(|h| ((*h).to_owned(), ()))
+            .collect();
+        let headings = |prefs: &DiscoverRows| -> Vec<String> {
+            prefs
+                .arrange(&rows)
+                .iter()
+                .map(|(h, ())| h.clone())
+                .collect()
+        };
+        let mut prefs = DiscoverRows::default();
+        assert_eq!(headings(&prefs), ["A", "B", "C", "D"]);
+        prefs.hide("B");
+        prefs.hide("B");
+        assert_eq!(prefs.hidden, ["B"]);
+        assert_eq!(headings(&prefs), ["A", "C", "D"]);
+        prefs.order = vec!["Gone".to_owned()];
+        prefs.move_row(&["A", "C", "D"], "D", true);
+        assert_eq!(headings(&prefs), ["A", "D", "C"]);
+        assert_eq!(
+            prefs.order,
+            ["A", "D", "C", "Gone"],
+            "unloaded rows keep a place"
+        );
+        prefs.move_row(&["A", "D", "C"], "A", true);
+        assert_eq!(
+            headings(&prefs),
+            ["A", "D", "C"],
+            "the top row can't go higher"
+        );
+        prefs.hidden.clear();
+        assert_eq!(
+            headings(&prefs),
+            ["A", "D", "C", "B"],
+            "unlisted rows follow"
+        );
     }
 
     #[test]
     fn builds_titles_from_addon_meta() -> anyhow::Result<()> {
         let meta: Meta = serde_json::from_str(
-            r#"{"id": "tt1632701", "type": "series", "name": "Suits", "releaseInfo": "2011-2019",
+            r#"{"id": "tt1632701", "type": "series", "name": "Suits", "releaseInfo": "2011-2019", "imdbRating": "8.4",
                 "videos": [{"id": "tt1632701:0:1", "season": 0, "episode": 1, "title": "Special"},
                            {"id": "tt1632701:4:2", "season": 4, "episode": 2, "title": "Breakfast, Lunch and Dinner", "thumbnail": "https://img/x.jpg"}]}"#,
         )?;
@@ -659,6 +841,7 @@ mod tests {
         let metadata = title.metadata.unwrap_or_default();
         assert_eq!(title.imdb_id.as_deref(), Some("tt1632701"));
         assert_eq!(metadata.year, Some(2011));
+        assert_eq!(metadata.rating, Some(8.4));
         assert_eq!(
             metadata.episodes.len(),
             1,

@@ -603,6 +603,8 @@ pub struct TitleView {
     pub favorite: bool,
     /// Followed.
     pub follow: bool,
+    /// Rating out of 10 in tenths.
+    pub rating: Option<u8>,
     /// Its newest download, whose page plays from disk.
     pub download: Option<String>,
     /// How many downloads it has.
@@ -732,6 +734,9 @@ impl Controller {
                     watchlist: title.watchlist,
                     favorite: title.favorite,
                     follow: title.follow,
+                    rating: meta
+                        .rating
+                        .and_then(|r| crate::addon::rating_tenths(&r.to_string())),
                     download: downloads
                         .iter()
                         .max_by_key(|d| d.added_at)

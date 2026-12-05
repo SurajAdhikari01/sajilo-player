@@ -96,6 +96,7 @@ pub fn card_of(title: &TitleView) -> TitleCard {
         poster: title.poster_url.clone(),
         overview: title.overview.clone(),
         source: "your library".to_owned(),
+        rating: title.rating,
     }
 }
 

@@ -66,6 +66,8 @@ pub struct Settings {
     /// When a video has no subtitles in a preferred language, find and load some
     /// (from OpenSubtitles, with a key, and subtitle add-ons).
     pub auto_subtitles: bool,
+    /// Which Discover rows to hide, and their order.
+    pub discover_rows: crate::discovery::DiscoverRows,
     /// Optional TMDB API key for posters and descriptions. Empty means off.
     pub tmdb_api_key: String,
     /// Preferred subtitle languages in order, comma separated (e.g. `en,eng`).
@@ -129,6 +131,7 @@ impl Default for Settings {
             subtitle_style: crate::player::SubtitleStyle::default(),
             level_loudness: false,
             auto_subtitles: true,
+            discover_rows: crate::discovery::DiscoverRows::default(),
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),
