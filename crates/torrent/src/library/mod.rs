@@ -540,8 +540,21 @@ impl Library {
             }
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
+        let version = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("version").and_then(serde_json::Value::as_u64))
+            .unwrap_or(1);
         let (library, report) = Self::parse(&bytes, torrent_files::from_source)
             .with_context(|| format!("parsing {}", path.display()))?;
+        if version > u64::from(VERSION) {
+            let backup = path.with_file_name(format!("library.v{version}.json"));
+            if backup.exists() {
+                tracing::info!(backup = %backup.display(), "keeping the existing newer-version backup");
+            } else {
+                write_atomically(&backup, &bytes)?;
+                tracing::info!(backup = %backup.display(), version, "backed up newer library before downgrading");
+            }
+        }
         if let Some(report) = &report {
             let backup = path.with_file_name("library.v1.json");
             if backup.exists() {
@@ -1066,6 +1079,19 @@ mod tests {
         let (library, report) = Library::parse(json, |_| None)?;
         assert!(report.is_none());
         assert_eq!(library.version, VERSION);
+        Ok(())
+    }
+
+    #[test]
+    fn load_backs_up_newer_library_before_downgrading() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.json");
+        let newer = br#"{"version": 99, "titles": [], "downloads": [], "future": 42}"#;
+        std::fs::write(&path, newer)?;
+        let loaded = Library::load(&path)?;
+        assert_eq!(loaded.library.version, VERSION);
+        let backup = dir.path().join("library.v99.json");
+        assert_eq!(std::fs::read(&backup)?, newer);
         Ok(())
     }
 

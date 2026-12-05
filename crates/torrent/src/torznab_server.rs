@@ -62,20 +62,35 @@ impl ServerSettings {
 /// A new random API key: 32 hex characters.
 #[must_use]
 pub fn new_api_key() -> String {
-    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        let mut key = String::with_capacity(32);
+        for round in 0..2u8 {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u8(round);
+            let _ = write!(key, "{:016x}", hasher.finish());
+        }
+        return key;
+    }
     let mut key = String::with_capacity(32);
-    for round in 0..2u8 {
-        // Each `RandomState` is seeded from the OS's random source.
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u8(round);
-        hasher.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
-        let _ = write!(key, "{:016x}", hasher.finish());
+    for b in bytes {
+        let _ = write!(key, "{b:02x}");
     }
     key
+}
+
+fn token_matches(expected: &str, provided: &str) -> bool {
+    let a = expected.as_bytes();
+    let b = provided.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// What the running server searches with.
@@ -141,7 +156,7 @@ async fn handle(
 /// The XML answer to one request.
 async fn answer(config: &Config, params: &HashMap<String, String>) -> String {
     let get = |name: &str| params.get(name).map(|v| v.trim()).unwrap_or_default();
-    if config.api_key.is_empty() || get("apikey") != config.api_key {
+    if config.api_key.is_empty() || !token_matches(&config.api_key, get("apikey")) {
         return error_xml(100, "Incorrect user credentials");
     }
     match get("t") {

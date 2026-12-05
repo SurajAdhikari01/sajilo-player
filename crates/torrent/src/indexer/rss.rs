@@ -29,7 +29,10 @@ impl RssSource {
     }
 
     async fn feed(&self) -> Result<Page, SourceError> {
-        let body = super::fetch(super::client()?.get(&self.url)).await?;
+        let url = reqwest::Url::parse(&self.url)
+            .map_err(|e| SourceError::Malformed(format!("invalid feed URL: {e}")))?;
+        let client = super::guard::client_for(&url, true).await?;
+        let body = super::fetch(client.get(url)).await?;
         parse_feed(&body, &self.name)
     }
 }
@@ -37,6 +40,10 @@ impl RssSource {
 impl Source for RssSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn cache_key(&self) -> &str {
+        &self.url
     }
 
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page> {

@@ -27,8 +27,14 @@ impl TorznabSource {
         }
     }
 
-    fn request(&self, params: &[(&str, String)]) -> Result<reqwest::RequestBuilder, SourceError> {
-        let mut request = super::client()?.get(&self.endpoint).query(params);
+    async fn request(
+        &self,
+        params: &[(&str, String)],
+    ) -> Result<reqwest::RequestBuilder, SourceError> {
+        let url = reqwest::Url::parse(&self.endpoint)
+            .map_err(|e| SourceError::Malformed(format!("invalid indexer URL: {e}")))?;
+        let client = super::guard::client_for(&url, true).await?;
+        let mut request = client.get(url).query(params);
         if !self.api_key.is_empty() {
             request = request.query(&[("apikey", &self.api_key)]);
         }
@@ -39,6 +45,10 @@ impl TorznabSource {
 impl Source for TorznabSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn cache_key(&self) -> &str {
+        &self.endpoint
     }
 
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page> {
@@ -53,14 +63,14 @@ impl Source for TorznabSource {
                 let cats: Vec<String> = query.categories.iter().map(u32::to_string).collect();
                 params.push(("cat", cats.join(",")));
             }
-            let body = super::fetch(self.request(&params)?).await?;
+            let body = super::fetch(self.request(&params).await?).await?;
             parse_feed(&body, &self.name)
         })
     }
 
     fn test(&self) -> SourceFuture<'_, String> {
         Box::pin(async move {
-            let body = super::fetch(self.request(&[("t", "caps".to_owned())])?).await?;
+            let body = super::fetch(self.request(&[("t", "caps".to_owned())]).await?).await?;
             let caps = parse_caps(&body)?;
             // Caps often work without a key; a search shows whether the key is right.
             let probe = Query {
@@ -283,8 +293,10 @@ fn read_tag(tag: &BytesStart<'_>, item: Option<&mut ItemState>, page: &mut Page)
                         push_unique(&mut item.categories, id);
                     }
                 }
-                "infohash" if value.len() == 40 => {
-                    item.infohash = Some(value.to_ascii_lowercase());
+                "infohash" => {
+                    if let Some(hash) = super::aggregate::normalize_infohash(&value) {
+                        item.infohash = Some(hash);
+                    }
                 }
                 "magneturl" if value.starts_with("magnet:") => state.magnet = Some(value),
                 _ => {}

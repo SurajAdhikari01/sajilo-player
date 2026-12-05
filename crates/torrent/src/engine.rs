@@ -267,6 +267,7 @@ impl Engine {
             .into_iter()
             .map(|range| {
                 let handle = Arc::clone(handle);
+                let primed_map = Arc::clone(&self.primed);
                 tokio::spawn(async move {
                     let what = format!("{}..{}", range.start, range.end);
                     match tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
@@ -275,8 +276,16 @@ impl Engine {
                         Ok(Ok(())) => tracing::debug!(file_id, range = what, "primed"),
                         Ok(Err(e)) => {
                             tracing::debug!(file_id, range = what, error = %e, "priming failed");
+                            if let Ok(mut primed) = primed_map.lock() {
+                                primed.remove(&key);
+                            }
                         }
-                        Err(_) => tracing::debug!(file_id, range = what, "priming timed out"),
+                        Err(_) => {
+                            tracing::debug!(file_id, range = what, "priming timed out");
+                            if let Ok(mut primed) = primed_map.lock() {
+                                primed.remove(&key);
+                            }
+                        }
                     }
                 })
                 .abort_handle()

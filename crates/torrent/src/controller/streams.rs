@@ -501,9 +501,7 @@ impl Controller {
 
     /// Saves a downloaded `.torrent` in the data folder and returns its path.
     pub(super) async fn save_torrent(&self, bytes: &[u8]) -> anyhow::Result<String> {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(bytes, &mut hasher);
-        let id = std::hash::Hasher::finish(&hasher);
+        let id = fnv1a_64(bytes);
         tokio::fs::create_dir_all(&self.torrents_dir).await?;
         let path = self.torrents_dir.join(format!("search-{id:016x}.torrent"));
         tokio::fs::write(&path, bytes).await?;
@@ -594,5 +592,28 @@ impl Controller {
         self.stream_loaded(target.attempt, download_id, file);
         self.streams.message = None;
         self.play(download_id, file).await
+    }
+}
+
+/// Deterministic 64-bit FNV-1a hash so `.torrent` filenames remain stable across restarts.
+const fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fnv1a_64;
+
+    #[test]
+    fn fnv1a_64_is_deterministic() {
+        assert_eq!(fnv1a_64(b"hello"), 0xa430_d846_80aa_bd0b);
+        assert_ne!(fnv1a_64(b"hello"), fnv1a_64(b"world"));
     }
 }

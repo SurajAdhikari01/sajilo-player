@@ -160,7 +160,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 fn add_source(snap: &Snapshot, source: IptvSource, actions: &mut Vec<Action>) {
-    let mut settings = snap.settings.clone();
+    let mut settings = (*snap.settings).clone();
     if !settings.iptv_sources.contains(&source) {
         settings.iptv_sources.push(source);
     }

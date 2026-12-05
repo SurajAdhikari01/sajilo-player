@@ -327,8 +327,10 @@ impl Controller {
         }
     }
 
-    /// Records a second of swarm stats and refreshes piece maps for every loaded torrent.
+    /// Records a second of swarm stats and refreshes piece maps for the active or viewed torrent.
     pub(super) fn sample_swarms(&mut self) {
+        let active_playing = self.playing.as_ref().map(|(id, _)| id.clone());
+        let active_detail = self.detail.title.as_ref().map(|t| t.id.clone());
         for (id, loaded) in &self.loaded {
             let stats = Engine::stats(&loaded.handle);
             let history = self.history.entry(id.clone()).or_default();
@@ -342,11 +344,17 @@ impl Controller {
             while history.len() > HISTORY_SECS {
                 history.pop_front();
             }
-            let files: Vec<usize> = loaded.videos.iter().map(|v| v.file_id).collect();
-            self.piece_cache.insert(
-                id.clone(),
-                self.engine.piece_maps(&loaded.handle, &files, 240),
-            );
+            let is_playing = active_playing.as_deref() == Some(id.as_str());
+            let is_viewed = active_detail
+                .as_deref()
+                .is_some_and(|tid| self.library.download(id).is_some_and(|d| d.title_id == tid));
+            if is_playing || is_viewed || !self.piece_cache.contains_key(id) {
+                let files: Vec<usize> = loaded.videos.iter().map(|v| v.file_id).collect();
+                self.piece_cache.insert(
+                    id.clone(),
+                    self.engine.piece_maps(&loaded.handle, &files, 240),
+                );
+            }
         }
         self.history.retain(|id, _| self.loaded.contains_key(id));
         self.piece_cache

@@ -20,6 +20,7 @@ librqbit = "9.1.0"
 regex = "1"
 libmpv2 = "7"
 quick-xml = "0.41"
+getrandom = "0.3"
 reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 serde.workspace = true
 serde_json.workspace = true

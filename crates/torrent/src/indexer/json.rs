@@ -360,8 +360,7 @@ impl JsonSource {
         }
         let values = Values::new(query, &self.api, &self.api_key);
         let url = self.url(&values)?;
-        let addrs = guard::check(&url, self.allow_local).await?;
-        let client = guard::pinned_client(&url, &addrs)?;
+        let client = guard::client_for(&url, self.allow_local).await?;
         let params: Vec<(String, String)> = self
             .api
             .params
@@ -413,6 +412,10 @@ impl JsonSource {
 impl Source for JsonSource {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn cache_key(&self) -> &str {
+        &self.base
     }
 
     fn search<'a>(&'a self, query: &'a Query) -> SourceFuture<'a, Page> {

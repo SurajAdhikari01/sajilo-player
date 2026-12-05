@@ -392,7 +392,7 @@ impl SajiloApp {
                 }
             }
             Action::Video(PlayerAction::SetFit(fit)) => {
-                let mut settings = snap.settings.clone();
+                let mut settings = (*snap.settings).clone();
                 settings.video_fit = fit;
                 self.send(Command::UpdateSettings(settings));
             }
@@ -536,7 +536,7 @@ impl SajiloApp {
         }
         // Settings edits a copy that is sent on every change, and dropped on leaving.
         self.settings_draft =
-            (screen == Screen::Settings).then(|| self.snapshot.borrow().settings.clone());
+            (screen == Screen::Settings).then(|| (*self.snapshot.borrow().settings).clone());
         self.screen = screen;
     }
 
