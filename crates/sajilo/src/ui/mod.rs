@@ -14,6 +14,7 @@ mod settings;
 mod stream_picker;
 pub mod theme;
 mod title_page;
+mod tv;
 mod watch_view;
 mod widgets;
 
@@ -193,6 +194,7 @@ enum Screen {
     Title(String),
     /// A title found through search or an add-on, by id.
     Detail(String),
+    Tv,
     Search,
     Library,
     Settings,
@@ -205,6 +207,7 @@ impl Screen {
             Self::Home => "home".to_owned(),
             Self::Title(id) => format!("title:{id}"),
             Self::Detail(id) => format!("detail:{id}"),
+            Self::Tv => "tv".to_owned(),
             Self::Search => "search".to_owned(),
             Self::Library => "library".to_owned(),
             Self::Settings => "settings".to_owned(),
@@ -410,7 +413,12 @@ impl SajiloApp {
                     self.screen = Screen::Title(show.clone());
                 } else if let Some((title, _)) = &snap.now_playing_direct {
                     self.screen = Screen::Detail(title.clone());
+                } else if snap.now_playing_live.is_some() {
+                    self.go(Screen::Tv);
                 }
+            }
+            Action::Video(PlayerAction::PlayChannel(id)) => {
+                self.send(Command::PlayChannel(id));
             }
             Action::Play { show, file_id } => self.send(Command::Play { show, file_id }),
             Action::SetWatched {
@@ -523,6 +531,8 @@ impl SajiloApp {
         if screen == Screen::Home {
             // Home's browse rows; loaded once, so this is cheap when they are.
             self.send(Command::LoadDiscover);
+        } else if screen == Screen::Tv {
+            self.send(Command::LoadIptv { refresh: false });
         }
         // Settings edits a copy that is sent on every change, and dropped on leaving.
         self.settings_draft =
@@ -562,7 +572,7 @@ impl SajiloApp {
                 self.go(Screen::Home);
             }
             // The links sit in the middle of the window.
-            let links = ["Home", "Library"];
+            let links = ["Home", "TV", "Library"];
             let links_width: f32 = links
                 .iter()
                 .map(|l| {
@@ -576,7 +586,11 @@ impl SajiloApp {
                 .sum();
             let centered = ui.max_rect().center().x - links_width / 2.0;
             ui.add_space((centered - ui.cursor().left()).max(28.0));
-            for (label, screen) in [("Home", Screen::Home), ("Library", Screen::Library)] {
+            for (label, screen) in [
+                ("Home", Screen::Home),
+                ("TV", Screen::Tv),
+                ("Library", Screen::Library),
+            ] {
                 let active = self.screen == screen
                     || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
                 if nav_link(ui, label, active).clicked() {
@@ -1585,8 +1599,11 @@ impl SajiloApp {
             self.applied_fit = Some(fit);
             player_view::apply_fit(mpv, fit);
         }
-        // Video is on for a torrent episode or a direct stream.
-        let active = (playing.is_some() || snap.now_playing_direct.is_some()).then_some(());
+        // Video is on for a torrent episode, a direct stream, or Live TV.
+        let active = (playing.is_some()
+            || snap.now_playing_direct.is_some()
+            || snap.now_playing_live.is_some())
+        .then_some(());
         let texture = match (&mut self.video, &active) {
             (Some(video), Some(())) => video.texture(frame, self.render_px),
             _ => None,
@@ -1668,6 +1685,7 @@ impl SajiloApp {
                                 detail::show(ui, &snap, id, detail_focus, &mut actions);
                             }
                             Screen::Library => library::show(ui, &snap, &mut actions),
+                            Screen::Tv => tv::show(ui, &snap, &mut actions),
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
                                     let before = draft.clone();
@@ -1697,6 +1715,10 @@ impl SajiloApp {
                                                 snap.subtitle_style,
                                                 snap.subtitle_style_own,
                                             ),
+                                            live: snap
+                                                .now_playing_live
+                                                .as_ref()
+                                                .map(|ch| (ch, snap.tv.channels.as_slice())),
                                         });
                                     title_page::show(
                                         ui,
@@ -1745,6 +1767,10 @@ impl SajiloApp {
                 moving,
                 marks,
                 subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                live: snap
+                    .now_playing_live
+                    .as_ref()
+                    .map(|ch| (ch, snap.tv.channels.as_slice())),
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)

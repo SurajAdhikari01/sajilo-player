@@ -31,6 +31,8 @@ pub enum PlayerAction {
         style: Option<torrent::player::SubtitleStyle>,
         own: bool,
     },
+    /// Switch to another Live TV channel from the player's channel drawer.
+    PlayChannel(String),
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
@@ -58,6 +60,11 @@ pub struct VideoFrame<'a> {
     pub marks: torrent::player::Marks,
     /// How subtitles look for this title, and whether the style is its own.
     pub subtitles: (torrent::player::SubtitleStyle, bool),
+    /// Active Live TV channel and channel list for quick switching, if playing live.
+    pub live: Option<(
+        &'a torrent::controller::TvChannelView,
+        &'a [torrent::controller::TvChannelView],
+    )>,
 }
 
 /// One episode in the player's episode list.
@@ -297,7 +304,9 @@ fn full_controls(
         pos2(rect.left() + 20.0, row_top - 22.0),
         pos2(rect.right() - 20.0, row_top - 18.0),
     );
-    seek_bar(ui, track, video, status);
+    if video.live.is_none() {
+        seek_bar(ui, track, video, status);
+    }
 
     let mut x = rect.left() + 16.0;
     // Play / pause in its own circle.
@@ -348,32 +357,71 @@ fn full_controls(
     );
     x = volume.right() + 8.0;
 
-    // Time.
-    // Elapsed / total, then the clock time it ends at the current speed.
-    let mut time = format!(
-        "{} / {}",
-        theme::format_time(status.position),
-        theme::format_time(status.duration)
-    );
-    if let Some(ends) = ends_at(status.duration - status.position, status.speed) {
-        time.push_str("   ·   Ends at ");
-        time.push_str(&ends);
+    // Time (or LIVE badge for Live TV).
+    if let Some((live_ch, _)) = video.live {
+        let label = format!("●  LIVE  ·  {}", live_ch.name);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label, FontId::proportional(14.5), Color32::WHITE);
+        let badge_rect = Rect::from_min_size(
+            pos2(x, row_top),
+            vec2(galley.size().x.min(340.0) + 32.0, row),
+        );
+        capsule(ui, badge_rect);
+        ui.painter().text(
+            pos2(badge_rect.left() + 16.0, badge_rect.center().y),
+            Align2::LEFT_CENTER,
+            "●",
+            FontId::proportional(11.0),
+            ACCENT,
+        );
+        let text = format!("LIVE  ·  {}", live_ch.name);
+        let clipped = ui.painter().layout(
+            text,
+            FontId::proportional(14.5),
+            Color32::WHITE,
+            badge_rect.width() - 40.0,
+        );
+        ui.painter().galley(
+            pos2(
+                badge_rect.left() + 30.0,
+                badge_rect.center().y - clipped.size().y / 2.0,
+            ),
+            clipped,
+            Color32::WHITE,
+        );
+    } else {
+        // Elapsed / total, then the clock time it ends at the current speed.
+        let mut time = format!(
+            "{} / {}",
+            theme::format_time(status.position),
+            theme::format_time(status.duration)
+        );
+        if let Some(ends) = ends_at(status.duration - status.position, status.speed) {
+            time.push_str("   ·   Ends at ");
+            time.push_str(&ends);
+        }
+        let galley = ui
+            .painter()
+            .layout_no_wrap(time, FontId::proportional(15.0), Color32::WHITE);
+        let time_rect = Rect::from_min_size(pos2(x, row_top), vec2(galley.size().x + 32.0, row));
+        capsule(ui, time_rect);
+        ui.painter().galley(
+            time_rect.center() - galley.size() / 2.0,
+            galley,
+            Color32::WHITE,
+        );
     }
-    let galley = ui
-        .painter()
-        .layout_no_wrap(time, FontId::proportional(15.0), Color32::WHITE);
-    let time_rect = Rect::from_min_size(pos2(x, row_top), vec2(galley.size().x + 32.0, row));
-    capsule(ui, time_rect);
-    ui.painter().galley(
-        time_rect.center() - galley.size() / 2.0,
-        galley,
-        Color32::WHITE,
-    );
 
     // Right group, laid out from the right edge: full screen, subtitles, audio,
-    // picture fit, speed, screenshot, and episodes for a series.
+    // picture fit, speed, screenshot, and episodes/channels.
     let has_episodes = video.episodes.len() > 1;
-    let slots: f32 = if has_episodes { 7.0 } else { 6.0 };
+    let has_live_channels = video.live.is_some_and(|(_, chs)| !chs.is_empty());
+    let slots: f32 = if has_episodes || has_live_channels {
+        7.0
+    } else {
+        6.0
+    };
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-44.0, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(44.0, 8.0), row),
@@ -532,6 +580,34 @@ fn full_controls(
         if shown.is_none() {
             ui.data_mut(|d| d.remove::<bool>(scrolled));
         }
+    } else if let Some((current_ch, channels)) = video.live
+        && !channels.is_empty()
+    {
+        let ch_btn = icon_button(ui, slot(6.0), Icon::Tv, "Switch channel");
+        egui::Popup::menu(&ch_btn)
+            .align(egui::RectAlign::TOP_END)
+            .width(340.0)
+            .show(|ui| {
+                menu_style(ui);
+                menu_heading(ui, "Channels");
+                egui::ScrollArea::vertical()
+                    .max_height(menu_height)
+                    .show(ui, |ui| {
+                        for ch in channels.iter().filter(|c| !c.offline).take(100) {
+                            let detail = if ch.country_code.is_empty() {
+                                ch.categories.first().cloned().unwrap_or_default()
+                            } else {
+                                ch.country_code.clone()
+                            };
+                            if menu_row(ui, ch.id == current_ch.id, None, &ch.name, &detail)
+                                .clicked()
+                            {
+                                actions.push(PlayerAction::PlayChannel(ch.id.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+            });
     }
 }
 
