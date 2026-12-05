@@ -174,6 +174,73 @@ impl Candidate {
             }
         )
     }
+
+    /// A calm, plain-English summary for the stream picker, e.g.
+    /// `"4K HDR · 5.4 GB · Fast · Add-on"`.
+    #[must_use]
+    pub fn plain_summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let quality = match self.quality.as_deref() {
+            Some("2160p") => "4K",
+            Some("1080p") => "1080p",
+            Some("720p") => "720p",
+            Some("480p") => "480p",
+            Some(other) => other,
+            None => "Standard",
+        };
+        let lower = format!("{} {}", self.title, self.detail).to_ascii_lowercase();
+        let hdr = lower.contains("hdr") || lower.contains("dolby vision") || lower.contains("dovi");
+        if hdr {
+            parts.push(format!("{quality} HDR"));
+        } else {
+            parts.push(quality.to_owned());
+        }
+        if let Some(size) = self.size
+            && size > 0
+        {
+            parts.push(format_size_short(size));
+        }
+        if self.local {
+            parts.push("Ready offline".to_owned());
+        } else if matches!(self.source, Source::Http { .. }) {
+            parts.push("Instant".to_owned());
+        } else if let Some(seeders) = self.seeders {
+            let speed = if seeders >= 25 {
+                "Fast"
+            } else if seeders >= 8 {
+                "Good"
+            } else {
+                "Slow"
+            };
+            parts.push(speed.to_owned());
+        }
+        let origin = if self.from_addon && !self.from_indexer {
+            "Add-on"
+        } else if self.from_indexer && !self.from_addon {
+            "Indexer"
+        } else if !self.sources.is_empty() {
+            self.sources[0].as_str()
+        } else {
+            "Stream"
+        };
+        parts.push(origin.to_owned());
+        parts.join(" · ")
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "human-readable file size display"
+)]
+fn format_size_short(bytes: u64) -> String {
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: f64 = 1_048_576.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GB", b / GIB)
+    } else {
+        format!("{:.0} MB", (b / MIB).max(1.0))
+    }
 }
 
 /// A magnet link for `infohash`, named `name`, announcing to `trackers`.
@@ -962,5 +1029,31 @@ mod tests {
         assert_eq!(seeders_in("👤 12 💾 3 GB"), Some(12));
         assert_eq!(seeders_in("Seeders: 7"), Some(7));
         assert_eq!(seeders_in("nothing"), None);
+    }
+
+    #[test]
+    fn formats_plain_english_candidate_summary() {
+        let c = Candidate {
+            title: "Movie.2024.2160p.WEB-DL.HDR.Atmos.mkv".to_owned(),
+            detail: String::new(),
+            sources: vec!["Torrentio".to_owned()],
+            source: Source::Torrent {
+                link: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+                infohash: None,
+                file_idx: None,
+                trackers: Vec::new(),
+                season_pack: false,
+            },
+            quality: Some("2160p".to_owned()),
+            size: Some(5_798_205_849),
+            seeders: Some(42),
+            local: false,
+            from_addon: true,
+            from_indexer: false,
+            binge_group: None,
+            rejected: None,
+            blocked: None,
+        };
+        assert_eq!(c.plain_summary(), "4K HDR · 5.4 GB · Fast · Add-on");
     }
 }

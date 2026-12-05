@@ -140,24 +140,12 @@ impl Controller {
             .flatten();
         let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
         let Some(next) = next else {
-            let text = format!(
-                "“{}” stalled ({}), so it's blocked. No other stream fits; pick one.",
-                failed.candidate.title,
-                stall.reason()
-            );
+            let text = "That source didn't respond. Pick another version below.".to_owned();
             self.streams.message = Some(text.clone());
             self.set_notice(text, undo_block);
             return Ok(());
         };
-        self.set_notice(
-            format!(
-                "“{}” stalled ({}), so it's blocked. Trying “{}”.",
-                failed.candidate.title,
-                stall.reason(),
-                next.title
-            ),
-            undo_block,
-        );
+        self.set_notice("Switching to a faster source…".to_owned(), undo_block);
         self.play_stream(failed.request, next).await
     }
 

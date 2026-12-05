@@ -1340,6 +1340,13 @@ fn profiles(ui: &mut Ui, list: &mut Vec<QualityProfile>) {
                 editing.clone_from(&profile.id);
             }
         }
+        for preset in QualityProfile::presets() {
+            let has = list.iter().any(|p| p.id == preset.id);
+            if !has && theme::pill(ui, &format!("+ {}", preset.name), false).clicked() {
+                editing.clone_from(&preset.id);
+                list.push(preset);
+            }
+        }
         if theme::pill(ui, &icons::with_label(Icon::Plus, "New profile"), false).clicked() {
             let millis = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

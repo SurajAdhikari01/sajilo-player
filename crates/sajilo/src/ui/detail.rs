@@ -598,11 +598,11 @@ fn episode_row(ui: &mut Ui, episode: &torrent::metadata::EpisodeMeta, row: &Row)
                 reason = "a percentage"
             )]
             let percent = (f * 100.0).round() as u32;
-            format!("Downloading {percent}%")
+            format!("Preparing ({percent}%)")
         }
-        (true, _) => icons::with_label(Icon::HardDrive, "On disk"),
+        (true, _) => icons::with_label(Icon::HardDrive, "Ready offline"),
         (false, _) if row.held == Held::Refetch => {
-            icons::with_label(Icon::RotateCw, "Downloads again")
+            icons::with_label(Icon::RotateCw, "Ready to re-fetch")
         }
         (false, _) => String::new(),
     };
