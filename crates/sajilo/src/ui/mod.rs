@@ -43,6 +43,8 @@ pub enum Action {
     Send(Command),
     /// Open a title's page.
     OpenTitle(Box<torrent::discovery::TitleCard>),
+    /// Search titles or an actor's filmography.
+    SearchTitles(String),
     /// Play a stream from the picker.
     PlayStream {
         request: Box<torrent::controller::StreamRequest>,
@@ -472,6 +474,11 @@ impl SajiloApp {
             Action::OpenTitle(card) => {
                 self.screen = Screen::Detail(card.id.clone());
                 self.send(Command::OpenTitle(card));
+            }
+            Action::SearchTitles(query) => {
+                self.title_search.query.clone_from(&query);
+                self.go(Screen::Search);
+                self.send(Command::SearchTitles(query));
             }
             Action::PlayStream { request, candidate } => {
                 self.awaiting_play = Some(Instant::now());
