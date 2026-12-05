@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 /// What the planner needs to know about one episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EpisodeState {
@@ -114,8 +116,152 @@ pub fn evict<'a>(downloads: &[Cached<'a>], limit: u64) -> Vec<&'a str> {
     gone
 }
 
+/// The release a viewer is bingeing one episode at a time, to fetch the same
+/// release of the episodes after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Binge {
+    /// The add-on's `bingeGroup`, when it gave one.
+    pub group: Option<String>,
+    /// Who made the release (`NTb`, `SubsPlease`).
+    pub release_group: Option<String>,
+    /// Its resolution (`1080p`).
+    pub quality: Option<String>,
+}
+
+impl Binge {
+    /// Whether there is anything to match the next episode by.
+    #[must_use]
+    pub const fn is_usable(&self) -> bool {
+        self.group.is_some() || self.release_group.is_some()
+    }
+}
+
+/// A stream found for a later episode, as [`pick_binge`] sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offer<'a> {
+    /// The add-on's `bingeGroup`.
+    pub binge_group: Option<&'a str>,
+    /// Who made the release.
+    pub release_group: Option<&'a str>,
+    /// Its resolution.
+    pub quality: Option<&'a str>,
+}
+
+/// Which of `offers` (best first) continues `binge`.
+///
+/// The first with the same `bingeGroup` wins, else the first from the same release
+/// group at the same resolution. `None` rather than a guess, so a different release
+/// is never fetched unasked.
+#[must_use]
+pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<usize> {
+    if let Some(group) = binge.group.as_deref()
+        && let Some(found) = offers.iter().position(|o| o.binge_group == Some(group))
+    {
+        return Some(found);
+    }
+    let release_group = binge.release_group.as_deref()?;
+    offers.iter().position(|o| {
+        o.release_group
+            .is_some_and(|g| g.eq_ignore_ascii_case(release_group))
+            && o.quality == binge.quality.as_deref()
+    })
+}
+
+/// The episodes to fetch next while `current` plays: the next `lookahead` unwatched
+/// ones in watch `order`, less those already `held` (downloaded or on their way).
+#[must_use]
+pub fn binge_next(
+    order: &[String],
+    current: &str,
+    watched: &BTreeSet<String>,
+    held: &BTreeSet<String>,
+    lookahead: usize,
+) -> Vec<String> {
+    let Some(at) = order.iter().position(|k| k == current) else {
+        return Vec::new();
+    };
+    order[at + 1..]
+        .iter()
+        .filter(|k| !watched.contains(*k))
+        .take(lookahead)
+        .filter(|k| !held.contains(*k))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    fn offer<'a>(
+        binge_group: Option<&'a str>,
+        release_group: Option<&'a str>,
+        quality: Option<&'a str>,
+    ) -> Offer<'a> {
+        Offer {
+            binge_group,
+            release_group,
+            quality,
+        }
+    }
+
+    #[test]
+    fn continues_a_binge_with_the_same_release() {
+        let binge = Binge {
+            group: Some("torrentio|1080p|NTb".into()),
+            release_group: Some("NTb".into()),
+            quality: Some("1080p".into()),
+        };
+        let offers = [
+            offer(None, Some("ETHEL"), Some("1080p")),
+            offer(None, Some("ntb"), Some("720p")),
+            offer(None, Some("NTb"), Some("1080p")),
+            offer(Some("torrentio|1080p|NTb"), Some("NTb"), Some("1080p")),
+        ];
+        // The add-on's group wins over a name match.
+        assert_eq!(pick_binge(&binge, &offers), Some(3));
+        // Without it, the same group at the same resolution, case aside.
+        assert_eq!(pick_binge(&binge, &offers[..3]), Some(2));
+        // Nothing alike: no guess.
+        assert_eq!(pick_binge(&binge, &offers[..2]), None);
+        let unnamed = Binge {
+            quality: Some("1080p".into()),
+            ..Binge::default()
+        };
+        assert!(!unnamed.is_usable());
+        assert_eq!(pick_binge(&unnamed, &offers), None);
+    }
+
+    #[test]
+    fn fetches_the_next_unwatched_episodes_not_already_held() {
+        let order: Vec<String> = ["1:1", "1:2", "1:3", "1:4", "1:5", "2:1"]
+            .map(str::to_owned)
+            .into();
+        let set = |keys: &[&str]| {
+            keys.iter()
+                .map(|k| (*k).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(
+            binge_next(&order, "1:1", &set(&[]), &set(&[]), 2),
+            ["1:2", "1:3"]
+        );
+        // Watched ones are skipped; held ones count toward the look-ahead.
+        assert_eq!(
+            binge_next(&order, "1:1", &set(&["1:2"]), &set(&["1:3"]), 2),
+            ["1:4"]
+        );
+        // Across the season break, and nothing past the end.
+        assert_eq!(binge_next(&order, "1:5", &set(&[]), &set(&[]), 3), ["2:1"]);
+        assert_eq!(
+            binge_next(&order, "9:9", &set(&[]), &set(&[]), 3),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            binge_next(&order, "1:1", &set(&[]), &set(&[]), 0),
+            Vec::<String>::new()
+        );
+    }
+
     use super::*;
 
     const POLICY: Policy = Policy {

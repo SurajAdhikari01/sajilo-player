@@ -82,6 +82,7 @@ impl Controller {
                     local: true,
                     from_addon: false,
                     from_indexer: false,
+                    binge_group: None,
                 })
             })
             .collect()

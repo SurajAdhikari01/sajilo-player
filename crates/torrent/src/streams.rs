@@ -130,6 +130,9 @@ pub struct Candidate {
     pub from_addon: bool,
     /// Found by an indexer.
     pub from_indexer: bool,
+    /// The add-on's `bingeGroup`: streams sharing it are the same release of
+    /// different episodes.
+    pub binge_group: Option<String>,
 }
 
 impl Candidate {
@@ -214,6 +217,7 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 local: false,
                 from_addon: true,
                 from_indexer: false,
+                binge_group: stream.behavior_hints.binge_group,
             })
         })
         .collect()
@@ -271,6 +275,54 @@ pub fn fits(release: &str, target: &Target) -> Option<bool> {
 
 /// `S01-S05`, `S01 to S05`; the second season needs its `S` too, since `S2 - 05`
 /// is how some releases name episode 5.
+/// An anime-style group tag at the start: `[SubsPlease] Show - 05 (1080p)`.
+static LEADING_GROUP: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*\[([^\]\[]{2,32})\]").ok());
+
+/// Site and quality tags after the group: `-NTb[eztv]`, `-GROUP (1080p)`.
+static TRAILING_TAGS: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:\s*[\[(][^\])]*[\])])+\s*$").ok());
+
+/// Who made a release, from its name: the `[Group]` in front of anime releases,
+/// else the `-GROUP` at the end of scene and web releases. `None` when the name
+/// has neither.
+#[must_use]
+pub fn release_group(name: &str) -> Option<String> {
+    /// Ends of release names that look like a group but are not one.
+    const NOT_GROUPS: &[&str] = &[
+        "dl", "rip", "hd", "sd", "x264", "x265", "h264", "h265", "hevc", "264", "265", "aac",
+        "ac3", "dts", "ddp", "atmos",
+    ];
+    let name = name.trim();
+    if let Some(group) = LEADING_GROUP
+        .as_ref()
+        .and_then(|re| re.captures(name))
+        .and_then(|c| c.get(1))
+    {
+        return Some(group.as_str().trim().to_owned());
+    }
+    let stem = [".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm"]
+        .iter()
+        .find_map(|ext| {
+            name.len()
+                .checked_sub(ext.len())
+                .and_then(|at| name.get(at..))
+                .filter(|end| end.eq_ignore_ascii_case(ext))
+                .and_then(|_| name.get(..name.len() - ext.len()))
+        })
+        .unwrap_or(name);
+    let stem = TRAILING_TAGS
+        .as_ref()
+        .map_or(std::borrow::Cow::Borrowed(stem), |re| re.replace(stem, ""));
+    let (_, group) = stem.rsplit_once('-')?;
+    let group = group.trim();
+    let valid = (2..=24).contains(&group.len())
+        && group.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !group.chars().all(|c| c.is_ascii_digit())
+        && !NOT_GROUPS.contains(&group.to_ascii_lowercase().as_str());
+    valid.then(|| group.to_owned())
+}
+
 static SEASON_RANGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,2})[\s._]*(?:-|–|~|to)[\s._]*s(\d{1,2})(?:[^a-z0-9]|$)")
         .ok()
@@ -362,6 +414,7 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
                 local: false,
                 from_addon: false,
                 from_indexer: true,
+                binge_group: None,
             })
         })
         .collect()
@@ -395,6 +448,7 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
         kept.from_indexer |= candidate.from_indexer;
         kept.size = kept.size.or(candidate.size);
         kept.quality = kept.quality.take().or(candidate.quality);
+        kept.binge_group = kept.binge_group.take().or(candidate.binge_group);
         if let (
             Source::Torrent {
                 file_idx,
@@ -530,6 +584,25 @@ pub async fn find(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_release_groups() {
+        let cases = [
+            ("Suits.S04E02.1080p.WEB.h264-NTb.mkv", Some("NTb")),
+            ("Suits S04E02 1080p WEB H264-NTb[eztv]", Some("NTb")),
+            (
+                "[SubsPlease] Frieren - 05 (1080p) [A1B2C3D4].mkv",
+                Some("SubsPlease"),
+            ),
+            ("Show.S01E01.720p.WEB-DL.mkv", None),
+            ("Show.S01E01.1080p.x264", None),
+            ("Show S01E01", None),
+            ("Show.S01E01-02.mkv", None),
+        ];
+        for (name, group) in cases {
+            assert_eq!(release_group(name).as_deref(), group, "{name}");
+        }
+    }
+
     use super::*;
 
     fn episode() -> Target {
