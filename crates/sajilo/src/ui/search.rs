@@ -125,7 +125,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &mut State, width: f32, actions: 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for card in row {
-                poster(ui, "titles", card, &owned, actions);
+                poster(ui, "titles", card, super::posters::WIDTH, &owned, actions);
             }
         });
         ui.add_space(gap);

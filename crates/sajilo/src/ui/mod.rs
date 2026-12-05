@@ -1,5 +1,6 @@
 //! The Sajilo window: a top bar, then either the home screen or a title page.
 
+mod carousel;
 mod charts;
 mod detail;
 mod discover;

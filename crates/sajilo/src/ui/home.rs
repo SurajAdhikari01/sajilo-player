@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2,
+    self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
 };
 use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
@@ -448,19 +448,12 @@ fn row(
     if is_expanded {
         grid(ui, title, shows, actions);
     } else {
-        ScrollArea::horizontal()
-            .id_salt(title)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 24.0;
-                    ui.add_space(MARGIN);
-                    for entry in shows {
-                        card_for(ui, title, entry, actions);
-                    }
-                    ui.add_space(MARGIN);
-                });
-            });
+        let arrow_y = widgets::CARD_IMAGE_HEIGHT / 2.0;
+        super::carousel::show(ui, title, 24.0, arrow_y, |ui| {
+            for entry in shows {
+                card_for(ui, title, entry, actions);
+            }
+        });
     }
     ui.add_space(28.0);
 }
@@ -493,19 +486,11 @@ fn upcoming(ui: &mut Ui, episodes: &[UpcomingView], actions: &mut Vec<Action>) {
         return;
     }
     widgets::section_header(ui, "Upcoming", None);
-    ScrollArea::horizontal()
-        .id_salt("upcoming")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                ui.add_space(MARGIN);
-                for (when, list) in days.iter().take(14) {
-                    upcoming_day(ui, when, list, actions);
-                }
-                ui.add_space(MARGIN);
-            });
-        });
+    super::carousel::show(ui, "upcoming", 14.0, 40.0, |ui| {
+        for (when, list) in days.iter().take(14) {
+            upcoming_day(ui, when, list, actions);
+        }
+    });
     ui.add_space(28.0);
 }
 
@@ -569,29 +554,22 @@ fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut V
         return;
     }
     widgets::section_header(ui, heading, None);
-    ScrollArea::horizontal()
-        .id_salt(heading)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                ui.add_space(MARGIN);
-                for title in titles {
-                    let card = super::library::card_of(title);
-                    let response = super::posters::card(ui, heading, &card);
-                    progress_under(ui, title, response.rect);
-                    if response.clicked() {
-                        // Resume where it left off; else open it.
-                        actions.push(if title.up_next.is_some() {
-                            Action::ResumeTitle(title.id.clone())
-                        } else {
-                            Action::OpenLibraryTitle(title.id.clone())
-                        });
-                    }
-                }
-                ui.add_space(MARGIN);
-            });
-        });
+    let width = super::posters::row_width(ui.available_width(), 20.0);
+    super::carousel::show(ui, heading, 20.0, width * 0.75, |ui| {
+        for title in titles {
+            let card = super::library::card_of(title);
+            let response = super::posters::sized(ui, heading, &card, width);
+            progress_under(ui, title, response.rect);
+            if response.clicked() {
+                // Resume where it left off; else open it.
+                actions.push(if title.up_next.is_some() {
+                    Action::ResumeTitle(title.id.clone())
+                } else {
+                    Action::OpenLibraryTitle(title.id.clone())
+                });
+            }
+        }
+    });
     ui.add_space(28.0);
 }
 
@@ -617,7 +595,7 @@ fn progress_under(ui: &Ui, title: &TitleView, card: Rect) {
     if fraction <= 0.0 {
         return;
     }
-    let image_bottom = super::posters::WIDTH.mul_add(1.5, card.top());
+    let image_bottom = card.width().mul_add(1.5, card.top());
     let line = Rect::from_min_max(
         pos2(card.left(), image_bottom + 3.0),
         pos2(card.right(), image_bottom + 6.0),

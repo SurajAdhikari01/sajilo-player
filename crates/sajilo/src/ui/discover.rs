@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Ui, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, vec2};
 use torrent::controller::{Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
@@ -15,7 +15,10 @@ use torrent::library::TitleKind;
 use super::Action;
 use super::icons::{self, Icon};
 use super::theme::{self, MARGIN, MUTED};
-use super::{library, posters, widgets};
+use super::{carousel, library, posters, widgets};
+
+/// Space between posters in a row.
+const GAP: f32 = 16.0;
 
 /// Library titles shown in the "Your library" row, at most.
 const LIBRARY_ROW: usize = 30;
@@ -176,14 +179,18 @@ enum RowChange {
     Hide,
 }
 
-/// A row's heading with buttons to move it up or down, or hide it; `place`
-/// says whether it can go up and down.
+/// A row's heading with buttons to move it up or down, or hide it, which show
+/// while the pointer is over the heading; `place` says whether it can go up
+/// and down.
 fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowChange> {
     let mut change = None;
-    ui.horizontal(|ui| {
+    let id = ui.make_persistent_id(("row controls", heading));
+    let near = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let shown = ui.ctx().animate_bool_with_time(id, near, 0.15);
+    let row = ui.horizontal(|ui| {
         ui.add_space(MARGIN);
         ui.label(RichText::new(heading).size(24.0));
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         let (up, down) = place;
         for (icon, enabled, tip, what) in [
             (Icon::ChevronUp, up, "Move this row up", RowChange::Up),
@@ -195,14 +202,21 @@ fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowCh
             ),
             (Icon::EyeOff, true, "Hide this row", RowChange::Hide),
         ] {
+            let color = MUTED.gamma_multiply(shown);
             let button =
-                egui::Button::new(RichText::new(icons::icon(icon)).color(MUTED)).frame(false);
-            if ui.add_enabled(enabled, button).on_hover_text(tip).clicked() {
+                egui::Button::new(RichText::new(icons::icon(icon)).color(color)).frame(false);
+            if ui
+                .add_enabled(enabled && shown > 0.5, button)
+                .on_hover_text(tip)
+                .clicked()
+            {
                 change = Some(what);
             }
         }
     });
-    ui.add_space(8.0);
+    let near_now = ui.rect_contains_pointer(row.response.rect.expand2(vec2(0.0, 6.0)));
+    ui.ctx().data_mut(|d| d.insert_temp(id, near_now));
+    ui.add_space(10.0);
     change
 }
 
@@ -221,25 +235,25 @@ fn cards_row(
     owned: &Owned,
     actions: &mut Vec<Action>,
 ) {
-    ScrollArea::horizontal()
-        .id_salt(("discover", heading))
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                ui.add_space(MARGIN - 18.0);
-                for card in cards {
-                    poster(ui, heading, card, owned, actions);
-                }
-                ui.add_space(MARGIN);
-            });
-        });
-    ui.add_space(10.0);
+    let width = posters::row_width(ui.available_width(), GAP);
+    carousel::show(ui, ("discover", heading), GAP, width * 0.75, |ui| {
+        for card in cards {
+            poster(ui, heading, card, width, owned, actions);
+        }
+    });
+    ui.add_space(22.0);
 }
 
 /// A poster that opens the title, with a check on titles already in the library.
-pub fn poster(ui: &mut Ui, row: &str, card: &TitleCard, owned: &Owned, actions: &mut Vec<Action>) {
-    let response = posters::card(ui, row, card);
+pub fn poster(
+    ui: &mut Ui,
+    row: &str,
+    card: &TitleCard,
+    width: f32,
+    owned: &Owned,
+    actions: &mut Vec<Action>,
+) {
+    let response = posters::sized(ui, row, card, width);
     if owned.has(card) {
         let image = response.rect;
         let badge = Rect::from_min_size(image.right_top() + vec2(-34.0, 8.0), vec2(26.0, 26.0));
