@@ -412,6 +412,18 @@ impl SajiloApp {
                     self.screen = Screen::Detail(title.clone());
                 }
             }
+            Action::Video(PlayerAction::DiscoverCastDevices) => {
+                self.send(Command::DiscoverCastDevices);
+            }
+            Action::Video(PlayerAction::CastToDevice(udn)) => {
+                self.send(Command::CastToDevice(udn));
+            }
+            Action::Video(PlayerAction::CastControl(action)) => {
+                self.send(Command::CastControl(action));
+            }
+            Action::Video(PlayerAction::StopCast) => {
+                self.send(Command::StopCast);
+            }
             Action::Play { show, file_id } => self.send(Command::Play { show, file_id }),
             Action::SetWatched {
                 show,
@@ -1697,6 +1709,7 @@ impl SajiloApp {
                                                 snap.subtitle_style,
                                                 snap.subtitle_style_own,
                                             ),
+                                            cast: &snap.cast,
                                         });
                                     title_page::show(
                                         ui,
@@ -1745,6 +1758,7 @@ impl SajiloApp {
                 moving,
                 marks,
                 subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                cast: &snap.cast,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)

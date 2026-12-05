@@ -31,6 +31,14 @@ pub enum PlayerAction {
         style: Option<torrent::player::SubtitleStyle>,
         own: bool,
     },
+    /// Scan for DLNA TVs and ensure the LAN web player URL is ready.
+    DiscoverCastDevices,
+    /// Start casting to the DLNA renderer with this UDN.
+    CastToDevice(String),
+    /// Control playback on the active DLNA renderer.
+    CastControl(torrent::controller::CastControlAction),
+    /// Stop casting and resume playback locally on the laptop.
+    StopCast,
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
@@ -58,6 +66,8 @@ pub struct VideoFrame<'a> {
     pub marks: torrent::player::Marks,
     /// How subtitles look for this title, and whether the style is its own.
     pub subtitles: (torrent::player::SubtitleStyle, bool),
+    /// LAN casting state (DLNA devices, active TV remote, and web player URL).
+    pub cast: &'a torrent::controller::CastView,
 }
 
 /// One episode in the player's episode list.
@@ -203,7 +213,14 @@ pub fn show(
     if compact {
         compact_controls(&controls, rect, mpv, &status, &mut actions);
     } else {
-        full_controls(&controls, rect, video, &status, fullscreen, &mut actions);
+        full_controls(
+            &mut controls,
+            rect,
+            video,
+            &status,
+            fullscreen,
+            &mut actions,
+        );
     }
     actions
 }
@@ -243,13 +260,17 @@ fn pointer_resting(ui: &Ui, rect: Rect) -> bool {
 }
 
 fn full_controls(
-    ui: &Ui,
+    ui: &mut Ui,
     rect: Rect,
     video: &VideoFrame<'_>,
     status: &Status,
     fullscreen: bool,
     actions: &mut Vec<PlayerAction>,
 ) {
+    if let Some(device) = &video.cast.active_device {
+        cast_remote_controls(ui, rect, video, device, fullscreen, actions);
+        return;
+    }
     let mpv = video.mpv;
     let bar_height = 150.0;
     let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bar_height), rect.max);
@@ -371,9 +392,9 @@ fn full_controls(
     );
 
     // Right group, laid out from the right edge: full screen, subtitles, audio,
-    // picture fit, speed, screenshot, and episodes for a series.
+    // picture fit, speed, screenshot, cast, and episodes for a series.
     let has_episodes = video.episodes.len() > 1;
-    let slots: f32 = if has_episodes { 7.0 } else { 6.0 };
+    let slots: f32 = if has_episodes { 8.0 } else { 7.0 };
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-44.0, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(44.0, 8.0), row),
@@ -514,8 +535,26 @@ fn full_controls(
         screenshot(mpv);
     }
 
+    let cast_btn = icon_button(ui, slot(6.0), Icon::Cast, "Cast to TV or phone");
+    let cast_open_id = cast_btn.id.with("cast-open");
+    let cast_shown = egui::Popup::menu(&cast_btn)
+        .align(egui::RectAlign::TOP_END)
+        .width(300.0)
+        .close_behavior(keep_open)
+        .show(|ui| {
+            let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
+            if !was_open {
+                ui.data_mut(|d| d.insert_temp(cast_open_id, true));
+                actions.push(PlayerAction::DiscoverCastDevices);
+            }
+            cast_menu(ui, video.cast, actions);
+        });
+    if cast_shown.is_none() {
+        ui.data_mut(|d| d.remove::<bool>(cast_open_id));
+    }
+
     if has_episodes {
-        let list = icon_button(ui, slot(6.0), Icon::ListVideo, "Episodes");
+        let list = icon_button(ui, slot(7.0), Icon::ListVideo, "Episodes");
         let scrolled = list.id.with("scrolled");
         let shown = egui::Popup::menu(&list)
             .align(egui::RectAlign::TOP_END)
@@ -537,6 +576,202 @@ fn full_controls(
 
 /// Width of the episode list.
 const EPISODE_MENU_WIDTH: f32 = 400.0;
+
+fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Vec<PlayerAction>) {
+    menu_style(ui);
+    ui.horizontal(|ui| {
+        menu_heading(ui, "Cast to TV");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if cast.discovering {
+                ui.spinner();
+            } else if ui
+                .small_button(icons::with_label(Icon::RefreshCw, "Scan"))
+                .clicked()
+            {
+                actions.push(PlayerAction::DiscoverCastDevices);
+            }
+        });
+    });
+    if let Some(err) = &cast.error {
+        ui.colored_label(super::theme::ERROR, err);
+    }
+    if cast.devices.is_empty() && !cast.discovering {
+        ui.label(
+            egui::RichText::new("No DLNA TVs found on your network.")
+                .size(12.5)
+                .color(super::theme::MUTED),
+        );
+    } else {
+        for dev in &cast.devices {
+            let active = cast
+                .active_device
+                .as_ref()
+                .is_some_and(|a| a.udn == dev.udn);
+            if menu_row(ui, active, Some(Icon::Tv), &dev.friendly_name, "DLNA TV").clicked() {
+                actions.push(PlayerAction::CastToDevice(dev.udn.clone()));
+                ui.close();
+            }
+        }
+    }
+    if let Some(url) = &cast.watch_url {
+        menu_divider(ui);
+        menu_heading(ui, "Phone or tablet");
+        ui.label(
+            egui::RichText::new("Scan to open the web player on your phone:")
+                .size(12.0)
+                .color(super::theme::MUTED),
+        );
+        ui.add_space(6.0);
+        if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+            let side = code.width();
+            let cell = 4.0f32;
+            #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+            let px = (side as f32).mul_add(cell, 12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - px) / 2.0).max(0.0));
+                let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
+                ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
+                let origin = qr_rect.min + vec2(6.0, 6.0);
+                for y in 0..side {
+                    for x in 0..side {
+                        if code[(x, y)] == qrcode::Color::Dark {
+                            let r = Rect::from_min_size(
+                                origin + vec2((x as f32) * cell, (y as f32) * cell),
+                                vec2(cell, cell),
+                            );
+                            ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+                        }
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(url)
+                        .size(11.5)
+                        .color(super::theme::MUTED),
+                )
+                .truncate(),
+            );
+            if ui
+                .small_button(icons::with_label(Icon::Copy, "Copy"))
+                .clicked()
+            {
+                ui.ctx().copy_text(url.clone());
+            }
+        });
+    }
+}
+
+fn cast_remote_controls(
+    ui: &mut Ui,
+    rect: Rect,
+    video: &VideoFrame<'_>,
+    device: &torrent::controller::CastDeviceView,
+    fullscreen: bool,
+    actions: &mut Vec<PlayerAction>,
+) {
+    use torrent::controller::CastControlAction;
+    let cast = video.cast;
+    ui.painter()
+        .rect_filled(rect, 0.0, Color32::from_rgb(16, 18, 22));
+    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 84.0));
+    theme::vertical_gradient(
+        ui,
+        top,
+        Color32::from_black_alpha(170),
+        Color32::TRANSPARENT,
+    );
+    if back_button(
+        ui,
+        rect.left_top() + vec2(18.0, 14.0),
+        if fullscreen {
+            "Exit full screen"
+        } else {
+            "Back"
+        },
+    )
+    .clicked()
+    {
+        actions.push(PlayerAction::Back);
+    }
+
+    ui.painter().text(
+        rect.center() - vec2(0.0, 26.0),
+        Align2::CENTER_CENTER,
+        icons::with_label(Icon::Tv, &format!("Casting to {}", device.friendly_name)),
+        FontId::proportional(20.0),
+        Color32::WHITE,
+    );
+    let back_btn_rect = Rect::from_center_size(rect.center() + vec2(0.0, 14.0), vec2(210.0, 38.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(back_btn_rect));
+    child.centered_and_justified(|ui| {
+        if theme::primary_button(ui, &icons::with_label(Icon::Monitor, "Move back to Laptop"))
+            .clicked()
+        {
+            actions.push(PlayerAction::StopCast);
+        }
+    });
+
+    let row: f32 = 48.0;
+    let row_top = rect.bottom() - row - 16.0;
+    let y = row_top + row / 2.0;
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 20.0, row_top - 22.0),
+        pos2(rect.right() - 20.0, row_top - 18.0),
+    );
+    let duration = cast.duration_secs.max(1.0);
+    #[expect(clippy::cast_possible_truncation, reason = "seek fraction")]
+    let frac = (cast.position_secs / duration).clamp(0.0, 1.0) as f32;
+    theme::progress_line(ui, track, frac, ACCENT);
+    let seek_resp = ui
+        .interact(
+            track.expand2(vec2(0.0, 10.0)),
+            ui.scope_id().with("cast-seek"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if seek_resp.clicked()
+        && let Some(pos) = seek_resp.interact_pointer_pos()
+    {
+        let ratio = f64::from(((pos.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0));
+        actions.push(PlayerAction::CastControl(CastControlAction::Seek(
+            ratio * duration,
+        )));
+    }
+
+    let play = Rect::from_min_size(pos2(rect.left() + 16.0, row_top), vec2(row, row));
+    capsule(ui, play);
+    let (icon, tip, next_action) = if cast.paused {
+        (Icon::Play, "Play on TV", CastControlAction::Play)
+    } else {
+        (Icon::Pause, "Pause on TV", CastControlAction::Pause)
+    };
+    if icon_button(ui, play, icon, tip).clicked() {
+        actions.push(PlayerAction::CastControl(next_action));
+    }
+
+    let stop = Rect::from_min_size(pos2(play.right() + 8.0, row_top), vec2(row, row));
+    capsule(ui, stop);
+    if icon_button(ui, stop, Icon::Square, "Stop casting").clicked() {
+        actions.push(PlayerAction::CastControl(CastControlAction::Stop));
+    }
+
+    let time_text = format!(
+        "{} / {}",
+        theme::format_time(cast.position_secs),
+        theme::format_time(cast.duration_secs)
+    );
+    ui.painter().text(
+        pos2(stop.right() + 16.0, y),
+        Align2::LEFT_CENTER,
+        time_text,
+        FontId::proportional(13.5),
+        Color32::WHITE,
+    );
+}
 
 /// "Episodes" with how many of them are watched.
 fn episode_heading(ui: &mut Ui, episodes: &[DrawerEpisode]) {
