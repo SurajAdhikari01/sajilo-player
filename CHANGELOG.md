@@ -43,6 +43,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the clock time the video ends.
 - Appearance settings: interface size from 75% to 175% and a compact density;
   press `/` to search your library from anywhere.
+- Quality profiles (Settings → Quality profiles): resolutions in order, size
+  and seeder limits, and words to reject or prefer. Each title can use its own
+  profile; streams are ranked by it. **Auto-Play** starts the best match
+  without opening the picker.
+- Failover: a stream that gains nothing for 60 seconds (even with no peers), or
+  whose file list never arrives, is blocked and the next acceptable stream
+  plays, with an Undo. Block or unblock releases from the picker; Settings
+  lists every block.
+- Subtitles: size, position, backdrop opacity and native `.ass` styling, saved
+  as defaults with optional overrides per title. Missing subtitles are found
+  and loaded from your add-ons by themselves.
+- Follow a series to get its new episodes as they air: Sajilo fetches newly
+  aired episodes and the next few after where you are, never the whole back
+  catalog. Home shows an **Upcoming** calendar for followed series, and the
+  Library has a **Following** shelf. Follow is separate from Watchlist.
+- Indexer templates: export indexers as a Sajilo template (JSON, versioned)
+  without keys or credentials, and import them on another computer.
+- Ratings on posters: the IMDb rating from a metadata add-on, or the TMDB score.
+- Discover rows can be moved up or down and hidden; a **Because you watched**
+  row recommends titles like the one you watched last.
+- Binge mode: the next episodes come from the same release group when a single
+  episode was streamed, and the player hands off to them without a pause.
+- **Skip intro** and end-credit detection from chapters; a **Level** loudness
+  setting; each title remembers its audio and subtitle tracks.
+- Packs of several seasons or a whole series are accepted.
+- Loading a torrent shows file-check progress and a **Retry** button.
+- Watched episodes that were deleted can be played again from their torrent.
 
 ### Changed
 
@@ -53,6 +80,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `library.json` is converted on first start and kept as `library.v1.json`.
 - Hover previews on Home cards are now off by default (Settings → Appearance).
 - Each page remembers where you scrolled.
+- The start and end of a video are fetched first, so playing and seeking
+  begin sooner; fast resume keeps working after watched episodes are deleted.
+- Home shows one card per title, opening every season, and the player's
+  episode list is redesigned.
 
 ## [0.1.0] - 2026-12-03
 
