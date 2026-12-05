@@ -16,6 +16,7 @@ pub mod theme;
 mod title_page;
 mod tv;
 mod watch_view;
+mod welcome;
 mod widgets;
 
 use std::time::{Duration, Instant};
@@ -42,6 +43,8 @@ pub enum Action {
     Send(Command),
     /// Open a title's page.
     OpenTitle(Box<torrent::discovery::TitleCard>),
+    /// Search titles or an actor's filmography.
+    SearchTitles(String),
     /// Play a stream from the picker.
     PlayStream {
         request: Box<torrent::controller::StreamRequest>,
@@ -215,6 +218,10 @@ impl Screen {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent window and UI state flags"
+)]
 pub struct SajiloApp {
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
@@ -245,6 +252,8 @@ pub struct SajiloApp {
     /// Pixel size the video was drawn at last frame; mpv renders at this size.
     render_px: [i32; 2],
     fullscreen: bool,
+    pip: bool,
+    pip_saved_rect: Option<(egui::Pos2, egui::Vec2)>,
     last_playing: Option<(String, usize)>,
     /// Archive card under the pointer and since when, for hover preloading.
     /// Open subtitle search panel and its query.
@@ -258,6 +267,7 @@ pub struct SajiloApp {
     /// Muted player for card hover previews.
     preview: Option<crate::preview::Preview>,
     updater: crate::updater::Updater,
+    welcome: welcome::WelcomeState,
 }
 
 impl SajiloApp {
@@ -294,12 +304,15 @@ impl SajiloApp {
             video,
             render_px: [1280, 720],
             fullscreen: false,
+            pip: false,
+            pip_saved_rect: None,
             last_playing: None,
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),
             picking: None,
             motion: Motion::default(),
             window_made_fullscreen: false,
+            welcome: welcome::WelcomeState::default(),
         }
     }
 
@@ -334,6 +347,40 @@ impl SajiloApp {
         }
     }
 
+    fn set_pip(&mut self, ctx: &egui::Context, on: bool) {
+        if self.pip == on {
+            return;
+        }
+        self.pip = on;
+        if on {
+            self.set_fullscreen(ctx, false);
+            let (outer, monitor) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.outer_rect, v.monitor_size)
+            });
+            if let Some(rect) = outer {
+                self.pip_saved_rect = Some((rect.min, rect.size()));
+            }
+            let pip_size = vec2(420.0, 236.0);
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(pip_size));
+            if let Some(mon) = monitor {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+                    (mon.x - pip_size.x - 24.0).max(0.0),
+                    (mon.y - pip_size.y - 48.0).max(0.0),
+                )));
+            }
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            if let Some((pos, size)) = self.pip_saved_rect.take() {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
+        }
+    }
+
     fn send(&mut self, command: Command) {
         if let Err(e) = self.commands.try_send(command) {
             self.toast = Some((format!("Sajilo is busy, try again ({e})"), Instant::now()));
@@ -363,19 +410,28 @@ impl SajiloApp {
                 self.season = None;
             }
             Action::Video(PlayerAction::Close) => {
+                self.set_pip(ctx, false);
                 self.set_fullscreen(ctx, false);
                 self.send(Command::StopPlayback);
+            }
+            Action::Video(PlayerAction::TogglePip) => {
+                self.set_pip(ctx, !self.pip);
             }
             // Full screen steps back to the page; the page steps back home and the
             // video carries on in the mini player.
             Action::Video(PlayerAction::Back) => {
-                if self.fullscreen {
+                if self.pip {
+                    self.set_pip(ctx, false);
+                } else if self.fullscreen {
                     self.set_fullscreen(ctx, false);
                 } else {
                     self.go(Screen::Home);
                 }
             }
             Action::Video(PlayerAction::ToggleFullscreen) => {
+                if self.pip {
+                    self.set_pip(ctx, false);
+                }
                 self.set_fullscreen(ctx, !self.fullscreen);
             }
             Action::Video(PlayerAction::SearchSubtitles) => {
@@ -409,6 +465,7 @@ impl SajiloApp {
                 }
             }
             Action::Video(PlayerAction::Expand) => {
+                self.set_pip(ctx, false);
                 if let Some((show, _)) = &snap.now_playing {
                     self.screen = Screen::Title(show.clone());
                 } else if let Some((title, _)) = &snap.now_playing_direct {
@@ -469,6 +526,11 @@ impl SajiloApp {
             Action::OpenTitle(card) => {
                 self.screen = Screen::Detail(card.id.clone());
                 self.send(Command::OpenTitle(card));
+            }
+            Action::SearchTitles(query) => {
+                self.title_search.query.clone_from(&query);
+                self.go(Screen::Search);
+                self.send(Command::SearchTitles(query));
             }
             Action::PlayStream { request, candidate } => {
                 self.awaiting_play = Some(Instant::now());
@@ -602,6 +664,52 @@ impl SajiloApp {
                 ui.add_space(MARGIN);
                 if self.settings_button(ui).clicked() {
                     self.go(Screen::Settings);
+                }
+                ui.add_space(6.0);
+                let (active_profile, all_profiles) = {
+                    let s = self.snapshot.borrow();
+                    (s.active_profile.clone(), s.household_profiles.clone())
+                };
+                let prof_icon = if active_profile.kids_safe {
+                    Icon::Shield
+                } else {
+                    Icon::User
+                };
+                let prof_btn = ui
+                    .button(icons::with_label(prof_icon, &active_profile.name))
+                    .on_hover_text("Switch household profile");
+                egui::Popup::menu(&prof_btn).show(|ui| {
+                    for p in &all_profiles {
+                        let label = if p.kids_safe {
+                            format!("{} (Kids)", p.name)
+                        } else {
+                            p.name.clone()
+                        };
+                        if ui
+                            .selectable_label(p.id == active_profile.id, label)
+                            .clicked()
+                        {
+                            self.send(Command::SwitchProfile(p.id.clone()));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Manage profiles…").clicked() {
+                        self.go(Screen::Settings);
+                        ui.close();
+                    }
+                });
+                ui.add_space(6.0);
+                let offline_on = self.snapshot.borrow().settings.offline_mode;
+                if theme::pill(
+                    ui,
+                    &icons::with_label(Icon::HardDrive, "Offline"),
+                    offline_on,
+                )
+                .on_hover_text("Travel / Offline Mode: show only titles ready on this device.")
+                .clicked()
+                {
+                    self.send(Command::SetOfflineMode(!offline_on));
                 }
                 ui.add_space(6.0);
                 let add = egui::Button::new(
@@ -1608,10 +1716,20 @@ impl SajiloApp {
             (Some(video), Some(())) => video.texture(frame, self.render_px),
             _ => None,
         };
-        if let (Some(mpv), Some(())) = (self.mpv, &active)
-            && player_view::handle_keys(&ctx, mpv)
-        {
-            self.set_fullscreen(&ctx, !self.fullscreen);
+        if let (Some(mpv), Some(())) = (self.mpv, &active) {
+            let keys = player_view::handle_keys(&ctx, mpv);
+            if keys.toggle_fullscreen {
+                if self.pip {
+                    self.set_pip(&ctx, false);
+                }
+                self.set_fullscreen(&ctx, !self.fullscreen);
+            }
+            if keys.toggle_pip {
+                self.set_pip(&ctx, !self.pip);
+            }
+        }
+        if active.is_none() && self.pip {
+            self.set_pip(&ctx, false);
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open {
             if self.fullscreen {
@@ -1640,7 +1758,45 @@ impl SajiloApp {
         let slot = std::cell::Cell::new(None);
 
         let mut actions = Vec::new();
-        if mode == Some(VideoMode::Full) && !moving {
+        if self.pip
+            && let (Some(mpv), Some(())) = (self.mpv, &active)
+        {
+            let rect = ctx.content_rect();
+            CentralPanel::no_frame()
+                .frame(Frame::new().fill(Color32::BLACK))
+                .show(ui, |ui| {
+                    let drag =
+                        ui.interact(rect, ui.make_persistent_id("pip-drag"), egui::Sense::drag());
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    let unused = std::cell::Cell::new(None);
+                    let mut video = VideoFrame {
+                        mpv,
+                        texture,
+                        render_px: &mut self.render_px,
+                        thumbnails: &self.thumbnails,
+                        pieces: &playing_pieces,
+                        has_next,
+                        episodes: &drawer,
+                        fit,
+                        slot: &unused,
+                        floating: false,
+                        moving: false,
+                        marks,
+                        subtitles: (snap.subtitle_style, snap.subtitle_style_own),
+                        live: snap
+                            .now_playing_live
+                            .as_ref()
+                            .map(|ch| (ch, snap.tv.channels.as_slice())),
+                    };
+                    actions.extend(
+                        player_view::show(ui, &mut video, rect.size(), true, false)
+                            .into_iter()
+                            .map(Action::Video),
+                    );
+                });
+        } else if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
                 .show(ui, |_| {});
@@ -1652,6 +1808,24 @@ impl SajiloApp {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(BG))
                 .show(ui, |ui| {
+                    // First-run onboarding when no sources or library titles exist yet.
+                    let no_sources = snap.settings.indexers.is_empty()
+                        && snap.settings.iptv_sources.is_empty()
+                        && snap.addons.installed.is_empty();
+                    if !snap.settings.onboarding_done
+                        && no_sources
+                        && snap.titles.is_empty()
+                        && snap.shows.is_empty()
+                        && self.screen == Screen::Home
+                    {
+                        ScrollArea::vertical()
+                            .id_salt("welcome_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                welcome::show(ui, &mut self.welcome, &snap, &mut actions);
+                            });
+                        return;
+                    }
                     // The welcome page, until there is something to watch or browse.
                     let browse =
                         !snap.discover.shelves.is_empty() || !snap.addon_shelves.is_empty();

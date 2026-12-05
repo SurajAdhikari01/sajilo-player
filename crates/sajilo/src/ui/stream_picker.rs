@@ -127,6 +127,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
 
     let id = ui.scope_id().with("stream-filter");
     let mut filter: Filter = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let raw_id = ui.scope_id().with("stream-raw-names");
+    let mut show_raw: bool = ui.data_mut(|d| d.get_temp(raw_id)).unwrap_or(false);
     ui.horizontal_wrapped(|ui| {
         for (option, name) in Filter::ALL {
             let count = streams
@@ -143,8 +145,15 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                 filter = option;
             }
         }
+        ui.add_space(6.0);
+        if theme::pill(ui, "Show file names", show_raw).clicked() {
+            show_raw = !show_raw;
+        }
     });
-    ui.data_mut(|d| d.insert_temp(id, filter));
+    ui.data_mut(|d| {
+        d.insert_temp(id, filter);
+        d.insert_temp(raw_id, show_raw);
+    });
     ui.add_space(8.0);
 
     let width = ui.available_width();
@@ -154,7 +163,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         .filter(|c| filter.keeps(c))
         .collect();
     for (index, candidate) in shown.iter().enumerate() {
-        row(ui, request, candidate, index, width, actions);
+        row(ui, request, candidate, index, width, show_raw, actions);
         ui.add_space(6.0);
     }
     if shown.is_empty() && !streams.loading {
@@ -180,6 +189,7 @@ fn row(
     candidate: &Candidate,
     index: usize,
     width: f32,
+    show_raw: bool,
     actions: &mut Vec<Action>,
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
@@ -265,16 +275,25 @@ fn row(
             .max_rect(title_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    let heading = if show_raw {
+        candidate.title.clone()
+    } else {
+        candidate.plain_summary()
+    };
     child
-        .add(egui::Label::new(RichText::new(&candidate.title).size(13.5)).truncate())
+        .add(egui::Label::new(RichText::new(&heading).size(13.5)).truncate())
         .on_hover_text(if candidate.detail.is_empty() {
             candidate.title.clone()
         } else {
             format!("{}\n\n{}", candidate.title, candidate.detail)
         });
-    let mut tags = vec![candidate.sources.join(", ")];
+    let mut tags = if show_raw {
+        vec![candidate.sources.join(", ")]
+    } else {
+        Vec::new()
+    };
     if candidate.local {
-        tags.insert(0, "Cached".to_owned());
+        tags.insert(0, "Ready offline".to_owned());
     }
     if matches!(
         candidate.source,

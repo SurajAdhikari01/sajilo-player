@@ -364,11 +364,11 @@ fn thumbnail(ui: &mut Ui, show: &ShowView, episode: &EpisodeView, actions: &mut 
     let tip = if episode.watched {
         "Watched"
     } else if episode.size > 0 && episode.downloaded >= episode.size {
-        "Ready to play"
+        "Ready offline"
     } else if episode.wanted {
-        "Downloading"
+        "Preparing next episode…"
     } else {
-        "Not downloaded yet; streams when played"
+        "Streams on demand"
     };
     let response = response.on_hover_text(format!("{} — {tip}", episode.label));
     if response.clicked() && !episode.playing {

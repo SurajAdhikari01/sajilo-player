@@ -29,7 +29,7 @@ pub(super) struct LiveSession {
 impl Controller {
     pub(super) fn load_iptv(&mut self, refresh: bool) {
         let sources = self.library.settings.iptv_sources.clone();
-        let include_nsfw = self.library.settings.iptv_show_nsfw;
+        let include_nsfw = self.library.settings.iptv_show_nsfw && !self.library.is_kids_profile();
         if sources.is_empty() {
             self.iptv_catalog = iptv::Catalog::default();
             self.iptv_errors.clear();

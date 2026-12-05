@@ -202,6 +202,8 @@ struct MultiHit {
     release_date: Option<String>,
     first_air_date: Option<String>,
     vote_average: Option<f32>,
+    #[serde(default)]
+    known_for: Vec<Self>,
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
@@ -233,30 +235,43 @@ pub async fn search_tmdb(api_key: &str, query: &str) -> anyhow::Result<Vec<Title
 /// Cards from a TMDB list. `media` is the type of every hit for lists of one
 /// kind (`movie` or `tv`), whose hits don't say it; `None` for mixed lists.
 fn cards_from_multi(body: MultiResponse, media: Option<&str>) -> Vec<TitleCard> {
-    body.results
-        .into_iter()
-        .filter_map(|hit| {
-            let (kind, tmdb) = match hit.media_type.as_deref().or(media) {
-                Some("movie") => (TitleKind::Movie, "movie"),
-                Some("tv") => (TitleKind::Series, "tv"),
-                _ => return None,
-            };
-            Some(TitleCard {
-                id: format!("tmdb:{tmdb}:{}", hit.id),
-                kind,
-                name: hit.title.or(hit.name)?,
-                year: year_of(hit.release_date.or(hit.first_air_date).as_deref()),
-                poster: hit
-                    .poster_path
-                    .map(|p| format!("{}/w342{p}", metadata::IMAGES)),
-                overview: hit.overview,
-                source: "TMDB".to_owned(),
-                rating: hit
-                    .vote_average
-                    .and_then(|v| crate::addon::rating_tenths(&v.to_string())),
-            })
-        })
-        .collect()
+    let mut cards = Vec::new();
+    for hit in body.results {
+        if hit.media_type.as_deref() == Some("person") {
+            for kf in hit.known_for {
+                if let Some(card) = card_from_hit(kf, media) {
+                    cards.push(card);
+                }
+            }
+            continue;
+        }
+        if let Some(card) = card_from_hit(hit, media) {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
+fn card_from_hit(hit: MultiHit, media: Option<&str>) -> Option<TitleCard> {
+    let (kind, tmdb) = match hit.media_type.as_deref().or(media) {
+        Some("movie") => (TitleKind::Movie, "movie"),
+        Some("tv") => (TitleKind::Series, "tv"),
+        _ => return None,
+    };
+    Some(TitleCard {
+        id: format!("tmdb:{tmdb}:{}", hit.id),
+        kind,
+        name: hit.title.or(hit.name)?,
+        year: year_of(hit.release_date.or(hit.first_air_date).as_deref()),
+        poster: hit
+            .poster_path
+            .map(|p| format!("{}/w342{p}", metadata::IMAGES)),
+        overview: hit.overview,
+        source: "TMDB".to_owned(),
+        rating: hit
+            .vote_average
+            .and_then(|v| crate::addon::rating_tenths(&v.to_string())),
+    })
 }
 
 /// What a title search found.
@@ -537,6 +552,42 @@ struct TmdbDetails {
     #[serde(default)]
     seasons: Vec<TmdbSeason>,
     external_ids: Option<TmdbExternal>,
+    credits: Option<TmdbCredits>,
+    recommendations: Option<MultiResponse>,
+    videos: Option<TmdbVideos>,
+}
+
+#[derive(Deserialize)]
+struct TmdbCredits {
+    #[serde(default)]
+    cast: Vec<TmdbCast>,
+}
+
+#[derive(Deserialize)]
+struct TmdbCast {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    character: String,
+    profile_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TmdbVideos {
+    #[serde(default)]
+    results: Vec<TmdbVideo>,
+}
+
+#[derive(Deserialize)]
+struct TmdbVideo {
+    #[serde(default)]
+    site: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    official: bool,
 }
 
 #[derive(Deserialize)]
@@ -617,7 +668,10 @@ async fn find_by_imdb(key: &str, imdb: &str, kind: TitleKind) -> anyhow::Result<
 async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<Title> {
     let request = client()?
         .get(format!("{}/{}/{tmdb_id}", metadata::API, title.kind.tmdb()))
-        .query(&[("append_to_response", "external_ids")]);
+        .query(&[(
+            "append_to_response",
+            "external_ids,credits,recommendations,videos",
+        )]);
     let details: TmdbDetails = metadata::authorize(request, key)
         .send()
         .await
@@ -650,6 +704,12 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         .filter(|i| i.starts_with("tt"));
     title.name.clone_from(&name);
     title.imdb_id = title.imdb_id.or_else(|| imdb.clone());
+    let (cast, recommendations, trailer_key) = extract_extras(
+        details.credits,
+        details.recommendations,
+        details.videos,
+        title.kind.tmdb(),
+    );
     title.metadata = Some(Metadata {
         title: name,
         overview: details.overview,
@@ -664,8 +724,71 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         tmdb_id: Some(tmdb_id),
         imdb_id: imdb,
         episodes,
+        cast,
+        recommendations,
+        trailer_key,
     });
     Ok(title)
+}
+
+fn extract_extras(
+    credits: Option<TmdbCredits>,
+    recommendations: Option<MultiResponse>,
+    videos: Option<TmdbVideos>,
+    default_media: &str,
+) -> (
+    Vec<crate::metadata::CastMember>,
+    Vec<crate::metadata::RelatedTitle>,
+    Option<String>,
+) {
+    let cast = credits
+        .map(|c| {
+            c.cast
+                .into_iter()
+                .filter(|m| !m.name.is_empty())
+                .take(12)
+                .map(|m| crate::metadata::CastMember {
+                    name: m.name,
+                    role: m.character,
+                    profile_url: m
+                        .profile_path
+                        .map(|p| format!("{}/w185{p}", metadata::IMAGES)),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let recs = recommendations
+        .map(|r| {
+            cards_from_multi(r, Some(default_media))
+                .into_iter()
+                .take(12)
+                .map(|c| crate::metadata::RelatedTitle {
+                    id: c.id,
+                    kind: match c.kind {
+                        TitleKind::Movie => "movie".to_owned(),
+                        TitleKind::Series => "series".to_owned(),
+                    },
+                    title: c.name,
+                    poster_url: c.poster,
+                    year: c.year,
+                    rating: c.rating.map(|r| f32::from(r) / 10.0),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let trailer_key = videos.and_then(|v| {
+        v.results
+            .into_iter()
+            .filter(|vid| {
+                vid.site.eq_ignore_ascii_case("YouTube")
+                    && !vid.key.is_empty()
+                    && (vid.kind.eq_ignore_ascii_case("Trailer")
+                        || vid.kind.eq_ignore_ascii_case("Teaser"))
+            })
+            .max_by_key(|vid| (vid.kind.eq_ignore_ascii_case("Trailer"), vid.official))
+            .map(|vid| vid.key)
+    });
+    (cast, recs, trailer_key)
 }
 
 /// A title from an add-on's meta; its `videos` become the episode list.

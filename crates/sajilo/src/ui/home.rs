@@ -15,7 +15,32 @@ use super::widgets::{self, Card, CardImage};
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.data_mut(|d| d.insert_temp(previews_id(), snap.settings.hover_previews));
-    if let Some(featured) = featured(snap) {
+    let offline = snap.settings.offline_mode || snap.auto_offline;
+    if offline {
+        indented(ui, |ui| {
+            ui.add_space(16.0);
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .corner_radius(10.0)
+                .inner_margin(vec2(14.0, 10.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(icons::with_label(
+                                Icon::HardDrive,
+                                if snap.settings.offline_mode {
+                                    "Offline Mode — showing titles ready on this device."
+                                } else {
+                                    "No internet connection detected — showing titles ready offline."
+                                },
+                            ))
+                            .size(13.0)
+                            .color(MUTED),
+                        );
+                    });
+                });
+        });
+    } else if let Some(featured) = featured(snap) {
         hero(ui, featured, actions);
         ui.add_space(8.0);
     } else {
@@ -25,22 +50,32 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let mut resume: Vec<&TitleView> = snap
         .titles
         .iter()
-        .filter(|t| t.up_next.as_ref().is_some_and(|n| n.resume))
+        .filter(|t| {
+            t.up_next.as_ref().is_some_and(|n| n.resume) && (!offline || t.bytes_on_disk > 0)
+        })
         .collect();
     resume.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
     poster_row(ui, "Continue watching", &resume, actions);
     let mut next: Vec<&TitleView> = snap
         .titles
         .iter()
-        .filter(|t| t.up_next.as_ref().is_some_and(|n| !n.resume))
+        .filter(|t| {
+            t.up_next.as_ref().is_some_and(|n| !n.resume) && (!offline || t.bytes_on_disk > 0)
+        })
         .collect();
     next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
     poster_row(ui, "Next up", &next, actions);
-    upcoming(ui, &snap.upcoming, actions);
+    if !offline {
+        upcoming(ui, &snap.upcoming, actions);
+    }
     let mut watchlist: Vec<&TitleView> = snap
         .titles
         .iter()
-        .filter(|t| t.watchlist && (t.total == 0 || t.watched < t.total))
+        .filter(|t| {
+            t.watchlist
+                && (t.total == 0 || t.watched < t.total)
+                && (!offline || t.bytes_on_disk > 0)
+        })
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
     poster_row(ui, "Your watchlist", &watchlist, actions);
@@ -55,7 +90,9 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         });
     }
     // Then things to browse: recommendations, trending, add-on catalogs.
-    super::discover::rows(ui, snap, actions);
+    if !offline {
+        super::discover::rows(ui, snap, actions);
+    }
     ui.add_space(48.0);
 }
 

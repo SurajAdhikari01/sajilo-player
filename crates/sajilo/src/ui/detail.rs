@@ -95,6 +95,16 @@ pub fn show(
         });
     }
     ui.data_mut(|d| d.insert_temp(selected_id, selected));
+    if let Some(meta) = title.metadata.as_ref() {
+        if !meta.cast.is_empty() {
+            ui.add_space(28.0);
+            cast_row(ui, &meta.cast, actions);
+        }
+        if !meta.recommendations.is_empty() {
+            ui.add_space(24.0);
+            related_row(ui, &meta.recommendations, actions);
+        }
+    }
     ui.add_space(48.0);
 }
 
@@ -384,6 +394,18 @@ fn header(
                 }));
             }
         }
+        if in_library {
+            offline_control(ui, title, actions);
+        }
+        if let Some(trailer) = meta.trailer_key.as_deref()
+            && theme::pill(ui, &icons::with_label(Icon::Play, "Watch Trailer"), false)
+                .on_hover_text("Open the official trailer in your browser")
+                .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                "https://www.youtube.com/watch?v={trailer}"
+            )));
+        }
         if in_library && profiles.len() > 1 {
             profile_choice(ui, title, profiles, actions);
         }
@@ -398,6 +420,161 @@ fn header(
             3,
         );
     }
+}
+
+fn offline_control(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
+    use torrent::planner::OfflineExpiry;
+    if title.keep_downloaded {
+        let label = icons::with_label(Icon::HardDrive, "Saved offline");
+        if theme::pill(ui, &label, true)
+            .on_hover_text("Protected from cache cleanup. Click to remove offline protection.")
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SetOffline {
+                title: title.id.clone(),
+                expiry: None,
+            }));
+        }
+        egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
+            .selected_text(match title.offline_until {
+                Some(_) => "Auto-expire",
+                None => "Until removed",
+            })
+            .show_ui(ui, |ui| {
+                for (label, expiry) in [
+                    ("7 days", OfflineExpiry::Days(7)),
+                    ("30 days", OfflineExpiry::Days(30)),
+                    ("Until removed", OfflineExpiry::Forever),
+                ] {
+                    if ui.button(label).clicked() {
+                        actions.push(Action::Send(Command::SetOffline {
+                            title: title.id.clone(),
+                            expiry: Some(expiry),
+                        }));
+                    }
+                }
+            });
+    } else if theme::pill(
+        ui,
+        &icons::with_label(Icon::Download, "Download for Offline"),
+        false,
+    )
+    .on_hover_text("Keep downloaded files on this device (defaults to 30 days).")
+    .clicked()
+    {
+        actions.push(Action::Send(Command::SetOffline {
+            title: title.id.clone(),
+            expiry: Some(OfflineExpiry::Days(30)),
+        }));
+    }
+}
+
+fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut Vec<Action>) {
+    super::widgets::section_header(ui, "Cast & Crew", None);
+    let arrow_y = 60.0;
+    super::carousel::show(ui, "detail-cast", 20.0, arrow_y, |ui| {
+        for member in cast {
+            let (rect, response) = ui.allocate_exact_size(vec2(124.0, 168.0), Sense::click());
+            let response = response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("Search filmography for {}", member.name));
+            let img_rect = Rect::from_min_size(rect.min, vec2(124.0, 124.0));
+            if let Some(url) = &member.profile_url {
+                theme::paint_cover(ui, url, img_rect, 1.0, 12);
+            } else {
+                ui.painter().rect_filled(img_rect, 12, theme::SURFACE);
+                let initials: String = member
+                    .name
+                    .split_whitespace()
+                    .filter_map(|w| w.chars().next())
+                    .take(2)
+                    .collect();
+                ui.painter().text(
+                    img_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    initials,
+                    FontId::proportional(24.0),
+                    MUTED,
+                );
+            }
+            if response.hovered() {
+                ui.painter().rect_stroke(
+                    img_rect,
+                    12,
+                    egui::Stroke::new(1.5, ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            ui.painter().text(
+                pos2(rect.left(), img_rect.bottom() + 8.0),
+                egui::Align2::LEFT_TOP,
+                &member.name,
+                FontId::proportional(13.0),
+                TEXT,
+            );
+            if !member.role.is_empty() {
+                ui.painter().text(
+                    pos2(rect.left(), img_rect.bottom() + 26.0),
+                    egui::Align2::LEFT_TOP,
+                    &member.role,
+                    FontId::proportional(11.5),
+                    MUTED,
+                );
+            }
+            if response.clicked() {
+                actions.push(Action::SearchTitles(member.name.clone()));
+            }
+            ui.add_space(12.0);
+        }
+    });
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rating out of 10 scaled to tenths fits u8"
+)]
+fn related_row(ui: &mut Ui, items: &[torrent::metadata::RelatedTitle], actions: &mut Vec<Action>) {
+    super::widgets::section_header(ui, "More Like This", None);
+    let arrow_y = super::widgets::CARD_IMAGE_HEIGHT / 2.0;
+    super::carousel::show(ui, "detail-related", 24.0, arrow_y, |ui| {
+        for item in items {
+            let kind = if item.kind == "series" {
+                TitleKind::Series
+            } else {
+                TitleKind::Movie
+            };
+            let card = torrent::discovery::TitleCard {
+                id: item.id.clone(),
+                kind,
+                name: item.title.clone(),
+                year: item.year,
+                poster: item.poster_url.clone(),
+                overview: String::new(),
+                source: "TMDB".to_owned(),
+                rating: item
+                    .rating
+                    .map(|r| (r * 10.0).round().clamp(0.0, 100.0) as u8),
+            };
+            let subtitle = card.year.map(|y| y.to_string()).unwrap_or_default();
+            let c = super::widgets::Card {
+                id: &card.id,
+                title: &card.name,
+                subtitle: &subtitle,
+                image: super::widgets::CardImage {
+                    url: card.poster.as_deref(),
+                    aspect: 2.0 / 3.0,
+                },
+                badge: card
+                    .rating
+                    .map(|r| (format!("★ {:.1}", f32::from(r) / 10.0), ACCENT)),
+                progress: None,
+            };
+            if super::widgets::card(ui, "More Like This", &c).0.clicked() {
+                actions.push(Action::OpenTitle(Box::new(card)));
+            }
+        }
+    });
 }
 
 fn episodes(
@@ -598,11 +775,11 @@ fn episode_row(ui: &mut Ui, episode: &torrent::metadata::EpisodeMeta, row: &Row)
                 reason = "a percentage"
             )]
             let percent = (f * 100.0).round() as u32;
-            format!("Downloading {percent}%")
+            format!("Preparing ({percent}%)")
         }
-        (true, _) => icons::with_label(Icon::HardDrive, "On disk"),
+        (true, _) => icons::with_label(Icon::HardDrive, "Ready offline"),
         (false, _) if row.held == Held::Refetch => {
-            icons::with_label(Icon::RotateCw, "Downloads again")
+            icons::with_label(Icon::RotateCw, "Ready to re-fetch")
         }
         (false, _) => String::new(),
     };

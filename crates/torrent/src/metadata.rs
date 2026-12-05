@@ -53,6 +53,49 @@ pub struct Metadata {
     /// Names and stills of a series' episodes, from TMDB.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub episodes: Vec<EpisodeMeta>,
+    /// Top cast members, from TMDB.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<CastMember>,
+    /// Similar / recommended titles, from TMDB.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommendations: Vec<RelatedTitle>,
+    /// Optional `YouTube` trailer video key, from TMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailer_key: Option<String>,
+}
+
+/// One cast member on a title page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CastMember {
+    /// Actor's name.
+    pub name: String,
+    /// Character / role name.
+    pub role: String,
+    /// Portrait URL, when TMDB has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_url: Option<String>,
+}
+
+/// A recommended title for "More Like This".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RelatedTitle {
+    /// Canonical id (`tmdb:movie:123` or `tmdb:tv:123`).
+    pub id: String,
+    /// `"movie"` or `"series"`.
+    pub kind: String,
+    /// Display title.
+    pub title: String,
+    /// Poster image URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poster_url: Option<String>,
+    /// Release year.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    /// Average rating out of 10.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f32>,
 }
 
 impl Metadata {
@@ -162,6 +205,9 @@ pub async fn lookup(
         tmdb_id: Some(hit.id),
         imdb_id: None,
         episodes: Vec::new(),
+        cast: Vec::new(),
+        recommendations: Vec::new(),
+        trailer_key: None,
     }))
 }
 

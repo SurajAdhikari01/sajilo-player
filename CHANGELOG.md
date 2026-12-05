@@ -7,6 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Streamlined zero-jargon UX (`streamlined-ux`):
+  - **First-run Welcome Wizard**: skippable 3-step setup on fresh installs (Sources, Quality preset, Disk cache limit).
+  - **Basic / Advanced Settings**: streamlined Basic tabs (Sources, Playback & Subtitles, Storage & Offline with storage usage bar and one-click **Clear watch cache**, Profiles) with power-user Torznab server and JSON indexer templates under Advanced.
+  - **Plain-English Stream Picker & Status Copy**: human-readable stream rows (`4K HDR · 5.4 GB · Fast · Add-on`) with an optional **Show file names** toggle, three built-in quality presets (`Balanced 1080p`, `Best 4K HDR`, `Data Saver 720p`), and calm status/failover copy.
+  - **Managed Offline / Travel Mode**: 1-click **Download for Offline** with selectable auto-expiry (7 days, 30 days, Until removed) enforced by cache eviction, plus an **Offline** toggle and automatic offline detection filtering Home and Library to locally ready files.
+  - **Title Page Depth**: TMDB Cast & Crew row (click to search filmography), **More Like This** carousel, and opt-in **Watch Trailer** button.
+  - **Desktop Mini-Player (PiP) & Player Ergonomics**: borderless always-on-top draggable Mini-Player window (`P` or toolbar button) that restores the previous window size/position, hover tooltips on all player icons, and a `?` keyboard shortcut cheat-sheet overlay.
+  - **Local Household Profiles**: multiple local profiles (with optional Kids/NSFW Live TV filter) keeping separate Continue Watching, Watchlist, Favorites, Follow lists, and watch history while sharing downloaded files and sources.
 - Search page for your own indexers: Torznab APIs (Jackett, Prowlarr or a
   tracker's own) and torrent RSS feeds, added in Settings or imported from
   Prowlarr in one go, each with a **Test** button. All are searched at once;
