@@ -235,7 +235,7 @@ pub fn show(
             .ctx()
             .data(|d| d.get_temp::<bool>(help_id).unwrap_or(false))
         {
-            shortcuts_overlay(&mut controls, rect, help_id);
+            shortcuts_overlay(&controls, rect, help_id);
         }
     }
     actions
@@ -2243,55 +2243,127 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     }
 }
 
-fn shortcuts_overlay(ui: &mut Ui, rect: Rect, help_id: egui::Id) {
-    let box_rect = Rect::from_center_size(rect.center(), vec2(360.0, 310.0));
+/// The shortcuts, by group: what each does and its keys.
+const SHORTCUTS: [(&str, &[(&str, &[&str])]); 3] = [
+    (
+        "Playback",
+        &[
+            ("Play or pause", &["Space"]),
+            ("Back or forward 10 seconds", &["←", "→"]),
+            ("Slower or faster", &["[", "]"]),
+            ("Previous or next frame", &[",", "."]),
+        ],
+    ),
+    (
+        "Sound and subtitles",
+        &[
+            ("Volume", &["↑", "↓"]),
+            ("Mute", &["M"]),
+            ("Subtitles earlier or later", &["Z", "X"]),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("Full screen", &["F"]),
+            ("Mini-player", &["P"]),
+            ("This list", &["?"]),
+            ("Back, or leave full screen", &["Esc"]),
+        ],
+    ),
+];
+
+fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
+    const PAD: f32 = 24.0;
+    const HEADER: f32 = 44.0;
+    const GROUP: f32 = 30.0;
+    const ROW: f32 = 30.0;
+    let rows: usize = SHORTCUTS.iter().map(|(_, rows)| rows.len()).sum();
+    #[expect(clippy::cast_precision_loss, reason = "a dozen rows")]
+    let height = ROW.mul_add(
+        rows as f32,
+        GROUP.mul_add(SHORTCUTS.len() as f32, PAD.mul_add(2.0, HEADER + 6.0)),
+    );
+    let box_rect = Rect::from_center_size(
+        rect.center(),
+        vec2(
+            420.0_f32.min(rect.width() - 24.0),
+            height.min(rect.height() - 24.0),
+        ),
+    );
+    // Dim the video behind, then the card.
     ui.painter()
-        .rect_filled(box_rect, 14, Color32::from_black_alpha(230));
-    ui.painter().rect_stroke(
+        .rect_filled(rect, 0, Color32::from_black_alpha(110));
+    let painter = ui.painter().with_clip_rect(box_rect);
+    painter.rect_filled(
         box_rect,
-        14,
-        Stroke::new(1.0, Color32::from_white_alpha(36)),
+        16,
+        Color32::from_rgba_unmultiplied(18, 18, 20, 245),
+    );
+    painter.rect_stroke(
+        box_rect,
+        16,
+        Stroke::new(1.0, Color32::from_white_alpha(28)),
         egui::StrokeKind::Inside,
     );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(box_rect.shrink(20.0)));
-    child.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Keyboard shortcuts")
-                .size(16.0)
-                .strong()
-                .color(Color32::WHITE),
+    let inner = box_rect.shrink(PAD);
+    painter.text(
+        pos2(inner.left(), inner.top() + 14.0),
+        Align2::LEFT_CENTER,
+        "Keyboard shortcuts",
+        FontId::proportional(18.0),
+        Color32::WHITE,
+    );
+    let close = Rect::from_center_size(
+        pos2(inner.right() - 12.0, inner.top() + 14.0),
+        vec2(28.0, 28.0),
+    );
+    if icon_button(ui, close, Icon::X, "Close").clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(help_id, false));
+    }
+    let mut y = inner.top() + HEADER;
+    for &(group, rows) in &SHORTCUTS {
+        y += GROUP / 2.0 + 4.0;
+        painter.text(
+            pos2(inner.left(), y),
+            Align2::LEFT_CENTER,
+            group.to_uppercase(),
+            FontId::proportional(11.0),
+            ACCENT,
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button(icons::icon(Icon::X)).clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(help_id, false));
-            }
-        });
-    });
-    child.add_space(10.0);
-    for (key, desc) in [
-        ("Space", "Play / Pause"),
-        ("← / →", "Seek back / forward 10s"),
-        ("↑ / ↓", "Volume up / down"),
-        ("M", "Mute / Unmute"),
-        ("F", "Toggle Full screen"),
-        ("P", "Toggle Mini-Player (PiP)"),
-        ("[ / ]", "Playback speed"),
-        ("Z / X", "Subtitle timing (-/+ 0.1s)"),
-        (", / .", "Previous / Next frame"),
-        ("?", "Show / Hide this list"),
-        ("Esc", "Back / Exit full screen"),
-    ] {
-        child.horizontal(|ui| {
-            ui.label(egui::RichText::new(key).size(13.0).strong().color(ACCENT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(desc)
-                        .size(13.0)
-                        .color(Color32::from_gray(220)),
+        y += GROUP / 2.0 - 4.0;
+        for (what, keys) in rows {
+            let mid = y + ROW / 2.0;
+            painter.text(
+                pos2(inner.left(), mid),
+                Align2::LEFT_CENTER,
+                *what,
+                FontId::proportional(14.0),
+                Color32::from_gray(225),
+            );
+            let mut right = inner.right();
+            for key in keys.iter().rev() {
+                let galley = painter.layout_no_wrap(
+                    (*key).to_owned(),
+                    FontId::proportional(12.5),
+                    Color32::WHITE,
                 );
-            });
-        });
-        child.add_space(4.0);
+                let cap = Rect::from_min_max(
+                    pos2(right - (galley.size().x + 16.0).max(26.0), mid - 11.0),
+                    pos2(right, mid + 11.0),
+                );
+                painter.rect_filled(cap, 6, Color32::from_white_alpha(16));
+                painter.rect_stroke(
+                    cap,
+                    6,
+                    Stroke::new(1.0, Color32::from_white_alpha(40)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(cap.center() - galley.size() / 2.0, galley, Color32::WHITE);
+                right = cap.left() - 6.0;
+            }
+            y += ROW;
+        }
     }
 }
 

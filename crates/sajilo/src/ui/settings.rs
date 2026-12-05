@@ -83,10 +83,6 @@ pub fn show(
                         switch(ui, &mut draft.autoplay_next);
                     });
                     divider(ui);
-                    row(ui, "Auto-Play", "Play starts the best stream your quality profile accepts straight away. More streams still opens the full list.", |ui| {
-                        switch(ui, &mut draft.auto_play);
-                    });
-                    divider(ui);
                     row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
                         switch(ui, &mut draft.level_loudness);
                     });
@@ -341,6 +337,8 @@ fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             actions.push(Action::Send(Command::CreateProfile {
                 name: name.trim().to_owned(),
                 kids_safe: kids,
+                avatar: None,
+                pin: None,
             }));
             name.clear();
             kids = false;

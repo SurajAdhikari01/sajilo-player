@@ -53,9 +53,6 @@ pub struct Settings {
     pub watched_threshold: f64,
     /// Start the next episode automatically when one ends.
     pub autoplay_next: bool,
-    /// Play starts the best stream the title's quality profile accepts straight
-    /// away, instead of opening the stream picker.
-    pub auto_play: bool,
     /// Quality profiles; the one with id [`crate::planner::DEFAULT_PROFILE`] is
     /// used for titles without their own.
     pub profiles: Vec<crate::planner::QualityProfile>,
@@ -145,7 +142,6 @@ impl Default for Settings {
             delete_watched: true,
             watched_threshold: 0.9,
             autoplay_next: true,
-            auto_play: false,
             profiles: vec![crate::planner::QualityProfile::default()],
             subtitle_style: crate::player::SubtitleStyle::default(),
             level_loudness: false,

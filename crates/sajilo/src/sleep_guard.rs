@@ -1,0 +1,159 @@
+//! Pauses the video when the laptop's lid closes or the computer has been
+//! asleep, and leaves it paused: the viewer presses play when they're back.
+
+use std::time::{Duration, SystemTime};
+
+use libmpv2::Mpv;
+
+/// How often the guard looks.
+const TICK: Duration = Duration::from_secs(1);
+
+/// A gap in wall-clock time longer than this between two looks means the
+/// computer slept in between.
+const SLEPT_AFTER: Duration = Duration::from_secs(5);
+
+/// Starts the guard on its own thread.
+pub fn start(mpv: &'static Mpv) {
+    let spawned = std::thread::Builder::new()
+        .name("sleep-guard".into())
+        .spawn(move || run(mpv));
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "pause on sleep off");
+    }
+}
+
+fn run(mpv: &'static Mpv) {
+    let mut last = SystemTime::now();
+    let mut lid_was_closed = false;
+    loop {
+        std::thread::sleep(TICK);
+        let now = SystemTime::now();
+        let gap = now.duration_since(last).unwrap_or_default();
+        last = now;
+        let playing = !mpv.get_property::<bool>("pause").unwrap_or(true)
+            && !mpv.get_property::<bool>("idle-active").unwrap_or(true);
+        if !playing {
+            continue;
+        }
+        let slept = gap > SLEPT_AFTER;
+        // Only ask about the lid while something plays: it starts a process.
+        let lid_closed = lid_closed();
+        let just_closed = lid_closed && !lid_was_closed;
+        lid_was_closed = lid_closed;
+        // With a screen plugged in, a shut lid is how people watch on it.
+        if should_pause(slept, just_closed && !external_display()) {
+            tracing::info!(slept, lid_closed, "pausing for sleep");
+            let _ignored = mpv.set_property("pause", true);
+        }
+    }
+}
+
+/// Pause when the computer slept or its lid is shut.
+const fn should_pause(slept: bool, lid_closed: bool) -> bool {
+    slept || lid_closed
+}
+
+/// Whether a laptop's lid is shut, as `ioreg` reports it. False on a desktop
+/// and on other systems.
+#[cfg(target_os = "macos")]
+fn lid_closed() -> bool {
+    std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-k", "AppleClamshellState", "-d", "1"])
+        .output()
+        .is_ok_and(|out| clamshell_closed(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn lid_closed() -> bool {
+    false
+}
+
+/// Whether a screen other than the built-in one is connected.
+#[cfg(target_os = "macos")]
+fn external_display() -> bool {
+    std::process::Command::new("/usr/sbin/system_profiler")
+        .arg("SPDisplaysDataType")
+        .output()
+        .is_ok_and(|out| has_external_display(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn external_display() -> bool {
+    false
+}
+
+/// Counts the displays `system_profiler` lists that aren't the built-in one.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only macOS asks system_profiler")
+)]
+fn has_external_display(profile: &str) -> bool {
+    let mut in_displays = false;
+    let mut indent = 0;
+    let mut displays = 0;
+    let mut internal = 0;
+    for line in profile.lines() {
+        let depth = line.len() - line.trim_start().len();
+        let text = line.trim();
+        if text == "Displays:" {
+            in_displays = true;
+            indent = depth;
+            continue;
+        }
+        if !in_displays || text.is_empty() {
+            continue;
+        }
+        if depth <= indent {
+            in_displays = false;
+        } else if depth == indent + 2 && text.ends_with(':') {
+            displays += 1;
+        } else if text == "Connection Type: Internal" {
+            internal += 1;
+        }
+    }
+    displays > internal
+}
+
+/// Reads `"AppleClamshellState" = Yes` out of `ioreg`'s output.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only macOS asks ioreg")
+)]
+fn clamshell_closed(ioreg: &str) -> bool {
+    ioreg.lines().any(|line| {
+        let line = line.trim().trim_start_matches('|').trim();
+        line.strip_prefix("\"AppleClamshellState\"")
+            .is_some_and(|rest| rest.trim_start().trim_start_matches('=').trim() == "Yes")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_lid_state_from_ioreg() {
+        let closed = "+-o AppleACPIPlatformExpert\n    |   \"AppleClamshellState\" = Yes\n    |   \"AppleClamshellCausesSleep\" = Yes\n";
+        let open =
+            "    |   \"AppleClamshellState\" = No\n    |   \"AppleClamshellCausesSleep\" = Yes\n";
+        assert!(clamshell_closed(closed));
+        assert!(!clamshell_closed(open));
+        assert!(!clamshell_closed(""));
+    }
+
+    #[test]
+    fn tells_a_plugged_in_screen_from_the_built_in_one() {
+        let laptop = "Graphics/Displays:\n\n    Apple M1:\n\n      Displays:\n        Color LCD:\n          Main Display: Yes\n          Online: Yes\n          Connection Type: Internal\n";
+        let docked = "Graphics/Displays:\n\n    Apple M1:\n\n      Displays:\n        Color LCD:\n          Connection Type: Internal\n        DELL U2720Q:\n          Online: Yes\n";
+        assert!(!has_external_display(laptop));
+        assert!(has_external_display(docked));
+        assert!(!has_external_display(""));
+    }
+
+    #[test]
+    fn pauses_after_sleep_or_with_the_lid_shut() {
+        assert!(should_pause(true, false));
+        assert!(should_pause(false, true));
+        assert!(!should_pause(false, false));
+    }
+}

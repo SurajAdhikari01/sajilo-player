@@ -14,6 +14,7 @@
 mod app_icon;
 mod artwork;
 mod preview;
+mod sleep_guard;
 mod thumbnails;
 mod ui;
 mod updater;
@@ -105,6 +106,9 @@ fn main() -> anyhow::Result<()> {
         tracing::error!(error = e, "video player unavailable");
     }
     let mpv = player.as_ref().ok().map(Player::mpv);
+    if let Some(mpv) = mpv {
+        sleep_guard::start(mpv);
+    }
 
     let controller = runtime.spawn({
         let snapshot_tx = snapshot_tx;

@@ -1,9 +1,9 @@
 //! A title's page for anything found through search or an add-on: backdrop,
 //! poster and details, then the episodes (or the film) with the stream picker.
 //!
-//! Unwatched episode stills are veiled so they don't give the plot away; hovering
-//! one shows it. Episodes a torrent in the library holds are marked and play from
-//! disk with one click; the rest open the stream picker.
+//! Every title opens here, from search, Discover or the library. Episodes a
+//! torrent in the library holds are marked and play from disk with one click;
+//! the rest play the best stream, or list them all on right-click.
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, LocalVideo, Snapshot, StreamRequest};
@@ -11,11 +11,10 @@ use torrent::library::{MOVIE_KEY, Title, TitleKind, episode_key};
 use torrent::planner::QualityProfile;
 
 use super::Action;
+use super::episode_tile;
 use super::icons::{self, Icon};
 use super::stream_picker;
-use super::theme::{self, ACCENT, BG, GOOD, MARGIN, MUTED, SURFACE, TEXT};
-
-const STILL: egui::Vec2 = egui::vec2(160.0, 90.0);
+use super::theme::{self, ACCENT, BG, GOOD, MARGIN, MUTED, TEXT};
 
 pub fn show(
     ui: &mut Ui,
@@ -60,39 +59,32 @@ pub fn show(
     up_next(ui, snap, title, &mut selected, actions);
 
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let side_by_side = width > 1150.0 && title.kind == TitleKind::Series;
-    ui.horizontal_top(|ui| {
-        ui.add_space(MARGIN);
-        if title.kind == TitleKind::Series {
-            let list_width = if side_by_side { width * 0.48 } else { width };
-            ui.allocate_ui(vec2(list_width, 0.0), |ui| {
-                ui.set_width(list_width);
-                ui.vertical(|ui| episodes(ui, snap, title, id, &mut selected, jump, actions));
-            });
-            if side_by_side {
-                ui.add_space(24.0);
-                let picker_width = width - list_width - 24.0;
-                ui.allocate_ui(vec2(picker_width, 0.0), |ui| {
-                    ui.set_width(picker_width);
-                    ui.vertical(|ui| picker(ui, snap, title, selected.as_deref(), actions));
-                });
-            }
-        } else {
-            ui.allocate_ui(vec2(width, 0.0), |ui| {
-                ui.set_width(width);
-                ui.vertical(|ui| picker(ui, snap, title, selected.as_deref(), actions));
-            });
-        }
-    });
-    if title.kind == TitleKind::Series && !side_by_side && selected.is_some() {
-        ui.add_space(18.0);
+    // Where to watch the picked video, then the episodes.
+    if selected.is_some() {
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.allocate_ui(vec2(width, 0.0), |ui| {
                 ui.set_width(width);
-                ui.vertical(|ui| picker(ui, snap, title, selected.as_deref(), actions));
+                ui.vertical(|ui| {
+                    if title.kind == TitleKind::Series {
+                        let name = selected
+                            .as_deref()
+                            .and_then(torrent::library::parse_episode_key)
+                            .map(|(s, e)| format!("Where to watch S{s} · E{e}"))
+                            .unwrap_or_default();
+                        ui.label(RichText::new(name).size(22.0).strong().color(TEXT));
+                        ui.add_space(10.0);
+                    }
+                    picker(ui, snap, title, selected.as_deref(), actions);
+                });
             });
         });
+        ui.add_space(24.0);
+    }
+    if title.kind == TitleKind::Series {
+        ui.add_space(10.0);
+        episodes(ui, snap, title, id, &mut selected, jump, actions);
     }
     ui.data_mut(|d| d.insert_temp(selected_id, selected));
     if let Some(meta) = title.metadata.as_ref() {
@@ -128,13 +120,12 @@ fn downloaded(snap: &Snapshot, video: &LocalVideo) -> Option<f32> {
     Some(fraction.clamp(0.0, 1.0))
 }
 
-/// Plays a video from disk and goes to its torrent's page.
+/// Plays a video from disk; the page with the player opens once it starts.
 fn play_local(video: &LocalVideo, actions: &mut Vec<Action>) {
     actions.push(Action::Play {
         show: video.show.clone(),
         file_id: video.file_id,
     });
-    actions.push(Action::Open(video.show.clone()));
 }
 
 /// Continue (or start) the film or episode up next: from disk when a torrent
@@ -166,19 +157,17 @@ fn up_next(
     }
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        let auto = snap.settings.auto_play;
         if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
             if let Some(video) = on_disk {
                 play_local(video, actions);
             } else {
                 *selected = Some(next.key.clone());
-                actions.push(find(title, &next.key, auto));
+                actions.push(find(title, &next.key, true));
             }
         }
-        if (auto || on_disk.is_some())
-            && theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, "More streams"))
-                .on_hover_text("Every way to watch it, to pick one yourself.")
-                .clicked()
+        if theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, "More streams"))
+            .on_hover_text("Every way to watch it, to pick one yourself.")
+            .clicked()
         {
             *selected = Some(next.key.clone());
             actions.push(find(title, &next.key, false));
@@ -196,7 +185,7 @@ fn up_next(
         } else if on_disk.is_some() {
             "from your library"
         } else {
-            "choose a stream"
+            "plays the best stream"
         };
         let text = if note.is_empty() {
             source.to_owned()
@@ -591,12 +580,15 @@ fn episodes(
     seasons.sort_unstable();
     seasons.dedup();
     if seasons.is_empty() {
-        ui.label(
-            RichText::new(
-                "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
-            )
-            .color(MUTED),
-        );
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.label(
+                RichText::new(
+                    "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
+                )
+                .color(MUTED),
+            );
+        });
         return;
     }
     let season_id = ui.scope_id().with(("season", id));
@@ -619,208 +611,115 @@ fn episodes(
     if !seasons.contains(&season) {
         season = seasons[0];
     }
-    ui.horizontal_wrapped(|ui| {
-        for s in &seasons {
-            let text = RichText::new(format!("Season {s}")).size(13.5);
-            if ui.selectable_label(season == *s, text).clicked() {
-                season = *s;
-            }
-        }
-    });
+    let in_season: Vec<&torrent::metadata::EpisodeMeta> = meta
+        .episodes
+        .iter()
+        .filter(|e| e.season == season)
+        .collect();
+    let watched = in_season
+        .iter()
+        .filter(|e| {
+            title
+                .progress
+                .get(&episode_key(e.season, e.episode))
+                .is_some_and(|p| p.watched)
+        })
+        .count();
+    if let Some(picked) =
+        super::title_page::season_header(ui, &seasons, season, watched, in_season.len())
+    {
+        season = picked;
+    }
     ui.data_mut(|d| d.insert_temp(season_id, season));
-    ui.add_space(10.0);
     let next = snap
         .titles
         .iter()
         .find(|t| t.id == title.id)
         .and_then(|t| t.up_next.as_ref())
-        .map(|n| n.key.as_str());
-    for episode in meta.episodes.iter().filter(|e| e.season == season) {
+        .map(|n| n.key.clone());
+    let playing = snap
+        .now_playing_direct
+        .as_ref()
+        .filter(|(t, _)| *t == title.id)
+        .map(|(_, key)| key.clone());
+    let artwork = meta.backdrop_url.as_deref().or(meta.poster_url.as_deref());
+    episode_tile::grid(ui, &in_season, |ui, episode, width| {
         let key = episode_key(episode.season, episode.episode);
         let on_disk = local(snap, &key);
-        let row = episode_row(
-            ui,
-            episode,
-            &Row {
-                progress: title.progress.get(&key),
-                selected: selected.as_deref() == Some(key.as_str()),
-                up_next: next == Some(key.as_str()),
-                held: match on_disk {
-                    Some(v) if v.deleted => Held::Refetch,
-                    Some(_) => Held::OnDisk,
-                    None => Held::No,
-                },
-                downloaded: on_disk
-                    .filter(|v| !v.deleted)
-                    .and_then(|v| downloaded(snap, v)),
-            },
-        );
-        if row.clicked() {
-            if let Some(video) = on_disk {
-                play_local(video, actions);
-            } else {
-                *selected = Some(key.clone());
-                actions.push(find(title, &key, snap.settings.auto_play));
-            }
-        } else if row.secondary_clicked() {
-            // Right-click: other ways to watch it, even when it is on disk.
-            *selected = Some(key.clone());
-            actions.push(find(title, &key, false));
-        }
-        ui.add_space(6.0);
-    }
-}
-
-/// Whether a torrent in the library has an episode.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Held {
-    No,
-    /// On disk.
-    OnDisk,
-    /// Deleted after watching; playing it downloads it again from the torrent.
-    Refetch,
-}
-
-/// What an episode row shows besides the episode itself.
-struct Row<'a> {
-    progress: Option<&'a torrent::library::Progress>,
-    selected: bool,
-    /// The episode to watch next.
-    up_next: bool,
-    /// Whether a torrent in the library has it.
-    held: Held,
-    /// How much of it is downloaded, once its torrent is loaded.
-    downloaded: Option<f32>,
-}
-
-fn episode_row(ui: &mut Ui, episode: &torrent::metadata::EpisodeMeta, row: &Row) -> egui::Response {
-    let (progress, selected) = (row.progress, row.selected);
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, STILL.y + 16.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if selected {
-        ACCENT.gamma_multiply(0.18)
-    } else if response.hovered() {
-        theme::SURFACE_HOVER
-    } else {
-        SURFACE
-    };
-    ui.painter().rect_filled(rect, 10, fill);
-    let still = Rect::from_min_size(rect.min + vec2(8.0, 8.0), STILL);
-    let watched = progress.is_some_and(|p| p.watched);
-    ui.painter()
-        .rect_filled(still, 6, Color32::from_black_alpha(120));
-    if let Some(url) = &episode.still_url {
-        theme::paint_cover(ui, url, still, 16.0 / 9.0, 6);
-        // Spoiler veil on unwatched episodes; hover to peek.
-        if !watched && !response.hovered() {
-            ui.painter()
-                .rect_filled(still, 6, Color32::from_rgba_unmultiplied(14, 16, 19, 225));
-            ui.painter().text(
-                still.center(),
-                egui::Align2::CENTER_CENTER,
-                icons::icon(Icon::EyeOff),
-                FontId::proportional(16.0),
-                MUTED,
-            );
-        }
-    }
-    if let Some(p) =
-        progress.filter(|p| p.duration_secs > 0.0 && !p.watched && p.position_secs > 0.0)
-    {
-        #[expect(clippy::cast_possible_truncation, reason = "a 0–1 fraction")]
-        let fraction = (p.position_secs / p.duration_secs).clamp(0.0, 1.0) as f32;
-        let bar = Rect::from_min_size(
-            pos2(still.left(), still.bottom() - 3.0),
-            vec2(still.width(), 3.0),
-        );
-        theme::progress_line(ui, bar, fraction, ACCENT);
-    }
-    let text_left = still.right() + 14.0;
-    ui.painter().text(
-        pos2(text_left, still.top() + 4.0),
-        egui::Align2::LEFT_TOP,
-        format!("E{:02}", episode.episode),
-        FontId::proportional(12.0),
-        MUTED,
-    );
-    let name = if episode.name.is_empty() {
-        format!("Episode {}", episode.episode)
-    } else {
-        episode.name.clone()
-    };
-    let name_rect = Rect::from_min_max(
-        pos2(text_left, still.top() + 22.0),
-        pos2(rect.right() - 90.0, still.top() + 44.0),
-    );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect));
-    child.add(egui::Label::new(RichText::new(name).size(14.5).color(TEXT)).truncate());
-    let status = match progress {
-        Some(p) if p.watched => (icons::with_label(Icon::Check, "Watched"), GOOD),
-        Some(p) if p.in_progress() => (
-            format!(
+        let progress = title.progress.get(&key);
+        let watched = progress.is_some_and(|p| p.watched);
+        let mut details = Vec::new();
+        match progress.filter(|p| p.in_progress() && p.duration_secs > 0.0) {
+            Some(p) => details.push(format!(
                 "{} left",
                 theme::format_time((p.duration_secs - p.position_secs).max(0.0))
+            )),
+            None => details.extend(
+                episode
+                    .runtime
+                    .or_else(|| progress.map(|p| episode_tile::minutes(p.duration_secs)))
+                    .and_then(episode_tile::runtime),
             ),
-            ACCENT,
-        ),
-        _ if row.up_next => ("Up next".to_owned(), ACCENT),
-        _ => (String::new(), MUTED),
-    };
-    let disk = match (row.held == Held::OnDisk, row.downloaded) {
-        (true, Some(f)) if f < 0.999 => {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "a percentage"
-            )]
-            let percent = (f * 100.0).round() as u32;
-            format!("Preparing ({percent}%)")
         }
-        (true, _) => icons::with_label(Icon::HardDrive, "Ready offline"),
-        (false, _) if row.held == Held::Refetch => {
-            icons::with_label(Icon::RotateCw, "Ready to re-fetch")
+        details.extend(episode.aired.as_deref().and_then(episode_tile::aired));
+        let state = match on_disk {
+            Some(v) if v.deleted => None,
+            Some(v) => Some(match downloaded(snap, v) {
+                Some(f) if f < 0.999 => (format!("Downloading {:.0}%", f * 100.0), ACCENT),
+                _ => ("Downloaded".to_owned(), GOOD),
+            }),
+            None => None,
+        };
+        let card = episode_tile::Tile {
+            still: episode.still_url.clone(),
+            artwork,
+            show: title.name.as_str(),
+            number: Some(episode.episode),
+            name: if episode.name.is_empty() {
+                format!("Episode {}", episode.episode)
+            } else {
+                episode.name.clone()
+            },
+            details,
+            state,
+            overview: Some(episode.overview.as_str()),
+            progress: progress.filter(|p| p.duration_secs > 0.0).map_or(0.0, |p| {
+                #[expect(clippy::cast_possible_truncation, reason = "a 0–1 fraction")]
+                let f = (p.position_secs / p.duration_secs).clamp(0.0, 1.0) as f32;
+                f
+            }),
+            watched,
+            playing: playing.as_deref() == Some(key.as_str()),
+            up_next: next.as_deref() == Some(key.as_str()),
+            selected: selected.as_deref() == Some(key.as_str()),
+            can_delete: false,
+            tip: Some(if on_disk.is_some_and(|v| !v.deleted) {
+                "Play from your library. Right-click for other streams."
+            } else {
+                "Play the best stream. Right-click to pick one yourself."
+            }),
+        };
+        match episode_tile::show(ui, &card, width) {
+            episode_tile::Clicked::Play => {
+                if let Some(video) = on_disk {
+                    play_local(video, actions);
+                } else {
+                    *selected = Some(key.clone());
+                    actions.push(find(title, &key, true));
+                }
+            }
+            episode_tile::Clicked::Streams => {
+                *selected = Some(key.clone());
+                actions.push(find(title, &key, false));
+            }
+            episode_tile::Clicked::ToggleWatched => {
+                actions.push(Action::Send(Command::SetVideoWatched {
+                    title: title.id.clone(),
+                    video_key: Some(key.clone()),
+                    watched: !watched,
+                }));
+            }
+            episode_tile::Clicked::Delete | episode_tile::Clicked::Nothing => {}
         }
-        (false, _) => String::new(),
-    };
-    let status = match (status.0.is_empty(), disk.is_empty()) {
-        (_, true) => status,
-        (true, false) => (disk, MUTED),
-        (false, false) => (format!("{}   ·   {disk}", status.0), status.1),
-    };
-    ui.painter().text(
-        pos2(text_left, still.bottom() - 4.0),
-        egui::Align2::LEFT_BOTTOM,
-        status.0,
-        FontId::proportional(12.0),
-        status.1,
-    );
-    ui.painter().text(
-        pos2(rect.right() - 16.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        if row.held == Held::No {
-            icons::with_label(Icon::Play, "Streams")
-        } else {
-            icons::with_label(Icon::Play, "Play")
-        },
-        FontId::proportional(13.0),
-        if row.held == Held::OnDisk {
-            GOOD
-        } else if row.held == Held::Refetch {
-            theme::TEXT_SOFT
-        } else if selected {
-            ACCENT
-        } else {
-            MUTED
-        },
-    );
-    if row.held == Held::OnDisk {
-        response.on_hover_text("Play from your library. Right-click for other streams.")
-    } else if row.held == Held::Refetch {
-        response.on_hover_text(
-            "Deleted after watching. Plays by downloading it again from the same torrent. Right-click for other streams.",
-        )
-    } else {
-        response
-    }
+    });
 }

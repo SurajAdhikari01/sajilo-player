@@ -366,26 +366,6 @@ pub fn play_label(show: &ShowView) -> String {
     }
 }
 
-/// Download state of an episode as a short label and colour.
-pub fn download_status(ep: &EpisodeView) -> (String, Color32) {
-    if ep.playing {
-        return ("Playing".to_owned(), GOOD);
-    }
-    if ep.deleted {
-        return ("Watched · cleaned up".to_owned(), MUTED);
-    }
-    if ep.size > 0 && ep.downloaded >= ep.size {
-        return ("Ready".to_owned(), GOOD);
-    }
-    if ep.wanted {
-        return (
-            format!("Downloading {:.0}%", ratio(ep.downloaded, ep.size) * 100.0),
-            ACCENT,
-        );
-    }
-    ("Streams when played".to_owned(), MUTED)
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     reason = "values are 0..=1 fractions for drawing"

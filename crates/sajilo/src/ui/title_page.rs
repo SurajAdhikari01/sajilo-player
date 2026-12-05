@@ -1,25 +1,26 @@
-//! Title page: backdrop banner, Play button, and episode cards for series.
+//! Title page: a backdrop banner (or the playing video) with what is playing,
+//! the episodes as a grid of stills, and the stream's details folded away.
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
+    self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
-use torrent::controller::{EpisodeView, ShowView};
+use torrent::controller::{EpisodeView, ShowView, Snapshot};
 
 use super::Action;
 use super::charts::{self, Series};
+use super::episode_tile;
 use super::home::{backdrop, banner_text};
 use super::icons::{self, Icon};
 use super::player_view::VideoFrame;
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER};
+use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, TEXT_SOFT};
 use crate::thumbnails::Thumbnailer;
 
-const THUMB_WIDTH: f32 = 176.0;
-const ROW_HEIGHT: f32 = 99.0;
-/// Narrowest an episode card gets before the list drops to fewer columns.
-const MIN_CARD_WIDTH: f32 = 680.0;
+/// Widest the text under the playing video runs, to stay readable.
+const READ_WIDTH: f32 = 860.0;
 
 pub fn show(
     ui: &mut Ui,
+    snap: &Snapshot,
     show: &ShowView,
     season: &mut Option<u32>,
     video: Option<&mut VideoFrame<'_>>,
@@ -30,7 +31,7 @@ pub fn show(
     match video {
         Some(video) => {
             super::watch_view::show(ui, show, season, video, actions);
-            playing_header(ui, show, actions);
+            now_playing(ui, show, actions);
         }
         None => banner(ui, show, actions),
     }
@@ -51,18 +52,148 @@ pub fn show(
         return;
     }
 
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     // While playing, the episode column beside the video lists them.
     if show.is_series && !playing {
         episodes(ui, show, season, thumbs, actions);
     } else if !show.is_series
+        && !playing
         && let Some(ep) = show.episodes.first()
     {
         movie_file(ui, show, ep, thumbs, actions);
     }
-    ui.add_space(24.0);
-    under_the_hood(ui, show);
+    other_streams(ui, snap, show, actions);
+    ui.add_space(28.0);
+    stream_details(ui, show);
     ui.add_space(40.0);
+}
+
+/// A section's title, with a muted line under it when there is one.
+fn section_heading(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.label(RichText::new(title).size(22.0).strong().color(TEXT));
+    if !subtitle.is_empty() {
+        ui.add_space(2.0);
+        ui.label(RichText::new(subtitle).size(13.0).color(MUTED));
+    }
+}
+
+/// Every other way to watch the video last searched for this title, to switch
+/// to one: what add-ons and indexers found when it started playing.
+fn other_streams(ui: &mut Ui, snap: &Snapshot, show: &ShowView, actions: &mut Vec<Action>) {
+    let streams = &snap.streams;
+    let Some(title_id) = show.title_id.as_deref() else {
+        return;
+    };
+    if streams.title_id != title_id || (streams.candidates.is_empty() && !streams.loading) {
+        return;
+    }
+    let Some(title) = snap.detail.title.as_ref().filter(|t| t.id == title_id) else {
+        return;
+    };
+    let request = torrent::controller::StreamRequest {
+        title: title.clone(),
+        video_key: streams.video_key.clone(),
+        auto_play: false,
+    };
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
+    ui.add_space(28.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.vertical(|ui| {
+            ui.set_max_width(width);
+            section_heading(
+                ui,
+                "Other versions",
+                "Switch if this one is slow or doesn't look right.",
+            );
+            ui.add_space(12.0);
+            super::stream_picker::show(ui, snap, &request, actions);
+        });
+    });
+}
+
+/// The torrent's numbers, folded into one bar with a summary until opened.
+fn stream_details(ui: &mut Ui, show: &ShowView) {
+    let id = ui.scope_id().with(("stream-details", &show.id));
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
+    let focus = show
+        .episodes
+        .iter()
+        .find(|e| e.playing)
+        .or_else(|| theme::next_episode(show))
+        .or_else(|| show.episodes.first());
+    let mut summary = Vec::new();
+    if let Some(ep) = focus.filter(|e| e.size > 0) {
+        summary.push(format!(
+            "{:.0}% downloaded",
+            theme::ratio(ep.downloaded, ep.size) * 100.0
+        ));
+    }
+    summary.push(match show.peers {
+        1 => "1 peer".to_owned(),
+        n => format!("{n} peers"),
+    });
+    summary.push(format!(
+        "↓ {:.1}  ↑ {:.1} MiB/s",
+        show.down_mibps, show.up_mibps
+    ));
+    let clicked = ui
+        .horizontal(|ui| {
+            ui.add_space(MARGIN);
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hover = ui
+                .ctx()
+                .animate_bool_with_time(response.id, response.hovered(), 0.12);
+            let painter = ui.painter();
+            painter.rect_filled(rect, 14, SURFACE.lerp_to_gamma(SURFACE_HOVER, hover));
+            painter.text(
+                pos2(rect.left() + 20.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                icons::icon(Icon::Gauge),
+                FontId::proportional(17.0),
+                MUTED,
+            );
+            let title = painter.layout_no_wrap(
+                "Stream details".to_owned(),
+                FontId::proportional(15.0),
+                TEXT,
+            );
+            let title_width = title.size().x;
+            painter.galley(
+                pos2(rect.left() + 46.0, rect.center().y - title.size().y / 2.0),
+                title,
+                TEXT,
+            );
+            painter.with_clip_rect(rect.shrink(10.0)).text(
+                pos2(rect.left() + 46.0 + title_width + 18.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                summary.join("   ·   "),
+                FontId::proportional(13.0),
+                MUTED,
+            );
+            painter.text(
+                pos2(rect.right() - 22.0, rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                icons::icon(if open {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                }),
+                FontId::proportional(17.0),
+                TEXT_SOFT,
+            );
+            response.clicked()
+        })
+        .inner;
+    if clicked {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !open));
+    }
+    if open {
+        ui.add_space(12.0);
+        under_the_hood(ui, show);
+    }
 }
 
 /// What the torrent engine is doing: headline numbers, the piece map of the episode
@@ -75,9 +206,6 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
         ui.add_space(MARGIN);
         ui.vertical(|ui| {
             ui.set_max_width(width);
-            ui.label(RichText::new("Under the hood").size(21.0).strong());
-            ui.add_space(10.0);
-
             // Headline numbers.
             let gap = 12.0;
             let tile_width = 3.0f32.mul_add(-gap, width) / 4.0;
@@ -210,47 +338,190 @@ fn legend(ui: &mut Ui, color: Color32, text: &str) {
     ui.add_space(10.0);
 }
 
-/// While this title plays: the video across the top, then a compact header.
-/// The title, details and actions under the playing video.
-fn playing_header(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
-    let available = 2.0f32.mul_add(-MARGIN, ui.available_width().max(320.0));
-    ui.add_space(10.0);
+/// Under the playing video: which episode this is, its name, details and
+/// synopsis, and what to do next.
+fn now_playing(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(320.0);
+    let index = show.episodes.iter().position(|e| e.playing);
+    let current = index.and_then(|i| show.episodes.get(i));
+    let episode = current.filter(|_| show.is_series);
+    let next = index
+        .filter(|_| show.is_series)
+        .and_then(|i| show.episodes.get(i + 1));
+    ui.add_space(26.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
         ui.vertical(|ui| {
-            ui.set_max_width(available);
-            let playing = show
-                .episodes
-                .iter()
-                .find(|e| e.playing)
-                .filter(|_| show.is_series);
-            let heading = playing.map_or_else(
-                || show.title.clone(),
-                |ep| format!("{}  ·  {}", show.title, ep.label),
+            ui.set_max_width(width.min(READ_WIDTH));
+            let eyebrow = match episode.map(|e| (e.season, e.episode)) {
+                Some((Some(season), Some(number))) => format!(
+                    "{}   ·   SEASON {season}, EPISODE {number}",
+                    show.title.to_uppercase()
+                ),
+                Some(_) => show.title.to_uppercase(),
+                None => "NOW PLAYING".to_owned(),
+            };
+            ui.label(
+                RichText::new(eyebrow)
+                    .size(12.5)
+                    .strong()
+                    .extra_letter_spacing(1.2)
+                    .color(MUTED),
             );
-            ui.add(Label::new(RichText::new(heading).size(34.0).strong()).wrap());
-            let meta = theme::meta_line(show);
-            if !meta.is_empty() {
-                ui.label(RichText::new(meta).size(14.0).color(MUTED));
-            }
-            if !show.overview.is_empty() {
-                ui.add_space(6.0);
-                theme::expandable_text(ui, &show.overview, 15.0, theme::TEXT_SOFT, 3);
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if theme::secondary_button(ui, &icons::with_label(Icon::ArrowLeft, "Back"))
-                    .clicked()
-                {
-                    actions.push(Action::Home);
+            ui.add_space(4.0);
+            let heading = episode.map_or_else(
+                || show.title.clone(),
+                |ep| ep.title.clone().unwrap_or_else(|| ep.label.clone()),
+            );
+            ui.add(Label::new(RichText::new(heading).size(32.0).strong().color(TEXT)).wrap());
+            ui.add_space(6.0);
+            let mut parts = Vec::new();
+            match episode {
+                Some(ep) => {
+                    parts.extend(runtime_label(ep));
+                    parts.extend(ep.aired.as_deref().and_then(episode_tile::aired));
                 }
-                if theme::secondary_button(ui, &icons::with_label(Icon::Trash2, "Remove")).clicked()
-                {
+                None => parts.extend(show.year.map(|y| y.to_string())),
+            }
+            if let Some(rating) = show.rating {
+                parts.push(format!("★ {rating:.1}"));
+            }
+            meta_row(ui, &parts, show.quality.as_deref());
+            let overview = episode
+                .and_then(|e| e.overview.as_deref())
+                .unwrap_or(&show.overview);
+            if !overview.is_empty() {
+                ui.add_space(12.0);
+                theme::expandable_text(ui, overview, 15.5, TEXT_SOFT, 3);
+            }
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(ep) = current {
+                    let (icon, label) = if ep.watched {
+                        (Icon::CircleCheck, "Watched")
+                    } else {
+                        (Icon::Check, "Mark watched")
+                    };
+                    if action_pill(ui, icon, label, ep.watched).clicked() {
+                        actions.push(Action::SetWatched {
+                            show: show.id.clone(),
+                            file_id: ep.file_id,
+                            watched: !ep.watched,
+                        });
+                    }
+                }
+                if let Some(next) = next {
+                    let name = next.title.as_deref().map_or_else(
+                        || format!("Next  ·  {}", next.label),
+                        |t| format!("Next  ·  {t}"),
+                    );
+                    if action_pill(ui, Icon::SkipForward, &name, false).clicked() {
+                        actions.push(Action::Play {
+                            show: show.id.clone(),
+                            file_id: next.file_id,
+                        });
+                    }
+                }
+                if round_button(ui, Icon::Trash2, "Remove from library").clicked() {
                     actions.push(Action::ConfirmRemove(show.id.clone()));
                 }
             });
         });
     });
+}
+
+/// Details in one muted line, then outlined badges such as the quality.
+fn meta_row(ui: &mut Ui, parts: &[String], quality: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if !parts.is_empty() {
+            ui.label(
+                RichText::new(parts.join("   ·   "))
+                    .size(14.0)
+                    .color(TEXT_SOFT),
+            );
+        }
+        if let Some(quality) = quality {
+            outlined_badge(ui, quality);
+        }
+    });
+}
+
+/// A small outlined label, like the HD and CC marks on streaming apps.
+fn outlined_badge(ui: &mut Ui, text: &str) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_uppercase(), FontId::proportional(11.0), TEXT_SOFT);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(12.0, 6.0), Sense::hover());
+    ui.painter().rect_stroke(
+        rect,
+        4,
+        Stroke::new(1.0, TEXT_SOFT.gamma_multiply(0.55)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, TEXT_SOFT);
+}
+
+/// A rounded button with an icon and a label; `on` tints it green.
+fn action_pill(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response {
+    let font = FontId::proportional(14.0);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
+    let size = vec2(galley.size().x + 58.0, 42.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let (fill, stroke, color) = if on {
+        (
+            GOOD.gamma_multiply(0.06f32.mul_add(hover, 0.14)),
+            GOOD.gamma_multiply(0.45),
+            GOOD,
+        )
+    } else {
+        (
+            Color32::WHITE.gamma_multiply(0.05f32.mul_add(hover, 0.07)),
+            Color32::WHITE.gamma_multiply(0.1f32.mul_add(hover, 0.1)),
+            TEXT,
+        )
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        21,
+        fill,
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        pos2(rect.left() + 24.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(16.0),
+        color,
+    );
+    painter.galley(
+        pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    response
+}
+
+/// A round icon-only button with a tooltip.
+fn round_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
+    episode_tile::round_toggle(ui, rect, icon, false, tip)
+}
+
+/// "41 min", from the episode's listed runtime or the length the player saw.
+fn runtime_label(ep: &EpisodeView) -> Option<String> {
+    episode_tile::runtime(
+        ep.runtime_mins
+            .unwrap_or_else(|| episode_tile::minutes(ep.duration_secs)),
+    )
 }
 
 /// What loading the torrent is doing: fetching it, or checking the files on disk
@@ -357,19 +628,40 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
                 file_id: ep.file_id,
             });
         }
-        if theme::secondary_button(ui, &icons::with_label(Icon::Trash2, "Remove")).clicked() {
+        if round_button(ui, Icon::Trash2, "Remove from library").clicked() {
             actions.push(Action::ConfirmRemove(show.id.clone()));
         }
     });
-    child.add_space(6.0);
-    let mut stats = format!(
-        "↓ {:.1} MiB/s   ↑ {:.1} MiB/s   {} peers",
-        show.down_mibps, show.up_mibps, show.peers
-    );
-    if let Some(error) = &show.error {
-        stats = format!("{stats}   ·   {error}");
+    // How much is left of what Play resumes, and the download only while it runs.
+    let mut notes = Vec::new();
+    if let Some(ep) = theme::next_episode(show)
+        .filter(|e| e.position_secs > 15.0 && !e.watched && e.duration_secs > e.position_secs)
+    {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "minutes left of a video"
+        )]
+        let left = ((ep.duration_secs - ep.position_secs) / 60.0).ceil() as u32;
+        notes.push(format!("{left} min left"));
     }
-    child.label(RichText::new(stats).size(12.0).color(MUTED));
+    if show.down_mibps >= 0.05 {
+        notes.push(format!(
+            "Downloading  ↓ {:.1} MiB/s from {} peers",
+            show.down_mibps, show.peers
+        ));
+    }
+    if let Some(error) = &show.error {
+        notes.push(error.clone());
+    }
+    if !notes.is_empty() {
+        child.add_space(10.0);
+        child.label(
+            RichText::new(notes.join("   ·   "))
+                .size(13.0)
+                .color(TEXT_SOFT),
+        );
+    }
 }
 
 fn episodes(
@@ -385,79 +677,71 @@ fn episodes(
         .or_else(|| theme::next_episode(show).map(|e| e.season.unwrap_or(1)))
         .or_else(|| seasons.first().copied())
         .unwrap_or(1);
-
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        ui.label(RichText::new("Episodes").size(21.0).strong());
-        if seasons.len() > 1 {
-            ui.add_space(16.0);
-            for s in &seasons {
-                if ui
-                    .selectable_label(
-                        *s == current,
-                        RichText::new(format!("Season {s}")).size(15.0),
-                    )
-                    .clicked()
-                {
-                    *season = Some(*s);
-                }
-            }
-        }
-    });
-    ui.add_space(8.0);
-
-    // As many columns as fit at a comfortable card width, so wide windows fill up.
-    let full = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let gap = 12.0;
-    let columns = ((full + gap) / (MIN_CARD_WIDTH + gap))
-        .floor()
-        .clamp(1.0, 3.0);
-    let width = (columns - 1.0).mul_add(-gap, full) / columns;
     let in_season: Vec<&EpisodeView> = show
         .episodes
         .iter()
         .filter(|e| e.season.unwrap_or(1) == current)
         .collect();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "1 to 3 columns"
-    )]
-    for row in in_season.chunks(columns as usize) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.add_space(MARGIN - gap);
-            for ep in row {
-                episode_card(ui, show, ep, width, thumbs, actions);
-            }
-        });
-        ui.add_space(gap - ui.spacing().item_spacing.y);
+    let watched = in_season.iter().filter(|e| e.watched).count();
+    if let Some(picked) = season_header(ui, &seasons, current, watched, in_season.len()) {
+        *season = Some(picked);
     }
+    let up_next = theme::next_episode(show).map(|e| e.file_id);
+    episode_tile::grid(ui, &in_season, |ui, ep, width| {
+        let tile = tile_for(ui, show, ep, up_next == Some(ep.file_id), thumbs);
+        episode_clicked(show, ep, episode_tile::show(ui, &tile, width), actions);
+    });
 }
 
-/// One episode: still frame with watch progress, title, status, piece strip and
-/// actions. Clicking anywhere on the card plays it.
-fn episode_card(
+/// "Episodes", the season pills and how many of the season are watched, at the
+/// page margin. Returns the season picked.
+pub fn season_header(
     ui: &mut Ui,
-    show: &ShowView,
-    ep: &EpisodeView,
-    width: f32,
-    thumbs: &Thumbnailer,
-    actions: &mut Vec<Action>,
-) {
-    const RADIUS: u8 = 12;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
-    let fill = SURFACE.lerp_to_gamma(SURFACE_HOVER, if ep.playing { 1.0 } else { hover });
-    ui.painter().rect_filled(rect, RADIUS, fill);
-    download_fill(ui, rect, RADIUS, &ep.pieces);
+    seasons: &[u32],
+    current: u32,
+    watched: usize,
+    total: usize,
+) -> Option<u32> {
+    let mut picked = None;
+    let full = 2.0f32.mul_add(-MARGIN, ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 34.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.label(RichText::new("Episodes").size(22.0).strong().color(TEXT));
+    if seasons.len() > 1 {
+        child.add_space(18.0);
+        child.spacing_mut().item_spacing.x = 6.0;
+        for s in seasons {
+            if theme::pill(&mut child, &format!("Season {s}"), *s == current).clicked() {
+                picked = Some(*s);
+            }
+        }
+    }
+    if total > 0 {
+        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{watched} of {total} watched"))
+                    .size(13.0)
+                    .color(MUTED),
+            );
+        });
+    }
+    ui.add_space(16.0);
+    picked
+}
 
-    // Still frame once the start is downloaded, else the show's artwork, else its colours.
-    let thumb = Rect::from_min_size(rect.min, vec2(THUMB_WIDTH, ROW_HEIGHT)).shrink(6.0);
-    let (top, bottom) = theme::title_colors(&show.title);
+/// How a tile shows one of the torrent's episodes.
+fn tile_for<'a>(
+    ui: &Ui,
+    show: &'a ShowView,
+    ep: &'a EpisodeView,
+    up_next: bool,
+    thumbs: &Thumbnailer,
+) -> episode_tile::Tile<'a> {
     // TMDB's still when there is one; else a frame grabbed from the downloaded start.
     let still = ep.still_url.clone().or_else(|| {
         start_downloaded(&ep.pieces)
@@ -465,187 +749,82 @@ fn episode_card(
             .flatten()
             .map(|path| format!("file://{}", path.display()))
     });
-    let radius = RADIUS - 4;
-    if let Some(url) = still
-        .as_ref()
-        .or(show.backdrop_url.as_ref())
-        .or(show.poster_url.as_ref())
-    {
-        theme::paint_cover(ui, url, thumb, 16.0 / 9.0, radius);
+    let mut details = Vec::new();
+    if ep.playing || (ep.position_secs > 15.0 && !ep.watched && ep.duration_secs > 0.0) {
+        details.push(format!(
+            "{} / {}",
+            theme::format_time(ep.position_secs),
+            theme::format_time(ep.duration_secs)
+        ));
     } else {
-        ui.painter().rect_filled(thumb, radius, bottom);
-        theme::vertical_gradient(ui, thumb.shrink2(vec2(0.0, f32::from(radius))), top, bottom);
+        details.extend(runtime_label(ep));
     }
-    ui.painter().rect_filled(
-        thumb,
-        radius,
-        Color32::BLACK.gamma_multiply((-0.16f32).mul_add(hover, 0.28)),
-    );
-    // Episode number in the corner; a play disc in the middle on hover or while playing.
-    if let Some(n) = ep.episode {
-        let tag = Rect::from_min_size(
-            thumb.min + vec2(6.0, 6.0),
-            vec2(if n >= 10 { 30.0 } else { 24.0 }, 20.0),
-        );
-        ui.painter()
-            .rect_filled(tag, 6, Color32::from_black_alpha(150));
-        ui.painter().text(
-            tag.center(),
-            egui::Align2::CENTER_CENTER,
-            n.to_string(),
-            FontId::proportional(12.0),
-            Color32::WHITE,
-        );
+    details.extend(ep.aired.as_deref().and_then(episode_tile::aired));
+    let state = if ep.playing || ep.deleted {
+        None
+    } else if ep.size > 0 && ep.downloaded >= ep.size {
+        Some(("Downloaded".to_owned(), GOOD))
+    } else if ep.wanted {
+        Some((
+            format!(
+                "Downloading {:.0}%",
+                theme::ratio(ep.downloaded, ep.size) * 100.0
+            ),
+            ACCENT,
+        ))
+    } else {
+        None
+    };
+    let named = ep.title.is_some();
+    episode_tile::Tile {
+        still,
+        artwork: show.backdrop_url.as_deref().or(show.poster_url.as_deref()),
+        show: &show.title,
+        number: ep.episode.filter(|_| named),
+        name: ep.title.clone().unwrap_or_else(|| {
+            ep.episode
+                .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"))
+        }),
+        details,
+        state,
+        overview: ep.overview.as_deref(),
+        progress: theme::episode_fraction(ep),
+        watched: ep.watched,
+        playing: ep.playing,
+        up_next,
+        selected: false,
+        can_delete: !ep.deleted && ep.downloaded > 0 && !ep.playing,
+        tip: None,
     }
-    let disc = if ep.playing { 1.0 } else { hover };
-    if disc > 0.0 {
-        let center = thumb.center();
-        ui.painter()
-            .circle_filled(center, 20.0, Color32::BLACK.gamma_multiply(0.6 * disc));
-        ui.painter().circle_stroke(
-            center,
-            20.0,
-            egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.35 * disc)),
-        );
-        ui.painter().text(
-            center + vec2(1.5, 0.0),
-            egui::Align2::CENTER_CENTER,
-            icons::icon(Icon::Play),
-            FontId::proportional(18.0),
-            Color32::WHITE.gamma_multiply(disc),
-        );
-    }
-    let fraction = theme::episode_fraction(ep);
-    if fraction > 0.0 {
-        let line = Rect::from_min_max(
-            pos2(thumb.left() + 8.0, thumb.bottom() - 7.0),
-            pos2(thumb.right() - 8.0, thumb.bottom() - 4.0),
-        );
-        theme::progress_line(ui, line, fraction, ACCENT);
-    }
+}
 
-    // Text column.
-    let right_column = 210.0;
-    let left = thumb.right() + 16.0;
-    let text_rect = Rect::from_min_max(
-        pos2(left, rect.center().y - 24.0),
-        pos2(rect.right() - right_column, rect.bottom() - 8.0),
-    );
-    let mut text = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(text_rect)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    text.spacing_mut().item_spacing.y = 6.0;
-    // The episode's own name when TMDB has it; its number is on the thumbnail.
-    let heading = ep.title.clone().unwrap_or_else(|| {
-        ep.episode
-            .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"))
-    });
-    text.add(Label::new(RichText::new(heading).size(16.0).strong()).truncate());
-    let (status, color) = theme::download_status(ep);
-    text.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (dot, _) = ui.allocate_exact_size(vec2(7.0, 14.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 3.5, color);
-        ui.label(RichText::new(status).size(12.5).color(color));
-        if ep.playing || (ep.position_secs > 15.0 && !ep.watched) {
-            let total = if ep.duration_secs > 0.0 {
-                format!(" / {}", theme::format_time(ep.duration_secs))
-            } else {
-                String::new()
-            };
-            ui.label(
-                RichText::new(format!("{}{total}", theme::format_time(ep.position_secs)))
-                    .size(12.5)
-                    .color(MUTED),
-            );
-        }
-    });
-
-    // Right column: size and quick actions. Added after the card, so they take clicks first.
-    ui.painter().text(
-        pos2(rect.right() - 16.0, rect.top() + 22.0),
-        egui::Align2::RIGHT_CENTER,
-        theme::format_bytes(ep.size),
-        FontId::proportional(12.0),
-        MUTED,
-    );
-    let can_delete = !ep.deleted && ep.downloaded > 0 && !ep.playing;
-    let pill_right = rect.right() - if can_delete { 58.0 } else { 16.0 };
-    if watched_pill(ui, pos2(pill_right, rect.bottom() - 30.0), ep.watched).clicked() {
-        actions.push(Action::SetWatched {
+/// Acts on a click on one of the torrent's episode tiles.
+fn episode_clicked(
+    show: &ShowView,
+    ep: &EpisodeView,
+    clicked: episode_tile::Clicked,
+    actions: &mut Vec<Action>,
+) {
+    use episode_tile::Clicked;
+    match clicked {
+        Clicked::Play => actions.push(Action::Play {
+            show: show.id.clone(),
+            file_id: ep.file_id,
+        }),
+        Clicked::ToggleWatched => actions.push(Action::SetWatched {
             show: show.id.clone(),
             file_id: ep.file_id,
             watched: !ep.watched,
-        });
-        return;
-    }
-    if can_delete {
-        let delete_rect = Rect::from_center_size(
-            pos2(rect.right() - 34.0, rect.bottom() - 30.0),
-            vec2(32.0, 32.0),
-        );
-        if round_toggle(
-            ui,
-            delete_rect,
-            Icon::Trash2,
-            false,
-            "Delete this episode's file now",
-        )
-        .clicked()
-        {
-            actions.push(Action::DeleteEpisode {
-                show: show.id.clone(),
-                file_id: ep.file_id,
-            });
-            return;
-        }
-    }
-    if response.clicked() {
-        actions.push(Action::Play {
+        }),
+        Clicked::Delete => actions.push(Action::DeleteEpisode {
             show: show.id.clone(),
             file_id: ep.file_id,
-        });
+        }),
+        Clicked::Streams | Clicked::Nothing => {}
     }
 }
 
-/// What is on disk, as a faint accent wash across the whole card: each stretch of
-/// the file lights the matching stretch of the card, so a fully downloaded episode
-/// is evenly tinted and a partial one shows where its pieces are.
-fn download_fill(ui: &Ui, rect: Rect, radius: u8, pieces: &[u8]) {
-    if pieces.is_empty() || pieces.iter().all(|&p| p == 0) {
-        return;
-    }
-    let cell = rect.width() / pieces.len() as f32;
-    let mut start = 0;
-    while start < pieces.len() {
-        let level = pieces[start];
-        let end = pieces[start..]
-            .iter()
-            .position(|&p| p != level)
-            .map_or(pieces.len(), |n| start + n);
-        if level > 0 {
-            let x0 = (start as f32).mul_add(cell, rect.left());
-            let x1 = (end as f32).mul_add(cell, rect.left());
-            let r = |edge: bool| if edge { radius } else { 0 };
-            let corners = egui::CornerRadius {
-                nw: r(start == 0),
-                sw: r(start == 0),
-                ne: r(end == pieces.len()),
-                se: r(end == pieces.len()),
-            };
-            ui.painter().rect_filled(
-                Rect::from_x_y_ranges(x0..=x1, rect.y_range()),
-                corners,
-                ACCENT.gamma_multiply(0.09 * f32::from(level) / 255.0),
-            );
-        }
-        start = end;
-    }
-}
-
-/// For a movie: one card describing the file and its download state.
+/// For a movie: its file as one tile, with its download state and progress.
 fn movie_file(
     ui: &mut Ui,
     show: &ShowView,
@@ -655,13 +834,18 @@ fn movie_file(
 ) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(RichText::new("File").size(21.0).strong());
+        section_heading(ui, "Your copy", "");
     });
-    ui.add_space(8.0);
-    let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        episode_card(ui, show, ep, width, thumbs, actions);
+    ui.add_space(14.0);
+    let one = [ep];
+    episode_tile::grid(ui, &one, |ui, ep, width| {
+        let tile = tile_for(ui, show, ep, false, thumbs);
+        episode_clicked(
+            show,
+            ep,
+            episode_tile::show(ui, &tile, width.min(460.0)),
+            actions,
+        );
     });
 }
 
@@ -672,107 +856,4 @@ const STILL_AT_SECS: f64 = 90.0;
 fn start_downloaded(pieces: &[u8]) -> bool {
     let head = pieces.len().div_ceil(6).max(1);
     pieces.len() >= 2 && pieces.iter().take(head).all(|&p| p == u8::MAX)
-}
-
-/// The watched toggle: an outlined "Mark watched" pill, or a filled green "Watched"
-/// one. `right_center` is the middle of its right edge.
-fn watched_pill(ui: &Ui, right_center: egui::Pos2, watched: bool) -> egui::Response {
-    let (icon, label, tip) = if watched {
-        (Icon::Check, "Watched", "Click to mark as not watched")
-    } else {
-        (Icon::Eye, "Mark watched", "Count this episode as watched")
-    };
-    let font = FontId::proportional(13.0);
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT);
-    let size = vec2(text.size().x + 50.0, 32.0);
-    let rect = Rect::from_min_size(
-        pos2(right_center.x - size.x, right_center.y - size.y / 2.0),
-        size,
-    );
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id()
-                .with(("watched", rect.min.x.to_bits(), rect.min.y.to_bits())),
-            Sense::click(),
-        )
-        .on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
-    let painter = ui.painter();
-    let (fill, stroke, color) = if watched {
-        (
-            GOOD.gamma_multiply(0.06f32.mul_add(hover, 0.16)),
-            GOOD.gamma_multiply(0.5),
-            GOOD,
-        )
-    } else {
-        (
-            Color32::WHITE.gamma_multiply(0.06f32.mul_add(hover, 0.04)),
-            Color32::WHITE.gamma_multiply(0.12f32.mul_add(hover, 0.12)),
-            theme::TEXT,
-        )
-    };
-    painter.rect(
-        rect,
-        16,
-        fill,
-        egui::Stroke::new(1.0, stroke),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        pos2(rect.left() + 20.0, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        icons::icon(icon),
-        FontId::proportional(14.0),
-        color,
-    );
-    painter.text(
-        pos2(rect.left() + 34.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font,
-        color,
-    );
-    response
-}
-
-/// A small round icon button; `on` fills it with the accent colour.
-fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egui::Response {
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id()
-                .with((tip, rect.min.x.to_bits(), rect.min.y.to_bits())),
-            Sense::click(),
-        )
-        .on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
-    let fill = if on {
-        ACCENT.gamma_multiply(0.15f32.mul_add(hover, 0.85))
-    } else {
-        Color32::WHITE.gamma_multiply(0.16f32.mul_add(hover, 0.06))
-    };
-    ui.painter()
-        .circle_filled(rect.center(), rect.width() / 2.0, fill);
-    let color = if on {
-        Color32::WHITE
-    } else {
-        theme::TEXT.gamma_multiply(0.3f32.mul_add(hover, 0.7))
-    };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::icon(icon),
-        FontId::proportional(17.0),
-        color,
-    );
-    response
 }

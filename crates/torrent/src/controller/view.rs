@@ -112,6 +112,28 @@ pub enum Command {
         name: String,
         /// Whether to enable Kids/NSFW filtering.
         kids_safe: bool,
+        /// Avatar colour; `None` picks the next one.
+        avatar: Option<u8>,
+        /// A PIN to ask before switching to it.
+        pin: Option<String>,
+    },
+    /// Change a household profile's name, Kids mode and avatar colour.
+    UpdateProfile {
+        /// Profile id.
+        id: String,
+        /// New name; empty keeps the old one.
+        name: String,
+        /// Whether to enable Kids/NSFW filtering.
+        kids_safe: bool,
+        /// Avatar colour.
+        avatar: u8,
+    },
+    /// Set a household profile's PIN, or remove it with `None`.
+    SetProfilePin {
+        /// Profile id.
+        id: String,
+        /// The new PIN, or `None` to remove it.
+        pin: Option<String>,
     },
     /// Delete a non-default local household profile.
     DeleteProfile(String),
@@ -538,6 +560,12 @@ pub struct EpisodeView {
     pub title: Option<String>,
     /// A frame from the episode, from TMDB.
     pub still_url: Option<String>,
+    /// What happens in it, when known.
+    pub overview: Option<String>,
+    /// Its length in minutes, when known.
+    pub runtime_mins: Option<u32>,
+    /// When it aired: `2024-03-01`.
+    pub aired: Option<String>,
 }
 
 /// How one show looks right now.
@@ -791,6 +819,10 @@ pub struct ProfileView {
     pub name: String,
     /// Whether Kids/NSFW filtering is enabled.
     pub kids_safe: bool,
+    /// Which avatar colour it shows.
+    pub avatar: u8,
+    /// Hash of its PIN, if it has one: see `library::profiles::pin_hash`.
+    pub pin: Option<String>,
 }
 
 /// A Live TV channel shown on the TV screen.
@@ -917,6 +949,24 @@ impl Controller {
             .collect()
     }
 
+    /// The active household profile and all of them, as the UI shows them.
+    fn profile_views(&self) -> (ProfileView, Vec<ProfileView>) {
+        let view = |p: crate::library::profiles::HouseholdProfile| ProfileView {
+            id: p.id,
+            name: p.name,
+            kids_safe: p.kids_safe,
+            avatar: p.avatar,
+            pin: p.pin,
+        };
+        let active = view(self.library.active_profile_entry());
+        let all = if self.library.profiles.is_empty() {
+            vec![active.clone()]
+        } else {
+            self.library.profiles.iter().cloned().map(view).collect()
+        };
+        (active, all)
+    }
+
     pub(super) fn publish(&mut self) {
         self.last_publish = Instant::now();
         let shows = self
@@ -960,25 +1010,7 @@ impl Controller {
             };
             (settings_arc, discover_arc, addons_arc, tv_arc)
         };
-        let active_entry = self.library.active_profile_entry();
-        let active_profile = ProfileView {
-            id: active_entry.id,
-            name: active_entry.name,
-            kids_safe: active_entry.kids_safe,
-        };
-        let household_profiles = if self.library.profiles.is_empty() {
-            vec![active_profile.clone()]
-        } else {
-            self.library
-                .profiles
-                .iter()
-                .map(|p| ProfileView {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    kids_safe: p.kids_safe,
-                })
-                .collect()
-        };
+        let (active_profile, household_profiles) = self.profile_views();
         self.snapshot.send_replace(Snapshot {
             titles,
             upcoming: self.upcoming(),
@@ -1133,6 +1165,11 @@ impl Controller {
                         .map(|e| e.name.clone())
                         .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
                     still_url: episode_meta.and_then(|e| e.still_url.clone()),
+                    overview: episode_meta
+                        .map(|e| e.overview.clone())
+                        .filter(|o| !o.is_empty()),
+                    runtime_mins: episode_meta.and_then(|e| e.runtime),
+                    aired: episode_meta.and_then(|e| e.aired.clone()),
                 }
             })
             .collect::<Vec<EpisodeView>>();

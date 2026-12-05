@@ -19,13 +19,68 @@ struct Search {
     indexers: Vec<std::sync::Arc<dyn indexer::Source>>,
 }
 
+/// A title with no `IMDb` id yet, which add-ons need: how to ask TMDB for it,
+/// and the add-ons to choose from once it is known.
+struct ImdbLookup {
+    key: String,
+    kind: crate::metadata::Kind,
+    tmdb_id: u64,
+    installed: Vec<crate::addon::store::InstalledAddon>,
+}
+
+impl ImdbLookup {
+    /// Finds the `IMDb` id and the add-ons that serve the video, or none.
+    async fn run(self, target: &mut crate::streams::Target) -> Vec<crate::streams::AddonTarget> {
+        match crate::metadata::lookup_imdb_id(&self.key, self.kind, self.tmdb_id).await {
+            Ok(Some(imdb)) => target.imdb_id = Some(imdb),
+            Ok(None) => return Vec::new(),
+            Err(e) => {
+                tracing::warn!(error = %e, "IMDb id for add-ons");
+                return Vec::new();
+            }
+        }
+        let video_id = target.video_id().unwrap_or_default();
+        tracing::info!(imdb = ?target.imdb_id, "found the IMDb id for add-ons");
+        addon_targets(
+            self.installed.iter().filter(|a| a.enabled),
+            target.kind.stremio(),
+            &video_id,
+        )
+    }
+}
+
+/// The add-ons among `installed` that serve streams for `video_id`.
+fn addon_targets<'a>(
+    installed: impl Iterator<Item = &'a crate::addon::store::InstalledAddon>,
+    kind: &str,
+    video_id: &str,
+) -> Vec<crate::streams::AddonTarget> {
+    installed
+        .filter(|a| a.manifest.supports("stream", kind, video_id))
+        .map(|a| crate::streams::AddonTarget {
+            name: a.manifest.name.clone(),
+            base: a.base(),
+            allow_local: a.allow_local,
+        })
+        .collect()
+}
+
 impl Controller {
     /// The add-ons and indexers to ask for `video_key` of `title`.
     fn search_for(&self, title: &crate::library::Title, video_key: &str) -> Search {
-        let imdb_id = title
-            .imdb_id
-            .clone()
-            .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()));
+        // The details page may have found it after this copy was made.
+        let shown = self.detail.title.as_ref().filter(|t| t.id == title.id);
+        let imdb_id = [
+            title.imdb_id.as_ref(),
+            title.metadata.as_ref().and_then(|m| m.imdb_id.as_ref()),
+            shown.and_then(|t| t.imdb_id.as_ref()),
+            shown.and_then(|t| t.metadata.as_ref()?.imdb_id.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|id| id.starts_with("tt"))
+        .cloned()
+        .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()));
         let target = crate::streams::Target {
             kind: title.kind,
             name: title.name.clone(),
@@ -34,15 +89,11 @@ impl Controller {
             episode: crate::library::parse_episode_key(video_key),
         };
         let video_id = target.video_id().unwrap_or_default();
-        let addons: Vec<crate::streams::AddonTarget> = self
-            .addons
-            .serving("stream", title.kind.stremio(), &video_id)
-            .map(|a| crate::streams::AddonTarget {
-                name: a.manifest.name.clone(),
-                base: a.base(),
-                allow_local: a.allow_local,
-            })
-            .collect();
+        let addons = addon_targets(
+            self.addons.addons.iter().filter(|a| a.enabled),
+            title.kind.stremio(),
+            &video_id,
+        );
         Search {
             target,
             addons,
@@ -51,6 +102,15 @@ impl Controller {
     }
 
     pub(super) fn find_streams(&mut self, request: StreamRequest) {
+        // The stream list asks for the video it shows before the click's own
+        // search has reached it: that must not cancel the click's Auto-Play.
+        let playing_this = self
+            .auto_play
+            .as_ref()
+            .is_some_and(|r| r.title.id == request.title.id && r.video_key == request.video_key);
+        if !request.auto_play && playing_this {
+            return;
+        }
         let title = self
             .library
             .title(&request.title.id)
@@ -75,12 +135,56 @@ impl Controller {
             video_key: request.video_key.clone(),
             auto_play: true,
         });
-        let (tx, title_id, key) = (self.catalog_tx.clone(), title.id, request.video_key);
-        tokio::spawn(async move {
-            let found = crate::streams::find(&target, addons, indexers).await;
-            let _closed_receiver_is_fine =
-                tx.send(CatalogReply::Streams(title_id, key, found)).await;
-        });
+        // Add-ons usually answer in a second or two, indexers can take much
+        // longer: asked apart, the add-ons' streams show (and play) first.
+        tracing::info!(
+            title = %title.name,
+            video = %request.video_key,
+            imdb = ?target.imdb_id,
+            addons = addons.len(),
+            indexers = indexers.len(),
+            auto_play = request.auto_play,
+            "finding streams"
+        );
+        let lookup = self.imdb_lookup(&title, &target);
+        self.streams_search += 1;
+        self.streams_pending = 2;
+        let search = self.streams_search;
+        let halves = [(addons, Vec::new(), lookup), (Vec::new(), indexers, None)];
+        for (addons, indexers, lookup) in halves {
+            let (tx, mut target) = (self.catalog_tx.clone(), target.clone());
+            let (title_id, key) = (title.id.clone(), request.video_key.clone());
+            tokio::spawn(async move {
+                let addons = match lookup {
+                    Some(lookup) => lookup.run(&mut target).await,
+                    None => addons,
+                };
+                let found = crate::streams::find(&target, addons, indexers).await;
+                let reply = CatalogReply::Streams(title_id, key, search, found);
+                let _closed_receiver_is_fine = tx.send(reply).await;
+            });
+        }
+    }
+
+    /// How to find the `IMDb` id add-ons need, when `target` lacks it and the
+    /// title came from TMDB.
+    fn imdb_lookup(
+        &self,
+        title: &crate::library::Title,
+        target: &crate::streams::Target,
+    ) -> Option<ImdbLookup> {
+        if target.imdb_id.is_some() || !self.addons.addons.iter().any(|a| a.enabled) {
+            return None;
+        }
+        Some(ImdbLookup {
+            key: crate::metadata::tmdb_key(&self.library.settings.tmdb_api_key)?,
+            kind: match title.kind {
+                crate::library::TitleKind::Movie => crate::metadata::Kind::Movie,
+                crate::library::TitleKind::Series => crate::metadata::Kind::Tv,
+            },
+            tmdb_id: crate::discovery::tmdb_id_of(&title.id)?,
+            installed: self.addons.addons.clone(),
+        })
     }
 
     /// Torrents already in the library that hold this video.
@@ -452,39 +556,62 @@ impl Controller {
         Ok(())
     }
 
-    /// Shows what a stream search found, with the library's own copies first,
-    /// and plays the best one when Auto-Play asked for it.
+    /// Adds one half of a stream search (add-ons, or indexers) to what's
+    /// shown, with the library's own copies first. With Auto-Play, the best
+    /// stream plays as soon as one fits, without waiting for the other half.
     pub(super) async fn streams_found(
         &mut self,
         title_id: &str,
         video_key: &str,
+        search: u64,
         found: crate::streams::Found,
     ) -> anyhow::Result<()> {
-        if self.streams.title_id != title_id || self.streams.video_key != video_key {
+        if search != self.streams_search
+            || self.streams.title_id != title_id
+            || self.streams.video_key != video_key
+        {
             return Ok(());
         }
-        let mut candidates = self.local_candidates(title_id, video_key);
+        self.streams_pending = self.streams_pending.saturating_sub(1);
+        let done = self.streams_pending == 0;
+        let mut candidates = std::mem::take(&mut self.streams.candidates);
+        candidates.extend(self.local_candidates(title_id, video_key));
         candidates.extend(found.candidates);
         let mut candidates = crate::streams::merge(candidates);
         self.rank_streams(title_id, video_key, &mut candidates);
         self.streams.candidates = candidates;
-        self.streams.failures = found.failures;
-        self.streams.loading = false;
-        self.streams.auto_play = false;
-        let Some(request) = self
+        for failure in found.failures {
+            if !self.streams.failures.contains(&failure) {
+                self.streams.failures.push(failure);
+            }
+        }
+        self.streams.loading = !done;
+        let wanted = self
             .auto_play
-            .take()
-            .filter(|r| r.title.id == title_id && r.video_key == video_key)
-        else {
+            .as_ref()
+            .is_some_and(|r| r.title.id == title_id && r.video_key == video_key);
+        if !wanted {
+            return Ok(());
+        }
+        // Only once a stream fits: the other half of the search may bring one.
+        let best = crate::streams::best(&self.streams.candidates).cloned();
+        let request = if best.is_some() {
+            self.auto_play.take()
+        } else {
+            None
+        };
+        let (Some(best), Some(request)) = (best, request) else {
+            if done {
+                self.auto_play = None;
+                self.streams.auto_play = false;
+                self.streams.message = Some(format!(
+                    "No stream fits the “{}” profile, so pick one yourself.",
+                    self.streams.profile
+                ));
+            }
             return Ok(());
         };
-        let Some(best) = crate::streams::best(&self.streams.candidates).cloned() else {
-            self.streams.message = Some(format!(
-                "No stream fits the “{}” profile, so pick one yourself.",
-                self.streams.profile
-            ));
-            return Ok(());
-        };
+        self.streams.auto_play = false;
         tracing::info!(title = %request.title.name, episode = %video_key, release = %best.title, "playing the best stream");
         self.last_error = None;
         self.play_stream(request, best).await

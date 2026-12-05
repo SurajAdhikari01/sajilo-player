@@ -123,6 +123,12 @@ pub struct EpisodeMeta {
     /// When it aired or airs: `2024-03-01`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aired: Option<String>,
+    /// What happens in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub overview: String,
+    /// Its length in minutes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<u32>,
 }
 
 /// Whether to search movies or TV shows.
@@ -273,6 +279,9 @@ struct SeasonEpisode {
     name: String,
     still_path: Option<String>,
     air_date: Option<String>,
+    #[serde(default)]
+    overview: String,
+    runtime: Option<u32>,
 }
 
 /// Names and stills for the episodes of `seasons` of the TMDB series `tv_id`.
@@ -310,6 +319,8 @@ pub async fn lookup_episodes(
             name: e.name,
             still_url: e.still_path.map(|p| format!("{IMAGES}/w500{p}")),
             aired: e.air_date.filter(|d| crate::calendar::day_of(d).is_some()),
+            overview: e.overview.trim().to_owned(),
+            runtime: e.runtime.filter(|&m| m > 0),
         }));
     }
     Ok(episodes)
@@ -490,8 +501,7 @@ mod tests {
                 season: 3,
                 episode: 7,
                 name: "Moment of Truth".into(),
-                still_url: None,
-                aired: None,
+                ..EpisodeMeta::default()
             }],
             ..Metadata::default()
         };

@@ -38,8 +38,9 @@ use crate::subtitles::{self, SubtitleHit};
 pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
     DetailView, DiscoverView, EpisodeView, FileChoice, HISTORY_SECS, LabView, LocalVideo, Notice,
-    ServerStatus, ShowView, Snapshot, StreamRequest, StreamsView, SubtitleSearchView, SwarmSample,
-    TitleList, TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
+    ProfileView, ServerStatus, ShowView, Snapshot, StreamRequest, StreamsView, SubtitleSearchView,
+    SwarmSample, TitleList, TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView,
+    VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -84,7 +85,9 @@ enum CatalogReply {
         result: Result<crate::addon::Manifest, String>,
     },
     AddonTested(String, Result<String, String>),
-    Streams(String, String, crate::streams::Found),
+    /// One half of a stream search (add-ons, or indexers): title id, video key,
+    /// the search's number, and what it found.
+    Streams(String, String, u64, crate::streams::Found),
     Titles(String, crate::discovery::Found),
     TitleDetails(String, anyhow::Result<Box<crate::library::Title>>),
     /// A followed series' details, refreshed in the background.
@@ -217,6 +220,8 @@ pub async fn run(
         stream_targets: HashMap::new(),
         binge_pending: HashSet::new(),
         auto_play: None,
+        streams_search: 0,
+        streams_pending: 0,
         failover: None,
         attempts: 0,
         notice: None,
@@ -274,8 +279,13 @@ struct Controller {
     stream_targets: HashMap<String, StreamTarget>,
     /// Episodes being looked for to continue a binge, as (title id, video key).
     binge_pending: HashSet<(String, String)>,
-    /// A search whose best stream plays by itself when it ends.
+    /// A search whose best stream plays by itself as soon as one fits.
     auto_play: Option<StreamRequest>,
+    /// Number of the current stream search, so late answers to an older one
+    /// are dropped.
+    streams_search: u64,
+    /// Halves of the current stream search still out.
+    streams_pending: u8,
     /// The torrent stream just chosen, until it plays through or is replaced.
     failover: Option<Failover>,
     /// `play_stream` calls so far.
@@ -609,12 +619,40 @@ impl Controller {
                     }
                 }
             }
-            Command::CreateProfile { name, kids_safe } => {
+            Command::CreateProfile {
+                name,
+                kids_safe,
+                avatar,
+                pin,
+            } => {
                 let id = self.library.create_profile(&name, kids_safe);
+                if let Some(avatar) = avatar
+                    && let Some(profile) = self.library.profiles.iter_mut().find(|p| p.id == id)
+                {
+                    profile.avatar = avatar;
+                }
+                if pin.is_some() {
+                    self.library.set_profile_pin(&id, pin.as_deref());
+                }
                 self.library.switch_profile(&id);
                 self.dirty = true;
                 if !self.library.settings.iptv_sources.is_empty() {
                     self.load_iptv(false);
+                }
+            }
+            Command::UpdateProfile {
+                id,
+                name,
+                kids_safe,
+                avatar,
+            } => {
+                if self.library.update_profile(&id, &name, kids_safe, avatar) {
+                    self.dirty = true;
+                }
+            }
+            Command::SetProfilePin { id, pin } => {
+                if self.library.set_profile_pin(&id, pin.as_deref()) {
+                    self.dirty = true;
                 }
             }
             Command::DeleteProfile(id) => {
@@ -851,8 +889,10 @@ impl Controller {
                 self.addon_finished_manifest(url, allow_local, updating, result);
                 return Ok(());
             }
-            CatalogReply::Streams(title_id, video_key, found) => {
-                return self.streams_found(&title_id, &video_key, found).await;
+            CatalogReply::Streams(title_id, video_key, search, found) => {
+                return self
+                    .streams_found(&title_id, &video_key, search, found)
+                    .await;
             }
             CatalogReply::Titles(query, found) => {
                 self.handle_title_search_reply(&query, found);

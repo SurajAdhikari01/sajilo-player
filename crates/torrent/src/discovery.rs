@@ -644,7 +644,7 @@ pub async fn details(
 }
 
 /// The numeric part of `tmdb:tv:123`.
-fn tmdb_id_of(id: &str) -> Option<u64> {
+pub(crate) fn tmdb_id_of(id: &str) -> Option<u64> {
     id.strip_prefix("tmdb:")?.split(':').nth(1)?.parse().ok()
 }
 
@@ -808,6 +808,8 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
                     .filter(|d| crate::calendar::day_of(d).is_some())
                     .and_then(|d| d.get(..10))
                     .map(str::to_owned),
+                overview: v.overview.as_deref().unwrap_or_default().trim().to_owned(),
+                runtime: None,
             })
         })
         .filter(|e| e.season > 0)

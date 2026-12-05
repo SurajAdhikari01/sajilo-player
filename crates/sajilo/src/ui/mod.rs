@@ -4,11 +4,14 @@ mod carousel;
 mod charts;
 mod detail;
 mod discover;
+mod episode_tile;
 mod home;
 pub mod icons;
+mod launch;
 mod library;
 mod player_view;
 mod posters;
+mod profiles;
 mod search;
 mod settings;
 mod stream_picker;
@@ -231,6 +234,13 @@ pub struct SajiloApp {
     title_search: search::State,
     /// When a search result was sent to play: its title page opens when it starts.
     awaiting_play: Option<Instant>,
+    /// What is being started, shown full screen until its video plays.
+    launching: Option<launch::Launch>,
+    /// The Who's watching screen.
+    profiles: profiles::Picker,
+    /// When the viewer cancelled a start: a video that starts anyway soon
+    /// after is stopped.
+    cancelled_launch: Option<Instant>,
     /// A title page to open on a given video (title id, video key).
     detail_focus: Option<(String, String)>,
     /// The UI scale and density last applied.
@@ -289,6 +299,9 @@ impl SajiloApp {
             season: None,
             title_search: search::State::default(),
             awaiting_play: None,
+            launching: None,
+            profiles: profiles::Picker::default(),
+            cancelled_launch: None,
             detail_focus: None,
             look: None,
             logo: None,
@@ -390,10 +403,7 @@ impl SajiloApp {
     fn apply(&mut self, ctx: &egui::Context, snap: &Snapshot, action: Action) {
         match action {
             Action::Home => self.go(Screen::Home),
-            Action::Open(id) => {
-                self.screen = Screen::Title(id);
-                self.season = None;
-            }
+            Action::Open(id) => self.open_show(snap, &id),
             Action::OpenAndPlay(id) => {
                 let episode = snap.shows.iter().find(|s| s.id == id).and_then(|s| {
                     theme::next_episode(s)
@@ -489,7 +499,11 @@ impl SajiloApp {
             Action::Video(PlayerAction::StopCast) => {
                 self.send(Command::StopCast);
             }
-            Action::Play { show, file_id } => self.send(Command::Play { show, file_id }),
+            Action::Play { show, file_id } => {
+                // The page with the player opens once it starts.
+                self.awaiting_play = Some(Instant::now());
+                self.send(Command::Play { show, file_id });
+            }
             Action::SetWatched {
                 show,
                 file_id,
@@ -506,7 +520,17 @@ impl SajiloApp {
             Action::SetShowLookahead { show, lookahead } => {
                 self.send(Command::SetShowLookahead { show, lookahead });
             }
-            Action::Send(command) => self.send(command),
+            Action::Send(command) => {
+                // A click that plays the best stream opens the video's page
+                // once it starts, like picking one from the list does.
+                if let Command::FindStreams(r) = &command
+                    && r.auto_play
+                {
+                    self.awaiting_play = Some(Instant::now());
+                    self.launching = Some(launch::Launch::new(&r.title, &r.video_key, snap));
+                }
+                self.send(command);
+            }
             Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
             Action::ResumeTitle(id) => {
                 let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
@@ -546,6 +570,11 @@ impl SajiloApp {
             }
             Action::PlayStream { request, candidate } => {
                 self.awaiting_play = Some(Instant::now());
+                self.launching = Some(launch::Launch::new(
+                    &request.title,
+                    &request.video_key,
+                    snap,
+                ));
                 self.toast = Some(("Starting…".to_owned(), Instant::now()));
                 self.send(Command::PlayStream { request, candidate });
             }
@@ -559,20 +588,34 @@ impl SajiloApp {
         let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
             return;
         };
-        // A title spread over several downloads (a torrent per season) opens its
-        // own page, which lists every season; one download opens straight away.
-        if key.is_none()
-            && view.downloads <= 1
-            && let Some(download) = &view.download
-            && snap.shows.iter().any(|s| &s.id == download)
-        {
-            self.screen = Screen::Title(download.clone());
-            self.season = None;
-            return;
-        }
         self.detail_focus = key.map(|k| (id.to_owned(), k));
         self.screen = Screen::Detail(id.to_owned());
         self.send(Command::OpenTitle(Box::new(library::card_of(view))));
+    }
+
+    /// Opens a download: on its title's page, like every title, unless it is
+    /// playing (its page holds the player) or matches no title.
+    fn open_show(&mut self, snap: &Snapshot, id: &str) {
+        let playing = snap
+            .now_playing
+            .as_ref()
+            .is_some_and(|(show, _)| show == id);
+        let title = snap
+            .shows
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.title_id.as_deref())
+            .filter(|t| snap.titles.iter().any(|v| &v.id == t));
+        match title {
+            Some(title) if !playing => {
+                let title = title.to_owned();
+                self.open_library_title(snap, &title, None);
+            }
+            _ => {
+                self.screen = Screen::Title(id.to_owned());
+                self.season = None;
+            }
+        }
     }
 
     fn add_link(&mut self, link: &str) {
@@ -678,39 +721,10 @@ impl SajiloApp {
                     self.go(Screen::Settings);
                 }
                 ui.add_space(6.0);
-                let (active_profile, all_profiles) = {
-                    let s = self.snapshot.borrow();
-                    (s.active_profile.clone(), s.household_profiles.clone())
-                };
-                let prof_icon = if active_profile.kids_safe {
-                    Icon::Shield
-                } else {
-                    Icon::User
-                };
-                let prof_btn = ui
-                    .button(icons::with_label(prof_icon, &active_profile.name))
-                    .on_hover_text("Switch household profile");
-                egui::Popup::menu(&prof_btn).show(|ui| {
-                    for p in &all_profiles {
-                        let label = if p.kids_safe {
-                            format!("{} (Kids)", p.name)
-                        } else {
-                            p.name.clone()
-                        };
-                        if ui
-                            .selectable_label(p.id == active_profile.id, label)
-                            .clicked()
-                        {
-                            self.send(Command::SwitchProfile(p.id.clone()));
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Manage profiles…").clicked() {
-                        self.go(Screen::Settings);
-                        ui.close();
-                    }
-                });
+                let active_profile = self.snapshot.borrow().active_profile.clone();
+                if profiles::top_button(ui, &active_profile).clicked() {
+                    self.profiles.open();
+                }
                 ui.add_space(6.0);
                 let offline_on = self.snapshot.borrow().settings.offline_mode;
                 if theme::pill(
@@ -1682,6 +1696,11 @@ impl SajiloApp {
         if snap.now_playing != self.last_playing {
             if snap.now_playing.is_none() {
                 self.set_fullscreen(&ctx, false);
+                // The video closed: its page without the player is the title's.
+                if let Screen::Title(id) = &self.screen {
+                    let id = id.clone();
+                    self.open_show(&snap, &id);
+                }
             }
             // A result played from Search: show it on its title page.
             if let Some((show, _)) = &snap.now_playing
@@ -1693,7 +1712,28 @@ impl SajiloApp {
                 self.screen = Screen::Title(show.clone());
                 self.season = None;
             }
+            if snap.now_playing.is_some() {
+                self.launching = None;
+                // Cancelled, but the torrent was already on its way: stop it.
+                if self
+                    .cancelled_launch
+                    .take()
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+                    && self.awaiting_play.is_none()
+                {
+                    self.send(Command::StopPlayback);
+                }
+            }
             self.last_playing.clone_from(&snap.now_playing);
+        }
+        // The video being started is playing: the player takes over.
+        let started = self.launching.as_ref().is_some_and(|l| {
+            snap.now_playing_direct
+                .as_ref()
+                .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
+        });
+        if started {
+            self.launching = None;
         }
 
         let playing = snap.now_playing.clone();
@@ -1851,6 +1891,19 @@ impl SajiloApp {
                         self.empty_state(ui, &snap);
                         return;
                     }
+                    if let Some(starting) = &self.launching {
+                        match launch::show(ui, starting, &snap) {
+                            launch::Outcome::Wait => {}
+                            launch::Outcome::Close => self.launching = None,
+                            launch::Outcome::Cancel => {
+                                self.launching = None;
+                                self.awaiting_play = None;
+                                self.cancelled_launch = Some(Instant::now());
+                                self.send(Command::ChooseStream);
+                            }
+                        }
+                        return;
+                    }
                     let mpv = self.mpv;
                     let render_px = &mut self.render_px;
                     let season = &mut self.season;
@@ -1934,6 +1987,7 @@ impl SajiloApp {
                                         });
                                     title_page::show(
                                         ui,
+                                        &snap,
                                         show,
                                         season,
                                         video.as_mut(),
@@ -2038,6 +2092,12 @@ impl SajiloApp {
         self.subtitle_window(&ctx, &snap);
         self.toasts(&ctx, &snap);
         self.notice(&ctx, &snap);
+        self.profiles.start(&snap);
+        let mut commands = Vec::new();
+        self.profiles.show(&ctx, &snap, &mut commands);
+        for command in commands {
+            self.send(command);
+        }
         self.update_banner(&ctx, &snap);
     }
 }

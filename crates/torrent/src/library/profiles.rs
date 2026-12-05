@@ -21,6 +21,11 @@ pub struct HouseholdProfile {
     pub name: String,
     /// When true, filters out NSFW Live TV channels.
     pub kids_safe: bool,
+    /// Which of the avatar colours it shows.
+    pub avatar: u8,
+    /// Hash of the PIN asked before switching to it, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
     /// Per-title watch state saved when another profile is active.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<ProfileTitleState>,
@@ -58,8 +63,7 @@ impl Library {
             self.profiles.push(HouseholdProfile {
                 id: DEFAULT_PROFILE_ID.to_owned(),
                 name: "Default".to_owned(),
-                kids_safe: false,
-                titles: Vec::new(),
+                ..HouseholdProfile::default()
             });
         }
         if !self.profiles.iter().any(|p| p.id == self.active_profile) {
@@ -77,8 +81,7 @@ impl Library {
             .unwrap_or_else(|| HouseholdProfile {
                 id: DEFAULT_PROFILE_ID.to_owned(),
                 name: "Default".to_owned(),
-                kids_safe: false,
-                titles: Vec::new(),
+                ..HouseholdProfile::default()
             })
     }
 
@@ -93,6 +96,7 @@ impl Library {
 
     /// Creates a new household profile and returns its id.
     pub fn create_profile(&mut self, name: &str, kids_safe: bool) -> String {
+        let avatar = u8::try_from(self.profiles.len() % 8).unwrap_or_default();
         self.ensure_default_profile();
         let trimmed = name.trim();
         let display = if trimmed.is_empty() {
@@ -118,9 +122,36 @@ impl Library {
             id: id.clone(),
             name: display,
             kids_safe,
-            titles: Vec::new(),
+            avatar,
+            ..HouseholdProfile::default()
         });
         id
+    }
+
+    /// Changes a profile's name, Kids mode and avatar colour.
+    pub fn update_profile(&mut self, id: &str, name: &str, kids_safe: bool, avatar: u8) -> bool {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        let name = name.trim();
+        if !name.is_empty() {
+            name.clone_into(&mut profile.name);
+        }
+        profile.kids_safe = kids_safe;
+        profile.avatar = avatar;
+        true
+    }
+
+    /// Sets a profile's PIN (digits only), or removes it with `None`.
+    pub fn set_profile_pin(&mut self, id: &str, pin: Option<&str>) -> bool {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        profile.pin = pin
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| pin_hash(id, p));
+        true
     }
 
     /// Switches the active profile, saving the current profile's per-title watch
@@ -193,10 +224,58 @@ impl Library {
     }
 }
 
+/// The stored form of profile `id`'s PIN. A PIN keeps others in the house
+/// out of a profile; it is not meant to protect the file it is stored in.
+#[must_use]
+pub fn pin_hash(id: &str, pin: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in "sajilo-profile-pin\0"
+        .bytes()
+        .chain(id.bytes())
+        .chain(std::iter::once(0))
+        .chain(pin.bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{Download, Title};
+
+    #[test]
+    fn pins_are_hashed_per_profile_and_can_be_removed() {
+        let mut lib = Library::default();
+        let kids = lib.create_profile("Kids", true);
+        assert!(lib.set_profile_pin(&kids, Some("1234")));
+        let stored = lib
+            .profiles
+            .iter()
+            .find(|p| p.id == kids)
+            .and_then(|p| p.pin.clone());
+        assert_eq!(stored, Some(pin_hash(&kids, "1234")));
+        assert_ne!(stored, Some("1234".to_owned()));
+        assert_ne!(pin_hash(&kids, "1234"), pin_hash("other", "1234"));
+        assert!(lib.set_profile_pin(&kids, None));
+        assert!(lib.profiles.iter().all(|p| p.pin.is_none()));
+    }
+
+    #[test]
+    fn updating_a_profile_keeps_its_name_when_left_empty() {
+        let mut lib = Library::default();
+        let id = lib.create_profile("Sam", false);
+        assert!(lib.update_profile(&id, "  ", true, 3));
+        let p = lib
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!((p.name.as_str(), p.kids_safe, p.avatar), ("Sam", true, 3));
+    }
 
     #[test]
     fn switching_profiles_isolates_watch_state_and_shares_downloads() {
