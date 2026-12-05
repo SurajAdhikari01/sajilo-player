@@ -117,14 +117,23 @@ impl Controller {
         // Newest torrent first, so its copy of an episode wins.
         let mut downloads: Vec<_> = self.library.downloads_of(&view.id).collect();
         downloads.sort_by_key(|d| std::cmp::Reverse(d.added_at));
-        for download in downloads {
-            for (file_id, key) in download.kept_videos() {
-                if !view.local.iter().any(|v| v.key == key) {
-                    view.local.push(LocalVideo {
-                        key,
-                        show: download.id.clone(),
-                        file_id,
-                    });
+        // Copies on disk first, then deleted ones a torrent can fetch again.
+        for deleted in [false, true] {
+            for download in &downloads {
+                let videos = if deleted {
+                    download.deleted_videos()
+                } else {
+                    download.kept_videos()
+                };
+                for (file_id, key) in videos {
+                    if !view.local.iter().any(|v| v.key == key) {
+                        view.local.push(LocalVideo {
+                            key,
+                            show: download.id.clone(),
+                            file_id,
+                            deleted,
+                        });
+                    }
                 }
             }
         }

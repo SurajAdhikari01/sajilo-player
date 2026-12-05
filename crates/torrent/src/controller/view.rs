@@ -253,6 +253,8 @@ pub struct LocalVideo {
     pub show: String,
     /// Its file in that torrent.
     pub file_id: usize,
+    /// Deleted after watching: playing it downloads it again from the torrent.
+    pub deleted: bool,
 }
 
 /// A film or episode to find streams for.

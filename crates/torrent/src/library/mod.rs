@@ -309,13 +309,25 @@ impl Download {
     /// viewer chose not to keep.
     #[must_use]
     pub fn kept_videos(&self) -> Vec<(usize, String)> {
+        self.chosen_videos(false)
+    }
+
+    /// The chosen videos that were deleted after watching, with their keys: the
+    /// torrent can fetch them again.
+    #[must_use]
+    pub fn deleted_videos(&self) -> Vec<(usize, String)> {
+        self.chosen_videos(true)
+    }
+
+    /// The chosen videos that were deleted (or not), with their keys.
+    fn chosen_videos(&self, deleted: bool) -> Vec<(usize, String)> {
         self.episodes
             .keys()
             .chain(self.overrides.keys())
             .copied()
             .collect::<BTreeSet<usize>>()
             .into_iter()
-            .filter(|f| !self.deleted.contains(f))
+            .filter(|f| self.deleted.contains(f) == deleted)
             .filter(|f| self.files.as_ref().is_none_or(|keep| keep.contains(f)))
             .map(|f| (f, self.video_key(f)))
             .collect()

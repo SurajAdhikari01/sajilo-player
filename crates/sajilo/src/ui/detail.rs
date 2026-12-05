@@ -97,7 +97,8 @@ pub fn show(
     ui.add_space(48.0);
 }
 
-/// The copy of `key` on disk, if a torrent of the open title holds it.
+/// The copy of `key` a torrent of the open title holds: on disk, else deleted
+/// after watching (playing it downloads it again).
 fn local<'a>(snap: &'a Snapshot, key: &str) -> Option<&'a LocalVideo> {
     snap.detail.local.iter().find(|v| v.key == key)
 }
@@ -170,7 +171,9 @@ fn up_next(
         } else {
             String::new()
         };
-        let source = if on_disk.is_some() {
+        let source = if on_disk.is_some_and(|v| v.deleted) {
+            "downloads again from your library"
+        } else if on_disk.is_some() {
             "from your library"
         } else {
             "choose a stream"
@@ -393,8 +396,14 @@ fn episodes(
                 progress: title.progress.get(&key),
                 selected: selected.as_deref() == Some(key.as_str()),
                 up_next: next == Some(key.as_str()),
-                on_disk: on_disk.is_some(),
-                downloaded: on_disk.and_then(|v| downloaded(snap, v)),
+                held: match on_disk {
+                    Some(v) if v.deleted => Held::Refetch,
+                    Some(_) => Held::OnDisk,
+                    None => Held::No,
+                },
+                downloaded: on_disk
+                    .filter(|v| !v.deleted)
+                    .and_then(|v| downloaded(snap, v)),
             },
         );
         if row.clicked() {
@@ -413,14 +422,24 @@ fn episodes(
     }
 }
 
+/// Whether a torrent in the library has an episode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    No,
+    /// On disk.
+    OnDisk,
+    /// Deleted after watching; playing it downloads it again from the torrent.
+    Refetch,
+}
+
 /// What an episode row shows besides the episode itself.
 struct Row<'a> {
     progress: Option<&'a torrent::library::Progress>,
     selected: bool,
     /// The episode to watch next.
     up_next: bool,
-    /// A torrent in the library holds it.
-    on_disk: bool,
+    /// Whether a torrent in the library has it.
+    held: Held,
     /// How much of it is downloaded, once its torrent is loaded.
     downloaded: Option<f32>,
 }
@@ -499,7 +518,7 @@ fn episode_row(ui: &mut Ui, episode: &torrent::metadata::EpisodeMeta, row: &Row)
         _ if row.up_next => ("Up next".to_owned(), ACCENT),
         _ => (String::new(), MUTED),
     };
-    let disk = match (row.on_disk, row.downloaded) {
+    let disk = match (row.held == Held::OnDisk, row.downloaded) {
         (true, Some(f)) if f < 0.999 => {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -510,6 +529,9 @@ fn episode_row(ui: &mut Ui, episode: &torrent::metadata::EpisodeMeta, row: &Row)
             format!("Downloading {percent}%")
         }
         (true, _) => icons::with_label(Icon::HardDrive, "On disk"),
+        (false, _) if row.held == Held::Refetch => {
+            icons::with_label(Icon::RotateCw, "Downloads again")
+        }
         (false, _) => String::new(),
     };
     let status = match (status.0.is_empty(), disk.is_empty()) {
@@ -527,22 +549,28 @@ fn episode_row(ui: &mut Ui, episode: &torrent::metadata::EpisodeMeta, row: &Row)
     ui.painter().text(
         pos2(rect.right() - 16.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        if row.on_disk {
-            icons::with_label(Icon::Play, "Play")
-        } else {
+        if row.held == Held::No {
             icons::with_label(Icon::Play, "Streams")
+        } else {
+            icons::with_label(Icon::Play, "Play")
         },
         FontId::proportional(13.0),
-        if row.on_disk {
+        if row.held == Held::OnDisk {
             GOOD
+        } else if row.held == Held::Refetch {
+            theme::TEXT_SOFT
         } else if selected {
             ACCENT
         } else {
             MUTED
         },
     );
-    if row.on_disk {
+    if row.held == Held::OnDisk {
         response.on_hover_text("Play from your library. Right-click for other streams.")
+    } else if row.held == Held::Refetch {
+        response.on_hover_text(
+            "Deleted after watching. Plays by downloading it again from the same torrent. Right-click for other streams.",
+        )
     } else {
         response
     }
