@@ -11,6 +11,7 @@ use torrent::iptv::IptvSource;
 
 use super::Action;
 use super::icons::{self, Icon};
+use super::player_view::{self, VideoFrame};
 use super::theme::{
     self, ACCENT, BORDER, ERROR, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN,
 };
@@ -41,6 +42,7 @@ impl Tab {
 /// Ephemeral filter state persisted in egui temp memory.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct FilterState {
+    initialized: bool,
     query: String,
     tab: Tab,
     show_offline: bool,
@@ -48,28 +50,109 @@ struct FilterState {
     category: Option<String>,
 }
 
+#[derive(Clone, Default)]
+struct TvCache {
+    channel_count: usize,
+    recent_len: usize,
+    countries: Vec<(String, String)>,
+    categories: Vec<String>,
+    filter: FilterState,
+    filtered_indices: Vec<usize>,
+}
+
 /// Renders the Live TV page.
-pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+pub fn show(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    video: Option<&mut VideoFrame<'_>>,
+    actions: &mut Vec<Action>,
+) {
     if snap.settings.iptv_sources.is_empty() {
         empty_state(ui, snap, actions);
         return;
     }
 
+    if let Some(video) = video {
+        let stage_w = 2.0f32
+            .mul_add(-MARGIN, ui.available_width())
+            .clamp(320.0, 960.0);
+        let stage_h = (stage_w * 9.0 / 16.0).min(480.0);
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(((ui.available_width() - stage_w) / 2.0).max(MARGIN));
+            actions.extend(
+                player_view::show(ui, video, vec2(stage_w, stage_h), false, false)
+                    .into_iter()
+                    .map(Action::Video),
+            );
+        });
+    }
+
     let filter_id = ui.scope_id().with("tv-filter");
+    let cache_id = ui.scope_id().with("tv-cache");
     let mut filter: FilterState = ui.data_mut(|d| d.get_temp(filter_id)).unwrap_or_default();
+    if !filter.initialized {
+        filter.initialized = true;
+        filter.country = snap.settings.tv_country.clone().or_else(|| {
+            let sys = system_country_code()?;
+            snap.tv
+                .channels
+                .iter()
+                .any(|ch| ch.country_code == sys)
+                .then_some(sys)
+        });
+    }
 
-    let filtered = filter_channels(snap, &filter);
+    let mut cache: TvCache = ui.data_mut(|d| d.get_temp(cache_id)).unwrap_or_default();
+    let channels_changed =
+        cache.channel_count != snap.tv.channels.len() || cache.recent_len != snap.tv.recent.len();
+    if channels_changed {
+        cache.channel_count = snap.tv.channels.len();
+        cache.recent_len = snap.tv.recent.len();
+        cache.countries = distinct_countries(&snap.tv.channels)
+            .into_iter()
+            .map(|(c, n)| (c.to_owned(), n.to_owned()))
+            .collect();
+        cache.categories = distinct_categories(&snap.tv.channels)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    }
+    if channels_changed || cache.filter != filter {
+        cache.filter = filter.clone();
+        cache.filtered_indices = filter_channel_indices(snap, &filter);
+    }
+
     let has_offline = snap.tv.channels.iter().any(|ch| ch.offline);
-
-    header(ui, snap, &filtered, has_offline, actions);
+    header(ui, snap, &cache.filtered_indices, has_offline, actions);
     errors_banner(ui, snap);
-    filter_bar(ui, snap, &mut filter);
 
-    ui.data_mut(|d| d.insert_temp(filter_id, filter));
+    let prev_country = filter.country.clone();
+    filter_bar(ui, snap, &mut filter, &cache.countries, &cache.categories);
+    if filter.country != prev_country {
+        let mut settings = (*snap.settings).clone();
+        settings.tv_country.clone_from(&filter.country);
+        actions.push(Action::UpdateSettings(settings));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(filter_id, filter);
+        d.insert_temp(cache_id, cache);
+    });
 
     ui.add_space(18.0);
-    channel_grid(ui, snap, &filtered, actions);
+    let cache: TvCache = ui.data_mut(|d| d.get_temp(cache_id)).unwrap_or_default();
+    channel_grid(ui, snap, &cache.filtered_indices, actions);
     ui.add_space(40.0);
+}
+
+fn system_country_code() -> Option<String> {
+    let lang = std::env::var("LANG")
+        .or_else(|_| std::env::var("LC_ALL"))
+        .ok()?;
+    let region = lang.split('.').next()?.split('_').nth(1)?;
+    let code = region.trim().to_ascii_uppercase();
+    (code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic())).then_some(code)
 }
 
 fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -171,7 +254,7 @@ fn add_source(snap: &Snapshot, source: IptvSource, actions: &mut Vec<Action>) {
 fn header(
     ui: &mut Ui,
     snap: &Snapshot,
-    filtered: &[&TvChannelView],
+    filtered: &[usize],
     has_offline: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -237,7 +320,7 @@ fn header(
                 let visible_ids: Vec<String> = filtered
                     .iter()
                     .take(PROBE_LIMIT)
-                    .map(|ch| ch.id.clone())
+                    .filter_map(|&idx| snap.tv.channels.get(idx).map(|ch| ch.id.clone()))
                     .collect();
                 actions.push(Action::Send(Command::ProbeIptv(visible_ids)));
             }
@@ -289,29 +372,43 @@ fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
     });
 }
 
-fn filter_bar(ui: &mut Ui, snap: &Snapshot, filter: &mut FilterState) {
+fn filter_bar(
+    ui: &mut Ui,
+    _snap: &Snapshot,
+    filter: &mut FilterState,
+    countries: &[(String, String)],
+    categories: &[String],
+) {
     ui.add_space(14.0);
-    let countries = distinct_countries(&snap.tv.channels);
-    let categories = distinct_categories(&snap.tv.channels);
-
     ui.horizontal_wrapped(|ui| {
         ui.add_space(MARGIN);
 
         ui.add(
             TextEdit::singleline(&mut filter.query)
-                .hint_text(icons::with_label(Icon::Search, "Search channels…"))
-                .desired_width(210.0),
+                .hint_text(icons::with_label(
+                    Icon::Search,
+                    "Search all channels globally…",
+                ))
+                .desired_width(220.0),
         );
-        if !filter.query.is_empty()
-            && ui
+        if !filter.query.is_empty() {
+            if ui
                 .add(
                     egui::Button::new(RichText::new(icons::icon(Icon::X)).size(12.0).color(MUTED))
                         .frame(false),
                 )
                 .on_hover_text("Clear search")
                 .clicked()
-        {
-            filter.query.clear();
+            {
+                filter.query.clear();
+            }
+            if filter.country.is_some() {
+                ui.label(
+                    RichText::new("Searching all countries")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+            }
         }
 
         ui.add_space(6.0);
@@ -331,7 +428,7 @@ fn filter_bar(ui: &mut Ui, snap: &Snapshot, filter: &mut FilterState) {
             .and_then(|code| {
                 countries
                     .iter()
-                    .find(|(c, _)| *c == code)
+                    .find(|(c, _)| c == code)
                     .map(|(c, name)| country_label(c, name))
             })
             .unwrap_or_else(|| "All countries".to_owned());
@@ -340,10 +437,10 @@ fn filter_bar(ui: &mut Ui, snap: &Snapshot, filter: &mut FilterState) {
             .selected_text(selected_country)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut filter.country, None, "All countries");
-                for (code, name) in &countries {
+                for (code, name) in countries {
                     ui.selectable_value(
                         &mut filter.country,
-                        Some((*code).to_owned()),
+                        Some(code.clone()),
                         country_label(code, name),
                     );
                 }
@@ -359,11 +456,11 @@ fn filter_bar(ui: &mut Ui, snap: &Snapshot, filter: &mut FilterState) {
             .selected_text(selected_category)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut filter.category, None, "All categories");
-                for category in &categories {
+                for category in categories {
                     ui.selectable_value(
                         &mut filter.category,
-                        Some((*category).to_owned()),
-                        *category,
+                        Some(category.clone()),
+                        category.as_str(),
                     );
                 }
             });
@@ -405,13 +502,15 @@ fn distinct_categories(channels: &[TvChannelView]) -> Vec<&str> {
     list
 }
 
-fn filter_channels<'a>(snap: &'a Snapshot, filter: &FilterState) -> Vec<&'a TvChannelView> {
+fn filter_channel_indices(snap: &Snapshot, filter: &FilterState) -> Vec<usize> {
     let query_lower = filter.query.trim().to_lowercase();
-    let mut list: Vec<&TvChannelView> = snap
+    let global_search = !query_lower.is_empty();
+    let mut list: Vec<usize> = snap
         .tv
         .channels
         .iter()
-        .filter(|ch| {
+        .enumerate()
+        .filter(|(_, ch)| {
             if !filter.show_offline && ch.offline {
                 return false;
             }
@@ -428,7 +527,8 @@ fn filter_channels<'a>(snap: &'a Snapshot, filter: &FilterState) -> Vec<&'a TvCh
                     }
                 }
             }
-            if let Some(code) = &filter.country
+            if !global_search
+                && let Some(code) = &filter.country
                 && &ch.country_code != code
             {
                 return false;
@@ -440,26 +540,23 @@ fn filter_channels<'a>(snap: &'a Snapshot, filter: &FilterState) -> Vec<&'a TvCh
             }
             query_lower.is_empty() || ch.name.to_lowercase().contains(&query_lower)
         })
+        .map(|(idx, _)| idx)
         .collect();
 
     if filter.tab == Tab::Recent {
-        list.sort_by_key(|ch| {
+        list.sort_by_key(|&idx| {
+            let ch_id = &snap.tv.channels[idx].id;
             snap.tv
                 .recent
                 .iter()
-                .position(|id| id == &ch.id)
+                .position(|id| id == ch_id)
                 .unwrap_or(usize::MAX)
         });
     }
     list
 }
 
-fn channel_grid(
-    ui: &mut Ui,
-    snap: &Snapshot,
-    channels: &[&TvChannelView],
-    actions: &mut Vec<Action>,
-) {
+fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut Vec<Action>) {
     if channels.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
@@ -490,17 +587,28 @@ fn channel_grid(
     let cols_f = cols as f32;
     let card_width =
         (GAP.mul_add(-(cols_f - 1.0), available) / cols_f).clamp(CARD_MIN_WIDTH, CARD_MAX_WIDTH);
+    let total_rows = channels.len().div_ceil(cols);
+    let row_height = CARD_HEIGHT + GAP;
 
-    for chunk in channels.chunks(cols) {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            ui.spacing_mut().item_spacing.x = GAP;
-            for ch in chunk {
-                channel_card(ui, ch, card_width, actions);
+    egui::ScrollArea::vertical()
+        .id_salt("tv-virtual-grid")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_height, total_rows, |ui, row_range| {
+            for row_idx in row_range {
+                let start = row_idx * cols;
+                let end = (start + cols).min(channels.len());
+                ui.horizontal(|ui| {
+                    ui.add_space(MARGIN);
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    for &ch_idx in &channels[start..end] {
+                        if let Some(ch) = snap.tv.channels.get(ch_idx) {
+                            channel_card(ui, ch, card_width, actions);
+                        }
+                    }
+                });
+                ui.add_space(GAP);
             }
         });
-        ui.add_space(GAP);
-    }
 }
 
 fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<Action>) {

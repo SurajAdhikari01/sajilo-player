@@ -106,6 +106,9 @@ pub struct Settings {
     /// Travel / Offline Mode: hide remote-only content and show locally playable files.
     #[serde(default)]
     pub offline_mode: bool,
+    /// Preferred 2-letter country code for Live TV (e.g. `"NP"`, `"US"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tv_country: Option<String>,
 }
 
 /// How the picture fills the player when their shapes differ.
@@ -161,6 +164,7 @@ impl Default for Settings {
             iptv_show_nsfw: false,
             onboarding_done: false,
             offline_mode: false,
+            tv_country: None,
         }
     }
 }

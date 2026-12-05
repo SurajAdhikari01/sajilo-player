@@ -1301,6 +1301,10 @@ fn compact_controls(
     if round_button(ui, expand, Icon::Maximize2, "Back to the title page").clicked() {
         actions.push(PlayerAction::Expand);
     }
+    let full = Rect::from_min_size(rect.left_top() + vec2(46.0, 8.0), vec2(32.0, 32.0));
+    if round_button(ui, full, Icon::Maximize, "Full screen (F)").clicked() {
+        actions.push(PlayerAction::ToggleFullscreen);
+    }
     let line = Rect::from_min_max(
         pos2(rect.left() + 12.0, rect.bottom() - 10.0),
         pos2(rect.right() - 12.0, rect.bottom() - 7.0),
