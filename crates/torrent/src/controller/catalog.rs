@@ -1,0 +1,247 @@
+//! Titles: search, title pages, Discover rows and metadata.
+
+use anyhow::Context as _;
+
+use crate::metadata::{self, Kind, Metadata};
+use crate::title::parse_release_name;
+
+use super::{CatalogReply, Controller, DetailView, LocalVideo, TitleSearchView, find_metadata};
+
+impl Controller {
+    /// The enabled add-ons, for discovery.
+    pub(super) fn discovery_addons(&self) -> Vec<crate::discovery::Addon> {
+        self.addons
+            .addons
+            .iter()
+            .filter(|a| a.enabled)
+            .map(|a| crate::discovery::Addon {
+                name: a.manifest.name.clone(),
+                base: a.base(),
+                allow_local: a.allow_local,
+                manifest: a.manifest.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn search_titles(&mut self, query: &str) {
+        let query = query.trim().to_owned();
+        self.title_search = TitleSearchView {
+            query: query.clone(),
+            loading: !query.is_empty(),
+            ..TitleSearchView::default()
+        };
+        if query.is_empty() {
+            return;
+        }
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let (tx, addons) = (self.catalog_tx.clone(), self.discovery_addons());
+        tokio::spawn(async move {
+            let found = crate::discovery::search(key, addons, &query).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::Titles(query, found)).await;
+        });
+    }
+
+    pub(super) fn open_title(&mut self, card: &crate::discovery::TitleCard) {
+        let base = self
+            .library
+            .title(&card.id)
+            .cloned()
+            .unwrap_or_else(|| card.to_title());
+        self.detail = DetailView {
+            id: card.id.clone(),
+            loading: true,
+            title: Some(base.clone()),
+            ..DetailView::default()
+        };
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let (tx, addons, id) = (
+            self.catalog_tx.clone(),
+            self.discovery_addons(),
+            card.id.clone(),
+        );
+        tokio::spawn(async move {
+            let found = crate::discovery::details(base, key, addons).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::TitleDetails(id, found)).await;
+        });
+    }
+
+    /// Details arrived: show them, and fill in the library's copy of the title.
+    pub(super) fn title_details(&mut self, id: &str, found: anyhow::Result<crate::library::Title>) {
+        if self.detail.id != id {
+            return;
+        }
+        self.detail.loading = false;
+        match found {
+            Ok(title) => {
+                if let Some(saved) = self.library.title_mut(id) {
+                    let richer = title.metadata.as_ref().is_some_and(|m| {
+                        saved
+                            .metadata
+                            .as_ref()
+                            .is_none_or(|s| m.episodes.len() >= s.episodes.len())
+                    });
+                    if richer {
+                        saved.metadata.clone_from(&title.metadata);
+                    }
+                    if saved.imdb_id.is_none() {
+                        saved.imdb_id.clone_from(&title.imdb_id);
+                    }
+                    self.dirty = true;
+                }
+                self.detail.title = Some(title);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "title details");
+                self.detail.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// The open title, with the viewer's progress from the library.
+    pub(super) fn detail_view(&self) -> DetailView {
+        let mut view = self.detail.clone();
+        if let (Some(title), Some(saved)) = (view.title.as_mut(), self.library.title(&view.id)) {
+            title.progress.clone_from(&saved.progress);
+            title.last_watched_at = saved.last_watched_at;
+            title.keep_downloaded = saved.keep_downloaded;
+            title.watchlist = saved.watchlist;
+            title.favorite = saved.favorite;
+            view.in_library = true;
+        }
+        // Newest torrent first, so its copy of an episode wins.
+        let mut downloads: Vec<_> = self.library.downloads_of(&view.id).collect();
+        downloads.sort_by_key(|d| std::cmp::Reverse(d.added_at));
+        for download in downloads {
+            for (file_id, key) in download.kept_videos() {
+                if !view.local.iter().any(|v| v.key == key) {
+                    view.local.push(LocalVideo {
+                        key,
+                        show: download.id.clone(),
+                        file_id,
+                    });
+                }
+            }
+        }
+        view
+    }
+
+    pub(super) fn load_addon_shelves(&mut self) {
+        if self.addon_shelves_loading || !self.addon_shelves.is_empty() {
+            return;
+        }
+        let addons = self.discovery_addons();
+        if addons.is_empty() {
+            return;
+        }
+        self.addon_shelves_loading = true;
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let rows = crate::discovery::shelves(addons).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::AddonShelves(rows)).await;
+        });
+    }
+
+    /// Fetches TMDB's Discover rows, once, when there is a key.
+    pub(super) fn load_tmdb_shelves(&mut self) {
+        if self.discover.loading || !self.discover.shelves.is_empty() {
+            return;
+        }
+        let Some(key) = metadata::tmdb_key(&self.library.settings.tmdb_api_key) else {
+            return;
+        };
+        self.discover.loading = true;
+        self.discover.error = None;
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let rows = crate::discovery::tmdb_shelves(key).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::TmdbShelves(rows)).await;
+        });
+    }
+
+    /// Looks up artwork once per show, in the background: TMDB when a key is
+    /// available (with episode names and stills for a series), else TVmaze or
+    /// Wikipedia. Details found without TMDB are looked up again once a key exists.
+    pub(super) fn request_metadata(&mut self, show_id: &str) {
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let (Some(show), Some(title)) = (
+            self.library.download(show_id),
+            self.library.title_of(show_id),
+        ) else {
+            return;
+        };
+        let complete = title
+            .metadata
+            .as_ref()
+            .is_some_and(|m| key.is_none() || (m.tmdb_id.is_some() && m.imdb_id.is_some()));
+        if complete || !self.meta_requested.insert(show_id.to_owned()) {
+            return;
+        }
+        let previous = title.metadata.clone();
+        let info = parse_release_name(&show.name);
+        let is_series = self
+            .loaded
+            .get(show_id)
+            .is_some_and(|l| l.videos.len() > 1 || l.videos.iter().any(|v| v.number.is_some()));
+        let kind = if is_series || info.season.is_some() {
+            Kind::Tv
+        } else {
+            Kind::Movie
+        };
+        let mut seasons: Vec<u32> = self
+            .loaded
+            .get(show_id)
+            .map(|l| {
+                l.videos
+                    .iter()
+                    .filter_map(|v| v.number.map(|n| n.season))
+                    .collect()
+            })
+            .unwrap_or_default();
+        seasons.sort_unstable();
+        seasons.dedup();
+        let (tx, id) = (self.meta_tx.clone(), show_id.to_owned());
+        tokio::spawn(async move {
+            let found = find_metadata(key.as_deref(), &info.title, info.year, kind, &seasons).await;
+            // Keep what was already known when a fresh TMDB lookup finds nothing.
+            let found = match found {
+                Ok(None) => Ok(previous),
+                other => other,
+            };
+            let _closed_receiver_is_fine = tx.send((id, found)).await;
+        });
+    }
+
+    pub(super) fn handle_metadata(
+        &mut self,
+        show_id: &str,
+        found: anyhow::Result<Option<Metadata>>,
+    ) -> anyhow::Result<()> {
+        let found = found.with_context(|| format!("couldn't fetch artwork for {show_id}"))?;
+        let Some(found) = found else {
+            return Ok(());
+        };
+        let tmdb_id = found.tmdb_id;
+        if let Some(title) = self.library.title_of_mut(show_id) {
+            if !found.title.is_empty() {
+                found.title.clone_into(&mut title.name);
+            }
+            if found.imdb_id.is_some() {
+                title.imdb_id.clone_from(&found.imdb_id);
+            }
+            title.metadata = Some(found);
+            self.dirty = true;
+        }
+        // Identified: give the title its canonical id, joining other torrents of it.
+        // Only titles still known by their torrent: an IMDb id from an add-on stays.
+        let local = self
+            .library
+            .title_of(show_id)
+            .filter(|t| t.id.starts_with("local:"))
+            .map(|t| t.kind);
+        if let (Some(tmdb_id), Some(kind)) = (tmdb_id, local) {
+            self.library
+                .rekey_title(show_id, &format!("tmdb:{}:{tmdb_id}", kind.tmdb()), kind);
+        }
+        Ok(())
+    }
+}

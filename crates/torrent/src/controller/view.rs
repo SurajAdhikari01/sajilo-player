@@ -1,0 +1,809 @@
+//! The commands the window sends and the snapshot it reads, and building that snapshot.
+
+use std::collections::HashSet;
+use std::time::Instant;
+
+use crate::engine::Engine;
+use crate::lab::{self, PlayRecord, StrategySummary};
+use crate::library::{Download, Settings, watch as titles};
+use crate::stream_server;
+use crate::subtitles::{SubtitleHit, SubtitleQuery};
+use crate::title::parse_release_name;
+
+use super::{Controller, episode_label, is_placeholder_name, ratio, shorten};
+
+/// A request from the window.
+#[derive(Debug, Clone)]
+pub enum Command {
+    /// Add a magnet link, http(s) torrent URL or local `.torrent` path. When it holds
+    /// more than one video, the viewer is asked which ones to keep (see `Snapshot::choosing`).
+    Add(String),
+    /// Finish adding a torrent from `Snapshot::choosing` with just these files.
+    ConfirmAdd {
+        /// The link being added.
+        source: String,
+        /// File ids of the videos to keep.
+        files: Vec<usize>,
+    },
+    /// Drop a torrent from `Snapshot::choosing` without adding it.
+    CancelAdd(String),
+    /// How many episodes to download ahead for one show; `None` follows Settings and
+    /// `Some(usize::MAX)` downloads the whole show.
+    SetShowLookahead {
+        /// Show id.
+        show: String,
+        /// The override.
+        lookahead: Option<usize>,
+    },
+    /// Play an episode in the mpv window.
+    Play {
+        /// Show id.
+        show: String,
+        /// File index of the episode.
+        file_id: usize,
+    },
+    /// Mark an episode watched or unwatched.
+    SetWatched {
+        /// Show id.
+        show: String,
+        /// File index of the episode.
+        file_id: usize,
+        /// New value.
+        watched: bool,
+    },
+    /// Delete an episode's file now and count it as watched.
+    DeleteEpisode {
+        /// Show id.
+        show: String,
+        /// File index of the episode.
+        file_id: usize,
+    },
+    /// Remove a show from the library.
+    RemoveShow {
+        /// Show id.
+        show: String,
+        /// Also delete everything it downloaded.
+        delete_files: bool,
+    },
+    /// Replace the settings.
+    UpdateSettings(Settings),
+    /// Stop the video and close the player.
+    StopPlayback,
+    /// Load the Discover rows (add-on catalogs and TMDB), if they are not loaded yet.
+    LoadDiscover,
+    /// Search titles on TMDB and in add-on catalogs.
+    SearchTitles(String),
+    /// Protect a title's downloads from cleanup, or stop protecting them.
+    SetKeepDownloaded {
+        /// Title id.
+        title: String,
+        /// New value.
+        keep: bool,
+    },
+    /// Mark one video of a title watched or unwatched; `None` marks every known one.
+    SetVideoWatched {
+        /// Title id.
+        title: String,
+        /// Video key (`1:2`, `movie`), or `None` for the whole title.
+        video_key: Option<String>,
+        /// New value.
+        watched: bool,
+    },
+    /// Put a title on the Watchlist or Favorites, or take it off. A title not yet in
+    /// the library (the open title page's) is added.
+    SetTitleList {
+        /// Title id.
+        title: String,
+        /// Which list.
+        list: TitleList,
+        /// On or off.
+        on: bool,
+    },
+    /// Remove a title and all its downloads from the library.
+    RemoveTitle {
+        /// Title id.
+        title: String,
+        /// Also delete the downloaded files.
+        delete_files: bool,
+    },
+    /// Open a title's page, loading its details and episodes.
+    OpenTitle(Box<crate::discovery::TitleCard>),
+    /// Look for ways to watch a film or episode: streams from add-ons and releases
+    /// from indexers, merged into `Snapshot::streams`.
+    FindStreams(Box<StreamRequest>),
+    /// Play one of the found streams.
+    PlayStream {
+        /// The film or episode.
+        request: Box<StreamRequest>,
+        /// The chosen stream.
+        candidate: Box<crate::streams::Candidate>,
+    },
+    /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
+    InstallAddon {
+        /// What the viewer pasted.
+        url: String,
+        /// Allow it to be on this computer or the local network.
+        allow_local: bool,
+    },
+    /// Fetch an add-on's manifest again, picking up new versions and settings.
+    UpdateAddon(String),
+    /// Uninstall an add-on by id.
+    RemoveAddon(String),
+    /// Switch an add-on on or off.
+    SetAddonEnabled {
+        /// Add-on id.
+        id: String,
+        /// New state.
+        enabled: bool,
+    },
+    /// Check that an add-on answers.
+    TestAddon(String),
+    /// Search OpenSubtitles for what is playing.
+    SearchSubtitles(SubtitleQuery),
+    /// Download a found subtitle and switch to it while the video keeps playing.
+    DownloadSubtitle(SubtitleHit),
+}
+
+/// A torrent whose metadata is loaded, waiting for the viewer to pick its videos.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileChoice {
+    /// The link being added.
+    pub source: String,
+    /// Torrent name.
+    pub name: String,
+    /// Videos in watch order.
+    pub files: Vec<ChoiceFile>,
+    /// Files ticked to begin with: what the library already keeps, or every video.
+    pub preselected: Vec<usize>,
+}
+
+/// One video in a `FileChoice`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChoiceFile {
+    /// File index in the torrent.
+    pub file_id: usize,
+    /// Path inside the torrent.
+    pub path: String,
+    /// Episode label such as `S01E02`, if the name has one.
+    pub episode: Option<String>,
+    /// Size in bytes.
+    pub len: u64,
+}
+
+/// State of the subtitle search panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubtitleSearchView {
+    /// A search or download is in flight.
+    pub loading: bool,
+    /// Results of the last search.
+    pub results: Vec<SubtitleHit>,
+    /// What went wrong, if anything.
+    pub error: Option<String>,
+    /// File id of the subtitle most recently added to the player.
+    pub added: Option<i64>,
+}
+
+/// One second of swarm activity for a torrent.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SwarmSample {
+    /// Download speed in MiB/s.
+    pub down_mibps: f64,
+    /// Upload speed in MiB/s.
+    pub up_mibps: f64,
+    /// Connected peers.
+    pub peers: u32,
+    /// Connected peers that have everything.
+    pub seeders: u32,
+    /// Peers being connected to.
+    pub connecting: u32,
+}
+
+/// Seconds of swarm history kept per torrent.
+pub const HISTORY_SECS: usize = 300;
+
+/// TMDB's rows on the Discover page. Add-on rows are in `Snapshot::addon_shelves`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoverView {
+    /// TMDB rows are loading.
+    pub loading: bool,
+    /// Trending, popular and top rated rows from TMDB.
+    pub shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
+    /// Problem talking to TMDB.
+    pub error: Option<String>,
+}
+
+/// State of the title search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TitleSearchView {
+    /// Query of the last search.
+    pub query: String,
+    /// A search is in flight.
+    pub loading: bool,
+    /// Titles found.
+    pub results: Vec<crate::discovery::TitleCard>,
+    /// Sources that failed, with why.
+    pub failures: Vec<(String, String)>,
+}
+
+/// The title page being shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailView {
+    /// Title id.
+    pub id: String,
+    /// Details are being loaded.
+    pub loading: bool,
+    /// The title, with the viewer's progress when it is in the library.
+    pub title: Option<crate::library::Title>,
+    /// It is in the library.
+    pub in_library: bool,
+    /// Why details couldn't be loaded.
+    pub error: Option<String>,
+    /// Films and episodes of this title that its torrents hold, playable from disk.
+    pub local: Vec<LocalVideo>,
+}
+
+/// A film or episode of a title held by one of its torrents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalVideo {
+    /// Video key (`1:2`, `movie`).
+    pub key: String,
+    /// The torrent (show id) holding it.
+    pub show: String,
+    /// Its file in that torrent.
+    pub file_id: usize,
+}
+
+/// A film or episode to find streams for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamRequest {
+    /// The title: added to the library when something is played, if it isn't yet.
+    pub title: crate::library::Title,
+    /// `movie`, or `season:episode` such as `4:2`.
+    pub video_key: String,
+}
+
+/// State of the stream picker.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamsView {
+    /// The title searched.
+    pub title_id: String,
+    /// The video searched.
+    pub video_key: String,
+    /// A search is in flight.
+    pub loading: bool,
+    /// Ways to watch, best first.
+    pub candidates: Vec<crate::streams::Candidate>,
+    /// Add-ons and indexers that failed, with why.
+    pub failures: Vec<(String, String)>,
+    /// What's happening with the chosen stream, or why it can't play.
+    pub message: Option<String>,
+}
+
+/// An installed add-on as the window shows it. The manifest URL isn't included:
+/// it can hold the add-on's settings and tokens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags shown as separate badges"
+)]
+pub struct AddonView {
+    /// Manifest id.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// Description.
+    pub description: String,
+    /// Logo URL.
+    pub logo: Option<String>,
+    /// Where it is hosted.
+    pub host: String,
+    /// Resources it serves.
+    pub resources: Vec<String>,
+    /// Content types it handles.
+    pub types: Vec<String>,
+    /// Number of catalogs.
+    pub catalogs: usize,
+    /// Switched on.
+    pub enabled: bool,
+    /// May be on the local network.
+    pub allow_local: bool,
+    /// Its settings page.
+    pub configure_url: Option<String>,
+    /// It needs configuring before it works.
+    pub configuration_required: bool,
+    /// It returns torrent streams.
+    pub p2p: bool,
+    /// Its content is for adults.
+    pub adult: bool,
+    /// Result of the last test.
+    pub test: Option<Result<String, String>>,
+}
+
+/// State of the add-on list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddonsView {
+    /// Installed add-ons.
+    pub installed: Vec<AddonView>,
+    /// An install is in flight.
+    pub installing: bool,
+    /// Ids being updated or tested.
+    pub busy: Vec<String>,
+    /// Outcome of the last install or update: success, and what to say.
+    pub message: Option<(bool, String)>,
+}
+
+/// State of Sajilo's own Torznab API.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerStatus {
+    /// The URL it serves, while running.
+    pub listening: Option<String>,
+    /// Why it couldn't start.
+    pub error: Option<String>,
+}
+
+/// State of the Lab page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LabView {
+    /// Results per prefetch strategy.
+    pub summary: Vec<StrategySummary>,
+    /// The most recent playbacks, newest first.
+    pub recent: Vec<PlayRecord>,
+    /// Strategy active now.
+    pub current_strategy: String,
+    /// Where the records are stored.
+    pub log_path: String,
+}
+
+/// How one episode looks right now.
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags the window reads directly"
+)]
+pub struct EpisodeView {
+    /// File index of the episode.
+    pub file_id: usize,
+    /// Short label such as `S01E02`.
+    pub label: String,
+    /// File name without folders.
+    pub file_name: String,
+    /// File size in bytes.
+    pub size: u64,
+    /// Bytes downloaded and verified.
+    pub downloaded: u64,
+    /// Selected for download right now.
+    pub wanted: bool,
+    /// Watched, or marked watched.
+    pub watched: bool,
+    /// File was removed after watching.
+    pub deleted: bool,
+    /// Playing in the mpv window.
+    pub playing: bool,
+    /// Last position, for resuming.
+    pub position_secs: f64,
+    /// Length, once the player has reported it.
+    pub duration_secs: f64,
+    /// Season number parsed from the file name.
+    pub season: Option<u32>,
+    /// Episode number parsed from the file name.
+    pub episode: Option<u32>,
+    /// Pieces on disk, as cells from 0 (none) to 255 (all); empty when unknown.
+    pub pieces: Vec<u8>,
+    /// Number of pieces the file spans.
+    pub piece_count: u32,
+    /// Piece size in bytes.
+    pub piece_len: u32,
+    /// Where the player last read, as a fraction (0–1) of the file.
+    pub read_head: Option<f32>,
+    /// Local HTTP address of the video, for preview frames.
+    pub stream_url: String,
+    /// The episode's name, from TMDB.
+    pub title: Option<String>,
+    /// A frame from the episode, from TMDB.
+    pub still_url: Option<String>,
+}
+
+/// How one show looks right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShowView {
+    /// Show id (info hash).
+    pub id: String,
+    /// Torrent name, as published.
+    pub name: String,
+    /// Where the torrent came from (magnet, URL or saved file).
+    pub source: String,
+    /// Clean title for display, from TMDB or parsed from the name.
+    pub title: String,
+    /// Release year, if known.
+    pub year: Option<u16>,
+    /// Resolution tag such as `1080p`.
+    pub quality: Option<String>,
+    /// More than one episode.
+    pub is_series: bool,
+    /// Plot summary from TMDB; empty without a key.
+    pub overview: String,
+    /// Poster image URL from TMDB.
+    pub poster_url: Option<String>,
+    /// Backdrop image URL from TMDB.
+    pub backdrop_url: Option<String>,
+    /// TMDB rating out of 10.
+    pub rating: Option<f32>,
+    /// When it was added (Unix seconds).
+    pub added_at: u64,
+    /// When it was last played (Unix seconds), 0 if never.
+    pub last_watched_at: u64,
+    /// The episode the Play button should start: the one playing, else the first unwatched.
+    pub next_up: Option<usize>,
+    /// Still being loaded or re-checked; episodes are not available yet.
+    pub loading: bool,
+    /// Download speed in MiB/s.
+    pub down_mibps: f64,
+    /// Upload speed in MiB/s.
+    pub up_mibps: f64,
+    /// Connected peers.
+    pub peers: u32,
+    /// Connected peers that have everything.
+    pub seeders: u32,
+    /// Peers being connected to.
+    pub connecting: u32,
+    /// Peers known from trackers, DHT and other peers.
+    pub seen: u32,
+    /// Swarm activity over the last few minutes, oldest first.
+    pub history: Vec<SwarmSample>,
+    /// Torrent error, if any.
+    pub error: Option<String>,
+    /// Episodes in watch order.
+    pub episodes: Vec<EpisodeView>,
+    /// This show's own download-ahead count, if it overrides Settings.
+    pub lookahead: Option<usize>,
+}
+
+/// The viewer's own title lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleList {
+    /// To watch later.
+    Watchlist,
+    /// Loved.
+    Favorites,
+}
+
+/// One film or episode of a library title, for Home rows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VideoRef {
+    /// Video key (`1:2`, `movie`, `f3`).
+    pub key: String,
+    /// `S01E02`, or empty for a film.
+    pub label: String,
+    /// Episode name, when known.
+    pub name: Option<String>,
+    /// Episode still, when known.
+    pub still_url: Option<String>,
+    /// Where playback stopped.
+    pub position_secs: f64,
+    /// Length, once known.
+    pub duration_secs: f64,
+    /// Resume this one (rather than start it).
+    pub resume: bool,
+}
+
+/// A title in the library, for Home and the Library page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleView {
+    /// Title id.
+    pub id: String,
+    /// Film or series.
+    pub kind: crate::library::TitleKind,
+    /// Display name.
+    pub name: String,
+    /// Year.
+    pub year: Option<u16>,
+    /// Description.
+    pub overview: String,
+    /// Poster image.
+    pub poster_url: Option<String>,
+    /// Backdrop image.
+    pub backdrop_url: Option<String>,
+    /// When it was added.
+    pub added_at: u64,
+    /// When something in it was last played; 0 if never.
+    pub last_watched_at: u64,
+    /// Protected from cleanup.
+    pub keep_downloaded: bool,
+    /// On the Watchlist.
+    pub watchlist: bool,
+    /// One of the Favorites.
+    pub favorite: bool,
+    /// Its newest download, whose page plays from disk.
+    pub download: Option<String>,
+    /// Bytes its downloads take on disk.
+    pub bytes_on_disk: u64,
+    /// What to resume or play next.
+    pub up_next: Option<VideoRef>,
+    /// Videos watched, of `total`.
+    pub watched: usize,
+    /// Videos known.
+    pub total: usize,
+}
+
+/// Everything the window draws.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// Titles in the library.
+    pub titles: Vec<TitleView>,
+    /// Shows in the library.
+    pub shows: Vec<ShowView>,
+    /// Links still being resolved into torrents.
+    pub adding: Vec<String>,
+    /// Current settings.
+    pub settings: Settings,
+    /// Whether the video player started; when false, `last_error` says why.
+    pub player_ready: bool,
+    /// The show id and file id playing now.
+    pub now_playing: Option<(String, usize)>,
+    /// Most recent problem to show the viewer.
+    pub last_error: Option<String>,
+    /// Set once startup has finished.
+    pub ready: bool,
+    /// TMDB rows for Discover.
+    pub discover: DiscoverView,
+    /// Sajilo's own Torznab API.
+    pub server: ServerStatus,
+    /// Installed Stremio add-ons.
+    pub addons: AddonsView,
+    /// The stream picker.
+    pub streams: StreamsView,
+    /// Title search.
+    pub title_search: TitleSearchView,
+    /// The open title page.
+    pub detail: DetailView,
+    /// Rows from add-on catalogs, for Discover.
+    pub addon_shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
+    /// Title id and video key of a direct (HTTP) stream playing now.
+    pub now_playing_direct: Option<(String, String)>,
+    /// Prefetch experiment results.
+    pub lab: LabView,
+    /// Subtitle search results.
+    pub subtitle_search: SubtitleSearchView,
+    /// Torrents waiting for the viewer to choose which videos to add.
+    pub choosing: Vec<FileChoice>,
+}
+
+impl Controller {
+    /// Library titles for Home and the Library page.
+    pub(super) fn title_views(&self) -> Vec<TitleView> {
+        self.library
+            .titles
+            .iter()
+            .map(|title| {
+                let downloads: Vec<&Download> = self.library.downloads_of(&title.id).collect();
+                let order = titles::watch_order(title, downloads.iter().copied());
+                let meta = title.metadata.clone().unwrap_or_default();
+                let up_next = titles::up_next(title, &order).map(|next| {
+                    let key = next.key().to_owned();
+                    let progress = title.progress.get(&key).cloned().unwrap_or_default();
+                    let episode = crate::library::parse_episode_key(&key)
+                        .and_then(|(s, e)| meta.episode(s, e));
+                    VideoRef {
+                        label: if title.kind == crate::library::TitleKind::Movie {
+                            String::new()
+                        } else {
+                            episode_label(&key)
+                        },
+                        name: episode
+                            .map(|e| e.name.clone())
+                            .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
+                        still_url: episode.and_then(|e| e.still_url.clone()),
+                        position_secs: progress.position_secs,
+                        duration_secs: progress.duration_secs,
+                        resume: matches!(next, titles::UpNext::Resume(_)),
+                        key,
+                    }
+                });
+                TitleView {
+                    id: title.id.clone(),
+                    kind: title.kind,
+                    name: if meta.title.is_empty() {
+                        title.name.clone()
+                    } else {
+                        meta.title.clone()
+                    },
+                    year: meta.year,
+                    overview: meta.overview.clone(),
+                    poster_url: meta.poster_url.clone(),
+                    backdrop_url: meta.backdrop_url,
+                    added_at: title.added_at,
+                    last_watched_at: title.last_watched_at,
+                    keep_downloaded: title.keep_downloaded,
+                    watchlist: title.watchlist,
+                    favorite: title.favorite,
+                    download: downloads
+                        .iter()
+                        .max_by_key(|d| d.added_at)
+                        .map(|d| d.id.clone()),
+                    bytes_on_disk: downloads.iter().map(|d| self.bytes_on_disk(&d.id)).sum(),
+                    up_next,
+                    watched: titles::watched_count(title, &order),
+                    total: order.len(),
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn publish(&mut self) {
+        self.last_publish = Instant::now();
+        let shows = self
+            .library
+            .downloads
+            .iter()
+            .map(|show| self.show_view(show))
+            .collect();
+        let adding = self.adding.iter().map(|s| shorten(s)).collect();
+        let lab = LabView {
+            summary: lab::summarize(&self.lab_records),
+            recent: self.lab_records.iter().rev().take(50).cloned().collect(),
+            current_strategy: self.strategy(),
+            log_path: self.lab_path.display().to_string(),
+        };
+        let titles = self.title_views();
+        self.snapshot.send_replace(Snapshot {
+            titles,
+            shows,
+            adding,
+            settings: self.library.settings.clone(),
+            player_ready: self.player.is_some(),
+            now_playing: self.playing.clone(),
+            last_error: self.last_error.clone(),
+            ready: true,
+            discover: self.discover.clone(),
+            server: self.server_status.clone(),
+            addons: self.addons_view(),
+            streams: self.streams.clone(),
+            title_search: self.title_search.clone(),
+            detail: self.detail_view(),
+            addon_shelves: self.addon_shelves.clone(),
+            now_playing_direct: self.playing_direct.clone(),
+            lab,
+            subtitle_search: self.subtitle_search.clone(),
+            choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
+        });
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "builds one view struct field by field"
+    )]
+    pub(super) fn show_view(&self, show: &Download) -> ShowView {
+        let info = parse_release_name(&show.name);
+        let title = self.library.title(&show.title_id);
+        let meta = title.and_then(|t| t.metadata.clone()).unwrap_or_default();
+        let mut view = ShowView {
+            lookahead: title.and_then(|t| t.lookahead),
+            id: show.id.clone(),
+            name: show.name.clone(),
+            source: show.source.clone(),
+            title: if meta.title.is_empty() {
+                info.title
+            } else {
+                meta.title
+            },
+            year: meta.year.or(info.year),
+            quality: info.quality,
+            is_series: false,
+            overview: meta.overview,
+            poster_url: meta.poster_url,
+            backdrop_url: meta.backdrop_url,
+            rating: meta.rating,
+            added_at: show.added_at,
+            last_watched_at: title.map_or(show.last_used_at, |t| t.last_watched_at),
+            next_up: None,
+            loading: true,
+            down_mibps: 0.0,
+            up_mibps: 0.0,
+            peers: 0,
+            seeders: 0,
+            connecting: 0,
+            seen: 0,
+            history: Vec::new(),
+            error: None,
+            episodes: Vec::new(),
+        };
+        let Some(loaded) = self.loaded.get(&show.id) else {
+            return view;
+        };
+        let stats = Engine::stats(&loaded.handle);
+        let wanted: HashSet<usize> = loaded
+            .handle
+            .only_files()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let playing = self
+            .playing
+            .as_ref()
+            .filter(|(s, _)| s == &show.id)
+            .map(|(_, f)| *f);
+        let maps = self.piece_cache.get(&show.id);
+        let torrent_id = loaded.handle.id();
+        let episodes = loaded
+            .videos
+            .iter()
+            .map(|v| {
+                let p = self
+                    .library
+                    .progress(&show.id, v.file_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let deleted = show.deleted.contains(&v.file_id);
+                let map = maps
+                    .and_then(|m| m.get(&v.file_id))
+                    .cloned()
+                    .unwrap_or_default();
+                let episode_meta = v
+                    .number
+                    .and_then(|n| title?.metadata.as_ref()?.episode(n.season, n.episode));
+                let read_head = self
+                    .engine
+                    .read_head(torrent_id, v.file_id)
+                    .map(|offset| ratio(offset, v.len));
+                EpisodeView {
+                    file_id: v.file_id,
+                    label: v.label(),
+                    file_name: v.file_name().to_owned(),
+                    size: v.len,
+                    downloaded: if deleted {
+                        0
+                    } else {
+                        stats.file_progress.get(v.file_id).copied().unwrap_or(0)
+                    },
+                    wanted: wanted.contains(&v.file_id) && !loaded.handle.is_paused(),
+                    watched: p.watched,
+                    deleted,
+                    playing: playing == Some(v.file_id),
+                    position_secs: p.position_secs,
+                    duration_secs: p.duration_secs,
+                    season: v.number.map(|n| n.season),
+                    episode: v.number.map(|n| n.episode),
+                    pieces: if deleted { Vec::new() } else { map.cells },
+                    piece_count: map.pieces,
+                    piece_len: map.piece_len,
+                    read_head,
+                    stream_url: stream_server::url(
+                        self.stream_addr,
+                        torrent_id,
+                        v.file_id,
+                        &v.path,
+                    ),
+                    title: episode_meta
+                        .map(|e| e.name.clone())
+                        .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
+                    still_url: episode_meta.and_then(|e| e.still_url.clone()),
+                }
+            })
+            .collect::<Vec<EpisodeView>>();
+        view.next_up = episodes
+            .iter()
+            .find(|e| e.playing)
+            .or_else(|| episodes.iter().find(|e| !e.watched))
+            .map(|e| e.file_id);
+        // Several videos, or even one whose name carries an episode number (a single
+        // episode picked from a season pack), make it a series.
+        view.is_series = episodes.len() > 1 || episodes.iter().any(|e| e.episode.is_some());
+        view.loading = self.loading.contains(&show.id);
+        view.down_mibps = stats.down_mibps;
+        view.up_mibps = stats.up_mibps;
+        view.peers = stats.peers;
+        view.seeders = stats.seeders;
+        view.connecting = stats.connecting;
+        view.seen = stats.seen;
+        view.history = self
+            .history
+            .get(&show.id)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default();
+        view.error = stats.error;
+        view.episodes = episodes;
+        view
+    }
+}

@@ -1,0 +1,399 @@
+//! Playing videos: the player's events, watched state and playback measurements.
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use anyhow::Context as _;
+
+use crate::engine::Engine;
+use crate::lab::{self, Measurement, PlayRecord};
+use crate::library::{now_secs, watch as titles};
+use crate::player::{Languages, PlayerEvent};
+use crate::stream_server;
+
+use super::{Controller, HISTORY_SECS, SwarmSample, episode_label, ratio};
+
+impl Controller {
+    /// Subtitle and audio languages for a title: its own choice, else Settings.
+    pub(super) fn languages_for(&self, title: Option<&crate::library::Title>) -> (String, String) {
+        let settings = &self.library.settings;
+        let pick = |own: Option<&String>, fallback: &String| {
+            own.filter(|l| !l.trim().is_empty())
+                .unwrap_or(fallback)
+                .clone()
+        };
+        (
+            pick(
+                title.and_then(|t| t.preferred_subtitle_lang.as_ref()),
+                &settings.subtitle_languages,
+            ),
+            pick(
+                title.and_then(|t| t.preferred_audio_lang.as_ref()),
+                &settings.audio_languages,
+            ),
+        )
+    }
+
+    pub(super) async fn play_direct(
+        &mut self,
+        title: &crate::library::Title,
+        video_key: &str,
+        url: &str,
+        allow_local: bool,
+    ) -> anyhow::Result<()> {
+        let parsed = reqwest::Url::parse(url).context("the stream's link isn't valid")?;
+        // Only http(s) to an allowed address, never a local file; mpv follows the
+        // redirects that CDNs and debrid links use.
+        crate::indexer::guard::check(&parsed, allow_local)
+            .await
+            .map_err(|e| anyhow::anyhow!("won't open that stream: {e}"))?;
+        let Some(player) = &self.player else {
+            anyhow::bail!("the video player didn't start; check that mpv is installed");
+        };
+        let start = title.progress.get(video_key).map_or(0.0, |p| {
+            if p.watched || p.position_secs < 15.0 {
+                0.0
+            } else {
+                p.position_secs - 5.0
+            }
+        });
+        let label = format!("{} — {}", title.name, episode_label(video_key));
+        let (subtitles, audio) = self.languages_for(Some(title));
+        player.load(
+            url,
+            start,
+            &label,
+            &[],
+            &Languages {
+                subtitles: &subtitles,
+                audio: &audio,
+            },
+        )?;
+        self.finish_measurement();
+        self.playing = None;
+        self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
+        self.position_trusted = false;
+        self.streams.message = None;
+        // A streamed title joins the library so its progress is kept.
+        let mut saved = title.clone();
+        saved.added_at = now_secs();
+        self.library.add_title(saved);
+        if let Some(title) = self.library.title_mut(&title.id) {
+            title.last_watched_at = now_secs();
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Progress for a direct stream goes straight onto its title's episode.
+    pub(super) fn handle_direct_player(&mut self, event: &PlayerEvent) {
+        let Some((title_id, key)) = self.playing_direct.clone() else {
+            return;
+        };
+        if matches!(event, PlayerEvent::Started) {
+            self.position_trusted = true;
+            return;
+        }
+        let threshold = self.library.settings.watched_threshold;
+        let trusted = self.position_trusted;
+        let Some(title) = self.library.title_mut(&title_id) else {
+            return;
+        };
+        let progress = title.progress.entry(key).or_default();
+        match *event {
+            PlayerEvent::Position { secs } if trusted => {
+                progress.record_position(secs, threshold, now_secs());
+                self.dirty = true;
+            }
+            PlayerEvent::Duration { secs } => {
+                progress.duration_secs = secs;
+                self.dirty = true;
+            }
+            PlayerEvent::Finished => {
+                progress.watched = true;
+                progress.position_secs = 0.0;
+                progress.last_watched_at = now_secs();
+                self.playing_direct = None;
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
+        let Some((show, file_id)) = self.playing.clone() else {
+            self.handle_direct_player(&event);
+            return Ok(());
+        };
+        let threshold = self.library.settings.watched_threshold;
+        if let Some((m_show, m_file, m)) = self.measurement.as_mut()
+            && *m_show == show
+            && *m_file == file_id
+        {
+            match event {
+                PlayerEvent::Started => m.on_started(Instant::now()),
+                PlayerEvent::Position { secs } => m.on_position(secs),
+                PlayerEvent::Buffering { stalled } => m.on_buffering(stalled, Instant::now()),
+                _ => {}
+            }
+        }
+        match event {
+            PlayerEvent::Started => self.position_trusted = true,
+            PlayerEvent::Buffering { .. } => {}
+            PlayerEvent::Position { .. } if !self.position_trusted => {}
+            PlayerEvent::Position { secs } => {
+                let crossed =
+                    self.progress_mut(&show, file_id)?
+                        .record_position(secs, threshold, now_secs());
+                // Saved on the next tick (at most once a second), so the spot survives restarts.
+                self.dirty = true;
+                if crossed {
+                    self.apply_plan(&show).await?;
+                }
+            }
+            PlayerEvent::Duration { secs } => {
+                self.progress_mut(&show, file_id)?.duration_secs = secs;
+                self.dirty = true;
+            }
+            PlayerEvent::Finished => {
+                self.finish_measurement();
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.watched = true;
+                entry.position_secs = 0.0;
+                entry.last_watched_at = now_secs();
+                self.dirty = true;
+                let next = self.loaded.get(&show).and_then(|l| {
+                    let index = l.videos.iter().position(|v| v.file_id == file_id)?;
+                    l.videos.get(index + 1).map(|v| v.file_id)
+                });
+                match next {
+                    Some(next) if self.library.settings.autoplay_next => {
+                        self.play(&show, next).await?;
+                    }
+                    _ => {
+                        self.playing = None;
+                        self.apply_plan(&show).await?;
+                    }
+                }
+            }
+            PlayerEvent::Closed => {
+                self.finish_measurement();
+                self.playing = None;
+                self.save();
+                self.apply_plan(&show).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a second of swarm stats and refreshes piece maps for every loaded torrent.
+    pub(super) fn sample_swarms(&mut self) {
+        for (id, loaded) in &self.loaded {
+            let stats = Engine::stats(&loaded.handle);
+            let history = self.history.entry(id.clone()).or_default();
+            history.push_back(SwarmSample {
+                down_mibps: stats.down_mibps,
+                up_mibps: stats.up_mibps,
+                peers: stats.peers,
+                seeders: stats.seeders,
+                connecting: stats.connecting,
+            });
+            while history.len() > HISTORY_SECS {
+                history.pop_front();
+            }
+            let files: Vec<usize> = loaded.videos.iter().map(|v| v.file_id).collect();
+            self.piece_cache.insert(
+                id.clone(),
+                self.engine.piece_maps(&loaded.handle, &files, 240),
+            );
+        }
+        self.history.retain(|id, _| self.loaded.contains_key(id));
+        self.piece_cache
+            .retain(|id, _| self.loaded.contains_key(id));
+        self.last_revive
+            .retain(|id, _| self.loaded.contains_key(id));
+    }
+
+    /// Closes the current playback measurement and logs it.
+    pub(super) fn finish_measurement(&mut self) {
+        let Some((_, _, measurement)) = self.measurement.take() else {
+            return;
+        };
+        let record = measurement.finish(Instant::now());
+        if let Err(e) = lab::append(&self.lab_path, &record) {
+            self.last_error = Some(format!("couldn't save lab record: {e:#}"));
+        }
+        self.lab_records.push(record);
+    }
+
+    pub(super) fn strategy(&self) -> String {
+        lab::strategy_label(
+            self.library.settings.lookahead,
+            self.library.settings.prefetch_whole_show,
+        )
+    }
+
+    pub(super) async fn play(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
+        if self.player.is_none() {
+            anyhow::bail!(
+                "the video player didn't start; check that mpv is installed (`brew install mpv`) and restart Sajilo"
+            );
+        }
+        if self.loading.contains(show) {
+            self.pending_play = Some((show.to_owned(), file_id));
+            return Ok(());
+        }
+        let now = now_secs();
+        if let Some(download) = self.library.download_mut(show) {
+            download.last_used_at = now;
+        }
+        if let Some(title) = self.library.title_of_mut(show) {
+            title.last_watched_at = now;
+            self.dirty = true;
+        }
+        // A torrent that stopped on an error (a full disk, say) is started again
+        // first; otherwise every read of the stream fails and mpv closes at once.
+        self.revive_failed(true).await;
+        let was_deleted = self.library.is_deleted(show, file_id);
+        if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
+            // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
+            if let Some(player) = &self.player {
+                player.stop()?;
+            }
+            self.playing = None;
+            self.pending_play = Some((show.to_owned(), file_id));
+            return self
+                .reload_show(show, &handle, &BTreeSet::from([file_id]))
+                .await;
+        }
+        self.playing_direct = None;
+        let previous = self.playing.replace((show.to_owned(), file_id));
+        self.apply_plan(show).await?;
+        if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
+            self.apply_plan(&previous_show).await?;
+        }
+        if !self.loaded.contains_key(show) {
+            // Still loading; play once it is ready, and keep mpv silent meanwhile.
+            if let Some(player) = &self.player {
+                player.stop()?;
+            }
+            self.pending_play = self.playing.take();
+            return Ok(());
+        }
+
+        let loaded = self.loaded.get(show).context("show is not loaded")?;
+        let video = loaded
+            .videos
+            .iter()
+            .find(|v| v.file_id == file_id)
+            .context("no such episode")?;
+        let torrent_id = loaded.handle.id();
+        let url = stream_server::url(self.stream_addr, torrent_id, file_id, &video.path);
+        let subtitle_urls: Vec<String> = loaded
+            .subtitles
+            .get(&file_id)
+            .map(|subs| {
+                subs.iter()
+                    .map(|s| stream_server::url(self.stream_addr, torrent_id, s.file_id, &s.path))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name = self
+            .display_name(show)
+            .context("show is not in the library")?;
+        let title = format!("{name} — {}", video.label());
+        let start = self.library.progress(show, file_id).map_or(0.0, |p| {
+            let near_end = p.duration_secs > 0.0
+                && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
+            if p.watched || near_end || p.position_secs < 15.0 {
+                0.0
+            } else {
+                p.position_secs - 5.0
+            }
+        });
+
+        let stats = Engine::stats(&loaded.handle);
+        let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
+        let record = PlayRecord {
+            at: now_secs(),
+            title: name,
+            episode: video.label(),
+            strategy: self.strategy(),
+            file_size: video.len,
+            ready_fraction: ratio(downloaded, video.len),
+            down_mibps_at_start: stats.down_mibps,
+            ..PlayRecord::default()
+        };
+        self.position_trusted = false;
+        let measurement = Measurement::new(record, Instant::now(), start);
+        self.finish_measurement();
+        self.measurement = Some((show.to_owned(), file_id, measurement));
+
+        let (subtitles, audio) = self.languages_for(self.library.title_of(show));
+        if let Some(player) = &self.player {
+            let languages = Languages {
+                subtitles: &subtitles,
+                audio: &audio,
+            };
+            player.load(&url, start, &title, &subtitle_urls, &languages)?;
+        }
+        Ok(())
+    }
+
+    /// Marks one video, or every known one, watched or unwatched.
+    pub(super) async fn set_video_watched(
+        &mut self,
+        title_id: &str,
+        video_key: Option<&str>,
+        watched: bool,
+    ) -> anyhow::Result<()> {
+        let Some(title) = self.library.title(title_id) else {
+            return Ok(());
+        };
+        let keys = video_key.map_or_else(
+            || titles::watch_order(title, self.library.downloads_of(title_id)),
+            |k| vec![k.to_owned()],
+        );
+        let now = now_secs();
+        if let Some(title) = self.library.title_mut(title_id) {
+            for key in keys {
+                let entry = title.progress.entry(key).or_default();
+                entry.watched = watched;
+                entry.position_secs = 0.0;
+                entry.last_watched_at = now;
+            }
+            title.last_watched_at = now;
+        }
+        self.dirty = true;
+        let ids: Vec<String> = self
+            .library
+            .downloads_of(title_id)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in ids {
+            self.apply_plan(&id).await?;
+        }
+        Ok(())
+    }
+
+    /// What is playing, as a Stremio video id (`tt…` or `tt…:1:2`), when its title
+    /// has an `IMDb` id.
+    pub(super) fn playing_video(&self) -> Option<(crate::library::TitleKind, String)> {
+        let (title, key) = if let Some((download, file)) = &self.playing {
+            let key = self.library.download(download)?.video_key(*file);
+            (self.library.title_of(download)?, key)
+        } else {
+            let (title, key) = self.playing_direct.as_ref()?;
+            (self.library.title(title)?, key.clone())
+        };
+        let imdb = title
+            .imdb_id
+            .clone()
+            .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()))?;
+        let video_id = match crate::library::parse_episode_key(&key) {
+            Some((season, episode)) => format!("{imdb}:{season}:{episode}"),
+            None => imdb,
+        };
+        Some((title.kind, video_id))
+    }
+}

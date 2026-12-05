@@ -1,0 +1,523 @@
+//! Adding torrents to the library, planning their downloads, and removing them.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+
+use crate::engine::{Engine, TorrentHandle};
+use crate::episode::match_subtitles;
+use crate::library::{Download, now_secs};
+use crate::planner::{self, EpisodeState, Policy};
+
+use super::{Added, ChoiceFile, Controller, FileChoice, Loaded, TitleList, shorten};
+
+impl Controller {
+    pub(super) fn spawn_add(&self, source: String) {
+        let engine = self.engine.clone();
+        let tx = self.added_tx.clone();
+        tokio::spawn(async move {
+            let result = engine.add(&source).await;
+            let _closed_receiver_is_fine = tx.send(Added { source, result }).await;
+        });
+    }
+
+    /// The title's name, else the torrent's.
+    pub(super) fn display_name(&self, download_id: &str) -> Option<String> {
+        self.library
+            .title_of(download_id)
+            .map(|t| t.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| self.library.download(download_id).map(|d| d.name.clone()))
+    }
+
+    pub(super) fn show_for_source(&self, source: &str) -> Option<String> {
+        self.library
+            .downloads
+            .iter()
+            .find(|s| s.source == source)
+            .map(|s| s.id.clone())
+    }
+
+    pub(super) async fn handle_added(&mut self, added: Added) -> anyhow::Result<()> {
+        self.adding.retain(|s| s != &added.source);
+        let handle = match added.result {
+            Ok(handle) => handle,
+            Err(e) => {
+                let known = self
+                    .library
+                    .downloads
+                    .iter()
+                    .find(|s| s.source == added.source)
+                    .map(|s| s.id.clone());
+                if let Some(id) = known {
+                    self.loading.remove(&id);
+                }
+                self.stream_targets.remove(&added.source);
+                return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
+            }
+        };
+        if self.inspecting.remove(&added.source) {
+            let videos = Engine::videos(&handle)?;
+            if videos.len() > 1 {
+                let id = handle.info_hash().as_string();
+                let kept = self.library.download(&id).and_then(|s| s.files.clone());
+                let choice = FileChoice {
+                    source: added.source.clone(),
+                    name: handle.name().unwrap_or_else(|| id.clone()),
+                    preselected: kept.map_or_else(
+                        || videos.iter().map(|v| v.file_id).collect(),
+                        |k| k.into_iter().collect(),
+                    ),
+                    files: videos
+                        .iter()
+                        .map(|v| ChoiceFile {
+                            file_id: v.file_id,
+                            path: v.path.clone(),
+                            episode: v.number.map(|_| v.label()),
+                            len: v.len,
+                        })
+                        .collect(),
+                };
+                self.choosing.retain(|(c, _)| c.source != added.source);
+                self.choosing.push((choice, handle));
+                return Ok(());
+            }
+        }
+        self.register(&added.source, handle, None).await
+    }
+
+    /// Removes a torrent that was only loaded to look inside, unless something else uses it.
+    pub(super) async fn drop_unused(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        let id = handle.info_hash().as_string();
+        if self.library.download(&id).is_none() {
+            self.engine.remove(handle, false).await?;
+        }
+        Ok(())
+    }
+
+    /// Puts a loaded torrent into the library (if new), plans its downloads, and
+    /// plays it when a stream or a pending play was waiting for it.
+    ///
+    /// `files` replaces the show's chosen videos when given.
+    pub(super) async fn register(
+        &mut self,
+        source: &str,
+        handle: TorrentHandle,
+        files: Option<std::collections::BTreeSet<usize>>,
+    ) -> anyhow::Result<()> {
+        let id = handle.info_hash().as_string();
+        self.loading.remove(&id);
+        // Taken now, so a failure below doesn't leave it behind.
+        let stream_target = self.stream_targets.remove(source);
+        let mut videos = Engine::videos(&handle)?;
+        let name = handle.name().unwrap_or_else(|| id.clone());
+
+        // Magnets need peers just to learn the file list; keep a .torrent instead so
+        // the show loads instantly on the next start, even with nobody online.
+        if let Some(download) = self.library.download(&id)
+            && download.source.starts_with("magnet:")
+            && let Some(kept) = self
+                .cache_magnet(&download.source.clone(), &handle, &id)
+                .await
+        {
+            if let Some(download) = self.library.download_mut(&id) {
+                download.source = kept;
+            }
+            self.dirty = true;
+        }
+        if self.library.download(&id).is_none() {
+            let title = stream_target.as_ref().map(|t| t.title.clone());
+            let mut source = self.keep_source(source, &id).await?;
+            if source.starts_with("magnet:")
+                && let Some(kept) = self.cache_magnet(&source, &handle, &id).await
+            {
+                source = kept;
+            }
+            self.library.add_download(
+                Download {
+                    id: id.clone(),
+                    name,
+                    source,
+                    added_at: now_secs(),
+                    ..Download::default()
+                },
+                title,
+            );
+            self.dirty = true;
+        }
+        if let (Some(files), Some(download)) = (files, self.library.download_mut(&id)) {
+            download.files = Some(files);
+            self.dirty = true;
+        }
+        // Which episode each file is, from all its videos (also moves progress an
+        // older library kept by file index).
+        if self.library.map_files(&id, &videos) {
+            self.dirty = true;
+        }
+        if let Some(keep) = self.library.download(&id).and_then(|d| d.files.as_ref()) {
+            videos.retain(|v| keep.contains(&v.file_id));
+        }
+        let subtitles = match_subtitles(&videos, &Engine::files(&handle)?);
+        self.loaded.insert(
+            id.clone(),
+            Loaded {
+                handle,
+                videos,
+                subtitles,
+            },
+        );
+        self.request_metadata(&id);
+        self.apply_plan(&id).await?;
+        if let Some(target) = stream_target {
+            return self.finish_stream(&id, source, target).await;
+        }
+        if let Some((show, file_id)) = self.pending_play.take() {
+            if show == id {
+                self.play(&show, file_id).await?;
+            } else {
+                self.pending_play = Some((show, file_id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Local `.torrent` files are copied into the data folder so the show still loads
+    /// after the original is moved or deleted.
+    pub(super) async fn keep_source(&self, source: &str, id: &str) -> anyhow::Result<String> {
+        let path = Path::new(source);
+        if source.contains("://")
+            || source.starts_with("magnet:")
+            || path.starts_with(&self.torrents_dir)
+        {
+            return Ok(source.to_owned());
+        }
+        tokio::fs::create_dir_all(&self.torrents_dir).await?;
+        let kept = self.torrents_dir.join(format!("{id}.torrent"));
+        tokio::fs::copy(path, &kept)
+            .await
+            .with_context(|| format!("saving a copy of {source}"))?;
+        Ok(kept.to_string_lossy().into_owned())
+    }
+
+    /// Writes a `.torrent` for a magnet-added torrent (its info plus the magnet's
+    /// trackers) and returns its path, or `None` when that is not possible.
+    pub(super) async fn cache_magnet(
+        &self,
+        magnet: &str,
+        handle: &TorrentHandle,
+        id: &str,
+    ) -> Option<String> {
+        let bytes = crate::webseed::torrent_file(
+            &Engine::info_bytes(handle)?,
+            &crate::webseed::magnet_trackers(magnet),
+        );
+        tokio::fs::create_dir_all(&self.torrents_dir).await.ok()?;
+        let kept = self.torrents_dir.join(format!("{id}.torrent"));
+        tokio::fs::write(&kept, bytes).await.ok()?;
+        Some(kept.to_string_lossy().into_owned())
+    }
+
+    pub(super) async fn apply_all_plans(&mut self) -> anyhow::Result<()> {
+        let ids: Vec<String> = self.loaded.keys().cloned().collect();
+        let mut first_error = None;
+        for id in ids {
+            if let Err(e) = self.apply_plan(&id).await {
+                first_error.get_or_insert(e);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Selects the files the planner wants and deletes the ones it is done with.
+    pub(super) async fn apply_plan(&mut self, show_id: &str) -> anyhow::Result<()> {
+        let (Some(loaded), Some(title)) =
+            (self.loaded.get(show_id), self.library.title_of(show_id))
+        else {
+            return Ok(());
+        };
+        let states: Vec<EpisodeState> = loaded
+            .videos
+            .iter()
+            .map(|v| EpisodeState {
+                file_id: v.file_id,
+                watched: self
+                    .library
+                    .progress(show_id, v.file_id)
+                    .is_some_and(|p| p.watched),
+                deleted: self.library.is_deleted(show_id, v.file_id),
+            })
+            .collect();
+        // An episode waiting to play (its torrent is reloading) counts as playing, so
+        // it is downloaded rather than cleaned up again.
+        let playing = self
+            .playing
+            .as_ref()
+            .or(self.pending_play.as_ref())
+            .filter(|(s, _)| s == show_id)
+            .map(|(_, f)| *f);
+        let settings = &self.library.settings;
+        let lookahead = title.lookahead.unwrap_or(if settings.prefetch_whole_show {
+            usize::MAX
+        } else {
+            settings.lookahead
+        });
+        let plan = planner::plan(
+            &states,
+            playing,
+            Policy {
+                lookahead,
+                delete_watched: settings.delete_watched && !title.keep_downloaded,
+            },
+        );
+        let handle = loaded.handle.clone();
+
+        // A cleaned-up episode only comes back when the viewer plays it (see `play`);
+        // reviving it here re-added the torrent every tick and fought the cleanup.
+        let deleted: HashSet<usize> = states
+            .iter()
+            .filter(|s| s.deleted)
+            .map(|s| s.file_id)
+            .collect();
+
+        // Subtitle files are tiny; fetch them along with their episodes.
+        let mut download: HashSet<usize> = plan
+            .download
+            .iter()
+            .copied()
+            .filter(|f| !deleted.contains(f))
+            .collect();
+        for file_id in &plan.download {
+            if let Some(subs) = loaded.subtitles.get(file_id) {
+                download.extend(subs.iter().map(|s| s.file_id));
+            }
+        }
+        self.engine.select_files(&handle, &download).await?;
+        for file_id in plan.delete {
+            Engine::delete_file(&handle, file_id).await?;
+            tracing::info!(show = show_id, file_id, "deleted watched episode");
+            if let Some(download) = self.library.download_mut(show_id) {
+                download.deleted.insert(file_id);
+            }
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// librqbit still believes it has a deleted file's pieces, so to download it again
+    /// the torrent is removed (keeping files) and added back, which re-checks the data.
+    pub(super) async fn reload_show(
+        &mut self,
+        show_id: &str,
+        handle: &TorrentHandle,
+        revive: &BTreeSet<usize>,
+    ) -> anyhow::Result<()> {
+        if let Some(download) = self.library.download_mut(show_id) {
+            for file_id in revive {
+                download.deleted.remove(file_id);
+            }
+        }
+        self.dirty = true;
+        self.loaded.remove(show_id);
+        self.loading.insert(show_id.to_owned());
+        self.engine.remove(handle, false).await?;
+        let source = self
+            .library
+            .download(show_id)
+            .context("show is not in the library")?
+            .source
+            .clone();
+        self.spawn_add(source);
+        Ok(())
+    }
+
+    /// Starts again any torrent that stopped on an error, at most every 30 seconds
+    /// each (or right away when `now`), and tells the viewer what went wrong.
+    pub(super) async fn revive_failed(&mut self, now: bool) {
+        let failed: Vec<(String, TorrentHandle, String)> = self
+            .loaded
+            .iter()
+            .filter_map(|(id, loaded)| {
+                let error = Engine::stats(&loaded.handle).error?;
+                Some((id.clone(), loaded.handle.clone(), error))
+            })
+            .collect();
+        for (id, handle, error) in failed {
+            let due = now
+                || self
+                    .last_revive
+                    .get(&id)
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+            if !due {
+                continue;
+            }
+            self.last_revive.insert(id.clone(), Instant::now());
+            let disk_full = error.contains("ENOSPC") || error.contains("No space left");
+            self.last_error = Some(if disk_full {
+                format!(
+                    "Your disk is full, so downloading stopped. Free some space on the drive with {} and Sajilo carries on by itself.",
+                    self.library.settings.download_dir.display()
+                )
+            } else {
+                format!("A download stopped: {error}. Retrying…")
+            });
+            match self.engine.resume(&handle).await {
+                Ok(()) => tracing::info!(show = %id, "restarted a torrent after an error"),
+                Err(e) => tracing::warn!(show = %id, error = %e, "couldn't restart a torrent"),
+            }
+        }
+    }
+
+    pub(super) fn set_title_list(&mut self, title_id: &str, list: TitleList, on: bool) {
+        if on
+            && self.library.title(title_id).is_none()
+            && let Some(title) = self
+                .detail
+                .title
+                .as_ref()
+                .filter(|_| self.detail.id == title_id)
+        {
+            let mut title = title.clone();
+            title.added_at = now_secs();
+            self.library.add_title(title);
+        }
+        let Some(title) = self.library.title_mut(title_id) else {
+            return;
+        };
+        match list {
+            TitleList::Watchlist => title.watchlist = on,
+            TitleList::Favorites => title.favorite = on,
+        }
+        // A title kept only for a list leaves the library with it.
+        let unused = !title.watchlist
+            && !title.favorite
+            && title.progress.is_empty()
+            && self.library.downloads_of(title_id).next().is_none();
+        if unused {
+            self.library.remove_title(title_id);
+        }
+        self.dirty = true;
+    }
+
+    pub(super) async fn remove_title(
+        &mut self,
+        title_id: &str,
+        delete_files: bool,
+    ) -> anyhow::Result<()> {
+        let ids: Vec<String> = self
+            .library
+            .downloads_of(title_id)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in ids {
+            self.remove_show(&id, delete_files).await?;
+        }
+        self.library.remove_title(title_id);
+        if self
+            .playing_direct
+            .as_ref()
+            .is_some_and(|(t, _)| t == title_id)
+        {
+            self.playing_direct = None;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Bytes a download's videos take on disk now.
+    pub(super) fn bytes_on_disk(&self, download_id: &str) -> u64 {
+        let Some(loaded) = self.loaded.get(download_id) else {
+            return 0;
+        };
+        let stats = Engine::stats(&loaded.handle);
+        loaded
+            .videos
+            .iter()
+            .filter(|v| !self.library.is_deleted(download_id, v.file_id))
+            .map(|v| stats.file_progress.get(v.file_id).copied().unwrap_or(0))
+            .sum()
+    }
+
+    /// Deletes the least recently used downloads once they pass the size limit in
+    /// Settings. A title keeps its progress; only its files go.
+    pub(super) async fn clean_cache(&mut self) -> anyhow::Result<()> {
+        let limit_gb = self.library.settings.cache_limit_gb;
+        if limit_gb == 0 {
+            return Ok(());
+        }
+        let busy: HashSet<&str> = self
+            .playing
+            .iter()
+            .chain(self.pending_play.iter())
+            .map(|(s, _)| s.as_str())
+            .chain(self.loading.iter().map(String::as_str))
+            .collect();
+        let cached: Vec<planner::Cached<'_>> = self
+            .library
+            .downloads
+            .iter()
+            .map(|d| {
+                let title = self.library.title(&d.title_id);
+                planner::Cached {
+                    id: &d.id,
+                    bytes: self.bytes_on_disk(&d.id),
+                    last_used_at: d
+                        .last_used_at
+                        .max(d.added_at)
+                        .max(title.map_or(0, |t| t.last_watched_at)),
+                    pinned: busy.contains(d.id.as_str())
+                        || title.is_some_and(|t| t.keep_downloaded),
+                }
+            })
+            .collect();
+        let gone: Vec<String> = planner::evict(&cached, u64::from(limit_gb) * 1_000_000_000)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for id in gone {
+            tracing::info!(download = %id, "cache over its limit; deleting the least recently used download");
+            if let Some(loaded) = self.loaded.remove(&id) {
+                self.engine.remove(&loaded.handle, true).await?;
+            }
+            if let Some(download) = self.library.evict_download(&id)
+                && Path::new(&download.source).starts_with(&self.torrents_dir)
+            {
+                let _already_gone_is_fine = tokio::fs::remove_file(&download.source).await;
+            }
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn remove_show(
+        &mut self,
+        show_id: &str,
+        delete_files: bool,
+    ) -> anyhow::Result<()> {
+        if self.playing.as_ref().is_some_and(|(s, _)| s == show_id) {
+            self.playing = None;
+        }
+        if let Some(loaded) = self.loaded.remove(show_id) {
+            self.engine.remove(&loaded.handle, delete_files).await?;
+        }
+        if let Some(show) = self.library.remove_download(show_id) {
+            self.stream_targets.remove(&show.source);
+            if Path::new(&show.source).starts_with(&self.torrents_dir) {
+                let _already_gone_is_fine = tokio::fs::remove_file(&show.source).await;
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub(super) fn progress_mut(
+        &mut self,
+        show: &str,
+        file_id: usize,
+    ) -> anyhow::Result<&mut crate::library::Progress> {
+        self.library
+            .progress_mut(show, file_id)
+            .context("show is not in the library")
+    }
+}

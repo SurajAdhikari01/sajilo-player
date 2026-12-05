@@ -1,0 +1,826 @@
+//! The app's brain: one async loop that owns the torrents, the player and the library.
+//!
+//! The window sends [`Command`]s and reads the latest [`Snapshot`]. After every
+//! command, player event and once a second, the controller re-runs the
+//! [`planner`](crate::planner) for each show, so the download window follows what is
+//! being watched and finished episodes are cleaned up.
+
+mod addons;
+mod catalog;
+mod library;
+mod playback;
+mod streams;
+mod view;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use tokio::sync::{mpsc, watch};
+
+use crate::engine::{Engine, PieceMap, TorrentHandle};
+use crate::episode::{SubtitleFile, VideoFile};
+use crate::indexer;
+use crate::lab::{self, Measurement, PlayRecord};
+use crate::library::{Library, now_secs};
+use crate::metadata::{self, Kind, Metadata};
+use crate::player::{Player, PlayerEvent};
+use crate::stream_server;
+use crate::subtitles::{self, SubtitleHit};
+
+pub use view::{
+    AddonView, AddonsView, ChoiceFile, Command, DetailView, DiscoverView, EpisodeView, FileChoice,
+    HISTORY_SECS, LabView, LocalVideo, ServerStatus, ShowView, Snapshot, StreamRequest,
+    StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView, VideoRef,
+};
+
+/// A stream being added: which title and episode it is for.
+#[derive(Debug, Clone)]
+struct StreamTarget {
+    title: crate::library::Title,
+    video_key: String,
+    file_idx: Option<usize>,
+}
+
+enum CatalogReply {
+    /// An add-on manifest fetched to install (`None`) or update (`Some(id)`).
+    AddonManifest {
+        url: String,
+        allow_local: bool,
+        updating: Option<String>,
+        result: Result<crate::addon::Manifest, String>,
+    },
+    AddonTested(String, Result<String, String>),
+    Streams(String, String, crate::streams::Found),
+    Titles(String, crate::discovery::Found),
+    TitleDetails(String, anyhow::Result<crate::library::Title>),
+    AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
+    StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
+    TmdbShelves(anyhow::Result<Vec<(String, Vec<crate::discovery::TitleCard>)>>),
+    SubtitleSearch(anyhow::Result<Vec<SubtitleHit>>),
+    /// A subtitle ready to load: a saved file's path or a checked link.
+    SubtitleDownload(i64, anyhow::Result<String>),
+}
+
+struct Loaded {
+    handle: TorrentHandle,
+    videos: Vec<VideoFile>,
+    /// Subtitle files in the torrent, keyed by the video they belong to.
+    subtitles: HashMap<usize, Vec<SubtitleFile>>,
+}
+
+struct Added {
+    source: String,
+    result: anyhow::Result<TorrentHandle>,
+}
+
+/// Runs the controller until the command channel closes.
+///
+/// Library and saved torrents live in `data_dir`.
+///
+/// # Errors
+/// Fails when the library cannot be read, or the torrent session or stream server
+/// cannot start.
+pub async fn run(
+    data_dir: PathBuf,
+    commands: mpsc::Receiver<Command>,
+    snapshot: watch::Sender<Snapshot>,
+    player: Result<Player, String>,
+    player_rx: mpsc::Receiver<PlayerEvent>,
+) -> anyhow::Result<()> {
+    let library_path = data_dir.join("library.json");
+    let loaded = Library::load(&library_path)?;
+    if let Some(report) = &loaded.migrated {
+        tracing::info!("library migrated to version 2:\n{report}");
+    }
+    let library = loaded.library;
+    let engine = Engine::start(
+        library.settings.download_dir.clone(),
+        data_dir.join("session"),
+    )
+    .await?;
+    engine
+        .forget_others(&library.downloads.iter().map(|d| d.id.clone()).collect())
+        .await;
+    let stream_addr = stream_server::start(engine.clone()).await?;
+    let (added_tx, added_rx) = mpsc::channel(16);
+    let (meta_tx, meta_rx) = mpsc::channel(16);
+    let (catalog_tx, catalog_rx) = mpsc::channel(8);
+    let lab_path = data_dir.join("lab").join("plays.jsonl");
+    let subtitles_dir = data_dir.join("subtitles");
+    let lab_records = lab::load(&lab_path).unwrap_or_default();
+
+    let mut controller = Controller {
+        engine,
+        stream_addr,
+        library,
+        library_path,
+        torrents_dir: data_dir.join("torrents"),
+        loaded: HashMap::new(),
+        loading: HashSet::new(),
+        adding: Vec::new(),
+        last_error: player
+            .as_ref()
+            .err()
+            .map(|e| format!("Video player unavailable: {e}")),
+        player: player.ok(),
+        playing: None,
+        pending_play: None,
+        dirty: false,
+        snapshot,
+        added_tx,
+        meta_tx,
+        meta_requested: HashSet::new(),
+        catalog_tx,
+        discover: DiscoverView::default(),
+        history: HashMap::new(),
+        piece_cache: HashMap::new(),
+        lab_path,
+        lab_records,
+        measurement: None,
+        last_publish: Instant::now(),
+        last_cleanup: Instant::now(),
+        last_revive: HashMap::new(),
+        subtitles_dir,
+        subtitle_search: SubtitleSearchView::default(),
+        position_trusted: false,
+        inspecting: HashSet::new(),
+        choosing: Vec::new(),
+        addons: crate::addon::store::AddonStore::load(&data_dir.join("addons.json"))
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "couldn't read the add-on list; starting empty");
+                crate::addon::store::AddonStore::default()
+            }),
+        addons_path: data_dir.join("addons.json"),
+        streams: StreamsView::default(),
+        title_search: TitleSearchView::default(),
+        detail: DetailView::default(),
+        addon_shelves: Vec::new(),
+        addon_shelves_loading: false,
+        stream_targets: HashMap::new(),
+        playing_direct: None,
+        addon_install: false,
+        addon_busy: Vec::new(),
+        addon_message: None,
+        addon_tests: HashMap::new(),
+        server: None,
+        server_config: watch::Sender::new(crate::torznab_server::Config::default()),
+        server_status: ServerStatus::default(),
+    };
+    controller.sync_server().await;
+    let saved: Vec<(String, String)> = controller
+        .library
+        .downloads
+        .iter()
+        .map(|s| (s.id.clone(), s.source.clone()))
+        .collect();
+    for (id, source) in saved {
+        controller.loading.insert(id);
+        controller.spawn_add(source);
+    }
+    controller
+        .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
+        .await;
+    controller.finish_measurement();
+    controller.save();
+    Ok(())
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent in-flight and state flags of the event loop"
+)]
+struct Controller {
+    title_search: TitleSearchView,
+    detail: DetailView,
+    addon_shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
+    addon_shelves_loading: bool,
+    streams: StreamsView,
+    /// Stream torrents being added, by source.
+    stream_targets: HashMap<String, StreamTarget>,
+    /// Title id and video key of a direct stream playing now.
+    playing_direct: Option<(String, String)>,
+    addons: crate::addon::store::AddonStore,
+    addons_path: PathBuf,
+    addon_install: bool,
+    addon_busy: Vec<String>,
+    addon_message: Option<(bool, String)>,
+    addon_tests: HashMap<String, Result<String, String>>,
+    /// Sajilo's Torznab API while it runs.
+    server: Option<crate::torznab_server::Running>,
+    /// What the API searches with; follows Settings.
+    server_config: watch::Sender<crate::torznab_server::Config>,
+    server_status: ServerStatus,
+    engine: Engine,
+    stream_addr: SocketAddr,
+    library: Library,
+    library_path: PathBuf,
+    torrents_dir: PathBuf,
+    loaded: HashMap<String, Loaded>,
+    /// Shows already in the library that are being (re)loaded.
+    loading: HashSet<String>,
+    /// New links being resolved; not in the library yet.
+    adding: Vec<String>,
+    player: Option<Player>,
+    playing: Option<(String, usize)>,
+    pending_play: Option<(String, usize)>,
+    dirty: bool,
+    last_error: Option<String>,
+    snapshot: watch::Sender<Snapshot>,
+    added_tx: mpsc::Sender<Added>,
+    meta_tx: mpsc::Sender<(String, anyhow::Result<Option<Metadata>>)>,
+    meta_requested: HashSet<String>,
+    catalog_tx: mpsc::Sender<CatalogReply>,
+    discover: DiscoverView,
+    history: HashMap<String, VecDeque<SwarmSample>>,
+    /// Piece maps per show, refreshed once a second.
+    piece_cache: HashMap<String, HashMap<usize, PieceMap>>,
+    lab_path: PathBuf,
+    lab_records: Vec<PlayRecord>,
+    measurement: Option<(String, usize, Measurement)>,
+    subtitles_dir: PathBuf,
+    subtitle_search: SubtitleSearchView,
+    last_publish: Instant,
+    /// When the download cache was last trimmed to its size limit.
+    last_cleanup: Instant,
+    /// When each failed torrent was last started again.
+    last_revive: HashMap<String, Instant>,
+    /// Links the viewer added by hand, whose videos they get to pick once loaded.
+    inspecting: HashSet<String>,
+    /// Loaded torrents waiting on that pick.
+    choosing: Vec<(FileChoice, TorrentHandle)>,
+    /// The current file has shown its first frame, so positions are real (not the 0
+    /// mpv reports before jumping to the resume point).
+    position_trusted: bool,
+}
+
+impl Controller {
+    async fn event_loop(
+        &mut self,
+        mut commands: mpsc::Receiver<Command>,
+        mut player_rx: mpsc::Receiver<PlayerEvent>,
+        mut added_rx: mpsc::Receiver<Added>,
+        mut meta_rx: mpsc::Receiver<(String, anyhow::Result<Option<Metadata>>)>,
+        mut catalog_rx: mpsc::Receiver<CatalogReply>,
+    ) {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.publish();
+        loop {
+            let result = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => self.handle_command(command).await,
+                    None => break,
+                },
+                Some(event) = player_rx.recv() => self.handle_player(event).await,
+                Some(added) = added_rx.recv() => self.handle_added(added).await,
+                Some((id, found)) = meta_rx.recv() => self.handle_metadata(&id, found),
+                Some(reply) = catalog_rx.recv() => self.handle_catalog(reply).await,
+                _ = tick.tick() => self.on_tick().await,
+            };
+            if let Err(e) = result {
+                tracing::warn!(error = format!("{e:#}"), "controller");
+                self.last_error = Some(format!("{e:#}"));
+            }
+            // mpv reports the position many times a second; four snapshots a second
+            // are plenty for the window.
+            if self.last_publish.elapsed() >= Duration::from_millis(250) {
+                self.publish();
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one flat match arm per command reads better than splitting it"
+    )]
+    async fn handle_command(&mut self, command: Command) -> anyhow::Result<()> {
+        match command {
+            Command::Add(source) => {
+                let source = source.trim().to_owned();
+                if source.is_empty() {
+                    return Ok(());
+                }
+                self.last_error = None;
+                self.adding.push(source.clone());
+                self.inspecting.insert(source.clone());
+                self.spawn_add(source);
+            }
+            Command::ConfirmAdd { source, files } => {
+                let Some(index) = self.choosing.iter().position(|(c, _)| c.source == source) else {
+                    return Ok(());
+                };
+                let (_, handle) = self.choosing.remove(index);
+                if files.is_empty() {
+                    self.stream_targets.remove(&source);
+                    return self.drop_unused(&handle).await;
+                }
+                // Picked by hand for a stream: that file is the episode.
+                if let Some(target) = self.stream_targets.get_mut(&source) {
+                    target.file_idx = files.first().copied();
+                }
+                self.register(&source, handle, Some(files.into_iter().collect()))
+                    .await?;
+            }
+            Command::CancelAdd(source) => {
+                self.stream_targets.remove(&source);
+                if let Some(index) = self.choosing.iter().position(|(c, _)| c.source == source) {
+                    let (_, handle) = self.choosing.remove(index);
+                    self.drop_unused(&handle).await?;
+                }
+            }
+            Command::Play { show, file_id } => {
+                self.last_error = None;
+                self.play(&show, file_id).await?;
+            }
+            Command::SetWatched {
+                show,
+                file_id,
+                watched,
+            } => {
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.watched = watched;
+                entry.last_watched_at = now_secs();
+                if !watched {
+                    entry.position_secs = 0.0;
+                }
+                self.dirty = true;
+                self.apply_plan(&show).await?;
+            }
+            Command::DeleteEpisode { show, file_id } => {
+                let handle = self
+                    .loaded
+                    .get(&show)
+                    .context("show is still loading")?
+                    .handle
+                    .clone();
+                Engine::delete_file(&handle, file_id).await?;
+                let entry = self.progress_mut(&show, file_id)?;
+                entry.watched = true;
+                entry.last_watched_at = now_secs();
+                if let Some(download) = self.library.download_mut(&show) {
+                    download.deleted.insert(file_id);
+                }
+                self.dirty = true;
+                self.apply_plan(&show).await?;
+            }
+            Command::RemoveShow { show, delete_files } => {
+                self.remove_show(&show, delete_files).await?;
+            }
+            Command::StopPlayback => {
+                if let Some(player) = &self.player {
+                    player.stop()?;
+                }
+            }
+            Command::SetShowLookahead { show, lookahead } => {
+                if let Some(title) = self.library.title_of_mut(&show) {
+                    title.lookahead = lookahead;
+                    self.dirty = true;
+                }
+                self.apply_plan(&show).await?;
+            }
+            Command::UpdateSettings(settings) => {
+                let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
+                self.library.settings = settings;
+                if key_changed {
+                    self.discover = DiscoverView::default();
+                    self.meta_requested.clear();
+                    let ids: Vec<String> = self.loaded.keys().cloned().collect();
+                    for id in ids {
+                        self.request_metadata(&id);
+                    }
+                }
+                self.dirty = true;
+                self.sync_server().await;
+                self.apply_all_plans().await?;
+            }
+            Command::FindStreams(request) => self.find_streams(*request),
+            Command::SearchTitles(query) => self.search_titles(&query),
+            Command::SetKeepDownloaded { title, keep } => {
+                if let Some(t) = self.library.title_mut(&title) {
+                    t.keep_downloaded = keep;
+                    self.dirty = true;
+                }
+                let ids: Vec<String> = self
+                    .library
+                    .downloads_of(&title)
+                    .map(|d| d.id.clone())
+                    .collect();
+                for id in ids {
+                    self.apply_plan(&id).await?;
+                }
+            }
+            Command::SetVideoWatched {
+                title,
+                video_key,
+                watched,
+            } => {
+                self.set_video_watched(&title, video_key.as_deref(), watched)
+                    .await?;
+            }
+            Command::RemoveTitle {
+                title,
+                delete_files,
+            } => self.remove_title(&title, delete_files).await?,
+            Command::SetTitleList { title, list, on } => self.set_title_list(&title, list, on),
+            Command::OpenTitle(card) => self.open_title(&card),
+            Command::PlayStream { request, candidate } => {
+                self.last_error = None;
+                self.play_stream(*request, *candidate).await?;
+            }
+            Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
+                Ok(url) => {
+                    self.addon_install = true;
+                    self.addon_message = None;
+                    self.fetch_manifest(url, allow_local, None);
+                }
+                Err(why) => self.addon_message = Some((false, why)),
+            },
+            Command::UpdateAddon(id) => {
+                if let Some(addon) = self.addons.get(&id) {
+                    let (url, allow_local) = (addon.manifest_url.clone(), addon.allow_local);
+                    self.addon_busy.push(id.clone());
+                    self.fetch_manifest(url, allow_local, Some(id));
+                }
+            }
+            Command::RemoveAddon(id) => {
+                if self.addons.remove(&id) {
+                    self.addon_tests.remove(&id);
+                    self.addon_shelves.clear();
+                    self.save_addons();
+                }
+            }
+            Command::SetAddonEnabled { id, enabled } => {
+                if let Some(addon) = self.addons.get_mut(&id) {
+                    addon.enabled = enabled;
+                    self.addon_shelves.clear();
+                    self.save_addons();
+                }
+            }
+            Command::TestAddon(id) => {
+                if let Some(addon) = self.addons.get(&id).cloned() {
+                    self.addon_busy.push(id.clone());
+                    let tx = self.catalog_tx.clone();
+                    tokio::spawn(async move {
+                        let result = test_addon(&addon).await;
+                        let _closed_receiver_is_fine =
+                            tx.send(CatalogReply::AddonTested(id, result)).await;
+                    });
+                }
+            }
+            Command::SearchSubtitles(query) => {
+                let key = self
+                    .library
+                    .settings
+                    .opensubtitles_api_key
+                    .trim()
+                    .to_owned();
+                self.subtitle_search = SubtitleSearchView::default();
+                // Add-ons that serve subtitles for what is playing are asked too.
+                let addon_ask = self.playing_video().map(|(kind, video_id)| {
+                    let addons: Vec<subtitles::AddonSource> = self
+                        .addons
+                        .serving("subtitles", kind.stremio(), &video_id)
+                        .map(|a| subtitles::AddonSource {
+                            name: a.manifest.name.clone(),
+                            base: a.base(),
+                            allow_local: a.allow_local,
+                        })
+                        .collect();
+                    (kind, video_id, addons)
+                });
+                let has_addons = addon_ask.as_ref().is_some_and(|(_, _, a)| !a.is_empty());
+                if key.is_empty() && !has_addons {
+                    self.subtitle_search.error = Some(
+                        "Add a free OpenSubtitles API key in Settings, or install a subtitles add-on, to search subtitles."
+                            .to_owned(),
+                    );
+                    return Ok(());
+                }
+                self.subtitle_search.loading = true;
+                let tx = self.catalog_tx.clone();
+                tokio::spawn(async move {
+                    let online = async {
+                        if key.is_empty() {
+                            Ok(Vec::new())
+                        } else {
+                            subtitles::search(&key, &query).await
+                        }
+                    };
+                    let from_addons = async {
+                        match addon_ask {
+                            Some((kind, video_id, addons)) if !addons.is_empty() => {
+                                subtitles::from_addons(
+                                    addons,
+                                    kind.stremio(),
+                                    &video_id,
+                                    &query.languages,
+                                )
+                                .await
+                            }
+                            _ => Vec::new(),
+                        }
+                    };
+                    let (online, from_addons) = tokio::join!(online, from_addons);
+                    // OpenSubtitles first (sorted by downloads), then add-ons; an
+                    // OpenSubtitles failure only matters when add-ons found nothing.
+                    let found = match online {
+                        Ok(mut hits) => {
+                            hits.extend(from_addons);
+                            Ok(hits)
+                        }
+                        Err(_) if !from_addons.is_empty() => Ok(from_addons),
+                        Err(e) => Err(e),
+                    };
+                    let _closed_receiver_is_fine =
+                        tx.send(CatalogReply::SubtitleSearch(found)).await;
+                });
+            }
+            Command::DownloadSubtitle(hit) => {
+                let key = self
+                    .library
+                    .settings
+                    .opensubtitles_api_key
+                    .trim()
+                    .to_owned();
+                self.subtitle_search.loading = true;
+                self.subtitle_search.error = None;
+                let allow_local = hit.url.is_some()
+                    && self
+                        .addons
+                        .addons
+                        .iter()
+                        .any(|a| a.allow_local && a.manifest.name == hit.source);
+                let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
+                tokio::spawn(async move {
+                    let saved = match &hit.url {
+                        // An add-on's subtitle: mpv fetches the link itself, once it is
+                        // known to point somewhere allowed.
+                        Some(url) => match reqwest::Url::parse(url) {
+                            Ok(parsed) => crate::indexer::guard::check(&parsed, allow_local)
+                                .await
+                                .map(|_| url.clone())
+                                .map_err(|e| anyhow::anyhow!("won't open that subtitle: {e}")),
+                            Err(_) => Err(anyhow::anyhow!("the subtitle's link isn't valid")),
+                        },
+                        None => subtitles::download(&key, &hit, &dir)
+                            .await
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    };
+                    let _closed_receiver_is_fine = tx
+                        .send(CatalogReply::SubtitleDownload(hit.file_id, saved))
+                        .await;
+                });
+            }
+            Command::LoadDiscover => {
+                self.load_addon_shelves();
+                self.load_tmdb_shelves();
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
+        match reply {
+            CatalogReply::AddonManifest {
+                url,
+                allow_local,
+                updating,
+                result,
+            } => {
+                self.addon_finished_manifest(url, allow_local, updating, result);
+                return Ok(());
+            }
+            CatalogReply::Streams(title_id, video_key, found) => {
+                self.streams_found(&title_id, &video_key, found);
+                return Ok(());
+            }
+            CatalogReply::Titles(query, found) => {
+                if query == self.title_search.query {
+                    self.title_search.loading = false;
+                    self.title_search.results = found.results;
+                    self.title_search.failures = found.failures;
+                }
+                return Ok(());
+            }
+            CatalogReply::TitleDetails(id, found) => {
+                self.title_details(&id, found);
+                return Ok(());
+            }
+            CatalogReply::AddonShelves(rows) => {
+                self.addon_shelves_loading = false;
+                self.addon_shelves = rows;
+                return Ok(());
+            }
+            CatalogReply::StreamLink(target, resolved) => {
+                return self.stream_link(*target, resolved).await;
+            }
+            CatalogReply::AddonTested(id, result) => {
+                self.addon_busy.retain(|b| *b != id);
+                self.addon_tests.insert(id, result);
+                return Ok(());
+            }
+            _ => {}
+        }
+        match reply {
+            CatalogReply::TmdbShelves(Ok(shelves)) => {
+                self.discover.loading = false;
+                self.discover.shelves = shelves;
+            }
+            CatalogReply::TmdbShelves(Err(e)) => {
+                self.discover.loading = false;
+                self.discover.error = Some(format!("Couldn't reach TMDB: {e:#}"));
+            }
+            CatalogReply::SubtitleSearch(found) => {
+                self.subtitle_search.loading = false;
+                match found {
+                    Ok(results) if results.is_empty() => {
+                        self.subtitle_search.error = Some(
+                            "No subtitles found. Try a shorter search or another language."
+                                .to_owned(),
+                        );
+                    }
+                    Ok(results) => self.subtitle_search.results = results,
+                    Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+                }
+            }
+            CatalogReply::SubtitleDownload(file_id, saved) => {
+                self.subtitle_search.loading = false;
+                let added = saved.and_then(|path| {
+                    self.player.as_ref().map_or_else(
+                        || Err(anyhow::anyhow!("the video player isn't running")),
+                        |player| player.add_subtitle(&path),
+                    )
+                });
+                match added {
+                    Ok(()) => self.subtitle_search.added = Some(file_id),
+                    Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+                }
+            }
+            // Handled above, or a search that is no longer current.
+            CatalogReply::AddonManifest { .. }
+            | CatalogReply::AddonTested(..)
+            | CatalogReply::Streams(..)
+            | CatalogReply::Titles(..)
+            | CatalogReply::TitleDetails(..)
+            | CatalogReply::AddonShelves(..)
+            | CatalogReply::StreamLink(..) => {}
+        }
+        Ok(())
+    }
+
+    async fn on_tick(&mut self) -> anyhow::Result<()> {
+        self.sample_swarms();
+        self.apply_all_plans().await?;
+        self.revive_failed(false).await;
+        if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
+            self.last_cleanup = Instant::now();
+            self.clean_cache().await?;
+        }
+        if self.dirty {
+            self.save();
+        }
+        self.publish();
+        Ok(())
+    }
+
+    fn save(&mut self) {
+        match self.library.save(&self.library_path) {
+            Ok(()) => self.dirty = false,
+            Err(e) => self.last_error = Some(format!("couldn't save library: {e:#}")),
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a 0–1 fraction for display"
+)]
+fn ratio(part: u64, whole: u64) -> f32 {
+    if whole == 0 {
+        0.0
+    } else {
+        (part as f64 / whole as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Keeps long magnet links readable in messages.
+fn shorten(source: &str) -> String {
+    if let Some(name) = source
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("dn="))
+    {
+        return name.replace(['+', '.'], " ");
+    }
+    if source.chars().count() > 60 {
+        format!("{}…", source.chars().take(60).collect::<String>())
+    } else {
+        source.to_owned()
+    }
+}
+
+/// TMDB names episodes it has no title for "Episode 7"; that adds nothing.
+fn is_placeholder_name(name: &str) -> bool {
+    name.strip_prefix("Episode ")
+        .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// TMDB first when there is a key (retrying without the year, then adding episode
+/// names for a series), falling back to the key-free sources.
+async fn find_metadata(
+    key: Option<&str>,
+    title: &str,
+    year: Option<u16>,
+    kind: Kind,
+    seasons: &[u32],
+) -> anyhow::Result<Option<Metadata>> {
+    if let Some(key) = key {
+        let mut found = metadata::lookup(key, title, year, kind).await;
+        if matches!(found, Ok(None)) && year.is_some() {
+            found = metadata::lookup(key, title, None, kind).await;
+        }
+        match found {
+            Ok(Some(mut meta)) => {
+                if let Some(id) = meta.tmdb_id {
+                    match metadata::lookup_imdb_id(key, kind, id).await {
+                        Ok(imdb) => meta.imdb_id = imdb,
+                        Err(e) => tracing::warn!(error = %e, "TMDB external ids"),
+                    }
+                }
+                if let (Kind::Tv, Some(id)) = (kind, meta.tmdb_id) {
+                    match metadata::lookup_episodes(key, id, seasons).await {
+                        Ok(episodes) => meta.episodes = episodes,
+                        Err(e) => tracing::warn!(error = %e, "TMDB episode names"),
+                    }
+                }
+                return Ok(Some(meta));
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "TMDB lookup failed; trying TVmaze/Wikipedia"),
+        }
+    }
+    metadata::lookup_free(title, year, kind).await
+}
+
+/// Checks that an add-on still answers: its manifest, then its first browsable
+/// catalog if it has one.
+async fn test_addon(addon: &crate::addon::store::InstalledAddon) -> Result<String, String> {
+    let manifest = crate::addon::client::manifest(&addon.manifest_url, addon.allow_local)
+        .await
+        .map_err(|e| e.to_string())?;
+    let resources = manifest.resource_names().join(", ");
+    let Some(catalog) = manifest.catalogs.iter().find(|c| c.browsable()) else {
+        return Ok(format!("Manifest OK · serves {resources}"));
+    };
+    let base = addon.base();
+    let target = crate::addon::client::Target {
+        base: &base,
+        allow_local: addon.allow_local,
+    };
+    let titles = target
+        .catalog(&catalog.kind, &catalog.id, &[])
+        .await
+        .map_err(|e| {
+            format!(
+                "manifest OK, but the “{}” catalog failed: {e}",
+                catalog.name
+            )
+        })?;
+    Ok(format!(
+        "OK · serves {resources} · “{}” has {} titles",
+        catalog.name,
+        titles.len()
+    ))
+}
+
+/// `4:2` → `S04E02`; `movie` → `the film`; anything else as is.
+fn episode_label(video_key: &str) -> String {
+    crate::library::parse_episode_key(video_key).map_or_else(
+        || {
+            if video_key == crate::library::MOVIE_KEY {
+                "the film".to_owned()
+            } else {
+                video_key.to_owned()
+            }
+        },
+        |(season, episode)| format!("S{season:02}E{episode:02}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorten_prefers_magnet_display_name() {
+        assert_eq!(
+            shorten("magnet:?xt=urn:btih:abc&dn=My.Show.S01&tr=x"),
+            "My Show S01"
+        );
+        assert_eq!(shorten("/tmp/a.torrent"), "/tmp/a.torrent");
+        assert!(shorten(&"x".repeat(100)).ends_with('…'));
+    }
+}
