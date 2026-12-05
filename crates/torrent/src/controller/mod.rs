@@ -148,7 +148,7 @@ pub async fn run(
         subtitles_dir: data_dir.join("subtitles"),
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
-        tracks: TrackState::default(),
+        file: FileState::default(),
         inspecting: HashSet::new(),
         choosing: Vec::new(),
         addons: crate::addon::store::AddonStore::load(&data_dir.join("addons.json"))
@@ -257,17 +257,21 @@ struct Controller {
     /// The current file has shown its first frame, so positions are real (not the 0
     /// mpv reports before jumping to the resume point).
     position_trusted: bool,
-    tracks: TrackState,
+    file: FileState,
 }
 
-/// The playing file's tracks.
+/// What mpv told about the playing file.
 #[derive(Default)]
-struct TrackState {
-    /// As mpv last reported them.
-    list: Vec<crate::player::Track>,
+struct FileState {
+    /// Its tracks, as mpv last reported them.
+    tracks: Vec<crate::player::Track>,
     /// The title's remembered tracks were applied, so later switches are the
     /// viewer's own.
     settled: bool,
+    /// Its chapters.
+    chapters: Vec<crate::player::Chapter>,
+    /// Its length in seconds; 0 until known.
+    duration: f64,
 }
 
 impl Controller {

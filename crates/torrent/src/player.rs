@@ -39,6 +39,91 @@ pub enum PlayerEvent {
     /// The file's audio, subtitle and video tracks, or which of them is selected,
     /// changed.
     Tracks(Vec<Track>),
+    /// The file's chapters became known.
+    Chapters(Vec<Chapter>),
+}
+
+/// A chapter of the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    /// Where it starts, in seconds.
+    pub start: f64,
+    /// Its name; often empty or just "Chapter 2".
+    pub title: String,
+}
+
+/// The parts of a file worth skipping, found from its chapter names.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Marks {
+    /// The opening titles, as (start, end) seconds.
+    pub intro: Option<(f64, f64)>,
+    /// Where the end credits start.
+    pub credits: Option<f64>,
+}
+
+/// Longest an opening can run; a longer "intro" chapter is part of the episode.
+const MAX_INTRO_SECS: f64 = 300.0;
+
+/// Finds the opening and the end credits among a file's chapters.
+///
+/// `duration` is the file's length, 0 when not yet known. Releases name these
+/// chapters variously: `Intro`, `Opening`, `OP` and `Opening Credits`; `Credits`,
+/// `Outro`, `Ending` and `ED`.
+#[must_use]
+pub fn marks(chapters: &[Chapter], duration: f64) -> Marks {
+    let name = |c: &Chapter| c.title.trim().to_lowercase();
+    let in_first_half = |t: f64| duration <= 0.0 || t < duration * 0.5;
+    let intro = chapters.iter().enumerate().find_map(|(i, chapter)| {
+        let title = name(chapter);
+        let opening = [
+            "op",
+            "intro",
+            "opening",
+            "theme",
+            "title sequence",
+            "main title",
+        ]
+        .contains(&title.as_str())
+            || title.contains("intro")
+            || title.starts_with("opening");
+        if !opening || !in_first_half(chapter.start) {
+            return None;
+        }
+        let end = chapters.get(i + 1).map(|next| next.start)?;
+        (end > chapter.start && end - chapter.start <= MAX_INTRO_SECS)
+            .then_some((chapter.start, end))
+    });
+    let credits = chapters
+        .iter()
+        .rev()
+        .find(|chapter| {
+            let title = name(chapter);
+            let closing = ["ed", "end", "ending", "outro"].contains(&title.as_str())
+                || title.contains("credit") && !title.contains("opening")
+                || title.contains("outro")
+                || title.starts_with("ending");
+            closing && chapter.start > 0.0 && !in_first_half(chapter.start)
+        })
+        .map(|chapter| chapter.start);
+    Marks { intro, credits }
+}
+
+/// Reads mpv's `chapter-list`, given as JSON.
+#[must_use]
+pub fn parse_chapters(json: &str) -> Vec<Chapter> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Raw {
+        time: f64,
+        title: String,
+    }
+    let raw: Vec<Raw> = serde_json::from_str(json).unwrap_or_default();
+    raw.into_iter()
+        .map(|r| Chapter {
+            start: r.time,
+            title: r.title,
+        })
+        .collect()
 }
 
 /// What a track carries.
@@ -399,6 +484,7 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("idle-active", Format::Flag, 5),
     // Node properties arrive as JSON when observed as strings.
     ("track-list", Format::String, 6),
+    ("chapter-list", Format::String, 7),
 ];
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
@@ -574,6 +660,9 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
             ("idle-active", PropertyData::Flag(true)) => Some(PlayerEvent::Closed),
             ("track-list", PropertyData::Str(json)) => {
                 Some(PlayerEvent::Tracks(parse_tracks(json)))
+            }
+            ("chapter-list", PropertyData::Str(json)) => {
+                Some(PlayerEvent::Chapters(parse_chapters(json)))
             }
             _ => None,
         },
@@ -783,5 +872,77 @@ mod tests {
             TrackSignature::of(&external).map(|s| s.title),
             Some(String::new())
         );
+    }
+
+    fn chapters(list: &[(f64, &str)]) -> Vec<Chapter> {
+        list.iter()
+            .map(|&(start, title)| Chapter {
+                start,
+                title: title.to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_chapter_list() {
+        let json = r#"[{"title":"Intro","time":0.0},{"title":"Part A","time":90.5}]"#;
+        assert_eq!(
+            parse_chapters(json),
+            chapters(&[(0.0, "Intro"), (90.5, "Part A")])
+        );
+        assert_eq!(
+            map_event(&change("chapter-list", PropertyData::Str("[]"))),
+            Some(PlayerEvent::Chapters(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn finds_anime_openings_and_endings() {
+        let list = chapters(&[
+            (0.0, "Prologue"),
+            (95.0, "OP"),
+            (185.0, "Part A"),
+            (700.0, "Part B"),
+            (1290.0, "ED"),
+            (1380.0, "Preview"),
+        ]);
+        assert_eq!(
+            marks(&list, 1420.0),
+            Marks {
+                intro: Some((95.0, 185.0)),
+                credits: Some(1290.0),
+            }
+        );
+    }
+
+    #[test]
+    fn finds_western_intros_and_credits() {
+        let list = chapters(&[
+            (0.0, "Recap"),
+            (40.0, "Opening Credits"),
+            (100.0, "Episode"),
+            (2500.0, "End Credits"),
+        ]);
+        assert_eq!(
+            marks(&list, 2600.0),
+            Marks {
+                intro: Some((40.0, 100.0)),
+                credits: Some(2500.0),
+            }
+        );
+    }
+
+    #[test]
+    fn ignores_chapters_that_say_nothing_or_sit_in_the_wrong_place() {
+        let numbered = chapters(&[(0.0, "Chapter 1"), (600.0, "Chapter 2")]);
+        assert_eq!(marks(&numbered, 1200.0), Marks::default());
+        // An "intro" that runs 20 minutes is the episode, and one that is the last
+        // chapter has no end.
+        let long = chapters(&[(0.0, "Intro"), (1200.0, "Credits")]);
+        assert_eq!(marks(&long, 1300.0).intro, None);
+        assert_eq!(marks(&long, 1300.0).credits, Some(1200.0));
+        // Credits in the first half are opening credits, not the end.
+        let early = chapters(&[(0.0, "Cold open"), (60.0, "Credits"), (120.0, "Story")]);
+        assert_eq!(marks(&early, 2400.0).credits, None);
     }
 }

@@ -568,6 +568,8 @@ pub struct Snapshot {
     pub subtitle_search: SubtitleSearchView,
     /// Torrents waiting for the viewer to choose which videos to add.
     pub choosing: Vec<FileChoice>,
+    /// The opening and end credits of what is playing, from its chapters.
+    pub marks: crate::player::Marks,
 }
 
 impl Controller {
@@ -664,6 +666,7 @@ impl Controller {
             detail: self.detail_view(),
             addon_shelves: self.addon_shelves.clone(),
             now_playing_direct: self.playing_direct.clone(),
+            marks: crate::player::marks(&self.file.chapters, self.file.duration),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),

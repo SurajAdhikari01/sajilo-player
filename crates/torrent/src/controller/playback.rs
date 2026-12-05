@@ -73,7 +73,7 @@ impl Controller {
         self.playing = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.position_trusted = false;
-        self.forget_tracks();
+        self.forget_file();
         self.streams.message = None;
         // A streamed title joins the library so its progress is kept.
         let mut saved = title.clone();
@@ -128,6 +128,14 @@ impl Controller {
                 self.on_tracks(tracks);
                 return Ok(());
             }
+            PlayerEvent::Chapters(chapters) => {
+                self.file.chapters = chapters;
+                return Ok(());
+            }
+            PlayerEvent::Duration { secs } => {
+                self.file.duration = secs;
+                event
+            }
             other => other,
         };
         let Some((show, file_id)) = self.playing.clone() else {
@@ -151,7 +159,7 @@ impl Controller {
                 self.position_trusted = true;
                 self.settle_tracks();
             }
-            PlayerEvent::Buffering { .. } | PlayerEvent::Tracks(_) => {}
+            PlayerEvent::Buffering { .. } | PlayerEvent::Tracks(_) | PlayerEvent::Chapters(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
                 let crossed =
@@ -198,9 +206,9 @@ impl Controller {
         Ok(())
     }
 
-    /// A new file is loading: its tracks are not known yet.
-    fn forget_tracks(&mut self) {
-        self.tracks = super::TrackState::default();
+    /// A new file is loading: its tracks and chapters are not known yet.
+    fn forget_file(&mut self) {
+        self.file = super::FileState::default();
     }
 
     /// The title playing now, streamed or downloaded.
@@ -215,8 +223,8 @@ impl Controller {
     /// mpv listed the tracks again: once the title's remembered tracks are applied,
     /// a switch is the viewer's choice and is remembered for the title.
     fn on_tracks(&mut self, tracks: Vec<Track>) {
-        let before = std::mem::replace(&mut self.tracks.list, tracks);
-        if !self.tracks.settled {
+        let before = std::mem::replace(&mut self.file.tracks, tracks);
+        if !self.file.settled {
             self.settle_tracks();
             return;
         }
@@ -224,7 +232,7 @@ impl Controller {
             return;
         };
         if let Some(title) = self.library.title_mut(&id)
-            && title.tracks.learn(&before, &self.tracks.list)
+            && title.tracks.learn(&before, &self.file.tracks)
         {
             tracing::debug!(title = %id, memory = ?title.tracks, "remembered tracks");
             self.dirty = true;
@@ -234,17 +242,17 @@ impl Controller {
     /// Switches a newly started file to the title's remembered tracks, once both its
     /// first frame and its track list are in.
     fn settle_tracks(&mut self) {
-        if self.tracks.settled || !self.position_trusted || self.tracks.list.is_empty() {
+        if self.file.settled || !self.position_trusted || self.file.tracks.is_empty() {
             return;
         }
-        self.tracks.settled = true;
+        self.file.settled = true;
         let Some(title) = self
             .playing_title_id()
             .and_then(|id| self.library.title(&id))
         else {
             return;
         };
-        let selection = title.tracks.selection(&self.tracks.list);
+        let selection = title.tracks.selection(&self.file.tracks);
         if selection == Selection::default() {
             return;
         }
@@ -252,7 +260,7 @@ impl Controller {
             return;
         };
         match player.select(selection) {
-            Ok(()) => selection.apply_to(&mut self.tracks.list),
+            Ok(()) => selection.apply_to(&mut self.file.tracks),
             Err(e) => tracing::warn!(error = format!("{e:#}"), "choosing remembered tracks"),
         }
     }
@@ -396,7 +404,7 @@ impl Controller {
             ..PlayRecord::default()
         };
         self.position_trusted = false;
-        self.forget_tracks();
+        self.forget_file();
         let measurement = Measurement::new(record, Instant::now(), start);
         self.finish_measurement();
         self.measurement = Some((show.to_owned(), file_id, measurement));

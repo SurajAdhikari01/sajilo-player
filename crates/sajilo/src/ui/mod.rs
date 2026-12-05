@@ -1493,6 +1493,7 @@ impl eframe::App for SajiloApp {
         let has_next = next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
         let fit = snap.settings.video_fit;
+        let marks = snap.marks;
         if let Some(mpv) = self.mpv
             && self.applied_fit != Some(fit)
         {
@@ -1607,6 +1608,7 @@ impl eframe::App for SajiloApp {
                                             slot: &slot,
                                             floating,
                                             moving,
+                                            marks,
                                         });
                                     title_page::show(
                                         ui,
@@ -1653,6 +1655,7 @@ impl eframe::App for SajiloApp {
                 slot: &unused,
                 floating: false,
                 moving,
+                marks,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)

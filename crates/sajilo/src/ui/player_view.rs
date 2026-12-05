@@ -48,6 +48,8 @@ pub struct VideoFrame<'a> {
     pub floating: bool,
     /// The video is moving between places; keep the controls out of the way.
     pub moving: bool,
+    /// The opening and end credits, from the file's chapters.
+    pub marks: torrent::player::Marks,
 }
 
 /// One episode in the player's episode list.
@@ -162,7 +164,10 @@ pub fn show(
             .animate_bool_with_time(ui.scope_id().with("controls"), show_controls, 0.2);
     lift_subtitles(ui, mpv, rect, if compact { 0.0 } else { opacity });
     if !compact && video.has_next && !video.moving {
-        next_episode_prompt(ui, rect, mpv, &status, opacity, &mut actions);
+        next_episode_prompt(ui, rect, video.marks, &status, opacity, &mut actions);
+    }
+    if !compact && !video.moving {
+        skip_intro_prompt(ui, rect, mpv, video.marks, &status, opacity);
     }
     if opacity <= 0.0 {
         if fullscreen {
@@ -975,25 +980,18 @@ fn chapters(mpv: &Mpv) -> Vec<(f64, String)> {
 /// credits chapter.
 const CREDITS_FALLBACK_SECS: f64 = 45.0;
 
-/// Where the end credits start: a chapter named like credits or an outro, else a
-/// fixed time before the end. `None` while the length is unknown.
-fn credits_start(mpv: &Mpv, duration: f64) -> Option<f64> {
+/// Where the end credits start: the credits chapter the core found, else a fixed
+/// time before the end. `None` while the length is unknown.
+fn credits_start(marks: torrent::player::Marks, duration: f64) -> Option<f64> {
     if duration <= 0.0 {
         return None;
     }
-    let marked = chapters(mpv).into_iter().rev().find(|(time, title)| {
-        let title = title.to_lowercase();
-        *time > duration * 0.5
-            && ["credit", "outro", "ending", "end ", "ed"]
-                .iter()
-                .any(|k| title == *k || title.contains(k.trim_end()) && *k != "ed")
-    });
     let fallback = if duration > 600.0 {
         CREDITS_FALLBACK_SECS
     } else {
         15.0
     };
-    Some(marked.map_or(duration - fallback, |(time, _)| time))
+    Some(marks.credits.unwrap_or(duration - fallback))
 }
 
 /// A "Next episode" button in the bottom-right corner during the end credits, with
@@ -1002,12 +1000,12 @@ fn credits_start(mpv: &Mpv, duration: f64) -> Option<f64> {
 fn next_episode_prompt(
     ui: &Ui,
     rect: Rect,
-    mpv: &Mpv,
+    marks: torrent::player::Marks,
     status: &Status,
     controls: f32,
     actions: &mut Vec<PlayerAction>,
 ) {
-    let Some(start) = credits_start(mpv, status.duration) else {
+    let Some(start) = credits_start(marks, status.duration) else {
         return;
     };
     let showing = status.position >= start && status.position < status.duration - 0.5;
@@ -1074,6 +1072,74 @@ fn next_episode_prompt(
     );
     if showing && response.clicked() {
         actions.push(PlayerAction::NextEpisode);
+    }
+}
+
+/// A "Skip intro" button in the bottom-right corner during the opening, which jumps
+/// to its end. It rides above the control bar while that shows.
+fn skip_intro_prompt(
+    ui: &Ui,
+    rect: Rect,
+    mpv: &Mpv,
+    marks: torrent::player::Marks,
+    status: &Status,
+    controls: f32,
+) {
+    let Some((start, end)) = marks.intro else {
+        return;
+    };
+    let showing = status.position >= start && status.position < end - 1.0;
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(ui.scope_id().with("intro-prompt"), showing, 0.25);
+    if t <= 0.0 {
+        return;
+    }
+    let size = vec2(156.0, 48.0);
+    let lift = 96.0f32.mul_add(controls, 28.0);
+    let min = pos2(
+        rect.right() - size.x - 28.0,
+        12.0f32.mul_add(1.0 - t, rect.bottom() - size.y - lift),
+    );
+    let button = Rect::from_min_size(min, size);
+    let response = ui
+        .interact(button, ui.scope_id().with("skip-intro"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Jump past the opening");
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let painter = ui.painter();
+    painter.rect_filled(
+        button,
+        12,
+        Color32::from_rgb(20, 20, 24).gamma_multiply((0.08f32.mul_add(hover, 0.92)) * t),
+    );
+    painter.rect_stroke(
+        button,
+        12,
+        Stroke::new(
+            1.0,
+            Color32::WHITE.gamma_multiply(0.25f32.mul_add(hover, 0.25) * t),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        pos2(button.left() + 26.0, button.center().y),
+        Align2::CENTER_CENTER,
+        icons::icon(Icon::SkipForward),
+        FontId::proportional(18.0),
+        Color32::WHITE.gamma_multiply(t),
+    );
+    painter.text(
+        pos2(button.left() + 46.0, button.center().y),
+        Align2::LEFT_CENTER,
+        "Skip intro",
+        FontId::proportional(16.0),
+        Color32::WHITE.gamma_multiply(t),
+    );
+    if showing && response.clicked() {
+        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
 }
 
