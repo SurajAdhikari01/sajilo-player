@@ -58,6 +58,8 @@ pub struct Settings {
     /// Quality profiles; the one with id [`crate::planner::DEFAULT_PROFILE`] is
     /// used for titles without their own.
     pub profiles: Vec<crate::planner::QualityProfile>,
+    /// How subtitles look, unless a title has its own style.
+    pub subtitle_style: crate::player::SubtitleStyle,
     /// Even out loud and quiet passages (mpv's `dynaudnorm`), for dialogue that is
     /// hard to hear between loud scenes.
     pub level_loudness: bool,
@@ -121,6 +123,7 @@ impl Default for Settings {
             autoplay_next: true,
             auto_play: false,
             profiles: vec![crate::planner::QualityProfile::default()],
+            subtitle_style: crate::player::SubtitleStyle::default(),
             level_loudness: false,
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
@@ -257,6 +260,9 @@ pub struct Title {
     /// Id of its quality profile, overriding the default one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Its own subtitle look, overriding the one in Settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle_style: Option<crate::player::SubtitleStyle>,
     /// Never clean up its downloaded files.
     pub keep_downloaded: bool,
     /// On the viewer's Watchlist.
@@ -582,6 +588,14 @@ impl Library {
         self.blocklist
             .retain(|b| b.title_id != title_id || b.key != key);
         self.blocklist.len() != before
+    }
+
+    /// How subtitles look for title `id`: its own style, else the default one.
+    #[must_use]
+    pub fn subtitle_style_for(&self, id: Option<&str>) -> crate::player::SubtitleStyle {
+        id.and_then(|id| self.title(id))
+            .and_then(|t| t.subtitle_style)
+            .unwrap_or(self.settings.subtitle_style)
     }
 
     /// A title by id, for changing it.

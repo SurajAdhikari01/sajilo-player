@@ -396,6 +396,13 @@ impl SajiloApp {
                 settings.video_fit = fit;
                 self.send(Command::UpdateSettings(settings));
             }
+            Action::Video(PlayerAction::SetSubtitleStyle { style, own }) => {
+                let title = if own { playing_title_id(snap) } else { None };
+                if own && title.is_none() {
+                    return;
+                }
+                self.send(Command::SetSubtitleStyle { title, style });
+            }
             Action::Video(PlayerAction::NextEpisode) => {
                 if let Some((show, file_id)) = next_episode(snap) {
                     self.send(Command::Play { show, file_id });
@@ -1687,6 +1694,10 @@ impl SajiloApp {
                                             floating,
                                             moving,
                                             marks,
+                                            subtitles: (
+                                                snap.subtitle_style,
+                                                snap.subtitle_style_own,
+                                            ),
                                         });
                                     title_page::show(
                                         ui,
@@ -1734,6 +1745,7 @@ impl SajiloApp {
                 floating: false,
                 moving,
                 marks,
+                subtitles: (snap.subtitle_style, snap.subtitle_style_own),
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)
@@ -1790,6 +1802,20 @@ impl SajiloApp {
         self.notice(&ctx, &snap);
         self.update_banner(&ctx, &snap);
     }
+}
+
+/// The library title of what is playing, downloaded or streamed.
+fn playing_title_id(snap: &Snapshot) -> Option<String> {
+    if let Some((show, _)) = &snap.now_playing {
+        return snap
+            .shows
+            .iter()
+            .find(|s| &s.id == show)
+            .and_then(|s| s.title_id.clone());
+    }
+    snap.now_playing_direct
+        .as_ref()
+        .map(|(title, _)| title.clone())
 }
 
 /// The playing series' episodes, for the player's episode list.

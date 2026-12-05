@@ -37,6 +37,18 @@ impl Controller {
         }
     }
 
+    /// Stops watching the stream unless it is video `file_id` of `show`: the
+    /// viewer chose something else, so it is no longer wanted.
+    pub(super) fn unwatch_unless(&mut self, show: &str, file_id: usize) {
+        if self.failover.as_ref().is_some_and(|f| {
+            f.loaded
+                .as_ref()
+                .is_none_or(|(s, file)| s != show || *file != file_id)
+        }) {
+            self.failover = None;
+        }
+    }
+
     /// Checks the watched stream, once a second; fails over when it stalled.
     pub(super) async fn check_failover(&mut self) -> anyhow::Result<()> {
         let Some(failover) = self.failover.as_mut() else {

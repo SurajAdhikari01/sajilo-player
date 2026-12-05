@@ -319,6 +319,7 @@ impl Controller {
         if self.library.settings.level_loudness {
             self.apply_loudness(true);
         }
+        self.apply_subtitle_style();
         self.publish();
         loop {
             let result = tokio::select! {
@@ -439,7 +440,11 @@ impl Controller {
                 if settings.level_loudness != self.library.settings.level_loudness {
                     self.apply_loudness(settings.level_loudness);
                 }
+                let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
                 self.library.settings = settings;
+                if restyle {
+                    self.apply_subtitle_style();
+                }
                 if key_changed {
                     self.discover = DiscoverView::default();
                     self.meta_requested.clear();
@@ -501,6 +506,18 @@ impl Controller {
             }
             Command::Unblock { title, key } => self.unblock_stream(&title, &key),
             Command::DismissNotice => self.notice = None,
+            Command::SetSubtitleStyle { title, style } => {
+                match title {
+                    Some(id) => {
+                        if let Some(t) = self.library.title_mut(&id) {
+                            t.subtitle_style = style;
+                        }
+                    }
+                    None => self.library.settings.subtitle_style = style.unwrap_or_default(),
+                }
+                self.dirty = true;
+                self.apply_subtitle_style();
+            }
             Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
                 Ok(url) => {
                     self.addon_install = true;

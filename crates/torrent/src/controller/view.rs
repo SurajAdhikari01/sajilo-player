@@ -146,6 +146,14 @@ pub enum Command {
     },
     /// Hide the notice.
     DismissNotice,
+    /// Change how subtitles look: the default style (`title` `None`), or one
+    /// title's own (`style` `None` drops it, so the default applies again).
+    SetSubtitleStyle {
+        /// Title id, for its own style.
+        title: Option<String>,
+        /// The style.
+        style: Option<crate::player::SubtitleStyle>,
+    },
     /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
     InstallAddon {
         /// What the viewer pasted.
@@ -621,6 +629,10 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     /// Releases blocked for titles.
     pub blocklist: Vec<crate::library::Blocked>,
+    /// How subtitles look for what is playing.
+    pub subtitle_style: crate::player::SubtitleStyle,
+    /// What is playing has a subtitle style of its own.
+    pub subtitle_style_own: bool,
 }
 
 /// Something done for the viewer, such as failing over from a stalled stream.
@@ -712,6 +724,7 @@ impl Controller {
             log_path: self.lab_path.display().to_string(),
         };
         let titles = self.title_views();
+        let playing_title = self.playing_title_id();
         self.snapshot.send_replace(Snapshot {
             titles,
             shows,
@@ -735,6 +748,11 @@ impl Controller {
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),
+            subtitle_style: self.library.subtitle_style_for(playing_title.as_deref()),
+            subtitle_style_own: playing_title
+                .as_deref()
+                .and_then(|id| self.library.title(id))
+                .is_some_and(|t| t.subtitle_style.is_some()),
         });
     }
 

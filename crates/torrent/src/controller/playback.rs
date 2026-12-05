@@ -72,6 +72,7 @@ impl Controller {
         self.finish_measurement();
         self.playing = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
+        self.apply_subtitle_style();
         self.position_trusted = false;
         self.forget_file();
         self.streams.message = None;
@@ -211,6 +212,19 @@ impl Controller {
     }
 
     /// Turns loudness leveling on or off in the player, if there is one.
+    /// Styles subtitles for what is playing: its title's own style, else the
+    /// default one.
+    pub(super) fn apply_subtitle_style(&self) {
+        let style = self
+            .library
+            .subtitle_style_for(self.playing_title_id().as_deref());
+        if let Some(player) = &self.player
+            && let Err(e) = player.style_subtitles(&style)
+        {
+            tracing::warn!(error = format!("{e:#}"), "styling subtitles");
+        }
+    }
+
     pub(super) fn apply_loudness(&self, on: bool) {
         if let Some(player) = &self.player
             && let Err(e) = player.level_loudness(on)
@@ -255,7 +269,7 @@ impl Controller {
     }
 
     /// The title playing now, streamed or downloaded.
-    fn playing_title_id(&self) -> Option<String> {
+    pub(super) fn playing_title_id(&self) -> Option<String> {
         match (&self.playing, &self.playing_direct) {
             (Some((show, _)), _) => self.library.title_of(show).map(|t| t.id.clone()),
             (None, Some((title, _))) => Some(title.clone()),
@@ -361,14 +375,7 @@ impl Controller {
                 "the video player didn't start; check that mpv is installed (`brew install mpv`) and restart Sajilo"
             );
         }
-        if self.failover.as_ref().is_some_and(|f| {
-            f.loaded
-                .as_ref()
-                .is_none_or(|(s, file)| s != show || *file != file_id)
-        }) {
-            // Something else was chosen; the stream being watched is no longer wanted.
-            self.failover = None;
-        }
+        self.unwatch_unless(show, file_id);
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
@@ -453,6 +460,7 @@ impl Controller {
         self.measurement = Some((show.to_owned(), file_id, measurement));
 
         let (subtitles, audio) = self.languages_for(self.library.title_of(show));
+        self.apply_subtitle_style();
         if let Some(player) = &self.player {
             let languages = Languages {
                 subtitles: &subtitles,

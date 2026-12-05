@@ -25,6 +25,12 @@ pub enum PlayerAction {
     SetFit(torrent::library::VideoFit),
     /// Leave the video page (or full screen) while it keeps playing.
     Back,
+    /// Change how subtitles look: for this title only (`own`), else everywhere.
+    /// `None` drops the title's own style.
+    SetSubtitleStyle {
+        style: Option<torrent::player::SubtitleStyle>,
+        own: bool,
+    },
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
@@ -50,6 +56,8 @@ pub struct VideoFrame<'a> {
     pub moving: bool,
     /// The opening and end credits, from the file's chapters.
     pub marks: torrent::player::Marks,
+    /// How subtitles look for this title, and whether the style is its own.
+    pub subtitles: (torrent::player::SubtitleStyle, bool),
 }
 
 /// One episode in the player's episode list.
@@ -402,7 +410,7 @@ fn full_controls(
                 .show(ui, |ui| {
                     track_menu(ui, mpv, "sub", "Subtitles");
                     menu_divider(ui);
-                    subtitle_adjustments(ui, mpv);
+                    subtitle_adjustments(ui, mpv, video.subtitles.0, video.subtitles.1, actions);
                     menu_divider(ui);
                     if menu_row(
                         ui,
@@ -895,8 +903,15 @@ fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Timing offset, vertical position and size of the subtitles.
-fn subtitle_adjustments(ui: &mut Ui, mpv: &Mpv) {
+/// Timing offset (for this file), then the title's subtitle look: position,
+/// size, background and ASS styling, saved for every title or this one only.
+fn subtitle_adjustments(
+    ui: &mut Ui,
+    mpv: &Mpv,
+    style: torrent::player::SubtitleStyle,
+    own: bool,
+    actions: &mut Vec<PlayerAction>,
+) {
     menu_heading(ui, "Adjust");
     let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
     adjust_row(ui, "Delay", |ui| {
@@ -925,38 +940,81 @@ fn subtitle_adjustments(ui: &mut Ui, mpv: &Mpv) {
         }
     });
 
+    menu_heading(ui, "Look");
+    let mut changed = style;
     let width = |ui: &Ui| (ui.available_width() - 60.0).max(80.0);
-    let mut position = mpv.get_property::<f64>("sub-pos").unwrap_or(100.0);
-    adjust_row(ui, "Position", |ui| {
-        ui.spacing_mut().slider_width = width(ui);
-        if ui
-            .add(egui::Slider::new(&mut position, 50.0..=100.0).show_value(false))
-            .changed()
-        {
-            let _ignored = mpv.set_property("sub-pos", position.round());
-        }
-        let label = if position >= 99.5 {
+    let slider = |ui: &mut Ui, label: &str, value: &mut u32, range, text: String| {
+        adjust_row(ui, label, |ui| {
+            ui.spacing_mut().slider_width = width(ui);
+            ui.add(egui::Slider::new(value, range).show_value(false));
+            ui.label(egui::RichText::new(text).size(12.5).color(theme::MUTED));
+        });
+    };
+    let height = 100 - style.position.clamp(50, 100);
+    slider(
+        ui,
+        "Position",
+        &mut changed.position,
+        50..=100,
+        if height == 0 {
             "Low".to_owned()
         } else {
-            format!("{:.0}%", 100.0 - position)
-        };
-        ui.label(egui::RichText::new(label).size(12.5).color(theme::MUTED));
-    });
-    let mut scale = mpv.get_property::<f64>("sub-scale").unwrap_or(1.0);
-    adjust_row(ui, "Size", |ui| {
-        ui.spacing_mut().slider_width = width(ui);
-        if ui
-            .add(egui::Slider::new(&mut scale, 0.5..=2.0).show_value(false))
-            .changed()
-        {
-            let _ignored = mpv.set_property("sub-scale", scale);
-        }
-        ui.label(
-            egui::RichText::new(format!("{:.0}%", scale * 100.0))
-                .size(12.5)
-                .color(theme::MUTED),
-        );
-    });
+            format!("{height}%")
+        },
+    );
+    slider(
+        ui,
+        "Size",
+        &mut changed.size,
+        50..=200,
+        format!("{}%", style.size),
+    );
+    slider(
+        ui,
+        "Backdrop",
+        &mut changed.background,
+        0..=100,
+        if style.background == 0 {
+            "Off".to_owned()
+        } else {
+            format!("{}%", style.background)
+        },
+    );
+    if menu_row(
+        ui,
+        style.native_ass,
+        None,
+        "Keep styled subtitles' look",
+        "Anime .ass fonts, colours and signs",
+    )
+    .clicked()
+    {
+        changed.native_ass = !style.native_ass;
+    }
+    if changed != style {
+        actions.push(PlayerAction::SetSubtitleStyle {
+            style: Some(changed),
+            own,
+        });
+    }
+    if menu_row(
+        ui,
+        own,
+        None,
+        "Only for this title",
+        if own {
+            "Uses its own look; untick for the default"
+        } else {
+            "Changes apply to every title"
+        },
+    )
+    .clicked()
+    {
+        actions.push(PlayerAction::SetSubtitleStyle {
+            style: (!own).then_some(style),
+            own: true,
+        });
+    }
 }
 
 /// One audio or subtitle track as mpv lists it.

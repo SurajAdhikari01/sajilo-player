@@ -475,6 +475,57 @@ const OPTIONS: &[(&str, &str)] = &[
     ("terminal", "no"),
 ];
 
+/// How subtitles look: a global default in Settings, which a title can override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStyle {
+    /// Text size, percent of the normal size (50–200).
+    pub size: u32,
+    /// Height on screen: 100 sits at the bottom, 50 halfway up.
+    pub position: u32,
+    /// Opacity of a box behind the text, percent; 0 draws only an outline and
+    /// shadow.
+    pub background: u32,
+    /// Keep the look styled (ASS) subtitles ship with, instead of restyling them.
+    pub native_ass: bool,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self {
+            size: 100,
+            position: 100,
+            background: 0,
+            native_ass: false,
+        }
+    }
+}
+
+/// The mpv properties that give subtitles `style`.
+#[must_use]
+pub fn subtitle_properties(style: &SubtitleStyle) -> Vec<(&'static str, String)> {
+    let size = style.size.clamp(50, 200);
+    let alpha = style.background.min(100) * 255 / 100;
+    vec![
+        ("sub-scale", format!("{}.{:02}", size / 100, size % 100)),
+        ("sub-pos", style.position.clamp(50, 100).to_string()),
+        (
+            "sub-ass-override",
+            if style.native_ass { "scale" } else { "force" }.to_owned(),
+        ),
+        (
+            "sub-border-style",
+            if alpha > 0 {
+                "background-box"
+            } else {
+                "outline-and-shadow"
+            }
+            .to_owned(),
+        ),
+        ("sub-back-color", format!("#{alpha:02X}000000")),
+    ]
+}
+
 /// The label of the loudness filter, to remove it again.
 const LOUDNESS_LABEL: &str = "@sajilo-loudness";
 /// ffmpeg's dynamic normaliser: half-second frames, smoothed over 25 of them, with
@@ -630,6 +681,19 @@ impl Player {
         self.mpv
             .command("af", &args)
             .map_err(|e| anyhow::anyhow!("setting loudness leveling: {e}"))
+    }
+
+    /// Styles subtitles; it applies to what is playing at once.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects a property.
+    pub fn style_subtitles(&self, style: &SubtitleStyle) -> anyhow::Result<()> {
+        for (name, value) in subtitle_properties(style) {
+            self.mpv
+                .set_property(name, value.as_str())
+                .map_err(|e| anyhow::anyhow!("setting {name}: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Stops playback and unloads the file.
@@ -965,5 +1029,37 @@ mod tests {
         // Credits in the first half are opening credits, not the end.
         let early = chapters(&[(0.0, "Cold open"), (60.0, "Credits"), (120.0, "Story")]);
         assert_eq!(marks(&early, 2400.0).credits, None);
+    }
+
+    #[test]
+    fn subtitle_styles_become_mpv_properties() {
+        let props = |style| {
+            subtitle_properties(&style)
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let plain = props(SubtitleStyle::default());
+        assert_eq!(plain["sub-scale"], "1.00");
+        assert_eq!(plain["sub-pos"], "100");
+        assert_eq!(plain["sub-ass-override"], "force");
+        assert_eq!(plain["sub-border-style"], "outline-and-shadow");
+        let styled = props(SubtitleStyle {
+            size: 135,
+            position: 20,
+            background: 60,
+            native_ass: true,
+        });
+        assert_eq!(styled["sub-scale"], "1.35");
+        assert_eq!(styled["sub-pos"], "50", "never off the top half");
+        assert_eq!(styled["sub-ass-override"], "scale");
+        assert_eq!(styled["sub-border-style"], "background-box");
+        assert_eq!(styled["sub-back-color"], "#99000000");
+        assert_eq!(
+            props(SubtitleStyle {
+                size: 10,
+                ..SubtitleStyle::default()
+            })["sub-scale"],
+            "0.50"
+        );
     }
 }

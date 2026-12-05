@@ -122,6 +122,10 @@ pub fn show(
                 blocklist(ui, snap, actions);
             });
 
+            section(ui, width, Icon::Captions, "Subtitles", |ui| {
+                subtitle_style(ui, &mut draft.subtitle_style);
+            });
+
             section(ui, width, Icon::Languages, "Languages", |ui| {
                 row(ui, "Subtitles", "Preferred first, as language codes such as en, es, ne.", |ui| {
                     field(ui, &mut draft.subtitle_languages, "en,eng", false);
@@ -169,6 +173,55 @@ pub fn show(
             ui.add_space(40.0);
         });
     });
+}
+
+/// The default subtitle look. A title can have its own, set from the player's
+/// subtitle menu.
+fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
+    let percent = |ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>| {
+        ui.spacing_mut().slider_width = 200.0;
+        ui.add(egui::Slider::new(value, range).suffix("%"));
+    };
+    row(
+        ui,
+        "Size",
+        "Text size, from half to twice the normal size.",
+        |ui| {
+            percent(ui, &mut style.size, 50..=200);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Position",
+        "100% sits at the bottom of the picture; lower raises the text.",
+        |ui| {
+            percent(ui, &mut style.position, 50..=100);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Backdrop",
+        "A dark box behind the text, for busy or bright scenes. 0% draws only an outline.",
+        |ui| {
+            percent(ui, &mut style.background, 0..=100);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Keep styled subtitles' look",
+        "Show .ass subtitles (common for anime) with their own fonts, colours and signs instead of Sajilo's plain style.",
+        |ui| switch(ui, &mut style.native_ass),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("To give one title its own look, open the subtitle menu while it plays and tick “Only for this title”.")
+            .size(12.0)
+            .color(MUTED),
+    );
+    ui.add_space(12.0);
 }
 
 /// Releases that stalled or were blocked from the stream picker, newest first,
