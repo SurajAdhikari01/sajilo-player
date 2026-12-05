@@ -101,10 +101,37 @@ pub fn card_of(title: &TitleView) -> TitleCard {
 }
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    show_with_default(ui, snap, None, actions);
+}
+
+/// Shows only titles stored on disk (`Downloads` sidebar item).
+pub fn show_downloads(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    show_with_default(ui, snap, Some(Sort::OnDisk), actions);
+}
+
+fn show_with_default(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    forced_sort: Option<Sort>,
+    actions: &mut Vec<Action>,
+) {
     let id = ui.scope_id().with("library-sort");
-    let mut sort: Sort = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let mut sort: Sort =
+        forced_sort.unwrap_or_else(|| ui.data_mut(|d| d.get_temp(id)).unwrap_or_default());
     let shelf_id = id.with("shelf");
     let mut shelf: Shelf = ui.data_mut(|d| d.get_temp(shelf_id)).unwrap_or_default();
+    let sidebar_shelf_id = egui::Id::NULL.with("library-shelf");
+    if let Some(idx) = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<usize>(sidebar_shelf_id))
+    {
+        shelf = match idx {
+            1 => Shelf::Watchlist,
+            2 => Shelf::Favorites,
+            3 => Shelf::Following,
+            _ => Shelf::All,
+        };
+    }
     let offline = snap.settings.offline_mode || snap.auto_offline;
     let mut titles: Vec<&TitleView> = snap
         .titles

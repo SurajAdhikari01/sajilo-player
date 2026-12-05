@@ -3,9 +3,7 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
-};
+use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
 use super::Action;
@@ -40,11 +38,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     });
                 });
         });
-    } else if let Some(featured) = featured(snap) {
-        hero(ui, featured, actions);
-        ui.add_space(8.0);
     } else {
-        ui.add_space(28.0);
+        ui.add_space(20.0);
     }
 
     let mut resume: Vec<&TitleView> = snap
@@ -92,6 +87,63 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     // Then things to browse: recommendations, trending, add-on catalogs.
     if !offline {
         super::discover::rows(ui, snap, actions);
+    }
+    ui.add_space(48.0);
+}
+
+/// Filtered Series / Movies screen driven by the sidebar navigation.
+pub fn show_kind(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    kind: torrent::library::TitleKind,
+    actions: &mut Vec<Action>,
+) {
+    ui.add_space(20.0);
+    let offline = snap.settings.offline_mode || snap.auto_offline;
+    let heading = match kind {
+        torrent::library::TitleKind::Series => "In your library · Series",
+        torrent::library::TitleKind::Movie => "In your library · Movies",
+    };
+    let mut owned: Vec<&TitleView> = snap
+        .titles
+        .iter()
+        .filter(|t| t.kind == kind && (!offline || t.bytes_on_disk > 0))
+        .collect();
+    owned.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at.max(t.added_at)));
+    poster_row(ui, heading, &owned, actions);
+
+    if !offline {
+        for (title, cards) in snap.addon_shelves.iter().chain(&snap.discover.shelves) {
+            let matching: Vec<&torrent::discovery::TitleCard> =
+                cards.iter().filter(|c| c.kind == kind).collect();
+            if matching.is_empty() {
+                continue;
+            }
+            widgets::section_header(ui, title, None);
+            let arrow_y = widgets::CARD_IMAGE_HEIGHT / 2.0;
+            super::carousel::show(ui, ("kind-row", title), 24.0, arrow_y, |ui| {
+                for card in matching {
+                    let subtitle = card.year.map(|y| y.to_string()).unwrap_or_default();
+                    let c = Card {
+                        id: &card.id,
+                        title: &card.name,
+                        subtitle: &subtitle,
+                        image: CardImage {
+                            url: card.poster.as_deref(),
+                            aspect: 2.0 / 3.0,
+                        },
+                        badge: card
+                            .rating
+                            .map(|r| (format!("★ {:.1}", f32::from(r) / 10.0), ACCENT)),
+                        progress: None,
+                    };
+                    if widgets::card(ui, title, &c).0.clicked() {
+                        actions.push(Action::OpenTitle(Box::new(card.clone())));
+                    }
+                }
+            });
+            ui.add_space(24.0);
+        }
     }
     ui.add_space(48.0);
 }
@@ -148,15 +200,6 @@ fn entries<'a>(
                 .filter(|t| t.downloads > 1),
         })
         .collect()
-}
-
-/// The title the banner promotes: the one watched most recently, else the newest.
-fn featured(snap: &Snapshot) -> Option<&ShowView> {
-    snap.shows
-        .iter()
-        .filter(|s| s.last_watched_at > 0 && s.next_up.is_some())
-        .max_by_key(|s| s.last_watched_at)
-        .or_else(|| snap.shows.iter().max_by_key(|s| s.added_at))
 }
 
 fn indented<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -575,36 +618,4 @@ fn progress_under(ui: &Ui, title: &TitleView, card: Rect) {
         pos2(card.right(), image_bottom + 6.0),
     );
     theme::progress_line(ui, line, fraction, ACCENT);
-}
-
-/// A full-bleed cinematic banner: the backdrop across the window, fading into the
-/// page, with the title and actions low on the left.
-fn hero(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
-    let width = ui.available_width();
-    let height = (ui.ctx().content_rect().height() * 0.42).clamp(260.0, 520.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    backdrop(ui, show, rect);
-    let text = Rect::from_min_max(
-        pos2(rect.left() + MARGIN, rect.bottom() - 190.0),
-        pos2(rect.left() + (width * 0.5).max(420.0), rect.bottom() - 16.0),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(text)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    child.add(Label::new(RichText::new(&show.title).size(44.0).strong()).truncate());
-    let meta = theme::meta_line(show);
-    if !meta.is_empty() {
-        child.label(RichText::new(meta).size(14.0).color(theme::TEXT_SOFT));
-    }
-    child.add_space(14.0);
-    child.horizontal(|ui| {
-        if theme::primary_button(ui, &theme::play_label(show)).clicked() {
-            actions.push(Action::OpenAndPlay(show.id.clone()));
-        }
-        if theme::secondary_button(ui, &icons::with_label(Icon::Info, "More info")).clicked() {
-            actions.push(Action::Open(show.id.clone()));
-        }
-    });
 }

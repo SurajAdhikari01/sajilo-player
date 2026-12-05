@@ -6,34 +6,38 @@ use eframe::egui::{
 };
 use torrent::controller::{EpisodeView, ShowView};
 
-// Obsidian: near-black blue-grey surfaces, one crimson accent, emerald for "ready".
-/// The window background.
-pub const BG: Color32 = Color32::from_rgb(14, 16, 19);
-/// Cards, rows and controls.
-pub const SURFACE: Color32 = Color32::from_rgb(22, 26, 34);
+// Native Desktop Obsidian: #10131A canvas, #191C23 sidebar, #1D2027 cards, #E5484D crimson.
+/// The window background (`#10131A`).
+pub const BG: Color32 = Color32::from_rgb(16, 19, 26);
+/// Sidebar & status bar background (`#191C23`).
+pub const SIDEBAR_BG: Color32 = Color32::from_rgb(25, 28, 35);
+/// Cards, rows and controls (`#1D2027`).
+pub const SURFACE: Color32 = Color32::from_rgb(29, 32, 39);
+/// Active navigation item / highest surface (`#32353C`).
+pub const SURFACE_HIGHEST: Color32 = Color32::from_rgb(50, 53, 60);
 /// A surface under the pointer.
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(31, 37, 48);
-/// Text fields and wells, set into the page.
-pub const SUNKEN: Color32 = Color32::from_rgb(10, 12, 15);
-/// Hairlines around cards and controls.
-pub const BORDER: Color32 = Color32::from_rgb(39, 45, 55);
-pub const TEXT: Color32 = Color32::from_rgb(236, 238, 242);
-/// Body copy such as descriptions: a step below headings.
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(195, 200, 209);
-pub const MUTED: Color32 = Color32::from_rgb(139, 147, 161);
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(39, 42, 49);
+/// Text fields and wells, set into the page (`#0B0E15`).
+pub const SUNKEN: Color32 = Color32::from_rgb(11, 14, 21);
+/// Hairlines around cards and controls (`#2D3038`).
+pub const BORDER: Color32 = Color32::from_rgb(45, 48, 56);
+pub const TEXT: Color32 = Color32::from_rgb(224, 226, 236);
+/// Body copy such as descriptions: a step below headings (`#C4C6D0`).
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(196, 198, 208);
+pub const MUTED: Color32 = Color32::from_rgb(142, 144, 154);
 pub const ACCENT: Color32 = Color32::from_rgb(229, 72, 77);
 /// The accent, darkened for fills behind white text.
-pub const ACCENT_DEEP: Color32 = Color32::from_rgb(170, 40, 48);
+pub const ACCENT_DEEP: Color32 = Color32::from_rgb(177, 33, 45);
 pub const GOOD: Color32 = Color32::from_rgb(52, 211, 153);
 /// Emerald, darkened for fills behind white text.
 pub const GOOD_DEEP: Color32 = Color32::from_rgb(16, 122, 87);
-pub const WARN: Color32 = Color32::from_rgb(245, 184, 74);
+pub const WARN: Color32 = Color32::from_rgb(245, 181, 70);
 pub const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
 /// Upload and other secondary data.
 pub const INFO: Color32 = Color32::from_rgb(122, 167, 255);
 
 /// Page side margin.
-pub const MARGIN: f32 = 48.0;
+pub const MARGIN: f32 = 28.0;
 
 /// The obsidian dark theme: flat surfaces with hairline borders, crimson only for
 /// what matters. `compact` tightens spacing.

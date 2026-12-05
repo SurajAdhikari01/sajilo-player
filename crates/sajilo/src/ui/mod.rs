@@ -25,8 +25,8 @@ mod widgets;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, CentralPanel, Color32, Frame, Key, Layout, Panel, Rect, RichText,
-    ScrollArea, TextEdit, ViewportCommand, Window, vec2,
+    self, Align, Align2, CentralPanel, Color32, Frame, Key, Layout, Rect, RichText, ScrollArea,
+    TextEdit, ViewportCommand, Window, vec2,
 };
 
 use crate::video::VideoSurface;
@@ -194,9 +194,12 @@ fn ease(t: f32) -> f32 {
     }
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Screen {
     Home,
+    Series,
+    Movies,
+    Downloads,
     Title(String),
     /// A title found through search or an add-on, by id.
     Detail(String),
@@ -211,6 +214,9 @@ impl Screen {
     fn scroll_key(&self) -> String {
         match self {
             Self::Home => "home".to_owned(),
+            Self::Series => "series".to_owned(),
+            Self::Movies => "movies".to_owned(),
+            Self::Downloads => "downloads".to_owned(),
             Self::Title(id) => format!("title:{id}"),
             Self::Detail(id) => format!("detail:{id}"),
             Self::Tv => "tv".to_owned(),
@@ -278,6 +284,8 @@ pub struct SajiloApp {
     preview: Option<crate::preview::Preview>,
     updater: crate::updater::Updater,
     welcome: welcome::WelcomeState,
+    back_stack: Vec<Screen>,
+    forward_stack: Vec<Screen>,
 }
 
 impl SajiloApp {
@@ -326,6 +334,8 @@ impl SajiloApp {
             motion: Motion::default(),
             window_made_fullscreen: false,
             welcome: welcome::WelcomeState::default(),
+            back_stack: Vec::new(),
+            forward_stack: Vec::new(),
         }
     }
 
@@ -645,7 +655,32 @@ impl SajiloApp {
     }
 
     fn go(&mut self, screen: Screen) {
-        if screen == Screen::Home {
+        if self.screen != screen {
+            self.back_stack.push(self.screen.clone());
+            if self.back_stack.len() > 32 {
+                self.back_stack.remove(0);
+            }
+            self.forward_stack.clear();
+        }
+        self.enter_screen(screen);
+    }
+
+    fn go_back(&mut self) {
+        if let Some(prev) = self.back_stack.pop() {
+            self.forward_stack.push(self.screen.clone());
+            self.enter_screen(prev);
+        }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(next) = self.forward_stack.pop() {
+            self.back_stack.push(self.screen.clone());
+            self.enter_screen(next);
+        }
+    }
+
+    fn enter_screen(&mut self, screen: Screen) {
+        if matches!(screen, Screen::Home | Screen::Series | Screen::Movies) {
             // Home's browse rows; loaded once, so this is cheap when they are.
             self.send(Command::LoadDiscover);
         } else if screen == Screen::Tv {
@@ -657,76 +692,251 @@ impl SajiloApp {
         self.screen = screen;
     }
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN - 8.0);
-            // Logo: the app icon, then the wordmark.
-            let logo = self.logo.get_or_insert_with(|| {
-                ui.ctx().load_texture(
-                    "sajilo-logo",
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [96, 96],
-                        &crate::app_icon::rgba(96, 0.0),
-                    ),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
-            let (tile, tile_response) =
-                ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::click());
-            egui::Image::new((logo.id(), tile.size())).paint_at(ui, tile);
-            ui.add_space(2.0);
-            let word = ui.add(
-                egui::Label::new(RichText::new("Sajilo").size(19.0).strong().color(TEXT))
-                    .sense(egui::Sense::click()),
-            );
-            if tile_response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                || word
+    fn sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        show_mini_dock: bool,
+        mini_dock: &mut Option<Rect>,
+    ) {
+        ui.vertical(|ui| {
+            ui.add_space(4.0);
+            // Brand row
+            ui.horizontal(|ui| {
+                let logo = self.logo.get_or_insert_with(|| {
+                    ui.ctx().load_texture(
+                        "sajilo-logo",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [96, 96],
+                            &crate::app_icon::rgba(96, 0.0),
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                let (tile, tile_response) =
+                    ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
+                egui::Image::new((logo.id(), tile.size())).paint_at(ui, tile);
+                ui.add_space(6.0);
+                let word = ui.add(
+                    egui::Label::new(RichText::new("Sajilo").size(20.0).strong().color(TEXT))
+                        .sense(egui::Sense::click()),
+                );
+                if tile_response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
-            {
-                self.go(Screen::Home);
+                    || word
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                {
+                    self.go(Screen::Home);
+                }
+            });
+
+            ui.add_space(16.0);
+
+            // Sidebar Search Input (⌘K or /)
+            let search_id = ui.make_persistent_id("title-search");
+            let typing = ui.ctx().memory(|m| m.focused().is_some());
+            let cmd_k = ui.input(|i| i.modifiers.command && i.key_pressed(Key::K));
+            if cmd_k || (!typing && ui.input(|i| i.key_pressed(Key::Slash))) {
+                ui.ctx().memory_mut(|m| m.request_focus(search_id));
             }
-            // The links sit in the middle of the window.
-            let links = ["Home", "TV", "Library"];
-            let links_width: f32 = links
-                .iter()
-                .map(|l| {
-                    ui.painter()
-                        .layout_no_wrap((*l).to_owned(), egui::FontId::proportional(14.0), TEXT)
-                        .size()
-                        .x
-                        + 24.0
-                        + ui.spacing().item_spacing.x
-                })
-                .sum();
-            let centered = ui.max_rect().center().x - links_width / 2.0;
-            ui.add_space((centered - ui.cursor().left()).max(28.0));
-            for (label, screen) in [
-                ("Home", Screen::Home),
-                ("TV", Screen::Tv),
-                ("Library", Screen::Library),
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .corner_radius(8)
+                .inner_margin(vec2(10.0, 6.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(icons::icon(Icon::Search))
+                                .size(14.0)
+                                .color(MUTED),
+                        );
+                        let search = ui.add(
+                            TextEdit::singleline(&mut self.title_search.query)
+                                .id(search_id)
+                                .frame(Frame::NONE)
+                                .hint_text("Search")
+                                .desired_width(ui.available_width() - 32.0),
+                        );
+                        ui.label(RichText::new("⌘K").size(11.0).color(MUTED));
+                        if search.changed() {
+                            self.title_search.typed();
+                            if !self.title_search.query.trim().is_empty() {
+                                self.screen = Screen::Search;
+                            }
+                        }
+                        let entered =
+                            search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if entered && !self.title_search.query.trim().is_empty() {
+                            self.screen = Screen::Search;
+                        }
+                        if let Some(query) = self.title_search.due(entered) {
+                            self.send(Command::SearchTitles(query));
+                        } else if self.title_search.waiting() {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(100));
+                        }
+                        if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            self.title_search.query.clear();
+                            search.surrender_focus();
+                        }
+                    });
+                });
+
+            ui.add_space(16.0);
+
+            // Main Nav Links
+            for (icon, label, screen) in [
+                (Icon::House, "Home", Screen::Home),
+                (Icon::Tv, "Series", Screen::Series),
+                (Icon::Film, "Movies", Screen::Movies),
+                (Icon::Radio, "Live TV", Screen::Tv),
+                (Icon::Library, "Library", Screen::Library),
+                (Icon::Download, "Downloads", Screen::Downloads),
             ] {
                 let active = self.screen == screen
                     || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
-                if nav_link(ui, label, active).clicked() {
+                if sidebar_nav_item(ui, icon, label, None, active).clicked() {
                     self.go(screen);
                 }
             }
 
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            ui.label(
+                RichText::new("COLLECTIONS")
+                    .size(11.0)
+                    .strong()
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            let watchlist_count = snap.titles.iter().filter(|t| t.watchlist).count();
+            let fav_count = snap.titles.iter().filter(|t| t.favorite).count();
+            let follow_count = snap.titles.iter().filter(|t| t.follow).count();
+            for (icon, label, count) in [
+                (Icon::Star, "Watchlist", watchlist_count),
+                (Icon::Heart, "Favorites", fav_count),
+                (Icon::Bell, "Following", follow_count),
+            ] {
+                if sidebar_nav_item(ui, icon, label, Some(count), false).clicked() {
+                    let shelf_id = egui::Id::NULL.with("library-shelf");
+                    let shelf_idx = match label {
+                        "Watchlist" => 1usize,
+                        "Favorites" => 2usize,
+                        _ => 3usize,
+                    };
+                    ui.ctx().data_mut(|d| d.insert_temp(shelf_id, shelf_idx));
+                    self.go(Screen::Library);
+                }
+            }
+
+            // Bottom area: optional Mini-Player Dock + Profile Switcher + Settings
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let active_profile = snap.active_profile.clone();
+                    if profiles::top_button(ui, &active_profile).clicked() {
+                        self.profiles.open();
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.settings_button(ui).clicked() {
+                            self.go(Screen::Settings);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                if show_mini_dock {
+                    ui.add_space(8.0);
+                    let w = ui.available_width();
+                    let h = w * 9.0 / 16.0;
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+                    *mini_dock = Some(rect);
+                }
+            });
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            let can_back = !self.back_stack.is_empty();
+            let can_fwd = !self.forward_stack.is_empty();
+            if ui
+                .add_enabled(
+                    can_back,
+                    egui::Button::new(RichText::new(icons::icon(Icon::ChevronLeft)).size(16.0))
+                        .frame(false),
+                )
+                .on_hover_text("Back")
+                .clicked()
+            {
+                self.go_back();
+            }
+            if ui
+                .add_enabled(
+                    can_fwd,
+                    egui::Button::new(RichText::new(icons::icon(Icon::ChevronRight)).size(16.0))
+                        .frame(false),
+                )
+                .on_hover_text("Forward")
+                .clicked()
+            {
+                self.go_forward();
+            }
+            ui.add_space(8.0);
+            let breadcrumb = match &self.screen {
+                Screen::Home => "Home".to_owned(),
+                Screen::Series => "Series".to_owned(),
+                Screen::Movies => "Movies".to_owned(),
+                Screen::Downloads => "Downloads".to_owned(),
+                Screen::Tv => "Live TV".to_owned(),
+                Screen::Library => "Library".to_owned(),
+                Screen::Search => "Search".to_owned(),
+                Screen::Settings => "Settings".to_owned(),
+                Screen::Detail(_) => snap.detail.title.as_ref().map_or_else(
+                    || "Title".to_owned(),
+                    |t| {
+                        let kind = match t.kind {
+                            torrent::library::TitleKind::Series => "Series",
+                            torrent::library::TitleKind::Movie => "Movies",
+                        };
+                        format!("{kind} / {}", t.name)
+                    },
+                ),
+                Screen::Title(id) => snap
+                    .shows
+                    .iter()
+                    .find(|s| &s.id == id)
+                    .map_or_else(|| "Playing".to_owned(), |s| s.name.clone()),
+            };
+            ui.label(RichText::new(breadcrumb).size(18.0).strong().color(TEXT));
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(MARGIN);
-                if self.settings_button(ui).clicked() {
-                    self.go(Screen::Settings);
+                let add = egui::Button::new(
+                    RichText::new(icons::with_label(Icon::Plus, "Add Media"))
+                        .size(13.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(ACCENT)
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(8)
+                .min_size(vec2(0.0, 32.0));
+                if ui
+                    .add(add)
+                    .on_hover_text("Add a magnet link, torrent URL or .torrent file")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.add_open = true;
                 }
-                ui.add_space(6.0);
-                let active_profile = self.snapshot.borrow().active_profile.clone();
-                if profiles::top_button(ui, &active_profile).clicked() {
-                    self.profiles.open();
-                }
-                ui.add_space(6.0);
-                let offline_on = self.snapshot.borrow().settings.offline_mode;
+                ui.add_space(8.0);
+                let offline_on = snap.settings.offline_mode;
                 if theme::pill(
                     ui,
                     &icons::with_label(Icon::HardDrive, "Offline"),
@@ -737,62 +947,29 @@ impl SajiloApp {
                 {
                     self.send(Command::SetOfflineMode(!offline_on));
                 }
-                ui.add_space(6.0);
-                let add = egui::Button::new(
-                    RichText::new(icons::with_label(Icon::Plus, "Add"))
-                        .size(13.5)
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(ACCENT)
-                .stroke(egui::Stroke::NONE)
-                .corner_radius(8)
-                .min_size(vec2(0.0, 34.0));
-                if ui
-                    .add(add)
-                    .on_hover_text("Add a magnet link, torrent URL or .torrent file")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.add_open = true;
-                }
-                ui.add_space(10.0);
-                let search_width = (ui.available_width() - 24.0).clamp(180.0, 380.0);
-                let search_id = ui.make_persistent_id("title-search");
-                // "/" jumps to the search field from anywhere.
-                let typing = ui.ctx().memory(|m| m.focused().is_some());
-                if !typing && ui.input(|i| i.key_pressed(egui::Key::Slash)) {
-                    ui.ctx().memory_mut(|m| m.request_focus(search_id));
-                }
-                let search = ui.add(
-                    TextEdit::singleline(&mut self.title_search.query)
-                        .id(search_id)
-                        .align(Align2::LEFT_CENTER)
-                        .hint_text(icons::with_label(Icon::Search, "Films and series    /"))
-                        .desired_width(search_width)
-                        .margin(vec2(12.0, 8.0))
-                        .background_color(theme::SUNKEN),
-                );
-                if search.changed() {
-                    self.title_search.typed();
-                    if !self.title_search.query.trim().is_empty() {
-                        self.screen = Screen::Search;
-                    }
-                }
-                let entered = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if entered && !self.title_search.query.trim().is_empty() {
-                    self.screen = Screen::Search;
-                }
-                if let Some(query) = self.title_search.due(entered) {
-                    self.send(Command::SearchTitles(query));
-                } else if self.title_search.waiting() {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.title_search.query.clear();
-                    search.surrender_focus();
-                }
+            });
+        });
+    }
+
+    fn status_bar(ui: &mut egui::Ui, snap: &Snapshot) {
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            let total_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
+            let left = format!(
+                "Library: {} titles · {} cached locally",
+                snap.titles.len(),
+                theme::format_bytes(total_bytes)
+            );
+            ui.label(RichText::new(left).size(11.5).color(MUTED));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(20.0);
+                let right = if snap.settings.offline_mode || snap.auto_offline {
+                    "Offline Mode · Local Files"
+                } else {
+                    "TMDB Synced · Direct Play Ready"
+                };
+                ui.label(RichText::new(right).size(11.5).color(MUTED));
             });
         });
     }
@@ -1810,6 +1987,7 @@ impl SajiloApp {
         }
         let slot = std::cell::Cell::new(None);
 
+        let mut mini_dock: Option<Rect> = None;
         let mut actions = Vec::new();
         if self.pip
             && let (Some(mpv), Some(())) = (self.mpv, &active)
@@ -1855,9 +2033,37 @@ impl SajiloApp {
                 .frame(Frame::new().fill(Color32::BLACK))
                 .show(ui, |_| {});
         } else {
-            Panel::top("top_bar")
-                .frame(Frame::new().fill(BG).inner_margin(vec2(0.0, 22.0)))
-                .show(ui, |ui| self.top_bar(ui));
+            egui::Panel::left("sidebar")
+                .exact_size(248.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::SIDEBAR_BG)
+                        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                        .inner_margin(vec2(14.0, 14.0)),
+                )
+                .show(ui, |ui| {
+                    self.sidebar(ui, &snap, mode == Some(VideoMode::Mini), &mut mini_dock);
+                });
+
+            egui::Panel::top("toolbar")
+                .exact_size(52.0)
+                .frame(
+                    Frame::new()
+                        .fill(BG)
+                        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                        .inner_margin(vec2(0.0, 10.0)),
+                )
+                .show(ui, |ui| self.toolbar(ui, &snap));
+
+            egui::Panel::bottom("status_bar")
+                .exact_size(32.0)
+                .frame(
+                    Frame::new()
+                        .fill(theme::SIDEBAR_BG)
+                        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                        .inner_margin(vec2(0.0, 7.0)),
+                )
+                .show(ui, |ui| Self::status_bar(ui, &snap));
 
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(BG))
@@ -1919,6 +2125,19 @@ impl SajiloApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match &self.screen {
                             Screen::Home => home::show(ui, &snap, &mut actions),
+                            Screen::Series => home::show_kind(
+                                ui,
+                                &snap,
+                                torrent::library::TitleKind::Series,
+                                &mut actions,
+                            ),
+                            Screen::Movies => home::show_kind(
+                                ui,
+                                &snap,
+                                torrent::library::TitleKind::Movie,
+                                &mut actions,
+                            ),
+                            Screen::Downloads => library::show_downloads(ui, &snap, &mut actions),
                             Screen::Search => {
                                 search::show(ui, &snap, title_search, &mut actions);
                             }
@@ -2007,10 +2226,12 @@ impl SajiloApp {
         // full screen.
         if let (Some(mode), Some(mpv), true) = (mode, self.mpv, floating) {
             let screen = ctx.content_rect();
-            let mini = Rect::from_min_size(
-                screen.right_bottom() - vec2(424.0, 249.0),
-                vec2(400.0, 225.0),
-            );
+            let mini = mini_dock.unwrap_or_else(|| {
+                Rect::from_min_size(
+                    screen.right_bottom() - vec2(424.0, 249.0),
+                    vec2(400.0, 225.0),
+                )
+            });
             let target = match mode {
                 VideoMode::Full => screen,
                 VideoMode::Mini => mini,
@@ -2211,17 +2432,21 @@ fn local_key_matches(episode: &torrent::controller::EpisodeView, key: &str, vide
 }
 
 /// A top-bar link: muted text, with a soft pill behind the page you are on.
-fn nav_link(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), egui::FontId::proportional(14.0), TEXT);
-    let size = galley.size() + vec2(24.0, 14.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+fn sidebar_nav_item(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    count: Option<usize>,
+    active: bool,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
     if active {
-        ui.painter().rect_filled(rect, 8, theme::SURFACE_HOVER);
+        ui.painter().rect_filled(rect, 8, theme::SURFACE_HIGHEST);
     } else if hover > 0.0 {
         ui.painter()
             .rect_filled(rect, 8, theme::SURFACE.gamma_multiply(hover));
@@ -2229,14 +2454,35 @@ fn nav_link(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     let color = if active {
         TEXT
     } else {
-        MUTED.lerp_to_gamma(theme::TEXT_SOFT, hover)
+        theme::TEXT_SOFT.lerp_to_gamma(TEXT, hover)
+    };
+    let icon_color = if active && label == "Watchlist" {
+        theme::WARN
+    } else {
+        color
     };
     ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        icons::icon(icon),
+        egui::FontId::proportional(15.0),
+        icon_color,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 34.0, rect.center().y),
+        Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(14.0),
+        egui::FontId::proportional(13.5),
         color,
     );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if let Some(count) = count {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::monospace(11.5),
+            MUTED,
+        );
+    }
+    response
 }

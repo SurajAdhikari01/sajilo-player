@@ -5,7 +5,7 @@
 //! torrent in the library holds are marked and play from disk with one click;
 //! the rest play the best stream, or list them all on right-click.
 
-use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, LocalVideo, Snapshot, StreamRequest};
 use torrent::library::{MOVIE_KEY, Title, TitleKind, episode_key};
 use torrent::planner::QualityProfile;
@@ -14,7 +14,7 @@ use super::Action;
 use super::episode_tile;
 use super::icons::{self, Icon};
 use super::stream_picker;
-use super::theme::{self, ACCENT, BG, GOOD, MARGIN, MUTED, TEXT};
+use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT};
 
 pub fn show(
     ui: &mut Ui,
@@ -282,41 +282,24 @@ fn header(
     let (in_library, loading) = (detail.in_library, detail.loading);
     let meta = title.metadata.clone().unwrap_or_default();
     let full = ui.available_width();
-    let height = (ui.ctx().content_rect().height() * 0.36).clamp(260.0, 420.0);
+    let height = 224.0;
+    ui.add_space(20.0);
     let (rect, _) = ui.allocate_exact_size(vec2(full, height), Sense::hover());
-    if let Some(url) = meta.backdrop_url.as_deref().or(meta.poster_url.as_deref()) {
-        theme::paint_cover(ui, url, rect, 16.0 / 9.0, 0);
-    } else {
-        let (top, bottom) = theme::title_colors(&title.name);
-        theme::vertical_gradient(ui, rect, top, bottom);
-    }
-    // Fade the picture into the page.
-    theme::vertical_gradient(ui, rect, Color32::from_black_alpha(60), BG);
-    theme::horizontal_gradient(
-        ui,
-        Rect::from_min_size(rect.min, vec2(rect.width() * 0.6, rect.height())),
-        BG.gamma_multiply(0.9),
-        Color32::TRANSPARENT,
-    );
 
-    let poster = Rect::from_min_size(
-        pos2(rect.left() + MARGIN, rect.bottom() - 220.0),
-        vec2(140.0, 210.0),
-    );
+    let poster = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(144.0, 216.0));
     if let Some(url) = &meta.poster_url {
-        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 8);
-    }
-    let text_left = if meta.poster_url.is_some() {
-        poster.right() + 24.0
+        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 10);
     } else {
-        rect.left() + MARGIN
-    };
+        let (_, bottom) = theme::title_colors(&title.name);
+        ui.painter().rect_filled(poster, 10, bottom);
+    }
+    let text_left = poster.right() + 24.0;
     let text = Rect::from_min_max(
         pos2(text_left, poster.top()),
-        pos2(rect.right() - MARGIN, rect.bottom() - 8.0),
+        pos2(rect.right() - MARGIN, rect.bottom()),
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
-    child.label(RichText::new(&title.name).size(34.0).strong().color(TEXT));
+    child.label(RichText::new(&title.name).size(30.0).strong().color(TEXT));
     let mut line = Vec::new();
     if let Some(year) = meta.year {
         line.push(year.to_string());
