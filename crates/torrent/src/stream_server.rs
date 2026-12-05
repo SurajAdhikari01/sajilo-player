@@ -2,7 +2,9 @@
 //!
 //! mpv opens `http://127.0.0.1:<port>/stream/<torrent id>/<file id>` and seeks with
 //! `Range` requests. librqbit's `FileStream` moves the download to wherever the
-//! player is reading, so playback can start before the file is complete.
+//! player is reading, so playback can start before the file is complete. The
+//! first request for an unfinished file also has the engine fetch its start and end
+//! early ([`Engine::prime`]), where MP4 and MKV keep what the player reads first.
 
 use std::io::SeekFrom;
 use std::net::SocketAddr;
@@ -151,6 +153,9 @@ async fn serve(
         return proxy(&url, headers).await;
     }
 
+    if !complete {
+        engine.prime(&handle, file_id);
+    }
     let mut stream = handle.stream(file_id).await?;
     let len = stream.len();
 

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
@@ -13,6 +14,15 @@ use librqbit::{
 };
 
 use crate::episode::{VideoFile, order_episodes};
+
+/// Bytes fetched early from the start of a video: headers, an MP4's `moov` atom
+/// when it comes first, an MKV's segment info and tracks.
+pub const PRIME_HEAD: u64 = 4 * 1024 * 1024;
+/// Bytes fetched early from the end of a video: an MP4's `moov` atom when it comes
+/// last, an MKV's cues (its seek index).
+pub const PRIME_TAIL: u64 = 2 * 1024 * 1024;
+/// Longest a priming read may wait for its pieces before giving up.
+const PRIME_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A torrent that is loaded in the session.
 pub type TorrentHandle = Arc<ManagedTorrent>;
@@ -55,6 +65,9 @@ pub struct Engine {
     session: Arc<Session>,
     /// Latest byte offset the player read, per (torrent id, file id).
     read_heads: Arc<Mutex<HashMap<(usize, usize), u64>>>,
+    /// Files whose start and end are being or were fetched early, per (torrent id,
+    /// file id), with the reads still running.
+    primed: Arc<Mutex<HashMap<(usize, usize), Vec<tokio::task::AbortHandle>>>>,
 }
 
 impl Engine {
@@ -87,6 +100,7 @@ impl Engine {
         Ok(Self {
             session,
             read_heads: Arc::default(),
+            primed: Arc::default(),
         })
     }
 
@@ -133,9 +147,62 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot remove it.
     pub async fn remove(&self, handle: &TorrentHandle, delete_files: bool) -> anyhow::Result<()> {
+        self.forget_reads(handle.id());
         self.session
             .delete(TorrentIdOrHash::Id(handle.id()), delete_files)
             .await
+    }
+
+    /// Stops a torrent's priming reads and forgets which files were primed.
+    fn forget_reads(&self, torrent_id: usize) {
+        if let Ok(mut primed) = self.primed.lock() {
+            primed.retain(|&(t, _), reads| {
+                if t == torrent_id {
+                    reads.iter().for_each(tokio::task::AbortHandle::abort);
+                }
+                t != torrent_id
+            });
+        }
+    }
+
+    /// Fetches the start and end of a video ahead of the player, once per file, so
+    /// an MP4 whose `moov` atom is at the end, or an MKV's cues, are on disk by the
+    /// time the player asks for them instead of stalling startup and first seeks.
+    ///
+    /// Each range is read through its own short-lived stream, which librqbit
+    /// downloads first, then dropped. Must be called inside a Tokio runtime.
+    pub fn prime(&self, handle: &TorrentHandle, file_id: usize) {
+        let Ok(Some(len)) = handle.with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
+        else {
+            return;
+        };
+        let Ok(mut primed) = self.primed.lock() else {
+            return;
+        };
+        let key = (handle.id(), file_id);
+        if primed.contains_key(&key) {
+            return;
+        }
+        let reads = prime_ranges(len)
+            .into_iter()
+            .map(|range| {
+                let handle = Arc::clone(handle);
+                tokio::spawn(async move {
+                    let what = format!("{}..{}", range.start, range.end);
+                    match tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
+                        .await
+                    {
+                        Ok(Ok(())) => tracing::debug!(file_id, range = what, "primed"),
+                        Ok(Err(e)) => {
+                            tracing::debug!(file_id, range = what, error = %e, "priming failed");
+                        }
+                        Err(_) => tracing::debug!(file_id, range = what, "priming timed out"),
+                    }
+                })
+                .abort_handle()
+            })
+            .collect();
+        primed.insert(key, reads);
     }
 
     /// Starts a torrent again after it stopped on an error (such as a full disk):
@@ -380,9 +447,62 @@ fn bucketize(bits: &[u8], range: Range<u32>, cells: usize) -> Vec<u8> {
         .collect()
 }
 
+/// The byte ranges [`Engine::prime`] fetches from a file of `len` bytes: its first
+/// [`PRIME_HEAD`] and last [`PRIME_TAIL`] bytes, as one range when they meet.
+#[must_use]
+pub fn prime_ranges(len: u64) -> Vec<Range<u64>> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let tail = len.saturating_sub(PRIME_TAIL);
+    if tail <= PRIME_HEAD {
+        return std::iter::once(0..len).collect();
+    }
+    vec![0..PRIME_HEAD, tail..len]
+}
+
+/// Reads `range` of a file through a librqbit stream, which makes the torrent
+/// fetch those pieces first, and throws the bytes away.
+async fn read_range(
+    handle: TorrentHandle,
+    file_id: usize,
+    range: Range<u64>,
+) -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    let mut stream = handle.stream(file_id).await?;
+    stream.seek(std::io::SeekFrom::Start(range.start)).await?;
+    let mut left = range.end - range.start;
+    let mut buf = vec![0_u8; 256 * 1024];
+    while left > 0 {
+        let want = usize::try_from(left).unwrap_or(usize::MAX).min(buf.len());
+        let got = stream.read(&mut buf[..want]).await?;
+        anyhow::ensure!(got > 0, "file ended early");
+        left = left.saturating_sub(got as u64);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primes_the_start_and_end_of_a_file() {
+        let mib = 1024 * 1024;
+        assert_eq!(
+            prime_ranges(1000 * mib),
+            vec![0..4 * mib, 998 * mib..1000 * mib]
+        );
+        // Small files are fetched whole, in one range.
+        assert_eq!(prime_ranges(6 * mib), vec![0..6 * mib]);
+        assert_eq!(prime_ranges(5 * mib), vec![0..5 * mib]);
+        assert_eq!(
+            prime_ranges(6 * mib + 1),
+            vec![0..4 * mib, 4 * mib + 1..6 * mib + 1]
+        );
+        assert_eq!(prime_ranges(10), vec![0..10]);
+        assert_eq!(prime_ranges(0), Vec::<Range<u64>>::new());
+    }
 
     #[test]
     fn reads_msb_first_bits() {
