@@ -505,6 +505,11 @@ impl Controller {
         if limit_gb == 0 {
             return Ok(());
         }
+        self.clean_cache_to(u64::from(limit_gb) * 1_000_000_000)
+            .await
+    }
+
+    pub(super) async fn clean_cache_to(&mut self, limit_bytes: u64) -> anyhow::Result<()> {
         let busy: HashSet<&str> = self
             .playing
             .iter()
@@ -530,7 +535,7 @@ impl Controller {
                 }
             })
             .collect();
-        let gone: Vec<String> = planner::evict(&cached, u64::from(limit_gb) * 1_000_000_000)
+        let gone: Vec<String> = planner::evict(&cached, limit_bytes)
             .into_iter()
             .map(str::to_owned)
             .collect();

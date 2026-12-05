@@ -16,6 +16,7 @@ pub mod theme;
 mod title_page;
 mod tv;
 mod watch_view;
+mod welcome;
 mod widgets;
 
 use std::time::{Duration, Instant};
@@ -258,6 +259,7 @@ pub struct SajiloApp {
     /// Muted player for card hover previews.
     preview: Option<crate::preview::Preview>,
     updater: crate::updater::Updater,
+    welcome: welcome::WelcomeState,
 }
 
 impl SajiloApp {
@@ -300,6 +302,7 @@ impl SajiloApp {
             picking: None,
             motion: Motion::default(),
             window_made_fullscreen: false,
+            welcome: welcome::WelcomeState::default(),
         }
     }
 
@@ -1652,6 +1655,24 @@ impl SajiloApp {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(BG))
                 .show(ui, |ui| {
+                    // First-run onboarding when no sources or library titles exist yet.
+                    let no_sources = snap.settings.indexers.is_empty()
+                        && snap.settings.iptv_sources.is_empty()
+                        && snap.addons.installed.is_empty();
+                    if !snap.settings.onboarding_done
+                        && no_sources
+                        && snap.titles.is_empty()
+                        && snap.shows.is_empty()
+                        && self.screen == Screen::Home
+                    {
+                        ScrollArea::vertical()
+                            .id_salt("welcome_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                welcome::show(ui, &mut self.welcome, &snap, &mut actions);
+                            });
+                        return;
+                    }
                     // The welcome page, until there is something to watch or browse.
                     let browse =
                         !snap.discover.shelves.is_empty() || !snap.addon_shelves.is_empty();

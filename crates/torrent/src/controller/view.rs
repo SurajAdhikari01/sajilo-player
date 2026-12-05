@@ -178,6 +178,8 @@ pub enum Command {
     SearchSubtitles(SubtitleQuery),
     /// Download a found subtitle and switch to it while the video keeps playing.
     DownloadSubtitle(SubtitleHit),
+    /// Delete all unpinned cached downloads from disk while keeping watch progress.
+    ClearWatchCache,
     /// Load or refresh the Live TV catalog.
     LoadIptv {
         /// Ignore the 24h disk cache and fetch fresh playlists.

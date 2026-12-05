@@ -99,6 +99,9 @@ pub struct Settings {
     /// Whether to include NSFW channels from `iptv-org`.
     #[serde(default)]
     pub iptv_show_nsfw: bool,
+    /// Whether the first-run welcome wizard has been completed or skipped.
+    #[serde(default)]
+    pub onboarding_done: bool,
 }
 
 /// How the picture fills the player when their shapes differ.
@@ -152,6 +155,7 @@ impl Default for Settings {
             hover_previews: false,
             iptv_sources: Vec::new(),
             iptv_show_nsfw: false,
+            onboarding_done: false,
         }
     }
 }

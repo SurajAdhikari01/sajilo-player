@@ -726,6 +726,9 @@ impl Controller {
                         .await;
                 });
             }
+            Command::ClearWatchCache => {
+                self.clean_cache_to(0).await?;
+            }
             Command::LoadDiscover => {
                 self.load_addon_shelves();
                 self.load_tmdb_shelves();
