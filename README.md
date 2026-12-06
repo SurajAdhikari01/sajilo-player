@@ -1,53 +1,155 @@
 # Sajilo
 
-A desktop app for watching shows from torrents. It streams into an mpv window, so
-playback starts in seconds. While you watch, it downloads the next episodes, and it
-deletes the ones you have finished.
+**A fast, private desktop player for the video sources you already have.**
+Sajilo (Nepali for "easy") plays torrents, Stremio-compatible add-ons and IPTV
+playlists in one clean, keyboard-friendly app. Playback starts in seconds, the
+next episode is ready before you need it, and finished episodes clean
+themselves up.
 
-## Quick start
+Built in Rust with [egui](https://github.com/emilk/egui) and
+[mpv](https://mpv.io). Runs on macOS (Apple silicon and Intel), Windows and
+Linux.
+
+> Sajilo ships with **no** content sources: no indexers, no add-ons and no
+> torrent sites. It plays what you point it at. Only play content you have the
+> right to. See [Legal](#legal).
+
+## Download
+
+Get the latest build from
+[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest).
+
+| Platform | File | Notes |
+|---|---|---|
+| macOS, Apple silicon | `Sajilo-*-macos-arm64.zip` | Not notarized yet: the first time, right-click → **Open**. |
+| macOS, Intel | `Sajilo-*-macos-x64.zip` | Same as above. |
+| Windows 10/11 | `Sajilo-Setup-*.exe` | Per-user installer. SmartScreen: **More info → Run anyway**. |
+| Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Needs libmpv (`sudo apt install libmpv2`). |
+
+Installed copies check for updates on start and can update themselves. Linux
+copies managed by a package manager, Flatpak, Snap or AppImage link to the
+release page instead.
+
+## Features
+
+**Watching**
+- Streams while downloading, so a torrent plays in seconds; picks the best file
+  by your quality profile (resolution, size, seeders, words to avoid).
+- Binge mode: downloads the next episodes from the same release while you
+  watch and deletes watched ones (an optional disk limit does the rest).
+- Resumes where you stopped; remembers audio and subtitle tracks per title and
+  profile; skip intro and recap; sleep timer; "Still watching?".
+- Automatic subtitles (with your own OpenSubtitles key), per-profile styling.
+- Full keyboard control, media keys and system Now Playing, mini-player, float
+  on top, choice of screen for full screen.
+
+**Finding things**
+- Home rows from your library, TMDB and your add-ons' catalogs; "Because you
+  watched"; genre pages; search by title, actor or genre with typo tolerance.
+- Your own indexers: Torznab (Jackett, Prowlarr), RSS and JSON APIs, searched
+  together and de-duplicated. Sajilo can also serve that merged search as a
+  Torznab API for Sonarr and Radarr.
+- Follow a series to fetch new episodes as they air.
+
+**Living-room**
+- Cast to **Chromecast / Google TV** and **DLNA TVs**, or open a LAN web player
+  on a phone by QR code.
+- **Live TV** from M3U playlists or the public iptv-org directory of
+  free-to-air channels, with dead-stream detection.
+
+**Household**
+- Local profiles with separate history and lists, Kids profiles filtered by age
+  rating, private sessions.
+- Offline mode: download for a trip, with automatic expiry.
+- Share links (`sajilo://title/…`, `sajilo://watch/…?t=…`) that open a title or
+  resume at a moment.
+
+**Accessibility**: screen-reader names for every icon control and a visible
+focus ring for keyboard navigation.
+
+## Build from source
+
+Requires Rust (see `rust-toolchain.toml`) and mpv development files.
 
 ```sh
+# macOS
 brew install mpv
-cargo run --release
+# Debian/Ubuntu
+sudo apt install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
+
+cargo run --release -p sajilo
 ```
 
-Paste a magnet link, choose **Open .torrent…**, or drop a `.torrent` file onto the
-window, then press **▶ Play** on an episode. See [crates/sajilo](crates/sajilo/README.md)
-for features and settings.
+Windows: download a libmpv dev build (see `MPV_WINDOWS_DEV` in
+[the release workflow](.github/workflows/release.yml)) and build with
+`RUSTFLAGS="-L <path-to-libmpv>"`.
 
-## Project layout
+Optional: set `SAJILO_TMDB_KEY` at build time for posters and metadata out of
+the box; without it Sajilo falls back to TVmaze and Wikipedia, or you can enter a
+TMDB key in Settings.
+
+## Architecture
 
 ```
 crates/
-  torrent/   core library: episodes, planner, torrent engine, streaming, mpv, library
-  sajilo/    desktop app (egui)
+  torrent/   core library, no UI: episode parsing, download planner, librqbit
+             engine, HTTP stream server, mpv control, casting (DLNA, Chromecast),
+             IPTV, metadata, library persistence, and the controller loop
+  sajilo/    egui desktop app; talks to the controller only through
+             Commands in and Snapshots out
 ```
+
+- Download and cleanup decisions are pure functions in `planner.rs`, with unit
+  tests. Other decision logic (sync, ranking, update channel) follows the same
+  rule.
+- The Chromecast Cast v2 protocol is implemented directly (about 200 lines,
+  hand-rolled protobuf framing over rustls) instead of pulling in a code
+  generator.
+- Strict lints: clippy pedantic and nursery, no `unwrap` outside tests, and
+  `cargo deny` for licenses and advisories.
 
 ## Development
 
 ```sh
-cargo fmt --all
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## Releasing an update
+New crates go through a 3-day publish-age cooldown (`.cargo/config.toml`).
 
-Installed copies check GitHub for a newer release when they start and offer
-**Update & restart**, which downloads the package for their platform, swaps it in
-and relaunches. To ship one:
+### Releasing
 
-1. Bump `version` in the root `Cargo.toml` (for example `0.1.1`) and add a
-   `CHANGELOG.md` entry.
-2. Commit, then tag and push: `git tag -a v0.1.1 -m "Sajilo 0.1.1" && git push origin main v0.1.1`.
+1. Bump `version` in the root `Cargo.toml` and add a `CHANGELOG.md` entry.
+2. Commit on `main`, then tag and push:
+   `git tag -a v0.2.0 -m "Sajilo 0.2.0" && git push origin main v0.2.0`.
 
-The release workflow builds macOS, Windows and Linux packages and publishes the
-release; people get the update prompt on their next start. TMDB posters and
-episode names work out of the box when the repository secret `TMDB_API_KEY` is
-set, since the release builds include it.
+The release workflow builds every platform and publishes the release. Code
+signing and notarization steps are present but off until certificates are
+added (`MACOS_SIGNING` / `WINDOWS_SIGNING` in the workflow). Set the
+`TMDB_API_KEY` repository secret to build TMDB support in.
 
-Only download content you have the right to.
+## Privacy
+
+No accounts, analytics or telemetry. Your library, history and settings stay
+on your computer. Sajilo contacts only the services you use: metadata (TMDB,
+TVmaze, Wikipedia), subtitles (OpenSubtitles, with your key), the sources you
+add, and GitHub for update checks.
+
+## Legal
+
+Sajilo is a general-purpose media player and BitTorrent client, like VLC or
+qBittorrent. It does not host, index, link to or recommend any copyrighted
+content, and it includes no indexers, add-ons or torrent sites. You are
+responsible for what you add and play, and for following the copyright law
+where you live. Good legal sources include public-domain films (Internet
+Archive), Creative Commons releases (Blender open movies) and free-to-air
+channels.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Sajilo's source is [MIT](LICENSE). The release packages bundle mpv, which is
+GPL, so the packaged binaries are distributed under GPL terms. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [NOTICE](NOTICE).

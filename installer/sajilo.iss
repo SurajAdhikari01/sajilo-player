@@ -43,6 +43,11 @@ Source: "{#MySourceDir}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion sk
 Source: "{#MySourceDir}\mpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#MySourceDir}\mpv-LICENSE*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#MySourceDir}\mpv-COPYING*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#MySourceDir}\mpv-Copyright*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\Sajilo\Sajilo"; Filename: "{app}\sajilo.exe"

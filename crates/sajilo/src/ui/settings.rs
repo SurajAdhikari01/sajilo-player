@@ -260,6 +260,18 @@ pub fn show(
                         });
                         divider(ui);
                         update_row(ui, updater);
+                        divider(ui);
+                        row(
+                            ui,
+                            "Credits",
+                            "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
+                            |ui| {
+                                ui.hyperlink_to(
+                                    "Licenses",
+                                    "https://github.com/SurajAdhikari01/sajilo-player/blob/main/THIRD_PARTY_NOTICES.md",
+                                );
+                            },
+                        );
                     });
                 }
             }

@@ -5,6 +5,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Added
+
+- **Player:** keyboard shortcuts for everything, mouse-wheel volume, 10-second
+  jumps, retry after a failed start, remembered volume and window size.
+- **Desktop integration:** the screen stays awake while playing, a second
+  launch focuses the running window, media keys and the system "Now Playing"
+  controls, float-on-top player, and a choice of screen for full screen.
+- **Watching habits:** sleep timer, "Still watching?" prompt, skip recap, intro
+  markers, hide titles from Continue watching, private sessions (nothing
+  recorded), and audio/subtitle choices remembered per profile.
+- **Downloads page:** queue, pause, reorder and delete; download a whole season
+  or the next N episodes; low-disk-space warning; notices when offline
+  downloads expire.
+- **Subtitles and stats:** subtitle colour and outline per profile and a fuller
+  stats overlay.
+- **Kids profiles:** filter by age certification.
+- **Discovery:** search by actor and genre, typo-tolerant library search, genre
+  pages, info cards on posters, and "Remind me" for upcoming titles.
+- **Share links:** `sajilo://title/…` and `sajilo://watch/…?t=…` open a title or
+  resume at a moment, on macOS, Windows and Linux.
+- **Chromecast:** cast to Chromecast and Google TV devices alongside DLNA TVs,
+  with play, pause, seek, subtitles and progress saving.
+- **Accessibility:** screen readers announce icon buttons, cards, posters,
+  switches and player controls by name; a focus ring follows keyboard
+  navigation.
+- **Intel Macs:** a separate `macos-x64` package; the updater picks the right
+  one.
+
+### Changed
+
+- On Linux, copies installed by Flatpak, Snap, AppImage or a package manager
+  point to the release page instead of replacing themselves.
+- Release packages include `THIRD_PARTY_NOTICES.md` and the bundled mpv
+  licenses. Settings shows TMDB attribution.
+- Signing and notarization steps exist in the release workflow, switched off
+  until certificates are added.
+
 ## [0.1.1] - 2026-12-05
 
 ### Changed
