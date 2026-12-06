@@ -404,7 +404,13 @@ impl Engine {
     /// Prioritizes the head (~2%) and tail (~1%) of `file_id` for a startup race
     /// candidate so container headers (`moov` / `Cues`) and initial playable buffer
     /// arrive first.
-    pub fn prime_for_race(&self, handle: &TorrentHandle, file_id: usize) {
+    /// `resume`, when playback starts part-way in, is fetched alongside.
+    pub fn prime_for_race(
+        &self,
+        handle: &TorrentHandle,
+        file_id: usize,
+        resume: Option<Range<u64>>,
+    ) {
         let Ok(Some(len)) = handle.with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
         else {
             return;
@@ -424,6 +430,7 @@ impl Engine {
         if tail > 0 && head + tail <= len {
             ranges.push((len - tail)..len);
         }
+        ranges.extend(resume.filter(|r| r.start >= head && r.end <= len));
         let reads = ranges
             .into_iter()
             .map(|range| {

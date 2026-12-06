@@ -683,6 +683,30 @@ pub fn segmented_tabs(
     clicked
 }
 
+/// An animated on/off switch; returns whether it was flipped this frame.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let flipped = response.clicked();
+    if flipped {
+        *on = !*on;
+    }
+    paint_switch(ui, rect, response.id, *on);
+    flipped
+}
+
+/// Paints a switch in `rect` (38 × 22) that slides to its new state.
+pub fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("switch"), on, HOVER_SECS);
+    let track = SURFACE_HIGHEST.lerp_to_gamma(ACCENT, t);
+    ui.painter().rect_filled(rect, 11, track);
+    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
+    ui.painter()
+        .circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
+}
+
 /// Paints a skeleton placeholder that gently pulses while content loads.
 pub fn shimmer_rect(ui: &egui::Ui, rect: Rect, radius: impl Into<egui::CornerRadius>) {
     shimmer_rect_staggered(ui, rect, radius, 0.0);

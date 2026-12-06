@@ -117,15 +117,15 @@ pub fn show(
                 SettingsTab::Playback => {
                     section(ui, width, Icon::Play, "Playback & Subtitles", |ui| {
                         row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
-                            switch(ui, &mut draft.autoplay_next);
+                            theme::switch(ui, &mut draft.autoplay_next);
                         });
                         divider(ui);
                         row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
-                            switch(ui, &mut draft.level_loudness);
+                            theme::switch(ui, &mut draft.level_loudness);
                         });
                         divider(ui);
                         row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
-                            switch(ui, &mut draft.lan_streaming);
+                            theme::switch(ui, &mut draft.lan_streaming);
                         });
                         divider(ui);
                         row(ui, "Counts as watched at", "After this much of an episode, it is marked watched.", |ui| {
@@ -137,7 +137,9 @@ pub fn show(
                             ui,
                             "Find missing subtitles",
                             "When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.",
-                            |ui| switch(ui, &mut draft.auto_subtitles),
+                            |ui| {
+                                theme::switch(ui, &mut draft.auto_subtitles);
+                            },
                         );
                         divider(ui);
                         subtitle_style(ui, &mut draft.subtitle_style);
@@ -160,11 +162,11 @@ pub fn show(
                         });
                         divider(ui);
                         row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
-                            switch(ui, &mut draft.compact);
+                            theme::switch(ui, &mut draft.compact);
                         });
                         divider(ui);
                         row(ui, "Preview on hover", "Play a muted clip in a card while the pointer rests on it.", |ui| {
-                            switch(ui, &mut draft.hover_previews);
+                            theme::switch(ui, &mut draft.hover_previews);
                         });
                     });
                 }
@@ -173,7 +175,7 @@ pub fn show(
                         storage_usage_bar(ui, draft, snap, actions);
                         divider(ui);
                         row(ui, "Download the whole show", "Fetch every episode in the background.", |ui| {
-                            switch(ui, &mut draft.prefetch_whole_show);
+                            theme::switch(ui, &mut draft.prefetch_whole_show);
                         });
                         divider(ui);
                         row(ui, "Download ahead", "Episodes to fetch after the one you are on. Each show can override this from its ⋯ menu.", |ui| {
@@ -181,13 +183,13 @@ pub fn show(
                         });
                         divider(ui);
                         row(ui, "Clean up watched episodes", "Delete an episode's file once you have watched it.", |ui| {
-                            switch(ui, &mut draft.delete_watched);
+                            theme::switch(ui, &mut draft.delete_watched);
                         });
                         divider(ui);
                         row(ui, "Space limit", "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.", |ui| {
                             let was_limited = draft.cache_limit_gb > 0;
                             let mut limited = was_limited;
-                            switch(ui, &mut limited);
+                            theme::switch(ui, &mut limited);
                             if limited != was_limited {
                                 draft.cache_limit_gb = if limited { 20 } else { 0 };
                             }
@@ -230,7 +232,7 @@ pub fn show(
                     });
                     section(ui, width, Icon::RefreshCw, "Updates", |ui| {
                         row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
-                            switch(ui, &mut draft.check_updates);
+                            theme::switch(ui, &mut draft.check_updates);
                         });
                         divider(ui);
                         update_row(ui, updater);
@@ -280,7 +282,9 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
         ui,
         "Keep styled subtitles' look",
         "Show .ass subtitles (common for anime) with their own fonts, colours and signs instead of Sajilo's plain style.",
-        |ui| switch(ui, &mut style.native_ass),
+        |ui| {
+            theme::switch(ui, &mut style.native_ass);
+        },
     );
     ui.add_space(4.0);
     ui.label(
@@ -847,7 +851,7 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
             }
             ui.add_space(6.0);
             let mut enabled = addon.enabled;
-            switch(ui, &mut enabled);
+            theme::switch(ui, &mut enabled);
             if enabled != addon.enabled {
                 actions.push(Action::Send(Command::SetAddonEnabled {
                     id: addon.id.clone(),
@@ -1000,7 +1004,7 @@ fn indexer_card(
                 ui.data_mut(|d| d.insert_temp(id.with("saved"), text));
             }
             ui.add_space(6.0);
-            switch(ui, &mut indexer.enabled);
+            theme::switch(ui, &mut indexer.enabled);
             ui.label(RichText::new("Use in search").size(12.5).color(MUTED));
             ui.add_space(10.0);
             let testing = matches!(state, TestState::Testing);
@@ -1161,7 +1165,9 @@ fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &ServerStatus) {
         ui,
         "Serve a Torznab API",
         "Lets apps on this computer (Sonarr, Radarr, Prowlarr) search all your indexers through Sajilo, as one indexer.",
-        |ui| switch(ui, &mut settings.enabled),
+        |ui| {
+            theme::switch(ui, &mut settings.enabled);
+        },
     );
     // Made here, in the copy being edited, so later edits keep the same key.
     if settings.enabled && settings.api_key.is_empty() {
@@ -1556,7 +1562,7 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
         "Accept other resolutions",
         "Also accept releases whose resolution isn't listed or isn't known, after the listed ones.",
         |ui| {
-            switch(ui, &mut profile.allow_other_resolutions);
+            theme::switch(ui, &mut profile.allow_other_resolutions);
         },
     );
     divider(ui);
@@ -1722,7 +1728,7 @@ fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec
         "Include NSFW channels",
         "Show adult channels from iptv-org (off by default).",
         |ui| {
-            switch(ui, &mut draft.iptv_show_nsfw);
+            theme::switch(ui, &mut draft.iptv_show_nsfw);
         },
     );
     divider(ui);
@@ -1797,23 +1803,6 @@ fn divider(ui: &Ui) {
     let y = ui.cursor().top();
     ui.painter()
         .hline(rect.x_range(), y, egui::Stroke::new(1.0, theme::BORDER));
-}
-
-/// An animated on/off switch.
-fn switch(ui: &mut Ui, on: &mut bool) {
-    let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        *on = !*on;
-    }
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(response.id, *on, theme::HOVER_SECS);
-    let track = theme::SURFACE_HIGHEST.lerp_to_gamma(ACCENT, t);
-    ui.painter().rect_filled(rect, 11, track);
-    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    ui.painter()
-        .circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
 }
 
 /// − value + with the value in the middle.

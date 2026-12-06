@@ -67,10 +67,6 @@ impl Controller {
             self.prewarms[pos].last_touched = Instant::now();
             return;
         }
-        // If already downloaded in the library, no speculative pre-warm is needed.
-        if self.library.downloads_of(&card.id).next().is_some() {
-            return;
-        }
         // Don't pre-warm if this title is already actively playing or racing.
         if self
             .loading_race
@@ -103,11 +99,23 @@ impl Controller {
             .title(&card.id)
             .cloned()
             .unwrap_or_else(|| card.to_title());
-        let video_key = if title.kind == TitleKind::Movie {
-            MOVIE_KEY.to_owned()
-        } else {
-            episode_key(1, 1)
-        };
+        // The video Play would start: where the viewer left off, else the first.
+        let order =
+            crate::library::watch::watch_order(&title, self.library.downloads_of(&title.id));
+        let video_key = crate::library::watch::up_next(&title, &order).map_or_else(
+            || {
+                if title.kind == TitleKind::Movie {
+                    MOVIE_KEY.to_owned()
+                } else {
+                    episode_key(1, 1)
+                }
+            },
+            |next| next.key().to_owned(),
+        );
+        // Already on disk: it plays at once without warming anything.
+        if !self.local_candidates(&title.id, &video_key).is_empty() {
+            return;
+        }
 
         let search = self.search_for(&title, &video_key);
         let lookup = self.imdb_lookup(&title, &search.target);
@@ -280,7 +288,12 @@ impl Controller {
         }
 
         let mut loser_handles = Vec::new();
-        for entry in &mut self.prewarms {
+        let resumes: Vec<_> = self
+            .prewarms
+            .iter()
+            .map(|e| self.resume_point(&e.title_id, &e.video_key))
+            .collect();
+        for (entry, resume) in self.prewarms.iter_mut().zip(resumes) {
             if entry.paused_at_cap {
                 continue;
             }
@@ -310,20 +323,13 @@ impl Controller {
                     if let Some(v) = picked {
                         cand.file_id = Some(v.file_id);
                         cand.file_len = v.len;
-                        let (head, _) = planner::head_tail_bytes(v.len);
-                        let est = planner::estimated_bitrate_bps(v.len, None);
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "prewarm byte target"
-                        )]
-                        let five_secs = (est * 5.0) as u64;
-                        cand.target_bytes = (head + five_secs).min(PREWARM_CAP_BYTES).min(v.len);
+                        let (target, window) = prewarm_target(v.len, resume);
+                        cand.target_bytes = target;
                         let _ = self
                             .engine
                             .select_files(handle, &std::collections::HashSet::from([v.file_id]))
                             .await;
-                        self.engine.prime_for_race(handle, v.file_id);
+                        self.engine.prime_for_race(handle, v.file_id, window);
                     }
                 }
                 if cand.dropped {
@@ -481,4 +487,27 @@ impl Controller {
             }
         });
     }
+}
+
+/// How much of a `len` byte video a pre-warm fetches, and the window around
+/// the resume point (`resume`: seconds in, known length) it fetches alongside.
+fn prewarm_target(
+    len: u64,
+    resume: Option<(f64, Option<f64>)>,
+) -> (u64, Option<std::ops::Range<u64>>) {
+    let (head, _) = planner::head_tail_bytes(len);
+    let est = planner::estimated_bitrate_bps(len, None);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "prewarm byte target"
+    )]
+    let five_secs = (est * 5.0) as u64;
+    // Resuming part-way in: warm that point too, not only the start.
+    let window = resume.and_then(|(at, duration)| planner::resume_window(len, at, duration));
+    let resume_bytes = window
+        .as_ref()
+        .map_or(0, |w| (w.end - w.start).min(planner::RACE_START_CAP));
+    let target = ((head + five_secs).min(PREWARM_CAP_BYTES) + resume_bytes).min(len);
+    (target, window)
 }

@@ -24,6 +24,8 @@ pub(super) struct RaceEntry {
     pub head_bytes: u64,
     pub primed: bool,
     pub dropped: bool,
+    /// Bytes fetched around the resume point, when playback starts part-way in.
+    pub resume_bytes: u64,
 }
 
 /// Active click-to-play startup race state on [`Controller`].
@@ -43,6 +45,20 @@ pub(super) struct LoadingRace {
 }
 
 impl LoadingRace {
+    /// Where the bar stands for the current phase, `elapsed` seconds in with
+    /// the best candidate `buffer_pct` percent buffered.
+    fn phase_progress(&self, elapsed: f32, buffer_pct: f32) -> f32 {
+        match self.phase {
+            LoadingPhase::RacingSources => {
+                (elapsed / RACE_HANDSHAKE_SECS).min(1.0).mul_add(0.24, 0.06)
+            }
+            LoadingPhase::Buffering | LoadingPhase::SwitchingSource => {
+                (buffer_pct / 100.0).mul_add(0.55, 0.30)
+            }
+            _ => self.max_progress,
+        }
+    }
+
     pub fn snapshot(&self) -> LoadingSnapshot {
         let elapsed_secs = self.started.elapsed().as_secs_f32();
         let failed = matches!(self.phase, LoadingPhase::Failed(_));
@@ -194,7 +210,7 @@ impl Controller {
         let Some(first) = viable.first().cloned() else {
             if let Some(race) = self.loading_race.as_mut() {
                 race.phase = LoadingPhase::Failed(
-                    "No stream fits your profile. Try picking another one.".to_owned(),
+                    "Nothing matches your quality settings. Pick a version yourself.".to_owned(),
                 );
             }
             return Ok(());
@@ -240,6 +256,7 @@ impl Controller {
                 head_bytes: 0,
                 primed: false,
                 dropped: false,
+                resume_bytes: 0,
             });
             let task = self.spawn_race_add(race_id, index, link);
             tasks.push(task);
@@ -353,6 +370,11 @@ impl Controller {
 
         let elapsed = race.started.elapsed().as_secs_f32();
         let video_key = race.request.video_key.clone();
+        let title_id = race.request.title.id.clone();
+        let resume = self.resume_point(&title_id, &video_key);
+        let Some(race) = self.loading_race.as_mut() else {
+            return Ok(());
+        };
 
         // Keep all top 3 candidates alive in parallel; no automatic pruning or
         // stream-hopping. Whichever reaches initial playable buffer first wins,
@@ -370,7 +392,7 @@ impl Controller {
                 continue;
             }
             if entry.file_id.is_none() {
-                choose_race_file(&self.engine, entry, &video_key).await;
+                choose_race_file(&self.engine, entry, &video_key, resume).await;
                 if entry.dropped {
                     discard.extend(entry.handle.take());
                     continue;
@@ -397,7 +419,7 @@ impl Controller {
                     best_buf_pct = buf_pct;
                     best_name.clone_from(&entry.candidate.title);
                 }
-                if downloaded >= start.headers && downloaded >= start.buffer {
+                if planner::race_ready(downloaded, start, entry.resume_bytes) {
                     // Enough to open the file and play its first second: start now,
                     // the stream server keeps reading ahead from the play head.
                     winner_idx = Some(i);
@@ -414,7 +436,9 @@ impl Controller {
             return Ok(());
         };
         if all_dropped {
-            race.phase = LoadingPhase::Failed("No working peers found for this title.".to_owned());
+            race.phase = LoadingPhase::Failed(
+                "This one isn't available right now. Try another version.".to_owned(),
+            );
             return Ok(());
         }
 
@@ -428,15 +452,7 @@ impl Controller {
             race.phase = LoadingPhase::Buffering;
         }
 
-        let raw = match race.phase {
-            LoadingPhase::RacingSources => {
-                (elapsed / RACE_HANDSHAKE_SECS).min(1.0).mul_add(0.24, 0.06)
-            }
-            LoadingPhase::Buffering | LoadingPhase::SwitchingSource => {
-                (best_buf_pct / 100.0).mul_add(0.55, 0.30)
-            }
-            _ => race.max_progress,
-        };
+        let raw = race.phase_progress(elapsed, best_buf_pct);
         race.advance_progress(raw);
 
         if let Some(win) = winner_idx {
@@ -554,7 +570,12 @@ async fn resolve_race_link(link: String, torrents_dir: &std::path::Path) -> anyh
 /// Picks the file to play in a race entry whose torrent has just sent its file
 /// list, selects it and fetches its start and end first; drops the entry when the
 /// torrent doesn't hold the episode.
-async fn choose_race_file(engine: &Engine, entry: &mut RaceEntry, video_key: &str) {
+async fn choose_race_file(
+    engine: &Engine,
+    entry: &mut RaceEntry,
+    video_key: &str,
+    resume: Option<(f64, Option<f64>)>,
+) {
     let Some(handle) = entry.handle.as_ref() else {
         return;
     };
@@ -581,6 +602,8 @@ async fn choose_race_file(engine: &Engine, entry: &mut RaceEntry, video_key: &st
     {
         tracing::debug!(error = %e, "selecting a race file");
     }
-    engine.prime_for_race(handle, video.file_id);
+    let window = resume.and_then(|(at, duration)| planner::resume_window(video.len, at, duration));
+    entry.resume_bytes = window.as_ref().map_or(0, |w| w.end - w.start);
+    engine.prime_for_race(handle, video.file_id, window);
     entry.primed = true;
 }

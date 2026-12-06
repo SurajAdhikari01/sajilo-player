@@ -231,10 +231,23 @@ pub async fn lookup_imdb_id(
     kind: Kind,
     tmdb_id: u64,
 ) -> anyhow::Result<Option<String>> {
+    // An IMDb id never changes: found once (by a hover's pre-warm, say), the
+    // click that follows doesn't ask TMDB again.
+    static KNOWN: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<(&'static str, u64), Option<String>>>,
+    > = std::sync::LazyLock::new(std::sync::Mutex::default);
     let kind = match kind {
         Kind::Movie => "movie",
         Kind::Tv => "tv",
     };
+    let known = || {
+        KNOWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(id) = known().get(&(kind, tmdb_id)) {
+        return Ok(id.clone());
+    }
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(10))
@@ -248,9 +261,11 @@ pub async fn lookup_imdb_id(
         .json()
         .await
         .context("reading TMDB response")?;
-    Ok(ids
+    let imdb = ids
         .imdb_id
-        .filter(|id| id.starts_with("tt") && id[2..].chars().all(|c| c.is_ascii_digit())))
+        .filter(|id| id.starts_with("tt") && id[2..].chars().all(|c| c.is_ascii_digit()));
+    known().insert((kind, tmdb_id), imdb.clone());
+    Ok(imdb)
 }
 
 /// Adds the key: a v3 API key as a query parameter, a v4 token as a bearer header.

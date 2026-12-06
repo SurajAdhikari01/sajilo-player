@@ -586,35 +586,44 @@ fn drawer_row(
 
     let text_left = thumb.right() + 12.0;
     let text_w = (rect.right() - 8.0 - text_left).max(60.0);
-    let meta = if ep.playing {
-        ep.episode
-            .map_or_else(|| "Playing".to_owned(), |n| format!("Playing · {n}"))
-    } else {
-        let num = ep
-            .episode
-            .map_or_else(|| ep.label.clone(), |n| n.to_string());
-        if ep.duration_secs > 0.0 {
-            format!("{num} · {}", theme::format_time(ep.duration_secs))
-        } else {
-            num
-        }
-    };
-    painter.text(
-        pos2(text_left, thumb.top() + 8.0),
-        egui::Align2::LEFT_TOP,
-        meta,
-        FontId::monospace(11.0),
-        if ep.playing { ACCENT } else { MUTED },
-    );
-
+    // "1. Name" on one line, the number dimmed; it wraps to a second line
+    // rather than cutting a long name short.
+    let number = ep
+        .episode
+        .map_or_else(|| ep.label.clone(), |n| format!("{n}."));
     let name = ep.title.as_deref().unwrap_or(&ep.file_name);
-    let mut job =
-        egui::text::LayoutJob::simple(name.to_owned(), FontId::proportional(13.5), TEXT, text_w);
-    job.wrap.max_rows = 1;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &number,
+        0.0,
+        egui::TextFormat::simple(FontId::proportional(13.5), MUTED),
+    );
+    job.append(
+        name,
+        6.0,
+        egui::TextFormat::simple(FontId::proportional(13.5), TEXT),
+    );
+    job.wrap.max_width = text_w;
+    job.wrap.max_rows = 2;
     painter.galley(
-        pos2(text_left, thumb.top() + 26.0),
+        pos2(text_left, thumb.top() + 2.0),
         painter.layout_job(job),
         TEXT,
+    );
+
+    let duration = (ep.duration_secs > 0.0).then(|| theme::format_time(ep.duration_secs));
+    let meta = match (ep.playing, duration) {
+        (true, Some(d)) => format!("Playing · {d}"),
+        (true, None) => "Playing".to_owned(),
+        (false, Some(d)) => d,
+        (false, None) => String::new(),
+    };
+    painter.text(
+        pos2(text_left, thumb.bottom() - 2.0),
+        egui::Align2::LEFT_BOTTOM,
+        meta,
+        FontId::proportional(11.5),
+        if ep.playing { ACCENT } else { MUTED },
     );
 
     if response.clicked() && !ep.playing {

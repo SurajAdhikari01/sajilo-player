@@ -1,5 +1,6 @@
 //! 2:3 poster cards with the title written underneath, for search results and
-//! add-on rows. Nothing plays on hover; the card lifts slightly.
+//! add-on rows. Nothing plays on hover: the card lifts slightly, and resting
+//! on it warms its stream up so a click starts fast.
 
 use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
 use torrent::discovery::TitleCard;
@@ -19,6 +20,55 @@ pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
     sized(ui, row, card, WIDTH)
 }
 
+/// How long the pointer rests on a poster before its stream is warmed up:
+/// long enough to skip posters the pointer only passes over.
+const WARM_AFTER_SECS: f64 = 0.45;
+/// A pointer away from a poster this long has left it: coming back starts over.
+const LEFT_AFTER_SECS: f64 = 0.25;
+
+fn hover_id() -> egui::Id {
+    egui::Id::NULL.with("poster-hover-dwell")
+}
+
+fn warm_id() -> egui::Id {
+    egui::Id::NULL.with("poster-warm-request")
+}
+
+/// Counts how long the pointer has rested on `card`; once long enough, leaves
+/// the card for [`take_warm`] (once per visit).
+fn note_hover(ui: &Ui, card: &TitleCard) {
+    let now = ui.input(|i| i.time);
+    let warm = ui.ctx().data_mut(|d| {
+        let (id, since, seen, sent): (String, f64, f64, bool) =
+            d.get_temp(hover_id()).unwrap_or_default();
+        let (since, sent) = if id == card.id && now - seen < LEFT_AFTER_SECS {
+            (since, sent)
+        } else {
+            (now, false)
+        };
+        let warm = !sent && now - since >= WARM_AFTER_SECS;
+        d.insert_temp(hover_id(), (card.id.clone(), since, now, sent || warm));
+        if warm {
+            d.insert_temp(warm_id(), card.clone());
+        }
+        sent || warm
+    });
+    if !warm {
+        // Wake up when the wait is over even if the pointer stays still.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(150));
+    }
+}
+
+/// The poster the pointer rested on since the last call, to warm its stream up.
+pub fn take_warm(ctx: &egui::Context) -> Option<TitleCard> {
+    ctx.data_mut(|d| {
+        let card = d.get_temp::<TitleCard>(warm_id());
+        d.remove::<TitleCard>(warm_id());
+        card
+    })
+}
+
 /// Width of the posters in a row across `available`, `gap` apart: as many
 /// whole cards as fit near [`WIDTH`], with a part of the next one showing so
 /// the row reads as one that scrolls.
@@ -34,6 +84,9 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     let height = width * 1.5;
     let (outer, response) = ui.allocate_exact_size(vec2(width, height + CAPTION), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        note_hover(ui, card);
+    }
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, &card.id)),
         response.hovered(),

@@ -822,6 +822,104 @@ pub struct Found {
     pub failures: Vec<(String, String)>,
 }
 
+/// How long an add-on's stream list for a video is reused. Hovering a title
+/// asks for it; the click a moment later then plays without asking again.
+const ADDON_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long an empty answer is reused: a new episode's streams appear soon
+/// after it airs.
+const ADDON_EMPTY_TTL: Duration = Duration::from_secs(60);
+
+type AddonAnswer = Result<Vec<Stream>, indexer::SourceError>;
+
+enum AddonEntry {
+    /// Being asked; its answer arrives on the channel.
+    InFlight(tokio::sync::watch::Receiver<Option<AddonAnswer>>),
+    Ready(std::time::Instant, Vec<Stream>),
+}
+
+static ADDON_CACHE: LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, String), AddonEntry>>,
+> = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+const fn addon_ttl(streams: &[Stream]) -> Duration {
+    if streams.is_empty() {
+        ADDON_EMPTY_TTL
+    } else {
+        ADDON_CACHE_TTL
+    }
+}
+
+/// An add-on's streams for `video_id`: from the cache, joining a request
+/// already running, or asked now. The request runs on its own task, so a
+/// caller that gives up (Esc, a pre-warm replaced by the click) doesn't cancel
+/// it, and whoever asks next gets its answer.
+async fn addon_streams(
+    base: String,
+    allow_local: bool,
+    kind: &'static str,
+    video_id: String,
+) -> AddonAnswer {
+    let key = (base.clone(), format!("{kind}/{video_id}"));
+    let lock = || {
+        ADDON_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let mut rx = {
+        let mut cache = lock();
+        match cache.get(&key) {
+            Some(AddonEntry::Ready(at, streams)) if at.elapsed() < addon_ttl(streams) => {
+                return Ok(streams.clone());
+            }
+            Some(AddonEntry::InFlight(rx)) if rx.has_changed().is_ok() => rx.clone(),
+            _ => {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                cache.insert(key.clone(), AddonEntry::InFlight(rx.clone()));
+                drop(cache);
+                tokio::spawn(async move {
+                    let ask = crate::addon::client::Target {
+                        base: &base,
+                        allow_local,
+                    };
+                    let answer = tokio::time::timeout(TIMEOUT, ask.streams(kind, &video_id))
+                        .await
+                        .unwrap_or(Err(indexer::SourceError::TimedOut));
+                    {
+                        let mut cache = lock();
+                        match &answer {
+                            Ok(streams) => {
+                                if cache.len() > 256 {
+                                    cache.retain(|_, e| match e {
+                                        AddonEntry::InFlight(_) => true,
+                                        AddonEntry::Ready(at, s) => at.elapsed() < addon_ttl(s),
+                                    });
+                                }
+                                cache.insert(
+                                    key,
+                                    AddonEntry::Ready(std::time::Instant::now(), streams.clone()),
+                                );
+                            }
+                            Err(_) => {
+                                cache.remove(&key);
+                            }
+                        }
+                    }
+                    let _receivers_may_be_gone = tx.send(Some(answer));
+                });
+                rx
+            }
+        }
+    };
+    loop {
+        if let Some(answer) = rx.borrow().as_ref() {
+            return answer.clone();
+        }
+        if rx.changed().await.is_err() {
+            return Err(indexer::SourceError::TimedOut);
+        }
+    }
+}
+
 /// Asks every add-on and indexer at once and returns the merged, ranked list.
 pub async fn find(
     target: &Target,
@@ -835,13 +933,8 @@ pub async fn find(
         for addon in addons {
             let video_id = video_id.clone();
             jobs.spawn(async move {
-                let ask = crate::addon::client::Target {
-                    base: &addon.base,
-                    allow_local: addon.allow_local,
-                };
-                let answer = tokio::time::timeout(TIMEOUT, ask.streams(kind, &video_id))
-                    .await
-                    .unwrap_or(Err(indexer::SourceError::TimedOut));
+                let answer =
+                    addon_streams(addon.base.clone(), addon.allow_local, kind, video_id).await;
                 let result = answer
                     .map(|streams| from_addon(streams, &addon.name))
                     .map_err(|e| e.to_string());

@@ -653,7 +653,7 @@ impl Controller {
                 self.auto_play = None;
                 self.streams.auto_play = false;
                 let msg = format!(
-                    "No stream fits the “{}” profile, so pick one yourself.",
+                    "Nothing matches your “{}” quality settings. Pick a version yourself.",
                     self.streams.profile
                 );
                 self.streams.message = Some(msg.clone());

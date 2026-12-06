@@ -380,7 +380,7 @@ pub struct IndexerAnswer {
     pub results: Result<Page, SourceError>,
 }
 
-const SEARCH_CACHE_TTL: Duration = Duration::from_secs(90);
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone)]
 enum SearchCacheEntry {
@@ -401,79 +401,82 @@ async fn search_one(
     timeout: Duration,
 ) -> Result<Page, SourceError> {
     let key = (source.cache_key().to_owned(), query.clone());
-    let (in_flight_rx, owner_tx) = {
-        let mut cache = SEARCH_CACHE
+    let lock = || {
+        SEARCH_CACHE
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let mut rx = {
+        let mut cache = lock();
         match cache.get(&key) {
             Some(SearchCacheEntry::Ready { fetched_at, page })
                 if fetched_at.elapsed() < SEARCH_CACHE_TTL =>
             {
                 return Ok(page.clone());
             }
-            // Join a search still running; one whose owner was cancelled (a new
-            // query, Esc) left a closed channel behind and is replaced instead.
-            Some(SearchCacheEntry::InFlight(rx)) if rx.has_changed().is_ok() => {
-                (Some(rx.clone()), None)
-            }
+            // Join a search still running; a closed channel means its task died.
+            Some(SearchCacheEntry::InFlight(rx)) if rx.has_changed().is_ok() => rx.clone(),
             _ => {
                 let (tx, rx) = tokio::sync::watch::channel(None);
-                cache.insert(key.clone(), SearchCacheEntry::InFlight(rx));
+                cache.insert(key.clone(), SearchCacheEntry::InFlight(rx.clone()));
                 drop(cache);
-                (None, Some(tx))
+                // On its own task: a caller that gives up (a new query, Esc, a
+                // pre-warm replaced by the click) doesn't cancel the request,
+                // so whoever asks next gets its answer.
+                let (source, query) = (Arc::clone(source), query.clone());
+                tokio::spawn(async move {
+                    let result = tokio::time::timeout(timeout, source.search(&query))
+                        .await
+                        .unwrap_or(Err(SourceError::TimedOut));
+                    store_search(key, &result);
+                    let _receivers_may_be_gone = tx.send(Some(result));
+                });
+                rx
             }
         }
     };
-
-    if let Some(mut rx) = in_flight_rx {
-        loop {
-            if let Some(res) = rx.borrow().as_ref() {
-                return res.clone();
-            }
-            if rx.changed().await.is_err() {
-                break;
-            }
+    loop {
+        if let Some(result) = rx.borrow().as_ref() {
+            return result.clone();
         }
-        // The search we joined was cancelled before it answered: ask ourselves.
-        return tokio::time::timeout(timeout, source.search(query))
-            .await
-            .unwrap_or(Err(SourceError::TimedOut));
+        if rx.changed().await.is_err() {
+            break;
+        }
     }
-
-    let result = tokio::time::timeout(timeout, source.search(query))
+    // The task asking died before it answered: ask ourselves.
+    tokio::time::timeout(timeout, source.search(query))
         .await
-        .unwrap_or(Err(SourceError::TimedOut));
-    {
-        let mut cache = SEARCH_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &result {
-            Ok(page) => {
-                if cache.len() > 256 {
-                    cache.retain(|_, entry| match entry {
-                        SearchCacheEntry::InFlight(_) => true,
-                        SearchCacheEntry::Ready { fetched_at, .. } => {
-                            fetched_at.elapsed() < SEARCH_CACHE_TTL
-                        }
-                    });
-                }
-                cache.insert(
-                    key,
-                    SearchCacheEntry::Ready {
-                        fetched_at: std::time::Instant::now(),
-                        page: page.clone(),
-                    },
-                );
+        .unwrap_or(Err(SourceError::TimedOut))
+}
+
+/// Keeps a successful answer for [`SEARCH_CACHE_TTL`]; forgets a failed one so
+/// the next search asks again.
+fn store_search(key: (String, Query), result: &Result<Page, SourceError>) {
+    let mut cache = SEARCH_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match result {
+        Ok(page) => {
+            if cache.len() > 256 {
+                cache.retain(|_, entry| match entry {
+                    SearchCacheEntry::InFlight(_) => true,
+                    SearchCacheEntry::Ready { fetched_at, .. } => {
+                        fetched_at.elapsed() < SEARCH_CACHE_TTL
+                    }
+                });
             }
-            Err(_) => {
-                cache.remove(&key);
-            }
+            cache.insert(
+                key,
+                SearchCacheEntry::Ready {
+                    fetched_at: std::time::Instant::now(),
+                    page: page.clone(),
+                },
+            );
+        }
+        Err(_) => {
+            cache.remove(&key);
         }
     }
-    if let Some(tx) = owner_tx {
-        let _ = tx.send(Some(result.clone()));
-    }
-    result
 }
 
 /// Searches every source at once, giving each `timeout`; answers come back in the

@@ -705,6 +705,55 @@ pub fn pick_video<'a>(
         })
 }
 
+/// Seconds into a video below which playback starts from the beginning.
+pub const RESUME_MIN_SECS: f64 = 15.0;
+/// Bytes fetched before a resume point: mpv starts at the keyframe before it.
+const RESUME_BEFORE: u64 = 4 * 1024 * 1024;
+/// Bytes fetched after a resume point: the first seconds of playback.
+const RESUME_AFTER: u64 = 8 * 1024 * 1024;
+
+/// The bytes of a `file_len` byte video to fetch first when playback resumes
+/// `position_secs` in.
+///
+/// That way the video doesn't wait a second time after it opens.
+/// `duration_secs` (from an earlier watch) places the point exactly; without
+/// it, an estimated bitrate does. `None` when playback starts at the beginning.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a byte offset estimate, clamped to the file"
+)]
+pub fn resume_window(
+    file_len: u64,
+    position_secs: f64,
+    duration_secs: Option<f64>,
+) -> Option<std::ops::Range<u64>> {
+    if file_len == 0 || position_secs < RESUME_MIN_SECS {
+        return None;
+    }
+    let share = duration_secs.filter(|d| *d >= 60.0).map_or_else(
+        || position_secs * estimated_bitrate_bps(file_len, None) / file_len as f64,
+        |duration| position_secs / duration,
+    );
+    let center = (share.clamp(0.0, 1.0) * file_len as f64) as u64;
+    let start = center.saturating_sub(RESUME_BEFORE);
+    let end = center.saturating_add(RESUME_AFTER).min(file_len);
+    (start < end).then_some(start..end)
+}
+
+/// Whether a race candidate with `downloaded` bytes of its file can start.
+///
+/// It needs the headers and opening second, plus (when resuming, `resume_bytes` > 0)
+/// the first couple of megabytes around the resume point, which are fetched
+/// alongside.
+#[must_use]
+pub fn race_ready(downloaded: u64, start: RaceStart, resume_bytes: u64) -> bool {
+    let resume = resume_bytes.min(RACE_START_CAP);
+    downloaded >= start.headers && downloaded >= start.buffer.saturating_add(resume)
+}
+
 /// Most bytes a race waits for before playing, past the container headers.
 pub const RACE_START_CAP: u64 = 2 * 1024 * 1024;
 
@@ -1274,6 +1323,31 @@ mod tests {
             None,
             "the viewer is picking the file"
         );
+    }
+
+    #[test]
+    fn fetches_around_the_resume_point_first() {
+        const MIB: u64 = 1024 * 1024;
+        let len = 1000 * MIB;
+        // From the start: nothing extra.
+        assert_eq!(resume_window(len, 5.0, Some(2700.0)), None);
+        // Half way through, by the remembered duration.
+        let window = resume_window(len, 1350.0, Some(2700.0)).unwrap_or_default();
+        assert!(window.contains(&(500 * MIB)));
+        assert_eq!(window.start, 500 * MIB - 4 * MIB);
+        assert_eq!(window.end, 500 * MIB + 8 * MIB);
+        // Near the end it stops at the file's end.
+        let window = resume_window(len, 2699.0, Some(2700.0)).unwrap_or_default();
+        assert_eq!(window.end, len);
+        // Without a duration, the estimate still lands inside the file.
+        let window = resume_window(len, 600.0, None).unwrap_or_default();
+        assert!(window.start > 0 && window.end <= len);
+
+        // A resume waits for a little of that window too, never the whole of it.
+        let start = race_start_bytes(len, 2 * MIB);
+        assert!(race_ready(start.buffer, start, 0));
+        assert!(!race_ready(start.buffer, start, 12 * MIB));
+        assert!(race_ready(start.buffer + RACE_START_CAP, start, 12 * MIB));
     }
 
     #[test]

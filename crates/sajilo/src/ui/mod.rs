@@ -642,27 +642,37 @@ impl SajiloApp {
                     video.clear();
                 }
                 let title = card.to_title();
-                let key = if title.kind == torrent::library::TitleKind::Movie {
-                    torrent::library::MOVIE_KEY.to_owned()
-                } else {
-                    torrent::library::episode_key(1, 1)
-                };
+                let series = title.kind == torrent::library::TitleKind::Series;
+                let known_next = snap
+                    .titles
+                    .iter()
+                    .find(|t| t.id == title.id)
+                    .and_then(|t| t.up_next.as_ref())
+                    .map(|n| n.key.clone());
+                let key = known_next.clone().unwrap_or_else(|| {
+                    if series {
+                        torrent::library::episode_key(1, 1)
+                    } else {
+                        torrent::library::MOVIE_KEY.to_owned()
+                    }
+                });
                 self.launching = Some(launch::Launch::new(&title, &key, snap));
                 self.go(Screen::Title(title.id.clone()));
-                if title.kind == torrent::library::TitleKind::Movie && title.imdb_id.is_some() {
-                    self.send(Command::OpenTitle(card));
-                    self.awaiting_play = Some(Instant::now());
-                    self.send(Command::FindStreams(Box::new(
-                        torrent::controller::StreamRequest {
-                            title,
-                            video_key: key,
-                            auto_play: true,
-                        },
-                    )));
-                } else {
+                // Look for streams now, while the details load alongside: a new
+                // series almost always starts at S01E01, and is checked (and
+                // corrected) once its episode list arrives.
+                if series && known_next.is_none() {
                     self.quick_play = Some(card.id.clone());
-                    self.send(Command::OpenTitle(card));
                 }
+                self.send(Command::OpenTitle(card));
+                self.awaiting_play = Some(Instant::now());
+                self.send(Command::FindStreams(Box::new(
+                    torrent::controller::StreamRequest {
+                        title,
+                        video_key: key,
+                        auto_play: true,
+                    },
+                )));
             }
             Action::OpenTitle(card) => {
                 self.screen = Screen::Detail(card.id.clone());
@@ -2348,6 +2358,10 @@ impl SajiloApp {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(500));
         let snap = self.snapshot.borrow().clone();
+        // A poster the pointer rested on last frame: warm its stream up now.
+        if let Some(card) = posters::take_warm(&ctx) {
+            self.send(Command::PrewarmTitle(Box::new(card)));
+        }
         if self
             .quick_play
             .as_ref()
@@ -2376,11 +2390,18 @@ impl SajiloApp {
                         }
                     });
                 if let Some(video_key) = key {
-                    self.awaiting_play = Some(Instant::now());
+                    // Already looking for this one (Quick Play's first guess was right).
+                    let started = self
+                        .launching
+                        .as_ref()
+                        .is_some_and(|l| l.title_id == title.id && l.video_key == video_key);
+                    if !started {
+                        self.awaiting_play = Some(Instant::now());
+                    }
                     if let Some(existing) =
                         self.launching.as_mut().filter(|l| l.title_id == title.id)
                     {
-                        existing.enrich(title, &video_key);
+                        existing.enrich(title, &video_key, &snap);
                     } else {
                         // A new title: never let the last one's final frame show.
                         if let Some(video) = &mut self.video {
@@ -2388,13 +2409,15 @@ impl SajiloApp {
                         }
                         self.launching = Some(launch::Launch::new(title, &video_key, &snap));
                     }
-                    self.send(Command::FindStreams(Box::new(
-                        torrent::controller::StreamRequest {
-                            title: title.clone(),
-                            video_key,
-                            auto_play: true,
-                        },
-                    )));
+                    if !started {
+                        self.send(Command::FindStreams(Box::new(
+                            torrent::controller::StreamRequest {
+                                title: title.clone(),
+                                video_key,
+                                auto_play: true,
+                            },
+                        )));
+                    }
                 }
             }
         }

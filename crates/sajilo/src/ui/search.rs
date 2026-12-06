@@ -185,8 +185,6 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     let gap = 18.0;
     let per_row = super::posters::per_row(width, gap);
 
-    let mut hovered_card: Option<&torrent::discovery::TitleCard> = None;
-
     for row in cards.chunks(per_row) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -197,14 +195,10 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                     eframe::egui::vec2(super::posters::WIDTH, super::posters::WIDTH * 1.5),
                 );
                 let pointer_over_card = ui.rect_contains_pointer(response.rect);
-                if pointer_over_card {
-                    hovered_card = Some(card);
-                }
-
                 let hover_alpha = ui.ctx().animate_bool_with_time(
                     ui.scope_id().with(("poster-dock", &card.id)),
                     pointer_over_card,
-                    0.14,
+                    theme::HOVER_SECS,
                 );
 
                 let play_rect = eframe::egui::Rect::from_min_size(
@@ -334,38 +328,6 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         ui.add_space(gap);
     }
 
-    // 500ms hover-intent debounce for pre-warming.
-    let now = ui.input(|i| i.time);
-    let hover_id = eframe::egui::Id::NULL.with("search-hover-prewarm");
-    let (prev_id, since, sent): (Option<String>, f64, bool) = ui
-        .ctx()
-        .data_mut(|d| d.get_temp(hover_id).unwrap_or((None, now, false)));
-    match hovered_card {
-        Some(card) if prev_id.as_deref() == Some(card.id.as_str()) => {
-            if !sent && now - since >= 0.5 {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(hover_id, (Some(card.id.clone()), since, true)));
-                actions.push(Action::Send(torrent::controller::Command::PrewarmTitle(
-                    Box::new(card.clone()),
-                )));
-            } else if !sent {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(150));
-            }
-        }
-        Some(card) => {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(hover_id, (Some(card.id.clone()), now, false)));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(500));
-        }
-        None => {
-            if prev_id.is_some() {
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(hover_id, (None::<String>, now, false)));
-            }
-        }
-    }
     if busy && cards.is_empty() {
         theme::skeleton_poster_row(ui, per_row.min(5), gap, 0);
     } else if !busy && cards.is_empty() {
