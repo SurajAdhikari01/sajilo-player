@@ -27,7 +27,17 @@ pub fn show(
     let playing = video.is_some();
     if let Some(video) = video {
         let fresh = video.texture.is_some();
-        super::watch_view::show(ui, snap, show, season, Some(video), fresh, None, false, actions);
+        super::watch_view::show(
+            ui,
+            snap,
+            show,
+            season,
+            Some(video),
+            fresh,
+            None,
+            false,
+            actions,
+        );
         return;
     }
     banner(ui, show, actions);
@@ -139,9 +149,9 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
             ui.add_space(MARGIN);
             let (rect, response) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let hover = ui
-                .ctx()
-                .animate_bool_with_time(response.id, response.hovered(), 0.12);
+            let hover =
+                ui.ctx()
+                    .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
             let painter = ui.painter();
             painter.rect_filled(rect, 14, SURFACE.lerp_to_gamma(SURFACE_HOVER, hover));
             painter.text(

@@ -419,19 +419,9 @@ impl Picker {
                         } else {
                             "Delete"
                         };
-                        let delete = ui.add(
-                            egui::Button::new(
-                                RichText::new(icons::with_label(Icon::Trash2, text))
-                                    .size(13.0)
-                                    .color(ERROR),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, ERROR.gamma_multiply(0.45)))
-                            .corner_radius(8)
-                            .min_size(vec2(0.0, 36.0)),
-                        );
-                        if delete
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        let label = icons::with_label(Icon::Trash2, text);
+                        if theme::Btn::new(&label, theme::Kind::Danger)
+                            .show(ui)
                             .clicked()
                         {
                             if draft.confirm_delete {
@@ -445,35 +435,18 @@ impl Picker {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let save_btn = ui.add_enabled(
-                            can_save,
-                            egui::Button::new(
-                                RichText::new("Save")
-                                    .size(13.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(theme::ACCENT)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(8)
-                            .min_size(vec2(84.0, 36.0)),
-                        );
-                        if save_btn
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        if theme::Btn::new("Save", theme::Kind::Primary)
+                            .enabled(can_save)
+                            .min_width(84.0)
+                            .show(ui)
                             .clicked()
                         {
                             save_clicked = true;
                         }
 
-                        let cancel_btn = ui.add(
-                            egui::Button::new(RichText::new("Cancel").size(13.5).color(TEXT))
-                                .fill(SURFACE)
-                                .stroke(Stroke::new(1.0, BORDER))
-                                .corner_radius(8)
-                                .min_size(vec2(80.0, 36.0)),
-                        );
-                        if cancel_btn
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        if theme::Btn::new("Cancel", theme::Kind::Secondary)
+                            .min_width(80.0)
+                            .show(ui)
                             .clicked()
                         {
                             back = true;
@@ -563,15 +536,9 @@ impl Picker {
                             .color(ERROR),
                     );
                     ui.add_space(14.0);
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Cancel").size(13.5).color(TEXT))
-                                .fill(SURFACE)
-                                .stroke(Stroke::new(1.0, BORDER))
-                                .corner_radius(8)
-                                .min_size(vec2(100.0, 36.0)),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    if theme::Btn::new("Cancel", theme::Kind::Secondary)
+                        .min_width(100.0)
+                        .show(ui)
                         .clicked()
                     {
                         cancel = true;
@@ -630,7 +597,9 @@ fn option_toggle_row(ui: &mut Ui, title: &str, subtitle: &str, on: &mut bool) {
             if response.clicked() {
                 *on = !*on;
             }
-            let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.12);
+            let t = ui
+                .ctx()
+                .animate_bool_with_time(response.id, *on, theme::HOVER_SECS);
             let bg = theme::SURFACE_HIGHEST.lerp_to_gamma(theme::ACCENT, t);
             ui.painter().rect_filled(rect, 11.0, bg);
             let knob_x = t.mul_add(rect.width() - 22.0, rect.left() + 11.0);
@@ -668,7 +637,9 @@ fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui:
     let (rect, response) = ui.allocate_exact_size(vec2(TILE, TILE + 56.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
-    let grow = ui.ctx().animate_bool_with_time(response.id, hovered, 0.12);
+    let grow = ui
+        .ctx()
+        .animate_bool_with_time(response.id, hovered, theme::HOVER_SECS);
     let picture = Rect::from_min_size(rect.min, vec2(TILE, TILE)).expand(grow * 4.0);
     paint_avatar(ui, picture, profile, 54.0);
     if hovered || active {

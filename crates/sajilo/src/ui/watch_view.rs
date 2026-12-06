@@ -14,7 +14,7 @@ use super::stream_picker;
 use super::theme::{self, ACCENT, BORDER, MUTED, SURFACE, SURFACE_HIGHEST, SURFACE_HOVER, TEXT};
 
 const DRAWER_W: f32 = 356.0;
-const DETAILS_H: f32 = 74.0;
+const DETAILS_H: f32 = 96.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum DrawerTab {
@@ -97,7 +97,6 @@ pub fn show(
                                 d.insert_temp(open_id, true);
                                 d.insert_temp(tab_id, DrawerTab::Streams);
                             });
-                            actions.push(Action::ClearLaunch);
                         }
                         super::launch::Outcome::Finished => {
                             actions.push(Action::ClearLaunch);
@@ -152,27 +151,33 @@ fn details_bar(
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let heading = playing_ep.map_or_else(
-                    || show.title.clone(),
-                    |ep| {
-                        let name = ep.title.as_deref().unwrap_or(&ep.file_name);
-                        ep.episode
-                            .map_or_else(|| name.to_owned(), |n| format!("{n}. {name}"))
-                    },
-                );
+                let heading = if show.is_series {
+                    playing_ep.map_or_else(
+                        || show.title.clone(),
+                        |ep| {
+                            let name = ep.title.as_deref().unwrap_or(&ep.file_name);
+                            ep.episode
+                                .map_or_else(|| name.to_owned(), |n| format!("{n}. {name}"))
+                        },
+                    )
+                } else {
+                    show.title.clone()
+                };
                 ui.label(RichText::new(heading).size(17.0).strong().color(TEXT));
                 if let Some(ep) = playing_ep {
-                    egui::Frame::new()
-                        .fill(SURFACE)
-                        .corner_radius(5)
-                        .inner_margin(vec2(7.0, 2.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(&ep.label)
-                                    .font(FontId::monospace(11.0))
-                                    .color(MUTED),
-                            );
-                        });
+                    if show.is_series {
+                        egui::Frame::new()
+                            .fill(SURFACE)
+                            .corner_radius(5)
+                            .inner_margin(vec2(7.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&ep.label)
+                                        .font(FontId::monospace(11.0))
+                                        .color(MUTED),
+                                );
+                            });
+                    }
                     if ep.duration_secs > ep.position_secs && ep.duration_secs > 0.0 {
                         let left =
                             theme::format_time((ep.duration_secs - ep.position_secs).max(0.0));
@@ -190,9 +195,16 @@ fn details_bar(
                 .filter(|o| !o.is_empty())
                 .unwrap_or(show.overview.as_str());
             if !overview.is_empty() {
-                ui.add(
-                    egui::Label::new(RichText::new(overview).size(12.5).color(MUTED)).truncate(),
-                );
+                egui::ScrollArea::vertical()
+                    .id_salt(("watch-overview-scroll", &show.id))
+                    .max_height(44.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(overview).size(12.5).color(MUTED))
+                                .wrap(),
+                        );
+                    });
             }
         });
     });
@@ -354,17 +366,20 @@ fn episode_drawer(
             ui.add_space(8.0);
             let prev_pad = ui.spacing().button_padding;
             ui.spacing_mut().button_padding = vec2(0.0, 0.0);
-            let nav_btn = |icon: Icon, enabled: bool| {
-                egui::Button::new(
-                    RichText::new(icons::icon(icon))
-                        .size(13.0)
-                        .color(if enabled { TEXT } else { MUTED.gamma_multiply(0.5) }),
-                )
-                .fill(SURFACE)
-                .stroke(Stroke::new(1.0, BORDER))
-                .corner_radius(6)
-                .min_size(vec2(24.0, 24.0))
-            };
+            let nav_btn =
+                |icon: Icon, enabled: bool| {
+                    egui::Button::new(RichText::new(icons::icon(icon)).size(13.0).color(
+                        if enabled {
+                            TEXT
+                        } else {
+                            MUTED.gamma_multiply(0.5)
+                        },
+                    ))
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(6)
+                    .min_size(vec2(24.0, 24.0))
+                };
             let prev = ui.add_enabled(idx > 0, nav_btn(Icon::ChevronLeft, idx > 0));
             if idx > 0 {
                 prev.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -531,7 +546,7 @@ fn drawer_row(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
 
     if ep.playing {

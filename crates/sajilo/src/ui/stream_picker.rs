@@ -228,7 +228,12 @@ fn row(
     let warning = candidate
         .blocked
         .as_ref()
-        .map(|why| (format!("Blocked: {why} (right-click to unblock)"), theme::ERROR))
+        .map(|why| {
+            (
+                format!("Blocked: {why} (right-click to unblock)"),
+                theme::ERROR,
+            )
+        })
         .or_else(|| {
             candidate
                 .rejected
@@ -303,7 +308,7 @@ fn row(
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with(("stream", index)),
         card_hovered,
-        0.12,
+        theme::HOVER_SECS,
     );
     ui.painter()
         .rect_filled(rect, 10, SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, hover));
@@ -332,10 +337,7 @@ fn row(
     ui.painter().rect_filled(rail, 1.5, rail_color);
 
     // Quality badge.
-    let badge = Rect::from_min_size(
-        pos2(rect.left() + 12.0, rect.top() + 8.0),
-        vec2(48.0, 22.0),
-    );
+    let badge = Rect::from_min_size(pos2(rect.left() + 12.0, rect.top() + 8.0), vec2(48.0, 22.0));
     let badge_color = match quality {
         "4K" => theme::WARN,
         "1080p" => ACCENT,
@@ -386,10 +388,7 @@ fn row(
             let cached_galley =
                 meta_clip.layout_no_wrap("Cached".to_owned(), FontId::proportional(11.0), GOOD);
             let pill_w = cached_galley.size().x + 12.0;
-            let pill_rect = Rect::from_min_size(
-                pos2(meta_x, meta_y - 10.0),
-                vec2(pill_w, 20.0),
-            );
+            let pill_rect = Rect::from_min_size(pos2(meta_x, meta_y - 10.0), vec2(pill_w, 20.0));
             meta_clip.rect_filled(pill_rect, 6, GOOD.gamma_multiply(0.16));
             meta_clip.rect_stroke(
                 pill_rect,
@@ -464,11 +463,11 @@ fn row(
         child.set_clip_rect(title_rect.intersect(ui.clip_rect()));
         child
             .add(
-                egui::Label::new(
-                    RichText::new(&row2)
-                        .size(12.5)
-                        .color(if show_raw { TEXT } else { MUTED }),
-                )
+                egui::Label::new(RichText::new(&row2).size(12.5).color(if show_raw {
+                    TEXT
+                } else {
+                    MUTED
+                }))
                 .truncate(),
             )
             .on_hover_text(hover_tip);
@@ -533,10 +532,9 @@ fn row(
                 egui::Align2::LEFT_BOTTOM,
                 tags.join("  ·  "),
                 FontId::proportional(11.5),
-                warning.as_ref().map_or_else(
-                    || if candidate.local { GOOD } else { MUTED },
-                    |(_, c)| *c,
-                ),
+                warning
+                    .as_ref()
+                    .map_or_else(|| if candidate.local { GOOD } else { MUTED }, |(_, c)| *c),
             );
         }
 

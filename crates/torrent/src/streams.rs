@@ -374,8 +374,6 @@ pub fn fits(release: &str, target: &Target) -> Option<bool> {
     pack.then_some(true)
 }
 
-/// `S01-S05`, `S01 to S05`; the second season needs its `S` too, since `S2 - 05`
-/// is how some releases name episode 5.
 /// An anime-style group tag at the start: `[SubsPlease] Show - 05 (1080p)`.
 static LEADING_GROUP: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s*\[([^\]\[]{2,32})\]").ok());
@@ -383,6 +381,133 @@ static LEADING_GROUP: LazyLock<Option<Regex>> =
 /// Site and quality tags after the group: `-NTb[eztv]`, `-GROUP (1080p)`.
 static TRAILING_TAGS: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?:\s*[\[(][^\])]*[\])])+\s*$").ok());
+
+/// Where the descriptive tags of a release name start: its episode, season or
+/// resolution marker. Words before it are the show's name (`Russian Doll`).
+static TAGS_START: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:s\d{1,2}(?:e\d{1,4})?|season|\d{3,4}p|4k|\d{1,2}x\d{2})(?:[^a-z0-9]|$)").ok()
+});
+
+/// Audio languages a release is tagged with, as short codes (`it`, `fr`).
+///
+/// `multi` stands for multi- or dual-audio releases. Only tags after the episode
+/// or resolution marker count, and flags anywhere in an add-on's `detail`. Empty
+/// for an untagged release, which is in the original language.
+#[must_use]
+pub fn release_languages(name: &str, detail: &str) -> Vec<String> {
+    const WORDS: &[(&str, &str)] = &[
+        ("multi", "multi"),
+        ("dual", "multi"),
+        ("eng", "en"),
+        ("english", "en"),
+        ("french", "fr"),
+        ("truefrench", "fr"),
+        ("vff", "fr"),
+        ("vfq", "fr"),
+        ("vf2", "fr"),
+        ("ita", "it"),
+        ("italian", "it"),
+        ("ger", "de"),
+        ("german", "de"),
+        ("spa", "es"),
+        ("spanish", "es"),
+        ("esp", "es"),
+        ("latino", "es"),
+        ("castellano", "es"),
+        ("por", "pt"),
+        ("portuguese", "pt"),
+        ("dublado", "pt"),
+        ("rus", "ru"),
+        ("russian", "ru"),
+        ("hin", "hi"),
+        ("hindi", "hi"),
+        ("jap", "ja"),
+        ("japanese", "ja"),
+        ("kor", "ko"),
+        ("korean", "ko"),
+    ];
+    const FLAGS: &[(&str, &str)] = &[
+        ("🇬🇧", "en"),
+        ("🇺🇸", "en"),
+        ("🇫🇷", "fr"),
+        ("🇮🇹", "it"),
+        ("🇩🇪", "de"),
+        ("🇪🇸", "es"),
+        ("🇲🇽", "es"),
+        ("🇵🇹", "pt"),
+        ("🇧🇷", "pt"),
+        ("🇷🇺", "ru"),
+        ("🇮🇳", "hi"),
+        ("🇯🇵", "ja"),
+        ("🇰🇷", "ko"),
+    ];
+    let tags = TAGS_START
+        .as_ref()
+        .and_then(|re| re.find(name))
+        .and_then(|m| name.get(m.start()..))
+        .unwrap_or("");
+    let mut found: Vec<String> = Vec::new();
+    let mut add = |code: &str| {
+        if !found.iter().any(|f| f == code) {
+            found.push(code.to_owned());
+        }
+    };
+    for word in tags.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = word.to_ascii_lowercase();
+        if let Some((_, code)) = WORDS.iter().find(|(w, _)| *w == word) {
+            add(code);
+        }
+    }
+    if detail.to_ascii_lowercase().contains("multi audio")
+        || detail.to_ascii_lowercase().contains("dual audio")
+    {
+        add("multi");
+    }
+    for (flag, code) in FLAGS {
+        if detail.contains(flag) || name.contains(flag) {
+            add(code);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The video codec a release names: `hevc`, `avc` or `av1`.
+#[must_use]
+pub fn release_codec(name: &str) -> Option<String> {
+    let lower = name
+        .to_ascii_lowercase()
+        .replace("h.265", "h265")
+        .replace("h.264", "h264");
+    let has = |words: &[&str]| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| words.contains(&w))
+    };
+    let codec = if has(&["x265", "h265", "hevc"]) {
+        "hevc"
+    } else if has(&["x264", "h264", "avc"]) {
+        "avc"
+    } else if has(&["av1"]) {
+        "av1"
+    } else {
+        return None;
+    };
+    Some(codec.to_owned())
+}
+
+/// The release lock a viewer's choice of `candidate` sets for a series: the
+/// episodes fetched ahead follow it.
+#[must_use]
+pub fn binge_of(candidate: &Candidate) -> crate::planner::Binge {
+    crate::planner::Binge {
+        group: candidate.binge_group.clone(),
+        release_group: release_group(&candidate.title),
+        quality: candidate.quality.clone(),
+        languages: release_languages(&candidate.title, &candidate.detail),
+        codec: release_codec(&candidate.title),
+    }
+}
 
 /// Who made a release, from its name: the `[Group]` in front of anime releases,
 /// else the `-GROUP` at the end of scene and web releases. `None` when the name
@@ -424,6 +549,8 @@ pub fn release_group(name: &str) -> Option<String> {
     valid.then(|| group.to_owned())
 }
 
+/// `S01-S05`, `S01 to S05`; the second season needs its `S` too, since `S2 - 05`
+/// is how some releases name episode 5.
 static SEASON_RANGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,2})[\s._]*(?:-|–|~|to)[\s._]*s(\d{1,2})(?:[^a-z0-9]|$)")
         .ok()
@@ -1055,5 +1182,43 @@ mod tests {
             blocked: None,
         };
         assert_eq!(c.plain_summary(), "4K HDR · 5.4 GB · Fast · Add-on");
+    }
+
+    #[test]
+    fn reads_audio_languages_and_codec_from_release_names() {
+        assert_eq!(
+            release_languages("Show.S01E02.1080p.WEB.x264-ETHEL", ""),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            release_languages("Show.S01E02.ITA.ENG.1080p.x265", ""),
+            ["en", "it"]
+        );
+        assert_eq!(release_languages("Show S01E02 1080p MULTi", ""), ["multi"]);
+        assert_eq!(
+            release_languages("Show.S01E02.1080p", "👤 4 🇫🇷 / 🇮🇹"),
+            ["fr", "it"]
+        );
+        assert_eq!(release_languages("Show S01E02 [Dual Audio]", ""), ["multi"]);
+        // The show's own name is not a language tag.
+        assert_eq!(
+            release_languages("Russian.Doll.S01E02.1080p.WEB", ""),
+            Vec::<String>::new()
+        );
+        assert_eq!(release_languages("Russian Doll", ""), Vec::<String>::new());
+
+        assert_eq!(
+            release_codec("Show.S01E02.1080p.x265-NTb").as_deref(),
+            Some("hevc")
+        );
+        assert_eq!(
+            release_codec("Show S01E02 1080p H.264").as_deref(),
+            Some("avc")
+        );
+        assert_eq!(
+            release_codec("Show S01E02 1080p AV1").as_deref(),
+            Some("av1")
+        );
+        assert_eq!(release_codec("Show S01E02 1080p"), None);
     }
 }

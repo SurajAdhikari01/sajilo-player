@@ -292,6 +292,10 @@ pub struct Title {
     /// Id of its quality profile, overriding the default one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The release the viewer last chose to stream an episode in: episodes
+    /// fetched ahead keep to its resolution, language and, when possible, group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binge: Option<crate::planner::Binge>,
     /// Its own subtitle look, overriding the one in Settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle_style: Option<crate::player::SubtitleStyle>,

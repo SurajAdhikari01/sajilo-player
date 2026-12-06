@@ -18,7 +18,7 @@ const MAX_PREWARMS: usize = 2;
 
 /// Hard cap per pre-warmed title (~15 MB) so speculative buffering pauses once
 /// the opening seconds and container headers are ready.
-const PREWARM_CAP_BYTES: u64 = 15 * 1024 * 1024;
+const PREWARM_CAP_BYTES: u64 = 6 * 1024 * 1024;
 
 /// Seconds of inactivity before an unused pre-warm handle and its temp files
 /// are automatically removed.
@@ -45,13 +45,13 @@ pub(super) struct PrewarmEntry {
 }
 
 impl PrewarmEntry {
-    fn abort_tasks(&mut self) {
+    pub(super) fn abort_tasks(&mut self) {
         for t in self.tasks.drain(..) {
             t.abort();
         }
     }
 
-    fn take_all_handles(&mut self) -> Vec<TorrentHandle> {
+    pub(super) fn take_all_handles(&mut self) -> Vec<TorrentHandle> {
         self.candidates
             .iter_mut()
             .filter_map(|c| c.handle.take())
@@ -62,7 +62,7 @@ impl PrewarmEntry {
 impl Controller {
     /// Starts or refreshes pre-warming for `card`. Reuses any already-active
     /// pre-warm for the same title (e.g. hover -> Detail page) without restarting.
-    pub(super) fn prewarm_title(&mut self, card: TitleCard) {
+    pub(super) fn prewarm_title(&mut self, card: &TitleCard) {
         if let Some(pos) = self.prewarms.iter().position(|p| p.title_id == card.id) {
             self.prewarms[pos].last_touched = Instant::now();
             return;
@@ -135,7 +135,7 @@ impl Controller {
         .abort_handle();
 
         self.prewarms.push(PrewarmEntry {
-            title_id: title.id.clone(),
+            title_id: title.id,
             video_key,
             last_touched: Instant::now(),
             candidates: Vec::new(),
@@ -297,22 +297,15 @@ impl Controller {
                 if cand.file_id.is_none()
                     && let Ok(videos) = Engine::videos(handle)
                 {
-                    let wanted_ep = crate::library::parse_episode_key(&video_key);
-                    let picked = match &cand.candidate.source {
-                        Source::Torrent {
-                            file_idx: Some(idx),
-                            ..
-                        } => videos.iter().find(|v| v.file_id == *idx),
-                        _ => None,
+                    let file_idx = match &cand.candidate.source {
+                        Source::Torrent { file_idx, .. } => *file_idx,
+                        Source::Http { .. } => None,
+                    };
+                    let picked = planner::pick_video(&videos, file_idx, &video_key);
+                    if picked.is_none() && !videos.is_empty() {
+                        tracing::debug!(release = %cand.candidate.title, "torrent lacks this episode; dropping it");
+                        cand.dropped = true;
                     }
-                    .or_else(|| {
-                        wanted_ep.and_then(|(s, e)| {
-                            videos
-                                .iter()
-                                .find(|v| v.number.is_some_and(|n| n.season == s && n.episode == e))
-                        })
-                    })
-                    .or_else(|| videos.first());
 
                     if let Some(v) = picked {
                         cand.file_id = Some(v.file_id);
@@ -322,18 +315,20 @@ impl Controller {
                         #[expect(
                             clippy::cast_possible_truncation,
                             clippy::cast_sign_loss,
-                            clippy::cast_precision_loss,
                             reason = "prewarm byte target"
                         )]
                         let five_secs = (est * 5.0) as u64;
-                        cand.target_bytes =
-                            (head + five_secs).min(PREWARM_CAP_BYTES).min(v.len);
+                        cand.target_bytes = (head + five_secs).min(PREWARM_CAP_BYTES).min(v.len);
                         let _ = self
                             .engine
                             .select_files(handle, &std::collections::HashSet::from([v.file_id]))
                             .await;
                         self.engine.prime_for_race(handle, v.file_id);
                     }
+                }
+                if cand.dropped {
+                    loser_handles.extend(cand.handle.take());
+                    continue;
                 }
 
                 let stats = Engine::stats(handle);
@@ -383,7 +378,10 @@ impl Controller {
     /// directly to playback (unpausing if paused) and immediately cancels + deletes
     /// all other speculative pre-warms. Returns `true` if playback was started from
     /// the pre-warmed handle.
-    pub(super) async fn try_promote_prewarm(&mut self, request: &StreamRequest) -> anyhow::Result<bool> {
+    pub(super) async fn try_promote_prewarm(
+        &mut self,
+        request: &StreamRequest,
+    ) -> anyhow::Result<bool> {
         let match_idx = self
             .prewarms
             .iter()
@@ -448,25 +446,14 @@ impl Controller {
             .title(&request.title.id)
             .cloned()
             .unwrap_or_else(|| request.title.clone());
-        let season_pack = matches!(
-            candidate.source,
-            Source::Torrent {
-                season_pack: true,
-                ..
-            }
-        );
-        let binge = crate::planner::Binge {
-            group: candidate.binge_group.clone(),
-            release_group: crate::streams::release_group(&candidate.title),
-            quality: candidate.quality.clone(),
-        };
+        let binge = crate::streams::binge_of(&candidate);
         self.attempts += 1;
         self.watch_stream(request, &candidate);
         let target = StreamTarget {
             title,
             video_key: request.video_key.clone(),
             file_idx: Some(file_id),
-            binge: (!season_pack && binge.is_usable()).then_some(binge),
+            binge: Some(binge),
             play: true,
             grab: false,
             attempt: self.attempts,

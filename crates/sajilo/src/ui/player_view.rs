@@ -48,6 +48,10 @@ pub enum PlayerAction {
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent per-frame facts the window passes in"
+)]
 pub struct VideoFrame<'a> {
     pub mpv: &'static Mpv,
     pub texture: Option<egui::TextureId>,
@@ -142,7 +146,9 @@ impl Status {
             speed: mpv.get_property("speed").unwrap_or(1.0),
             waiting: mpv.get_property("paused-for-cache").unwrap_or(false)
                 || mpv.get_property::<f64>("time-pos").is_err(),
-            buffering_pct: mpv.get_property::<i64>("cache-buffering-state").unwrap_or(0),
+            buffering_pct: mpv
+                .get_property::<i64>("cache-buffering-state")
+                .unwrap_or(0),
         }
     }
 }
@@ -221,11 +227,7 @@ pub fn show(
             } else {
                 "Buffering…".to_owned()
             };
-            pill_ui.label(
-                egui::RichText::new(label)
-                    .size(13.0)
-                    .color(Color32::WHITE),
-            );
+            pill_ui.label(egui::RichText::new(label).size(13.0).color(Color32::WHITE));
             if rebuffer_count >= 2 {
                 pill_ui.add_space(10.0);
                 if theme::pill(&mut pill_ui, "Switch Source", false).clicked() {
@@ -1007,7 +1009,7 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode) -> egui::Response {
     let painter = ui.painter();
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.1);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if episode.playing {
         painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.16));
     } else if hover > 0.0 {
@@ -1209,7 +1211,7 @@ fn menu_row(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.1);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if hover > 0.0 {
         ui.painter()
             .rect_filled(rect, 8, Color32::from_white_alpha(alpha(16.0 * hover)));
@@ -1685,7 +1687,7 @@ fn next_episode_prompt(
     let showing = status.position >= start && status.position < status.duration - 0.5;
     let t = ui
         .ctx()
-        .animate_bool_with_time(ui.scope_id().with("next-prompt"), showing, 0.25);
+        .animate_bool_with_time(ui.scope_id().with("next-prompt"), showing, 0.24);
     if t <= 0.0 {
         return;
     }
@@ -1702,7 +1704,7 @@ fn next_episode_prompt(
         .on_hover_text("Play the next episode now");
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
     painter.rect_filled(
         button,
@@ -1765,7 +1767,7 @@ fn skip_intro_prompt(
     let showing = status.position >= start && status.position < end - 1.0;
     let t = ui
         .ctx()
-        .animate_bool_with_time(ui.scope_id().with("intro-prompt"), showing, 0.25);
+        .animate_bool_with_time(ui.scope_id().with("intro-prompt"), showing, 0.24);
     if t <= 0.0 {
         return;
     }
@@ -1782,7 +1784,7 @@ fn skip_intro_prompt(
         .on_hover_text("Jump past the opening");
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
     painter.rect_filled(
         button,
@@ -1844,7 +1846,7 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     let active = ui.ctx().animate_bool_with_time(
         response.id,
         response.hovered() || response.dragged(),
-        0.12,
+        theme::HOVER_SECS,
     );
     // A thin line that thickens under the pointer.
     let track = track.expand2(vec2(0.0, active));
@@ -2484,7 +2486,7 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
     let active = ui.ctx().animate_bool_with_time(
         response.id,
         response.hovered() || response.dragged(),
-        0.12,
+        theme::HOVER_SECS,
     );
     let painter = ui.painter();
     painter.rect_filled(track, 2.0, Color32::from_white_alpha(50));
@@ -2520,7 +2522,7 @@ fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     ui.painter().rect_filled(
         rect,
         19,

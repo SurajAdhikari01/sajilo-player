@@ -39,6 +39,14 @@ pub const INFO: Color32 = Color32::from_rgb(122, 167, 255);
 
 /// Page side margin.
 pub const MARGIN: f32 = 28.0;
+/// Corner radius for small controls: chips, inputs, compact buttons.
+pub const RADIUS_SM: u8 = 8;
+/// Corner radius for large buttons and panels.
+pub const RADIUS_MD: u8 = 10;
+/// Corner radius for cards and dialogs.
+pub const RADIUS_LG: u8 = 14;
+/// How long hover and press feedback takes to settle, in seconds.
+pub const HOVER_SECS: f32 = 0.14;
 
 /// The obsidian dark theme: flat surfaces with hairline borders, crimson only for
 /// what matters. `compact` tightens spacing.
@@ -52,8 +60,8 @@ pub fn apply(ctx: &egui::Context, compact: bool) {
         v.faint_bg_color = SURFACE;
         v.code_bg_color = SUNKEN;
         v.override_text_color = Some(TEXT);
-        v.window_corner_radius = CornerRadius::same(14);
-        v.menu_corner_radius = CornerRadius::same(10);
+        v.window_corner_radius = CornerRadius::same(RADIUS_LG);
+        v.menu_corner_radius = CornerRadius::same(RADIUS_MD);
         v.window_stroke = Stroke::new(1.0, BORDER);
         v.window_shadow = egui::epaint::Shadow {
             offset: [0, 12],
@@ -79,7 +87,7 @@ pub fn apply(ctx: &egui::Context, compact: bool) {
             &mut v.widgets.open,
             &mut v.widgets.noninteractive,
         ] {
-            w.corner_radius = CornerRadius::same(8);
+            w.corner_radius = CornerRadius::same(RADIUS_SM);
             w.expansion = 0.0;
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
@@ -112,6 +120,8 @@ pub fn apply(ctx: &egui::Context, compact: bool) {
         v.slider_trailing_fill = true;
         style.spacing.slider_rail_height = 4.0;
         style.spacing.slider_width = 160.0;
+        // Thin bars that float over content and widen on hover, so lists keep their full width.
+        style.spacing.scroll = egui::style::ScrollStyle::floating();
     });
 }
 
@@ -159,6 +169,10 @@ fn gradient(ui: &Ui, rect: Rect, colors: [Color32; 4]) {
 /// Paints an image so it covers `rect`, cropping the edges like CSS `object-fit: cover`.
 /// `aspect` is the image's width / height.
 pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
+    // Off-screen posters in long grids and carousels cost nothing: no decode, no fetch.
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let target = rect.width() / rect.height().max(1.0);
     let uv = if target > aspect {
         let visible = aspect / target;
@@ -211,50 +225,173 @@ pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
     }
 }
 
-/// The accent pill button for the main action on a page.
 /// A rounded filter or sort chip; filled with the accent when selected.
 pub fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
-    let (fill, color) = if selected {
-        (ACCENT, Color32::WHITE)
-    } else {
-        (SURFACE, TEXT)
-    };
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).size(12.5).color(color))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(14)
-            .min_size(egui::vec2(0.0, 28.0)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let kind = if selected { Kind::Primary } else { Kind::Chip };
+    Btn::new(text, kind).size(Size::Chip).show(ui)
 }
 
+/// The accent button for the main action on a page.
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(
-            egui::RichText::new(text)
-                .color(Color32::WHITE)
-                .size(15.0)
-                .strong(),
-        )
-        .fill(ACCENT)
-        .stroke(Stroke::NONE)
-        .corner_radius(10)
-        .min_size(vec2(140.0, 44.0)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    Btn::new(text, Kind::Primary)
+        .size(Size::Large)
+        .min_width(140.0)
+        .show(ui)
 }
 
-/// A dark pill button.
+/// The dark button beside a [`primary_button`].
 pub fn secondary_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).size(14.5).strong())
-            .fill(SURFACE_HOVER)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(10)
-            .min_size(vec2(0.0, 44.0)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    Btn::new(text, Kind::Secondary).size(Size::Large).show(ui)
+}
+
+/// What a [`Btn`] is for, which sets its colours.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// The one main action: accent fill, white text.
+    Primary,
+    /// A normal action: raised surface with a hairline border.
+    Secondary,
+    /// A low-emphasis action: no fill until hovered.
+    Quiet,
+    /// A destructive action: red text and outline.
+    Danger,
+    /// An unselected filter chip.
+    Chip,
+}
+
+/// The height class of a [`Btn`]; text size and radius follow from it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Size {
+    /// 28 px, fully rounded: filters and sort chips.
+    Chip,
+    /// 32 px: toolbars and inline row actions.
+    Small,
+    /// 36 px: dialog and form actions.
+    Medium,
+    /// 44 px: the hero actions on a page.
+    Large,
+}
+
+impl Size {
+    const fn height(self) -> f32 {
+        match self {
+            Self::Chip => 28.0,
+            Self::Small => 32.0,
+            Self::Medium => 36.0,
+            Self::Large => 44.0,
+        }
+    }
+
+    const fn text(self) -> f32 {
+        match self {
+            Self::Chip => 12.5,
+            Self::Small => 13.0,
+            Self::Medium => 13.5,
+            Self::Large => 15.0,
+        }
+    }
+
+    const fn radius(self) -> u8 {
+        match self {
+            Self::Chip => 14,
+            Self::Small | Self::Medium => RADIUS_SM,
+            Self::Large => RADIUS_MD,
+        }
+    }
+}
+
+/// The one button style every screen shares: pick a [`Kind`] and a [`Size`].
+#[must_use]
+pub struct Btn<'a> {
+    text: &'a str,
+    kind: Kind,
+    size: Size,
+    enabled: bool,
+    min_width: f32,
+}
+
+impl<'a> Btn<'a> {
+    pub const fn new(text: &'a str, kind: Kind) -> Self {
+        Self {
+            text,
+            kind,
+            size: Size::Medium,
+            enabled: true,
+            min_width: 0.0,
+        }
+    }
+
+    pub const fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub const fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    /// The fill, border and text colours for this kind.
+    fn colors(&self) -> (Color32, Stroke, Color32) {
+        match self.kind {
+            Kind::Primary => (ACCENT, Stroke::NONE, Color32::WHITE),
+            Kind::Secondary => (SURFACE_HOVER, Stroke::new(1.0, BORDER), TEXT),
+            Kind::Quiet => (Color32::TRANSPARENT, Stroke::NONE, TEXT_SOFT),
+            Kind::Danger => (
+                Color32::TRANSPARENT,
+                Stroke::new(1.0, ERROR.gamma_multiply(0.45)),
+                ERROR,
+            ),
+            Kind::Chip => (SURFACE, Stroke::NONE, TEXT),
+        }
+    }
+
+    pub fn show(self, ui: &mut Ui) -> egui::Response {
+        let (fill, stroke, color) = self.colors();
+        let radius = self.size.radius();
+        let mut text = egui::RichText::new(self.text)
+            .size(self.size.text())
+            .color(color);
+        if matches!(self.kind, Kind::Primary) || self.size == Size::Large {
+            text = text.strong();
+        }
+        let response = ui.add_enabled(
+            self.enabled,
+            egui::Button::new(text)
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(radius)
+                .min_size(vec2(self.min_width, self.size.height())),
+        );
+        // Brighten on hover, eased, so every button answers the pointer the same way.
+        let hover = ui.ctx().animate_bool_with_time(
+            response.id.with("hover"),
+            self.enabled && response.hovered(),
+            HOVER_SECS,
+        );
+        if hover > 0.0 {
+            let alpha = if response.is_pointer_button_down_on() {
+                26
+            } else {
+                16
+            };
+            ui.painter().rect_filled(
+                response.rect,
+                radius,
+                Color32::from_white_alpha(alpha).gamma_multiply(hover),
+            );
+        }
+        if self.enabled {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response
+        }
+    }
 }
 
 /// A small rounded label painted at `pos` (top-left), e.g. `READY` on a card.
@@ -546,15 +683,57 @@ pub fn segmented_tabs(
     clicked
 }
 
-/// Paints a skeleton placeholder with a smooth horizontal shimmer sweep.
+/// Paints a skeleton placeholder that gently pulses while content loads.
 pub fn shimmer_rect(ui: &egui::Ui, rect: Rect, radius: impl Into<egui::CornerRadius>) {
-    let radius = radius.into();
-    let t = ui.ctx().input(|i| i.time);
+    shimmer_rect_staggered(ui, rect, radius, 0.0);
+}
+
+/// [`shimmer_rect`] with its pulse delayed by `stagger` (0..1 of a cycle), so a
+/// row of placeholders ripples from left to right instead of blinking together.
+pub fn shimmer_rect_staggered(
+    ui: &egui::Ui,
+    rect: Rect,
+    radius: impl Into<egui::CornerRadius>,
+    stagger: f32,
+) {
     ui.ctx().request_repaint();
-    #[expect(clippy::cast_possible_truncation, reason = "animation phase 0..1")]
-    let phase = (t * 0.85).sin().mul_add(0.5, 0.5) as f32;
-    let fill = SURFACE.lerp_to_gamma(SURFACE_HIGHEST, phase * 0.85);
-    ui.painter().rect_filled(rect, radius, fill);
+    let phase = anim_time(ui)
+        .mul_add(SHIMMER_SPEED, -stagger * std::f32::consts::TAU)
+        .sin()
+        .mul_add(0.5, 0.5);
+    let fill = SURFACE.lerp_to_gamma(SURFACE_HIGHEST, phase * 0.7);
+    ui.painter().rect_filled(rect, radius.into(), fill);
+}
+
+/// Radians per second of the skeleton pulse: one calm cycle every ~2.5 s.
+const SHIMMER_SPEED: f32 = 2.5;
+
+/// A row of poster-shaped skeletons (2:3), `count` wide with `gap` between, for
+/// shelves and grids still loading. `row` staggers successive rows.
+pub fn skeleton_poster_row(ui: &mut Ui, count: usize, gap: f32, row: usize) {
+    let card_w = super::posters::WIDTH;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for col in 0..count {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(card_w, card_w * 1.5), egui::Sense::hover());
+            #[expect(clippy::cast_precision_loss, reason = "small indices")]
+            let stagger = (col as f32).mul_add(0.06, row as f32 * 0.15);
+            shimmer_rect_staggered(ui, rect, 8, stagger);
+        }
+    });
+}
+
+/// Seconds since the app started, for looping animations (shimmers, pulses).
+///
+/// Wraps every hour so an `f32` keeps millisecond precision however long the app runs.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "wrapped to an hour, well inside f32 precision"
+)]
+pub fn anim_time(ui: &egui::Ui) -> f32 {
+    (ui.input(|i| i.time) % 3600.0) as f32
 }
 
 #[cfg(test)]

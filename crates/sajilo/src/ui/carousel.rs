@@ -77,7 +77,11 @@ pub fn show(
     let hovered = ui.rect_contains_pointer(view);
     let y = (view.top() + arrow_y).min(view.bottom() - ARROW);
     for (back, can) in [(true, offset > 1.0), (false, offset < end - 1.0)] {
-        let shown = ctx.animate_bool_with_time(id.with(("arrow", back)), hovered && can, 0.15);
+        let shown = ctx.animate_bool_with_time(
+            id.with(("arrow", back)),
+            hovered && can,
+            super::theme::HOVER_SECS,
+        );
         if shown <= 0.0 {
             continue;
         }

@@ -411,7 +411,11 @@ async fn search_one(
             {
                 return Ok(page.clone());
             }
-            Some(SearchCacheEntry::InFlight(rx)) => (Some(rx.clone()), None),
+            // Join a search still running; one whose owner was cancelled (a new
+            // query, Esc) left a closed channel behind and is replaced instead.
+            Some(SearchCacheEntry::InFlight(rx)) if rx.has_changed().is_ok() => {
+                (Some(rx.clone()), None)
+            }
             _ => {
                 let (tx, rx) = tokio::sync::watch::channel(None);
                 cache.insert(key.clone(), SearchCacheEntry::InFlight(rx));
@@ -427,9 +431,13 @@ async fn search_one(
                 return res.clone();
             }
             if rx.changed().await.is_err() {
-                return Err(SourceError::TimedOut);
+                break;
             }
         }
+        // The search we joined was cancelled before it answered: ask ourselves.
+        return tokio::time::timeout(timeout, source.search(query))
+            .await
+            .unwrap_or(Err(SourceError::TimedOut));
     }
 
     let result = tokio::time::timeout(timeout, source.search(query))
@@ -846,5 +854,63 @@ mod tests {
         let c = search(vec![source], &query, Duration::from_secs(2)).await;
         assert!(c[0].results.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn recovers_after_a_search_is_cancelled_mid_flight() {
+        struct Slow;
+
+        impl Source for Slow {
+            fn name(&self) -> &'static str {
+                "slow-cancel-test"
+            }
+
+            fn search<'a>(&'a self, _query: &'a Query) -> SourceFuture<'a, Page> {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    Ok(Page::default())
+                })
+            }
+
+            fn test(&self) -> SourceFuture<'_, String> {
+                Box::pin(async { Ok("ok".to_owned()) })
+            }
+        }
+
+        let source: Arc<dyn Source> = Arc::new(Slow);
+        let query = Query::new("cancelled-search-test", Vec::new());
+
+        // A joiner waiting on a search whose owner is cancelled still gets an answer.
+        let owner = {
+            let (source, query) = (Arc::clone(&source), query.clone());
+            tokio::spawn(async move { search_one(&source, &query, Duration::from_secs(2)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let joiner = {
+            let (source, query) = (Arc::clone(&source), query.clone());
+            tokio::spawn(async move { search_one(&source, &query, Duration::from_secs(2)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        owner.abort();
+        assert!(matches!(joiner.await, Ok(Ok(_))));
+
+        // And the next search for the same query isn't stuck on the dead entry.
+        let owner = {
+            let (source, query) = (
+                Arc::clone(&source),
+                Query::new("cancelled-again", Vec::new()),
+            );
+            tokio::spawn(async move { search_one(&source, &query, Duration::from_secs(2)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        owner.abort();
+        let _cancelled = owner.await;
+        let again = search(
+            vec![source],
+            &Query::new("cancelled-again", Vec::new()),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(again[0].results.is_ok());
     }
 }

@@ -113,8 +113,14 @@ fn main() -> anyhow::Result<()> {
     let controller = runtime.spawn({
         let snapshot_tx = snapshot_tx;
         async move {
-            if let Err(e) =
-                controller::run(data_dir, command_rx, snapshot_tx.clone(), player, player_rx).await
+            if let Err(e) = Box::pin(controller::run(
+                data_dir,
+                command_rx,
+                snapshot_tx.clone(),
+                player,
+                player_rx,
+            ))
+            .await
             {
                 tracing::error!(error = format!("{e:#}"), "controller stopped");
                 snapshot_tx.send_modify(|s| {
@@ -170,5 +176,6 @@ fn main() -> anyhow::Result<()> {
     if let Some(installed) = updater::RELAUNCH.get() {
         installed.relaunch()?;
     }
+    runtime.shutdown_timeout(Duration::from_millis(500));
     Ok(())
 }

@@ -134,8 +134,18 @@ fn pick(current: &str, suffix: &str, release: GithubRelease) -> Option<Release> 
         release
             .assets
             .iter()
-            .find(|a| a.name.starts_with("Sajilo-Setup-") && a.name.ends_with(".exe"))
-            .or_else(|| release.assets.iter().find(|a| a.name.ends_with("-windows-x64.zip")))
+            .find(|a| {
+                a.name.starts_with("Sajilo-Setup-")
+                    && std::path::Path::new(&a.name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            })
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| a.name.ends_with("-windows-x64.zip"))
+            })
             .cloned()?
     } else {
         release

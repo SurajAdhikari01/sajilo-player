@@ -176,8 +176,8 @@ impl Controller {
                 if self.position_trusted {
                     if stalled {
                         self.mid_stall_since.get_or_insert_with(Instant::now);
-                    } else {
-                        self.mid_stall_since = None;
+                    } else if self.mid_stall_since.take().is_some() {
+                        self.stall_cleared_at = Some(Instant::now());
                     }
                 }
             }
@@ -197,31 +197,7 @@ impl Controller {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;
                 self.dirty = true;
             }
-            PlayerEvent::Finished => {
-                self.finish_measurement();
-                let entry = self.progress_mut(&show, file_id)?;
-                entry.watched = true;
-                entry.position_secs = 0.0;
-                entry.last_watched_at = now_secs();
-                self.dirty = true;
-                let next = self
-                    .loaded
-                    .get(&show)
-                    .and_then(|l| {
-                        let index = l.videos.iter().position(|v| v.file_id == file_id)?;
-                        l.videos.get(index + 1).map(|v| (show.clone(), v.file_id))
-                    })
-                    .or_else(|| self.next_elsewhere(&show, file_id));
-                match next {
-                    Some((next_show, next)) if self.library.settings.autoplay_next => {
-                        self.play(&next_show, next).await?;
-                    }
-                    _ => {
-                        self.playing = None;
-                        self.apply_plan(&show).await?;
-                    }
-                }
-            }
+            PlayerEvent::Finished => self.on_finished(&show, file_id).await?,
             PlayerEvent::Closed => {
                 self.finish_measurement();
                 self.playing = None;
@@ -230,6 +206,65 @@ impl Controller {
             }
         }
         Ok(())
+    }
+
+    /// Where mpv reads the subtitle files shipped with `file_id`: from disk once
+    /// they started arriving, else through the stream server.
+    fn subtitle_urls(
+        &self,
+        loaded: &super::Loaded,
+        stats: &crate::engine::TransferStats,
+        file_id: usize,
+    ) -> Vec<String> {
+        let torrent_id = loaded.handle.id();
+        loaded
+            .subtitles
+            .get(&file_id)
+            .map(|subs| {
+                subs.iter()
+                    .map(|s| {
+                        let sub_done = stats.file_progress.get(s.file_id).copied().unwrap_or(0);
+                        if sub_done > 0
+                            && let Some(p) = Engine::file_path(&loaded.handle, s.file_id)
+                            && p.is_file()
+                        {
+                            return p.to_string_lossy().into_owned();
+                        }
+                        stream_server::url(self.stream_addr, torrent_id, s.file_id, &s.path)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The episode playing ran to its end: marks it watched and plays the next
+    /// one when Autoplay is on.
+    async fn on_finished(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
+        self.finish_measurement();
+        let entry = self.progress_mut(show, file_id)?;
+        entry.watched = true;
+        entry.position_secs = 0.0;
+        entry.last_watched_at = now_secs();
+        self.dirty = true;
+        let next = self
+            .loaded
+            .get(show)
+            .and_then(|l| {
+                let index = l.videos.iter().position(|v| v.file_id == file_id)?;
+                l.videos
+                    .get(index + 1)
+                    .map(|v| (show.to_owned(), v.file_id))
+            })
+            .or_else(|| self.next_elsewhere(show, file_id));
+        match next {
+            Some((next_show, next)) if self.library.settings.autoplay_next => {
+                self.play(&next_show, next).await
+            }
+            _ => {
+                self.playing = None;
+                self.apply_plan(show).await
+            }
+        }
     }
 
     /// Turns loudness leveling on or off in the player, if there is one.
@@ -468,24 +503,7 @@ impl Controller {
             || stream_server::url(self.stream_addr, torrent_id, file_id, &video.path),
             |p| p.to_string_lossy().into_owned(),
         );
-        let subtitle_urls: Vec<String> = loaded
-            .subtitles
-            .get(&file_id)
-            .map(|subs| {
-                subs.iter()
-                    .map(|s| {
-                        let sub_done = stats.file_progress.get(s.file_id).copied().unwrap_or(0);
-                        if sub_done > 0
-                            && let Some(p) = Engine::file_path(&loaded.handle, s.file_id)
-                            && p.is_file()
-                        {
-                            return p.to_string_lossy().into_owned();
-                        }
-                        stream_server::url(self.stream_addr, torrent_id, s.file_id, &s.path)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let subtitle_urls = self.subtitle_urls(loaded, &stats, file_id);
         let name = self
             .display_name(show)
             .context("show is not in the library")?;

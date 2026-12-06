@@ -23,6 +23,7 @@ pub struct WelcomeState {
     pub import_message: Option<String>,
     pub quality_choice: usize,
     pub cache_limit_gb: u32,
+    pub completed: bool,
 }
 
 impl Default for WelcomeState {
@@ -37,6 +38,7 @@ impl Default for WelcomeState {
             import_message: None,
             quality_choice: 0,
             cache_limit_gb: 20,
+            completed: false,
         }
     }
 }
@@ -56,6 +58,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
                 ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Skip setup").clicked() {
+                        state.completed = true;
                         let mut settings = (*snap.settings).clone();
                         settings.onboarding_done = true;
                         actions.push(Action::UpdateSettings(settings));
@@ -358,7 +361,8 @@ fn step_storage(ui: &mut Ui, state: &mut WelcomeState) {
     });
 }
 
-fn finish_wizard(state: &WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
+fn finish_wizard(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
+    state.completed = true;
     let mut settings = (*snap.settings).clone();
     settings.onboarding_done = true;
     settings.cache_limit_gb = state.cache_limit_gb;

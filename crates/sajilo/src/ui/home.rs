@@ -105,36 +105,24 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 fn startup_skeleton(ui: &mut Ui) {
-    ui.ctx().request_repaint();
-    let t = ui.input(|i| i.time) as f32;
-    let pulse = (t * 2.2).sin().mul_add(0.5, 0.5);
-    let shimmer = theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, pulse * 0.65);
-
     indented(ui, |ui| {
         let w = (ui.available_width() - MARGIN).max(240.0);
         let (hero, _) = ui.allocate_exact_size(vec2(w, 200.0), Sense::hover());
-        ui.painter().rect_filled(hero, 12, shimmer);
+        theme::shimmer_rect(ui, hero, 12);
         ui.add_space(26.0);
 
-        for row_idx in 0..2 {
+        let card_w = super::posters::WIDTH;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a small, positive number of cards"
+        )]
+        let count = ((w + 18.0) / (card_w + 18.0)).floor().max(2.0) as usize;
+        for row in 0..2 {
             let (title_bar, _) = ui.allocate_exact_size(vec2(160.0, 18.0), Sense::hover());
-            ui.painter().rect_filled(title_bar, 6, shimmer);
+            theme::shimmer_rect_staggered(ui, title_bar, 6, row as f32 * 0.15);
             ui.add_space(12.0);
-            let card_w = super::posters::WIDTH;
-            let card_h = card_w * 1.5;
-            let count = ((w + 18.0) / (card_w + 18.0)).floor().max(2.0) as usize;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                for col in 0..count {
-                    let local_pulse = ((t * 2.2) - (row_idx as f32 * 0.3 + col as f32 * 0.12))
-                        .sin()
-                        .mul_add(0.5, 0.5);
-                    let card_fill =
-                        theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, local_pulse * 0.65);
-                    let (rect, _) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::hover());
-                    ui.painter().rect_filled(rect, 8, card_fill);
-                }
-            });
+            theme::skeleton_poster_row(ui, count, 18.0, row);
             ui.add_space(28.0);
         }
     });

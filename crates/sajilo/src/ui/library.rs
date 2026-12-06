@@ -201,13 +201,10 @@ fn show_with_default(
                 .filter(|t| t.total == 0 || t.watched < t.total)
                 .collect();
             if !unfinished.is_empty() {
-                let random = ui.add(
-                    egui::Button::new(
-                        RichText::new(icons::with_label(Icon::Shuffle, "Random pick")).size(13.5),
-                    )
-                    .corner_radius(16)
-                    .min_size(vec2(0.0, 32.0)),
-                );
+                let label = icons::with_label(Icon::Shuffle, "Random pick");
+                let random = theme::Btn::new(&label, theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .show(ui);
                 if random
                     .on_hover_text("Open a title you haven't finished, at random")
                     .clicked()

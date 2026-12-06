@@ -121,7 +121,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     }
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.15);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
     let active = tile.up_next || tile.playing || tile.selected;
     if active {
@@ -325,7 +325,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     }
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.15);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let thumb = Rect::from_min_size(rect.min, vec2(width, still_height));
     let painter = ui.painter();
 
@@ -521,7 +521,7 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let fill = if on {
         GOOD.gamma_multiply(0.15f32.mul_add(hover, 0.85))
     } else {

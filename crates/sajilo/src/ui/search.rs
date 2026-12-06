@@ -65,14 +65,14 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
             ui.set_width(width);
             let query = state.query.trim();
             if query.is_empty() {
-                ui.label(RichText::new("Search").size(30.0).strong());
+                ui.label(RichText::new("Search").size(28.0).strong());
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new("Type a film or series in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together.")
                         .size(14.0)
                         .color(MUTED),
                 );
             } else {
-                ui.label(RichText::new(format!("Results for “{query}”")).size(30.0).strong());
                 titles(ui, snap, state, width, actions);
             }
             ui.add_space(40.0);
@@ -112,14 +112,14 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     let search = &snap.title_search;
     let cards = found(snap, &state.query);
     let busy = search.loading || state.waiting();
-    ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
-        if busy {
-            ui.spinner();
-            ui.label(RichText::new("Searching…").color(MUTED));
-        } else {
-            let n = cards.len();
-            ui.label(RichText::new(format!("{n} title{}", plural(n))).color(MUTED));
+        let n = cards.len();
+        if n > 0 || !busy {
+            ui.label(
+                RichText::new(format!("{n} title{}", plural(n)))
+                    .size(13.0)
+                    .color(MUTED),
+            );
         }
         for (name, why) in &search.failures {
             ui.label(
@@ -133,6 +133,39 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             .on_hover_text(why);
         }
     });
+    let phase_id = eframe::egui::Id::NULL.with("search-bar-phase");
+    let (mut phase, was_busy, prev_query): (f32, bool, String) = ui
+        .ctx()
+        .data_mut(|d| d.get_temp(phase_id).unwrap_or((0.0, false, String::new())));
+    let cur_query = state.query.trim();
+    if busy {
+        let same_search = !prev_query.is_empty()
+            && (cur_query.starts_with(&prev_query) || prev_query.starts_with(cur_query));
+        if !was_busy && !same_search {
+            phase = 0.0;
+        } else {
+            let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+            phase = dt.mul_add(0.85, phase).fract();
+        }
+        ui.add_space(6.0);
+        let (bar, _) =
+            ui.allocate_exact_size(eframe::egui::vec2(width, 2.5), eframe::egui::Sense::hover());
+        ui.painter()
+            .rect_filled(bar, 1.5, eframe::egui::Color32::from_rgb(0x25, 0x2B, 0x37));
+        let seg_w = (width * 0.25).clamp(80.0, 220.0);
+        let x = (width - seg_w).mul_add((phase * std::f32::consts::PI).sin(), bar.left());
+        ui.painter().rect_filled(
+            eframe::egui::Rect::from_min_size(
+                eframe::egui::pos2(x, bar.top()),
+                eframe::egui::vec2(seg_w, 2.5),
+            ),
+            1.5,
+            theme::ACCENT,
+        );
+        ui.ctx().request_repaint();
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(phase_id, (phase, busy, cur_query.to_owned())));
     if snap.settings.tmdb_api_key.trim().is_empty()
         && !snap
             .addons
@@ -191,7 +224,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                     let scrim = eframe::egui::Rect::from_min_max(
                         eframe::egui::pos2(
                             poster_rect.left(),
-                            poster_rect.bottom() - poster_rect.height() * 0.35,
+                            poster_rect.height().mul_add(-0.35, poster_rect.bottom()),
                         ),
                         poster_rect.max,
                     );
@@ -222,15 +255,16 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                     let info_hover = ui.ctx().animate_bool_with_time(
                         ui.scope_id().with(("poster-info-h", &card.id)),
                         info_resp.hovered(),
-                        0.14,
+                        theme::HOVER_SECS,
                     );
                     let play_hover = ui.ctx().animate_bool_with_time(
                         ui.scope_id().with(("poster-play-h", &card.id)),
                         play_resp.hovered(),
-                        0.14,
+                        theme::HOVER_SECS,
                     );
 
-                    let base_fill = eframe::egui::Color32::from_rgba_unmultiplied(0x14, 0x18, 0x21, 217);
+                    let base_fill =
+                        eframe::egui::Color32::from_rgba_unmultiplied(0x14, 0x18, 0x21, 217);
                     let base_border = eframe::egui::Color32::from_white_alpha(55);
 
                     let info_fill = base_fill
@@ -254,7 +288,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                         eframe::egui::Color32::WHITE.gamma_multiply(hover_alpha),
                     );
 
-                    let play_radius = 16.0 + 2.0 * play_hover;
+                    let play_radius = 2.0f32.mul_add(play_hover, 16.0);
                     let play_fill = base_fill
                         .lerp_to_gamma(theme::ACCENT, play_hover)
                         .gamma_multiply(hover_alpha);
@@ -332,7 +366,9 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             }
         }
     }
-    if !busy && cards.is_empty() {
+    if busy && cards.is_empty() {
+        theme::skeleton_poster_row(ui, per_row.min(5), gap, 0);
+    } else if !busy && cards.is_empty() {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
             ui.label(icons::sized(Icon::SearchX, 40.0).color(MUTED));

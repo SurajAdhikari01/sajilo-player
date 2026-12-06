@@ -240,6 +240,10 @@ impl Screen {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent window flags, each set by its own control"
+)]
 pub struct SajiloApp {
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
@@ -272,6 +276,8 @@ pub struct SajiloApp {
     toast: Option<(String, Instant)>,
     /// The controller's notice shown last, and since when.
     notice_seen: Option<(u64, Instant)>,
+    notice_dismissed: Option<u64>,
+    mpv_warning_dismissed: bool,
     last_error_seen: Option<String>,
     mpv: Option<&'static Mpv>,
     video: Option<VideoSurface>,
@@ -330,6 +336,8 @@ impl SajiloApp {
             confirm_remove: None,
             toast: None,
             notice_seen: None,
+            notice_dismissed: None,
+            mpv_warning_dismissed: false,
             last_error_seen: None,
             mpv,
             video,
@@ -446,7 +454,11 @@ impl SajiloApp {
                 if let Some(video) = &mut self.video {
                     video.clear();
                 }
+                self.launching = None;
+                self.quick_play = None;
+                self.awaiting_play = None;
                 self.set_fullscreen(ctx, false);
+                self.send(Command::ChooseStream);
                 self.send(Command::StopPlayback);
             }
             Action::Video(PlayerAction::TogglePip) => {
@@ -666,7 +678,6 @@ impl SajiloApp {
                     snap,
                 ));
                 self.go(Screen::Title(request.title.id.clone()));
-                self.toast = Some(("Starting…".to_owned(), Instant::now()));
                 self.send(Command::PlayStream { request, candidate });
             }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
@@ -741,7 +752,10 @@ impl SajiloApp {
 
     fn go(&mut self, screen: Screen) {
         if self.screen == Screen::Search
-            && !matches!(screen, Screen::Search | Screen::Detail(_) | Screen::Title(_))
+            && !matches!(
+                screen,
+                Screen::Search | Screen::Detail(_) | Screen::Title(_)
+            )
         {
             self.send(Command::ClearPrewarms);
         }
@@ -1028,12 +1042,16 @@ impl SajiloApp {
                     }
                 }
                 Screen::Title(id) => {
-                    let temp_show = snap
-                        .shows
-                        .iter()
-                        .find(|s| &s.id == id)
-                        .cloned()
-                        .or_else(|| self.launching.as_ref().map(|l| launching_show_view(l, snap)));
+                    let temp_show =
+                        snap.shows
+                            .iter()
+                            .find(|s| &s.id == id)
+                            .cloned()
+                            .or_else(|| {
+                                self.launching
+                                    .as_ref()
+                                    .map(|l| launching_show_view(l, snap))
+                            });
                     if let Some(s) = temp_show.as_ref() {
                         let (kind_label, kind_screen) = if s.is_series {
                             ("Series", Screen::Series)
@@ -1052,7 +1070,9 @@ impl SajiloApp {
                                 .find(|t| t.id == tid)
                                 .map(library::card_of)
                         });
-                        if let Some(ep) = playing_ep {
+                        if s.is_series
+                            && let Some(ep) = playing_ep
+                        {
                             if let Some(tid) = title_target {
                                 if Self::breadcrumb_link(ui, &s.title).clicked() {
                                     if let Some(card) = title_card {
@@ -1118,12 +1138,16 @@ impl SajiloApp {
                 ui.add_space(MARGIN);
                 if player_page
                     && let Screen::Title(id) = &self.screen
-                    && let Some(show) = snap
-                        .shows
-                        .iter()
-                        .find(|s| &s.id == id)
-                        .cloned()
-                        .or_else(|| self.launching.as_ref().map(|l| launching_show_view(l, snap)))
+                    && let Some(show) =
+                        snap.shows
+                            .iter()
+                            .find(|s| &s.id == id)
+                            .cloned()
+                            .or_else(|| {
+                                self.launching
+                                    .as_ref()
+                                    .map(|l| launching_show_view(l, snap))
+                            })
                 {
                     let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
                     let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
@@ -1133,11 +1157,11 @@ impl SajiloApp {
                     let tab: watch_view::DrawerTab =
                         ui.data_mut(|d| d.get_temp(tab_id)).unwrap_or_default();
                     let top_bar_btn = |label: String, active: bool| {
-                        egui::Button::new(
-                            RichText::new(label)
-                                .size(13.0)
-                                .color(if active { TEXT } else { MUTED }),
-                        )
+                        egui::Button::new(RichText::new(label).size(13.0).color(if active {
+                            TEXT
+                        } else {
+                            MUTED
+                        }))
                         .fill(if active {
                             theme::SURFACE_HIGHEST
                         } else {
@@ -1156,10 +1180,8 @@ impl SajiloApp {
                     };
                     if show.is_series {
                         let ep_active = open && tab == watch_view::DrawerTab::Episodes;
-                        let btn = top_bar_btn(
-                            icons::with_label(Icon::PanelRight, "Episodes"),
-                            ep_active,
-                        );
+                        let btn =
+                            top_bar_btn(icons::with_label(Icon::PanelRight, "Episodes"), ep_active);
                         if ui
                             .add(btn)
                             .on_hover_text("Toggle episode drawer")
@@ -1201,21 +1223,14 @@ impl SajiloApp {
                     }
                     return;
                 }
-                let add = egui::Button::new(
-                    RichText::new(icons::with_label(Icon::Plus, "Add Media"))
-                        .size(13.0)
-                        .strong()
-                        .color(Color32::WHITE),
+                if theme::Btn::new(
+                    &icons::with_label(Icon::Plus, "Add Media"),
+                    theme::Kind::Primary,
                 )
-                .fill(ACCENT)
-                .stroke(egui::Stroke::NONE)
-                .corner_radius(8)
-                .min_size(vec2(0.0, 30.0));
-                if ui
-                    .add(add)
-                    .on_hover_text("Add a magnet link, torrent URL or .torrent file")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
+                .size(theme::Size::Small)
+                .show(ui)
+                .on_hover_text("Add a magnet link, torrent URL or .torrent file")
+                .clicked()
                 {
                     self.add_open = true;
                 }
@@ -1259,6 +1274,23 @@ impl SajiloApp {
     ) {
         ui.horizontal_centered(|ui| {
             ui.add_space(20.0);
+            if let Some(ls) = snap.loading_state.as_ref().filter(|s| {
+                !matches!(s.phase, torrent::controller::LoadingPhase::Ready)
+                    || player_show.is_none()
+            }) {
+                let left = format!(
+                    "Streaming · {} peers · {:.1} MiB/s",
+                    ls.peers, ls.speed_mbps
+                );
+                ui.label(RichText::new(left).size(12.0).color(MUTED));
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(20.0);
+                    let right = format!("Buffer: {:.0}% · {:.0}s", ls.buffer_pct, ls.elapsed_secs);
+                    ui.label(RichText::new(right).size(12.0).color(MUTED));
+                });
+                return;
+            }
             if let Some(show) = player_show {
                 let ep = show.episodes.iter().find(|e| e.playing);
                 let ready = ep.is_some_and(|e| e.size > 0 && e.downloaded >= e.size);
@@ -1312,9 +1344,9 @@ impl SajiloApp {
     fn settings_button(&self, ui: &mut egui::Ui) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::click());
         let active = self.screen == Screen::Settings;
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
         let fill = if active {
             ACCENT.gamma_multiply(0.22)
         } else {
@@ -1517,7 +1549,7 @@ impl SajiloApp {
                 let hot = ui.ctx().animate_bool_with_time(
                     response.id,
                     response.hovered() || hovering_file,
-                    0.12,
+                    theme::HOVER_SECS,
                 );
                 ui.painter().rect_filled(
                     zone,
@@ -1575,26 +1607,17 @@ impl SajiloApp {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = !link.is_empty() && looks_valid;
-                        let add = egui::Button::new(
-                            RichText::new("Add title")
-                                .size(14.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(if can_add {
-                            ACCENT
-                        } else {
-                            ACCENT.gamma_multiply(0.35)
-                        })
-                        .corner_radius(10)
-                        .min_size(vec2(108.0, 38.0));
-                        if ui.add_enabled(can_add, add).clicked() || (entered && can_add) {
+                        let add = theme::Btn::new("Add title", theme::Kind::Primary)
+                            .enabled(can_add)
+                            .min_width(108.0)
+                            .show(ui);
+                        if add.clicked() || (entered && can_add) {
                             submit = Some(std::mem::take(&mut self.link));
                         }
-                        let cancel = egui::Button::new(RichText::new("Cancel").size(14.0))
-                            .frame(false)
-                            .min_size(vec2(72.0, 38.0));
-                        if ui.add(cancel).clicked() {
+                        let cancel = theme::Btn::new("Cancel", theme::Kind::Quiet)
+                            .min_width(72.0)
+                            .show(ui);
+                        if cancel.clicked() {
                             close = true;
                         }
                     });
@@ -2001,16 +2024,16 @@ impl SajiloApp {
                                     );
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
-                                        let update = egui::Button::new(
-                                            RichText::new("Update & restart").strong().color(Color32::WHITE),
-                                        )
-                                        .fill(ACCENT)
-                                        .corner_radius(16)
-                                        .min_size(vec2(0.0, 32.0));
-                                        if ui.add(update).clicked() {
+                                        let update = theme::Btn::new("Update & restart", theme::Kind::Primary)
+                                            .size(theme::Size::Small)
+                                            .show(ui);
+                                        if update.clicked() {
                                             install = Some(release.clone());
                                         }
-                                        if ui.button("Later").clicked() {
+                                        let later = theme::Btn::new("Later", theme::Kind::Quiet)
+                                            .size(theme::Size::Small)
+                                            .show(ui);
+                                        if later.clicked() {
                                             self.updater.dismissed = true;
                                         }
                                         ui.hyperlink_to(RichText::new("What's new").size(13.0), &release.page_url);
@@ -2063,6 +2086,9 @@ impl SajiloApp {
         let Some(notice) = &snap.notice else {
             return;
         };
+        if self.notice_dismissed == Some(notice.id) {
+            return;
+        }
         if self.notice_seen.is_none_or(|(id, _)| id != notice.id) {
             self.notice_seen = Some((notice.id, Instant::now()));
         }
@@ -2073,37 +2099,85 @@ impl SajiloApp {
             return;
         }
         let mut command = None;
+        let top_y = if self.fullscreen { 20.0 } else { 68.0 };
+        let age = self
+            .notice_seen
+            .map_or(0.0, |(_, at)| at.elapsed().as_secs_f32());
+        let slide = ease((age / 0.2).clamp(0.0, 1.0));
+        let remaining = (1.0 - age / 20.0).clamp(0.0, 1.0);
+        let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
         egui::Area::new(egui::Id::NULL.with("sajilo-notice"))
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .anchor(Align2::RIGHT_TOP, [offset_x, top_y])
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(theme::SURFACE)
-                    .corner_radius(10)
-                    .inner_margin(12)
-                    .stroke((1.0, theme::WARN))
+                ui.multiply_opacity(slide);
+                let resp = Frame::new()
+                    .fill(theme::SURFACE_HIGHEST)
+                    .corner_radius(12)
+                    .inner_margin(vec2(14.0, 11.0))
+                    .stroke((1.0, theme::BORDER.lerp_to_gamma(theme::WARN, 0.28)))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(110),
+                    })
                     .show(ui, |ui| {
-                        ui.set_max_width(560.0);
+                        ui.set_max_width(400.0);
                         ui.horizontal(|ui| {
-                            ui.label(icons::sized(Icon::RefreshCw, 15.0).color(theme::WARN));
-                            ui.add(egui::Label::new(RichText::new(&notice.text)).wrap());
-                            if let Some((title, key)) = &notice.undo_block
-                                && theme::secondary_button(
-                                    ui,
-                                    &icons::with_label(Icon::Undo2, "Undo"),
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let (badge, _) =
+                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(badge, 8, theme::WARN.gamma_multiply(0.16));
+                            ui.painter().text(
+                                badge.center(),
+                                Align2::CENTER_CENTER,
+                                icons::icon(Icon::RefreshCw),
+                                egui::FontId::proportional(14.0),
+                                theme::WARN,
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&notice.text).size(13.0).color(TEXT),
                                 )
-                                .on_hover_text("Unblock the stalled release.")
-                                .clicked()
+                                .wrap(),
+                            );
+                            if let Some((title, key)) = &notice.undo_block
+                                && theme::pill(ui, &icons::with_label(Icon::Undo2, "Undo"), false)
+                                    .on_hover_text("Unblock the stalled release.")
+                                    .clicked()
                             {
                                 command = Some(Command::Unblock {
                                     title: title.clone(),
                                     key: key.clone(),
                                 });
                             }
-                            if ui.small_button(icons::icon(Icon::X)).clicked() {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(icons::icon(Icon::X)).size(13.0).color(MUTED),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.notice_dismissed = Some(notice.id);
                                 command = Some(Command::DismissNotice);
                             }
                         });
-                    });
+                    })
+                    .response;
+                let bar_w = (resp.rect.width() - 24.0).max(0.0) * remaining;
+                if bar_w > 1.0 {
+                    let bar = egui::Rect::from_min_size(
+                        egui::pos2(resp.rect.left() + 12.0, resp.rect.bottom() - 2.0),
+                        vec2(bar_w, 2.0),
+                    );
+                    ui.painter()
+                        .rect_filled(bar, 1.0, theme::WARN.gamma_multiply(0.7));
+                }
             });
         if let Some(command) = command {
             self.send(command);
@@ -2117,7 +2191,10 @@ impl SajiloApp {
                 self.toast = Some((error.clone(), Instant::now()));
             }
         }
-        let mpv_warning = (snap.ready && !snap.player_ready && snap.last_error.is_none())
+        let mpv_warning = (snap.ready
+            && !snap.player_ready
+            && snap.last_error.is_none()
+            && !self.mpv_warning_dismissed)
             .then_some(
                 "The video player didn't start: run `brew install mpv`, then restart Sajilo.",
             );
@@ -2130,30 +2207,94 @@ impl SajiloApp {
             return;
         };
         let mut dismiss = false;
+        let top_y = if self.fullscreen {
+            if snap.notice.is_some() { 78.0 } else { 20.0 }
+        } else if snap.notice.is_some() {
+            126.0
+        } else {
+            68.0
+        };
+        let age = self
+            .toast
+            .as_ref()
+            .map_or(1.0, |(_, at)| at.elapsed().as_secs_f32());
+        let slide = ease((age / 0.2).clamp(0.0, 1.0));
+        let remaining = (1.0 - age / 8.0).clamp(0.0, 1.0);
+        let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
+        let is_error = snap.last_error.as_deref() == Some(message) || mpv_warning == Some(message);
+        let accent = if is_error { ERROR } else { ACCENT };
+        let icon = if is_error {
+            Icon::CircleAlert
+        } else {
+            Icon::Info
+        };
         egui::Area::new(egui::Id::NULL.with("sajilo-toast"))
-            .anchor(Align2::RIGHT_BOTTOM, [-20.0, -20.0])
+            .anchor(Align2::RIGHT_TOP, [offset_x, top_y])
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(Color32::from_rgb(52, 24, 27))
-                    .corner_radius(10)
-                    .inner_margin(12)
-                    .stroke((1.0, ERROR))
+                ui.multiply_opacity(slide);
+                let resp = Frame::new()
+                    .fill(theme::SURFACE_HIGHEST)
+                    .corner_radius(12)
+                    .inner_margin(vec2(14.0, 11.0))
+                    .stroke((1.0, theme::BORDER.lerp_to_gamma(accent, 0.30)))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(110),
+                    })
                     .show(ui, |ui| {
-                        ui.set_max_width(420.0);
+                        ui.set_max_width(380.0);
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(message).color(Color32::from_rgb(255, 200, 200)),
-                                )
-                                .wrap(),
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let (badge, _) =
+                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(badge, 8, accent.gamma_multiply(0.16));
+                            ui.painter().text(
+                                badge.center(),
+                                Align2::CENTER_CENTER,
+                                icons::icon(icon),
+                                egui::FontId::proportional(14.0),
+                                accent,
                             );
-                            if ui.small_button(icons::icon(Icon::X)).clicked() {
+                            ui.add(
+                                egui::Label::new(RichText::new(message).size(13.0).color(TEXT))
+                                    .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(icons::icon(Icon::X)).size(13.0).color(MUTED),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 dismiss = true;
                             }
                         });
-                    });
+                    })
+                    .response;
+                if toast.is_some() {
+                    let bar_w = (resp.rect.width() - 24.0).max(0.0) * remaining;
+                    if bar_w > 1.0 {
+                        let bar = egui::Rect::from_min_size(
+                            egui::pos2(resp.rect.left() + 12.0, resp.rect.bottom() - 2.0),
+                            vec2(bar_w, 2.0),
+                        );
+                        ui.painter()
+                            .rect_filled(bar, 1.0, accent.gamma_multiply(0.7));
+                    }
+                }
             });
         if dismiss {
+            if toast.is_none() && mpv_warning.is_some() {
+                self.mpv_warning_dismissed = true;
+            }
             self.toast = None;
         }
     }
@@ -2212,7 +2353,17 @@ impl SajiloApp {
                     });
                 if let Some(video_key) = key {
                     self.awaiting_play = Some(Instant::now());
-                    self.launching = Some(launch::Launch::new(title, &video_key, &snap));
+                    if let Some(existing) =
+                        self.launching.as_mut().filter(|l| l.title_id == title.id)
+                    {
+                        existing.enrich(title, &video_key);
+                    } else {
+                        // A new title: never let the last one's final frame show.
+                        if let Some(video) = &mut self.video {
+                            video.clear();
+                        }
+                        self.launching = Some(launch::Launch::new(title, &video_key, &snap));
+                    }
                     self.send(Command::FindStreams(Box::new(
                         torrent::controller::StreamRequest {
                             title: title.clone(),
@@ -2241,13 +2392,14 @@ impl SajiloApp {
         if let Screen::Title(id) = &self.screen
             && !snap.shows.iter().any(|s| &s.id == id)
             && self.launching.as_ref().is_none_or(|l| &l.title_id != id)
+            && snap.loading_state.is_none()
         {
             self.screen = Screen::Home;
         }
 
-        // Leave full screen when the video stops.
+        // Leave full screen when the video stops (unless failing over to another source).
         if snap.now_playing != self.last_playing {
-            if snap.now_playing.is_none() {
+            if snap.now_playing.is_none() && snap.loading_state.is_none() {
                 self.set_fullscreen(&ctx, false);
                 // The video closed: its page without the player is the title's.
                 if let Screen::Title(id) = &self.screen {
@@ -2255,12 +2407,14 @@ impl SajiloApp {
                     self.open_show(&snap, &id);
                 }
             }
-            // A result played from Search: show it on its title page.
+            // A result played from Search or failover: show it on its title page.
             if let Some((show, _)) = &snap.now_playing
-                && self
+                && (self
                     .awaiting_play
                     .take()
                     .is_some_and(|sent| sent.elapsed() < Duration::from_secs(600))
+                    || matches!(self.screen, Screen::Title(_))
+                    || self.fullscreen)
             {
                 self.screen = Screen::Title(show.clone());
                 self.season = None;
@@ -2370,8 +2524,11 @@ impl SajiloApp {
         };
         let now = ctx.input(|i| i.time);
         self.motion.update(mode, now);
-        let floating = self.motion.floating(now);
-        let moving = self.motion.moving(now);
+        let suppress_open_float = self.launching.is_some()
+            && mode == Some(VideoMode::Page)
+            && self.motion.previous.is_none();
+        let floating = self.motion.floating(now) && !suppress_open_float;
+        let moving = self.motion.moving(now) && !suppress_open_float;
         if moving || self.motion.closing(now).is_some() {
             ctx.request_repaint();
         }
@@ -2446,7 +2603,8 @@ impl SajiloApp {
                     let no_sources = snap.settings.indexers.is_empty()
                         && snap.settings.iptv_sources.is_empty()
                         && snap.addons.installed.is_empty();
-                    if !snap.settings.onboarding_done
+                    if !self.welcome.completed
+                        && !snap.settings.onboarding_done
                         && no_sources
                         && snap.titles.is_empty()
                         && snap.shows.is_empty()
@@ -2482,9 +2640,7 @@ impl SajiloApp {
                     let launching = &mut self.launching;
                     let stats_for_nerds = self.stats_for_nerds;
                     // Dedicated theater player fills CentralPanel edge-to-edge.
-                    if player_page
-                        && let Screen::Title(id) = &self.screen
-                    {
+                    if player_page && let Screen::Title(id) = &self.screen {
                         let show_view = snap
                             .shows
                             .iter()
@@ -2887,7 +3043,7 @@ fn sidebar_nav_item(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if active {
         ui.painter().rect_filled(rect, 8, theme::SURFACE_HIGHEST);
     } else if hover > 0.0 {
@@ -2940,12 +3096,10 @@ fn launch_for_show(
         .and_then(|fid| show.episodes.iter().find(|e| e.file_id == fid))
         .or_else(|| show.episodes.iter().find(|e| e.playing))
         .or_else(|| show.episodes.first());
-    let video_key = ep
-        .and_then(|e| e.season.zip(e.episode))
-        .map_or_else(
-            || torrent::library::MOVIE_KEY.to_owned(),
-            |(s, e)| torrent::library::episode_key(s, e),
-        );
+    let video_key = ep.and_then(|e| e.season.zip(e.episode)).map_or_else(
+        || torrent::library::MOVIE_KEY.to_owned(),
+        |(s, e)| torrent::library::episode_key(s, e),
+    );
     let title = torrent::library::Title {
         id: show.title_id.clone().unwrap_or_else(|| show.id.clone()),
         kind: if show.is_series {
@@ -2979,56 +3133,46 @@ fn launching_show_view(launch: &launch::Launch, snap: &Snapshot) -> torrent::con
     let overview = title_meta.map(|m| m.overview.clone()).unwrap_or_default();
     let poster_url = title_meta.and_then(|m| m.poster_url.clone());
     let backdrop_url = title_meta.and_then(|m| m.backdrop_url.clone());
-    let episodes = if let Some((s, e)) = ep {
-        if let Some(meta) = title_meta.filter(|m| !m.episodes.is_empty()) {
-            meta.episodes
+    let episodes = ep.map_or_else(Vec::new, |(s, e)| {
+        let this = title_meta.and_then(|m| {
+            m.episodes
                 .iter()
-                .map(|mep| torrent::controller::EpisodeView {
+                .find(|mep| mep.season == s && mep.episode == e)
+        });
+        title_meta.filter(|m| !m.episodes.is_empty()).map_or_else(
+            || {
+                vec![torrent::controller::EpisodeView {
                     file_id: usize::MAX,
-                    label: format!("S{:02}E{:02}", mep.season, mep.episode),
-                    file_name: mep.name.clone(),
-                    season: Some(mep.season),
-                    episode: Some(mep.episode),
-                    title: (!mep.name.is_empty()).then(|| mep.name.clone()),
-                    overview: (!mep.overview.is_empty()).then(|| mep.overview.clone()),
-                    still_url: mep.still_url.clone(),
-                    playing: mep.season == s && mep.episode == e,
+                    label: format!("S{s:02}E{e:02}"),
+                    file_name: launch.detail.clone(),
+                    season: Some(s),
+                    episode: Some(e),
+                    title: this.map(|ep| ep.name.clone()),
+                    overview: this.map(|ep| ep.overview.clone()).filter(|o| !o.is_empty()),
+                    still_url: this.and_then(|ep| ep.still_url.clone()),
+                    playing: true,
                     ..torrent::controller::EpisodeView::default()
-                })
-                .collect()
-        } else {
-            vec![torrent::controller::EpisodeView {
-                file_id: usize::MAX,
-                label: format!("S{s:02}E{e:02}"),
-                file_name: launch.detail.clone(),
-                season: Some(s),
-                episode: Some(e),
-                title: title_meta.and_then(|m| {
-                    m.episodes
-                        .iter()
-                        .find(|ep| ep.season == s && ep.episode == e)
-                        .map(|ep| ep.name.clone())
-                }),
-                overview: title_meta.and_then(|m| {
-                    m.episodes
-                        .iter()
-                        .find(|ep| ep.season == s && ep.episode == e)
-                        .map(|ep| ep.overview.clone())
-                        .filter(|o| !o.is_empty())
-                }),
-                still_url: title_meta.and_then(|m| {
-                    m.episodes
-                        .iter()
-                        .find(|ep| ep.season == s && ep.episode == e)
-                        .and_then(|ep| ep.still_url.clone())
-                }),
-                playing: true,
-                ..torrent::controller::EpisodeView::default()
-            }]
-        }
-    } else {
-        Vec::new()
-    };
+                }]
+            },
+            |meta| {
+                meta.episodes
+                    .iter()
+                    .map(|mep| torrent::controller::EpisodeView {
+                        file_id: usize::MAX,
+                        label: format!("S{:02}E{:02}", mep.season, mep.episode),
+                        file_name: mep.name.clone(),
+                        season: Some(mep.season),
+                        episode: Some(mep.episode),
+                        title: (!mep.name.is_empty()).then(|| mep.name.clone()),
+                        overview: (!mep.overview.is_empty()).then(|| mep.overview.clone()),
+                        still_url: mep.still_url.clone(),
+                        playing: mep.season == s && mep.episode == e,
+                        ..torrent::controller::EpisodeView::default()
+                    })
+                    .collect()
+            },
+        )
+    });
     torrent::controller::ShowView {
         id: launch.title_id.clone(),
         title_id: Some(launch.title_id.clone()),

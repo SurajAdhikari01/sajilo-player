@@ -1796,7 +1796,9 @@ fn switch(ui: &mut Ui, on: &mut bool) {
     if response.clicked() {
         *on = !*on;
     }
-    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.12);
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id, *on, theme::HOVER_SECS);
     let track = theme::SURFACE_HIGHEST.lerp_to_gamma(ACCENT, t);
     ui.painter().rect_filled(rect, 11, track);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);

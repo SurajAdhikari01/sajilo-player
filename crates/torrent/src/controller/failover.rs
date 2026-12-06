@@ -159,6 +159,13 @@ impl Controller {
             return Ok(());
         };
         self.set_notice("Switching to a faster source…".to_owned(), undo_block);
+        let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
+        self.begin_loading_state(&failed.request);
+        if let Some(race) = self.loading_race.as_mut() {
+            race.phase = super::view::LoadingPhase::SwitchingSource;
+            race.max_progress = prev_progress;
+            race.source_name.clone_from(&next.title);
+        }
         self.play_stream(failed.request, next).await
     }
 

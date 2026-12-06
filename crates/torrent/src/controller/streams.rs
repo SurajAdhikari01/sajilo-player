@@ -30,7 +30,10 @@ pub(super) struct ImdbLookup {
 
 impl ImdbLookup {
     /// Finds the `IMDb` id and the add-ons that serve the video, or none.
-    pub(super) async fn run(self, target: &mut crate::streams::Target) -> Vec<crate::streams::AddonTarget> {
+    pub(super) async fn run(
+        self,
+        target: &mut crate::streams::Target,
+    ) -> Vec<crate::streams::AddonTarget> {
         match crate::metadata::lookup_imdb_id(&self.key, self.kind, self.tmdb_id).await {
             Ok(Some(imdb)) => target.imdb_id = Some(imdb),
             Ok(None) => return Vec::new(),
@@ -144,7 +147,7 @@ impl Controller {
             self.begin_loading_state(&req);
             if self.try_promote_prewarm(&req).await? {
                 self.auto_play = None;
-                self.streams.auto_play = false;
+                self.streams = StreamsView::default();
                 return Ok(());
             }
         }
@@ -282,6 +285,7 @@ impl Controller {
             .unwrap_or_else(|| request.title.clone());
         self.attempts += 1;
         self.watch_stream(&request, &candidate);
+        let binge = crate::streams::binge_of(&candidate);
         match candidate.source {
             crate::streams::Source::Http { url } => {
                 let allow_local = self
@@ -296,19 +300,13 @@ impl Controller {
                 infohash,
                 link,
                 file_idx,
-                season_pack,
                 ..
             } => {
-                let binge = crate::planner::Binge {
-                    group: candidate.binge_group.clone(),
-                    release_group: crate::streams::release_group(&candidate.title),
-                    quality: candidate.quality.clone(),
-                };
                 let target = StreamTarget {
                     title,
                     video_key: request.video_key,
                     file_idx,
-                    binge: (!season_pack && binge.is_usable()).then_some(binge),
+                    binge: Some(binge),
                     play: true,
                     grab: false,
                     attempt: self.attempts,
@@ -360,9 +358,13 @@ impl Controller {
         ) else {
             return;
         };
-        let Some(binge) = download.binge.clone() else {
-            return;
-        };
+        // The series' lock, else (from an older library) this download's own;
+        // with neither, the best healthy release in the original language.
+        let binge = title
+            .binge
+            .clone()
+            .or_else(|| download.binge.clone())
+            .unwrap_or_default();
         let current = download.video_key(file_id);
         let order: Vec<String> =
             crate::library::watch::watch_order(title, self.library.downloads_of(&title.id))
@@ -381,6 +383,20 @@ impl Controller {
         for key in crate::planner::binge_next(&order, &current, &watched, &held, lookahead) {
             self.fetch_ahead(&title, key, Some(binge.clone()), false);
         }
+    }
+
+    /// The title on screen: playing, or starting to.
+    pub(super) fn watching_title(&self) -> Option<String> {
+        self.playing
+            .as_ref()
+            .or(self.pending_play.as_ref())
+            .and_then(|(show, _)| self.library.title_of(show))
+            .map(|t| t.id.clone())
+            .or_else(|| {
+                self.loading_race
+                    .as_ref()
+                    .map(|r| r.request.title.id.clone())
+            })
     }
 
     /// Episodes of `title_id` downloaded, being looked for, or whose torrents are
@@ -465,6 +481,15 @@ impl Controller {
         if target.binge.is_none() && !target.grab {
             return Ok(());
         }
+        // The viewer moved on to another title while this was searched for.
+        if !target.grab
+            && self
+                .watching_title()
+                .is_some_and(|id| id != target.title.id)
+        {
+            tracing::info!(title = %target.title.name, episode = %target.video_key, "switched titles; not fetching ahead");
+            return Ok(());
+        }
         let mut candidates: Vec<_> = crate::streams::merge(found.candidates)
             .into_iter()
             .filter(|c| {
@@ -479,40 +504,39 @@ impl Controller {
             .collect();
         self.rank_streams(&target.title.id, &target.video_key, &mut candidates);
         candidates.retain(|c| c.rejected.is_none() && c.blocked.is_none());
-        let groups: Vec<Option<String>> = candidates
-            .iter()
-            .map(|c| crate::streams::release_group(&c.title))
-            .collect();
+        let locks: Vec<crate::planner::Binge> =
+            candidates.iter().map(crate::streams::binge_of).collect();
         let offers: Vec<crate::planner::Offer<'_>> = candidates
             .iter()
-            .zip(&groups)
-            .map(|(c, group)| crate::planner::Offer {
+            .zip(&locks)
+            .map(|(c, lock)| crate::planner::Offer {
                 binge_group: c.binge_group.as_deref(),
-                release_group: group.as_deref(),
+                release_group: lock.release_group.as_deref(),
                 quality: c.quality.as_deref(),
+                languages: &lock.languages,
+                codec: lock.codec.as_deref(),
+                seeders: c.seeders,
             })
             .collect();
-        let same_release = target
+        let matched = target
             .binge
             .as_ref()
             .and_then(|binge| crate::planner::pick_binge(binge, &offers));
-        // A followed episode takes the best stream when none is the same release.
-        let pick = same_release.or_else(|| (target.grab && !candidates.is_empty()).then_some(0));
+        // A followed episode takes the best stream when none continues the binge.
+        let pick = matched
+            .map(|(i, _)| i)
+            .or_else(|| (target.grab && !candidates.is_empty()).then_some(0));
         let Some(pick) = pick else {
             tracing::info!(
                 title = %target.title.name,
                 episode = %target.video_key,
-                "no stream from the same release; not fetching it ahead"
+                "no stream in the same quality and language; not fetching it ahead"
             );
             return Ok(());
         };
         let candidate = candidates.swap_remove(pick);
-        if same_release.is_none() {
-            target.binge = Some(crate::planner::Binge {
-                group: candidate.binge_group.clone(),
-                release_group: crate::streams::release_group(&candidate.title),
-                quality: candidate.quality.clone(),
-            });
+        if matched.is_none() {
+            target.binge = Some(crate::streams::binge_of(&candidate));
         }
         let crate::streams::Source::Torrent {
             infohash,
@@ -534,6 +558,7 @@ impl Controller {
             title = %target.title.name,
             episode = %target.video_key,
             release = %candidate.title,
+            matched = ?matched.map(|(_, how)| how),
             grab = target.grab,
             "fetching an episode ahead"
         );
@@ -718,12 +743,25 @@ impl Controller {
             self.stream_targets.insert(source.to_owned(), target);
             return Ok(());
         };
+        // Streaming one episode of a pack keeps the pack's other episodes, so
+        // the planner fetches the next ones from it.
+        let keep = if target.play {
+            crate::planner::kept_after_stream(&all, file)
+        } else {
+            std::collections::BTreeSet::from([file])
+        };
+        if target.play
+            && let Some(binge) = target.binge.clone()
+            && let Some(title) = self.library.title_mut(&target.title.id)
+        {
+            title.binge = Some(binge);
+        }
         if let Some(download) = self.library.download_mut(download_id) {
             if download.video_key(file) != target.video_key {
                 download.overrides.insert(file, target.video_key.clone());
             }
             if let Some(kept) = download.files.as_mut() {
-                kept.insert(file);
+                kept.extend(keep);
             }
             if target.binge.is_some() {
                 download.binge.clone_from(&target.binge);

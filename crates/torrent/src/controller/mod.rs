@@ -173,6 +173,7 @@ pub async fn run(
     engine
         .forget_others(&library.downloads.iter().map(|d| d.id.clone()).collect())
         .await;
+    prune_temp_torrents(&data_dir.join("torrents"), &library).await;
     let stream_addr = stream_server::start(engine.clone()).await?;
     let (added_tx, added_rx) = mpsc::channel(16);
     let (meta_tx, meta_rx) = mpsc::channel(16);
@@ -275,6 +276,8 @@ pub async fn run(
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
+        stall_cleared_at: None,
+        prefetch_yield: false,
         prewarms: Vec::new(),
     };
     controller.sync_server().await;
@@ -283,8 +286,43 @@ pub async fn run(
         .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
         .await;
     controller.finish_measurement();
+    controller.shutdown_speculative().await;
     controller.flush_save().await;
     Ok(())
+}
+
+/// Deletes the `.torrent` files a stream race, pre-warm or search saved for
+/// torrents that never joined the library (the app quit or crashed first).
+async fn prune_temp_torrents(dir: &std::path::Path, library: &Library) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let in_use: HashSet<&str> = library
+        .downloads
+        .iter()
+        .map(|d| d.source.as_str())
+        .collect();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_temp_torrent(&name)
+            && !in_use.contains(path.to_string_lossy().as_ref())
+            && let Err(e) = tokio::fs::remove_file(&path).await
+        {
+            tracing::debug!(path = %path.display(), error = %e, "removing a leftover .torrent");
+        }
+    }
+}
+
+/// Whether `name` is a `.torrent` saved only to start a stream.
+fn is_temp_torrent(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+        && ["race-", "prewarm-", "search-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 #[expect(
@@ -403,6 +441,10 @@ struct Controller {
     race_seq: u64,
     pending_seek_after_start: Option<f64>,
     mid_stall_since: Option<Instant>,
+    /// When playback last recovered from a stall, to hold fetching ahead a little longer.
+    stall_cleared_at: Option<Instant>,
+    /// Downloads ahead are paused so the playing episode gets the bandwidth.
+    prefetch_yield: bool,
     prewarms: Vec<prewarm::PrewarmEntry>,
 }
 
@@ -592,9 +634,10 @@ impl Controller {
                 self.dirty = true;
                 self.sync_server().await;
                 self.apply_all_plans().await?;
+                self.publish();
             }
             Command::FindStreams(request) => self.find_streams(*request).await?,
-            Command::PrewarmTitle(card) => self.prewarm_title(*card),
+            Command::PrewarmTitle(card) => self.prewarm_title(&card),
             Command::ClearPrewarms => self.clear_prewarms(),
             Command::ChooseStream => {
                 self.auto_play = None;
@@ -918,6 +961,36 @@ impl Controller {
         }
     }
 
+    /// Subtitle search results came in.
+    fn on_subtitle_results(&mut self, found: anyhow::Result<Vec<crate::subtitles::SubtitleHit>>) {
+        self.subtitle_search.loading = false;
+        match found {
+            Ok(results) if results.is_empty() => {
+                self.subtitle_search.error = Some(
+                    "No subtitles found. Try a shorter search or another language.".to_owned(),
+                );
+            }
+            Ok(results) => self.subtitle_search.results = results,
+            Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// A subtitle the viewer picked from a search finished downloading: hands it
+    /// to the player.
+    fn on_subtitle_downloaded(&mut self, file_id: i64, saved: anyhow::Result<String>) {
+        self.subtitle_search.loading = false;
+        let added = saved.and_then(|path| {
+            self.player.as_ref().map_or_else(
+                || Err(anyhow::anyhow!("the video player isn't running")),
+                |player| player.add_subtitle(&path),
+            )
+        });
+        match added {
+            Ok(()) => self.subtitle_search.added = Some(file_id),
+            Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+        }
+    }
+
     async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
             CatalogReply::AddonManifest {
@@ -973,62 +1046,31 @@ impl Controller {
                 self.discover.loading = false;
                 self.discover.error = Some(format!("Couldn't reach TMDB: {e:#}"));
             }
-            CatalogReply::SubtitleSearch(found) => {
-                self.subtitle_search.loading = false;
-                match found {
-                    Ok(results) if results.is_empty() => {
-                        self.subtitle_search.error = Some(
-                            "No subtitles found. Try a shorter search or another language."
-                                .to_owned(),
-                        );
-                    }
-                    Ok(results) => self.subtitle_search.results = results,
-                    Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
-                }
-            }
+            CatalogReply::SubtitleSearch(found) => self.on_subtitle_results(found),
             CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
             CatalogReply::RaceHandle {
                 race_id,
                 index,
                 result,
-            } => {
-                self.on_race_handle(race_id, index, result);
-                return Ok(());
-            }
+            } => self.on_race_handle(race_id, index, result),
             CatalogReply::PrewarmStreams {
                 title_id,
                 video_key,
                 found,
-            } => {
-                self.on_prewarm_streams(&title_id, &video_key, found);
-                return Ok(());
-            }
+            } => self.on_prewarm_streams(&title_id, &video_key, found),
             CatalogReply::PrewarmHandle {
                 title_id,
                 index,
                 result,
-            } => {
-                self.on_prewarm_handle(&title_id, index, result);
-                return Ok(());
-            }
+            } => self.on_prewarm_handle(&title_id, index, result),
             CatalogReply::IptvProbed(results) => self.on_iptv_probed(results),
             CatalogReply::CastDiscovered(found) => self.on_cast_discovered(found),
             CatalogReply::CastStarted(udn, result) => self.on_cast_started(&udn, result),
             CatalogReply::CastPosition(info) => self.on_cast_position(info),
             CatalogReply::CastError(err) => self.cast.error = Some(err),
             CatalogReply::SubtitleDownload(file_id, saved) => {
-                self.subtitle_search.loading = false;
-                let added = saved.and_then(|path| {
-                    self.player.as_ref().map_or_else(
-                        || Err(anyhow::anyhow!("the video player isn't running")),
-                        |player| player.add_subtitle(&path),
-                    )
-                });
-                match added {
-                    Ok(()) => self.subtitle_search.added = Some(file_id),
-                    Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
-                }
+                self.on_subtitle_downloaded(file_id, saved);
             }
             // Handled above, or a search that is no longer current.
             CatalogReply::AddonManifest { .. }
@@ -1051,6 +1093,7 @@ impl Controller {
         self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_follows();
+        self.update_prefetch_yield();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
@@ -1254,6 +1297,15 @@ async fn remove_saved_torrent(path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_temporary_torrents_from_kept_ones() {
+        assert!(super::is_temp_torrent("race-00ff.torrent"));
+        assert!(super::is_temp_torrent("prewarm-1.TORRENT"));
+        assert!(super::is_temp_torrent("search-abc.torrent"));
+        assert!(!super::is_temp_torrent("0123abcd.torrent"));
+        assert!(!super::is_temp_torrent("race-notes.txt"));
+    }
 
     #[test]
     fn shorten_prefers_magnet_display_name() {

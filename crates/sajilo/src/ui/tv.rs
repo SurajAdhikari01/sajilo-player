@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, TextEdit, Ui, vec2,
+    self, Align, Color32, FontId, Layout, Rect, RichText, Sense, TextEdit, Ui, vec2,
 };
 use torrent::controller::{Command, Snapshot, TvChannelView};
 use torrent::iptv::IptvSource;
@@ -11,9 +11,7 @@ use torrent::iptv::IptvSource;
 use super::Action;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
-use super::theme::{
-    self, ACCENT, BORDER, ERROR, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN,
-};
+use super::theme::{self, ACCENT, ERROR, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN};
 
 const CARD_MIN_WIDTH: f32 = 250.0;
 const CARD_MAX_WIDTH: f32 = 380.0;
@@ -77,11 +75,9 @@ pub fn show(
             .clamp(320.0, 960.0);
         let stage_h = (stage_w * 9.0 / 16.0).min(480.0);
         let has_fresh = video.texture.is_some();
-        let live_fade = ui.ctx().animate_bool_with_time(
-            ui.scope_id().with("tv-live-fade"),
-            has_fresh,
-            0.18,
-        );
+        let live_fade =
+            ui.ctx()
+                .animate_bool_with_time(ui.scope_id().with("tv-live-fade"), has_fresh, 0.18);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             let left_pad = ((ui.available_width() - stage_w) / 2.0).max(MARGIN);
@@ -234,15 +230,11 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 submit = true;
             }
             let can_add = !m3u_input.trim().is_empty();
-            if ui
-                .add_enabled(
-                    can_add,
-                    egui::Button::new(RichText::new(icons::with_label(Icon::Plus, "Add M3U")).size(13.5))
-                        .fill(SURFACE_HOVER)
-                        .stroke(Stroke::new(1.0, BORDER))
-                        .corner_radius(8)
-                        .min_size(vec2(96.0, 32.0)),
-                )
+            if theme::Btn::new(&icons::with_label(Icon::Plus, "Add M3U"), theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(can_add)
+                .min_width(96.0)
+                .show(ui)
                 .clicked()
             {
                 submit = true;
@@ -409,55 +401,28 @@ fn filter_bar(
 
         // Stream health utilities
         let hide_offline = !filter.show_offline;
-        if ui
-            .add(
-                egui::Button::new(
-                    RichText::new(icons::with_label(
-                        if hide_offline {
-                            Icon::EyeOff
-                        } else {
-                            Icon::Eye
-                        },
-                        if hide_offline {
-                            "Hide offline"
-                        } else {
-                            "Showing offline"
-                        },
-                    ))
-                    .size(12.5)
-                    .color(if hide_offline { MUTED } else { TEXT }),
-                )
-                .fill(if hide_offline {
-                    SURFACE
-                } else {
-                    theme::SURFACE_HIGHEST
-                })
-                .stroke(Stroke::NONE)
-                .corner_radius(8)
-                .min_size(vec2(0.0, 30.0)),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let (offline_icon, offline_text, offline_kind) = if hide_offline {
+            (Icon::EyeOff, "Hide offline", theme::Kind::Chip)
+        } else {
+            (Icon::Eye, "Showing offline", theme::Kind::Secondary)
+        };
+        if theme::Btn::new(&icons::with_label(offline_icon, offline_text), offline_kind)
+            .size(theme::Size::Small)
+            .show(ui)
             .clicked()
         {
             filter.show_offline = !filter.show_offline;
         }
 
-        if ui
-            .add_enabled(
-                !snap.tv.probing && !filtered.is_empty(),
-                egui::Button::new(
-                    RichText::new(icons::with_label(Icon::Zap, "Check playable"))
-                        .size(12.5)
-                        .color(MUTED),
-                )
-                .fill(SURFACE)
-                .stroke(Stroke::NONE)
-                .corner_radius(8)
-                .min_size(vec2(0.0, 30.0)),
-            )
-            .on_hover_text("Probe up to 48 visible channels to see which streams are live")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+        if theme::Btn::new(
+            &icons::with_label(Icon::Zap, "Check playable"),
+            theme::Kind::Chip,
+        )
+        .size(theme::Size::Small)
+        .enabled(!snap.tv.probing && !filtered.is_empty())
+        .show(ui)
+        .on_hover_text("Probe up to 48 visible channels to see which streams are live")
+        .clicked()
         {
             let visible_ids: Vec<String> = filtered
                 .iter()
@@ -468,40 +433,24 @@ fn filter_bar(
         }
 
         if has_offline
-            && ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(icons::with_label(Icon::RotateCcw, "Retry offline"))
-                            .size(12.5)
-                            .color(MUTED),
-                    )
-                    .fill(SURFACE)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(8)
-                    .min_size(vec2(0.0, 30.0)),
-                )
-                .on_hover_text("Clear offline marks so previously failed channels can be retried")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
+            && theme::Btn::new(
+                &icons::with_label(Icon::RotateCcw, "Retry offline"),
+                theme::Kind::Chip,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .on_hover_text("Clear offline marks so previously failed channels can be retried")
+            .clicked()
         {
             actions.push(Action::Send(Command::ClearIptvOffline));
         }
 
-        if ui
-            .add_enabled(
-                !snap.tv.loading,
-                egui::Button::new(
-                    RichText::new(icons::icon(Icon::RefreshCw))
-                        .size(13.5)
-                        .color(MUTED),
-                )
-                .fill(SURFACE)
-                .stroke(Stroke::NONE)
-                .corner_radius(8)
-                .min_size(vec2(30.0, 30.0)),
-            )
+        if theme::Btn::new(&icons::icon(Icon::RefreshCw), theme::Kind::Chip)
+            .size(theme::Size::Small)
+            .enabled(!snap.tv.loading)
+            .min_width(32.0)
+            .show(ui)
             .on_hover_text("Reload channels from configured IPTV sources")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             actions.push(Action::Send(Command::LoadIptv { refresh: true }));
@@ -819,12 +768,7 @@ fn channel_initials(name: &str) -> String {
     }
 }
 
-fn paint_channel_loading(
-    ui: &Ui,
-    rect: Rect,
-    ch: &torrent::controller::TvChannelView,
-    alpha: f32,
-) {
+fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChannelView, alpha: f32) {
     ui.ctx().request_repaint();
     let (top, bottom) = theme::title_colors(&ch.name);
     theme::vertical_gradient(
@@ -840,8 +784,7 @@ fn paint_channel_loading(
     );
 
     let center = rect.center();
-    let logo_rect =
-        Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
+    let logo_rect = Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
     if let Some(logo) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
         theme::paint_cover(ui, logo, logo_rect, 1.0, 10);
     } else {
@@ -866,16 +809,15 @@ fn paint_channel_loading(
 
     // Subtle pulsing/moving thin crimson progress bar.
     let bar_w = (rect.width() * 0.30).clamp(140.0, 280.0);
-    let bar_rect =
-        Rect::from_center_size(egui::pos2(center.x, center.y + 44.0), vec2(bar_w, 3.5));
+    let bar_rect = Rect::from_center_size(egui::pos2(center.x, center.y + 44.0), vec2(bar_w, 3.5));
     ui.painter().rect_filled(
         bar_rect,
         2,
         Color32::from_rgb(0x25, 0x2B, 0x37).gamma_multiply(alpha),
     );
-    let t = (ui.input(|i| i.time) as f32 * 0.9).fract();
+    let t = (theme::anim_time(ui) * 0.9).fract();
     let seg_w = bar_w * 0.35;
-    let start_x = bar_rect.left() + (bar_w - seg_w) * ((t * std::f32::consts::PI).sin());
+    let start_x = (bar_w - seg_w).mul_add((t * std::f32::consts::PI).sin(), bar_rect.left());
     let seg_rect = Rect::from_min_size(egui::pos2(start_x, bar_rect.top()), vec2(seg_w, 3.5));
     ui.painter()
         .rect_filled(seg_rect, 2, ACCENT.gamma_multiply(alpha));

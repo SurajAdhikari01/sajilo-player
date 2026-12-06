@@ -8,7 +8,7 @@ use super::theme::{self, ACCENT, MUTED};
 
 pub const CARD_WIDTH: f32 = 320.0;
 pub const CARD_IMAGE_HEIGHT: f32 = CARD_WIDTH * 9.0 / 16.0;
-pub const RADIUS: u8 = 14;
+pub const RADIUS: u8 = theme::RADIUS_LG;
 
 /// Artwork for a card.
 pub struct CardImage<'a> {
@@ -35,7 +35,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, card.id)),
         response.hovered(),
-        0.14,
+        theme::HOVER_SECS,
     );
     let image = Rect::from_min_size(outer.min, vec2(CARD_WIDTH, CARD_IMAGE_HEIGHT));
     // Hover grows the picture a little instead of outlining it.
@@ -141,11 +141,10 @@ pub fn section_header(ui: &mut Ui, title: &str, button: Option<&str>) -> bool {
         if let Some(label) = button {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(theme::MARGIN);
-                let pill = egui::Button::new(RichText::new(label).size(14.0))
-                    .fill(theme::SURFACE)
-                    .corner_radius(20)
-                    .min_size(vec2(110.0, 38.0));
-                clicked = ui.add(pill).clicked();
+                clicked = theme::Btn::new(label, theme::Kind::Secondary)
+                    .min_width(110.0)
+                    .show(ui)
+                    .clicked();
             });
         }
     });

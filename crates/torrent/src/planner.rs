@@ -116,8 +116,9 @@ pub fn evict<'a>(downloads: &[Cached<'a>], limit: u64) -> Vec<&'a str> {
     gone
 }
 
-/// The release a viewer is bingeing one episode at a time, to fetch the same
-/// release of the episodes after it.
+/// The release a viewer is bingeing, locked for the series so the episodes
+/// fetched ahead match the one they chose: same release when possible, else the
+/// same resolution and audio language.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Binge {
@@ -127,14 +128,12 @@ pub struct Binge {
     pub release_group: Option<String>,
     /// Its resolution (`1080p`).
     pub quality: Option<String>,
-}
-
-impl Binge {
-    /// Whether there is anything to match the next episode by.
-    #[must_use]
-    pub const fn is_usable(&self) -> bool {
-        self.group.is_some() || self.release_group.is_some()
-    }
+    /// Audio languages its name tags (`it`, `multi`); empty for the original.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    /// Its video codec (`hevc`, `avc`, `av1`), when named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
 }
 
 /// A stream found for a later episode, as [`pick_binge`] sees it.
@@ -146,26 +145,145 @@ pub struct Offer<'a> {
     pub release_group: Option<&'a str>,
     /// Its resolution.
     pub quality: Option<&'a str>,
+    /// Audio languages its name tags.
+    pub languages: &'a [String],
+    /// Its video codec.
+    pub codec: Option<&'a str>,
+    /// Seeders, when known.
+    pub seeders: Option<u32>,
 }
 
-/// Which of `offers` (best first) continues `binge`.
-///
-/// The first with the same `bingeGroup` wins, else the first from the same release
-/// group at the same resolution. `None` rather than a guess, so a different release
-/// is never fetched unasked.
-#[must_use]
-pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<usize> {
-    if let Some(group) = binge.group.as_deref()
-        && let Some(found) = offers.iter().position(|o| o.binge_group == Some(group))
-    {
-        return Some(found);
+/// How closely a stream picked by [`pick_binge`] continues the binge, closest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BingeMatch {
+    /// The add-on put it in the same `bingeGroup`.
+    SameGroup,
+    /// Same release group at the same resolution.
+    SameRelease,
+    /// Another release at the same resolution, in the same audio language.
+    SameQuality,
+    /// The best healthy release in the same audio language, never at a higher
+    /// resolution than the one chosen.
+    Nearest,
+}
+
+/// Resolution order, for "never above the one chosen": 0 when unknown.
+fn resolution_rank(quality: Option<&str>) -> u8 {
+    match quality.map(str::to_ascii_lowercase).as_deref() {
+        Some("2160p" | "4k") => 4,
+        Some("1080p") => 3,
+        Some("720p") => 2,
+        Some("480p") => 1,
+        _ => 0,
     }
-    let release_group = binge.release_group.as_deref()?;
-    offers.iter().position(|o| {
-        o.release_group
-            .is_some_and(|g| g.eq_ignore_ascii_case(release_group))
-            && o.quality == binge.quality.as_deref()
-    })
+}
+
+/// Whether a release tagged `offered` plays in the audio of one tagged `wanted`:
+/// a multi-audio release always does; untagged means the original (or English).
+#[must_use]
+pub fn languages_match(wanted: &[String], offered: &[String]) -> bool {
+    let multi = |l: &[String]| l.iter().any(|x| x == "multi");
+    if multi(offered) {
+        return true;
+    }
+    let spoken =
+        |l: &[String]| -> Vec<String> { l.iter().filter(|x| *x != "multi").cloned().collect() };
+    let (wanted, offered) = (spoken(wanted), spoken(offered));
+    if wanted.is_empty() {
+        return offered.is_empty() || offered.iter().any(|l| l == "en");
+    }
+    offered.iter().any(|l| wanted.contains(l))
+}
+
+/// Which of `offers` (best first) continues `binge`, and how closely.
+///
+/// In order: the same `bingeGroup`; the same release group at the same
+/// resolution; the same resolution and audio language (same codec first); then
+/// the best in the same audio language at a resolution no higher than the one
+/// chosen. A release nobody seeds is never picked. `None` rather than a release
+/// in another language or above the chosen quality.
+#[must_use]
+pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<(usize, BingeMatch)> {
+    let healthy = |o: &&Offer<'_>| o.seeders != Some(0);
+    let find = |pred: &dyn Fn(&Offer<'_>) -> bool| {
+        offers
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| healthy(o))
+            .find(|(_, o)| pred(o))
+            .map(|(i, _)| i)
+    };
+    if let Some(group) = binge.group.as_deref()
+        && let Some(i) = find(&|o| o.binge_group == Some(group))
+    {
+        return Some((i, BingeMatch::SameGroup));
+    }
+    let same_quality = |o: &Offer<'_>| {
+        o.quality.map(str::to_ascii_lowercase)
+            == binge.quality.as_deref().map(str::to_ascii_lowercase)
+    };
+    if let Some(release_group) = binge.release_group.as_deref()
+        && let Some(i) = find(&|o| {
+            o.release_group
+                .is_some_and(|g| g.eq_ignore_ascii_case(release_group))
+                && same_quality(o)
+        })
+    {
+        return Some((i, BingeMatch::SameRelease));
+    }
+    let speaks = |o: &Offer<'_>| languages_match(&binge.languages, o.languages);
+    if binge.quality.is_some() {
+        let same_codec = |o: &Offer<'_>| binge.codec.is_some() && o.codec == binge.codec.as_deref();
+        if let Some(i) = find(&|o| same_quality(o) && speaks(o) && same_codec(o))
+            .or_else(|| find(&|o| same_quality(o) && speaks(o)))
+        {
+            return Some((i, BingeMatch::SameQuality));
+        }
+    }
+    let ceiling = resolution_rank(binge.quality.as_deref());
+    offers
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| healthy(o) && speaks(o))
+        .filter(|(_, o)| ceiling == 0 || resolution_rank(o.quality) <= ceiling)
+        // Closest resolution below the chosen one, best ranked among equals.
+        .min_by_key(|(i, o)| (std::cmp::Reverse(resolution_rank(o.quality)), *i))
+        .map(|(i, _)| (i, BingeMatch::Nearest))
+}
+
+/// Seconds after playback recovers from a stall before fetching ahead resumes.
+pub const PREFETCH_RECOVER_SECS: f32 = 20.0;
+
+/// Whether downloads ahead of the viewer should pause for the video on screen.
+///
+/// They pause while it starts, while it stalls, and for
+/// [`PREFETCH_RECOVER_SECS`] after a stall clears (`since_recovered`), so it gets
+/// all the bandwidth.
+#[must_use]
+pub fn yield_prefetch(starting: bool, stalled: bool, since_recovered: Option<f32>) -> bool {
+    starting || stalled || since_recovered.is_some_and(|s| s < PREFETCH_RECOVER_SECS)
+}
+
+/// Which videos of a torrent to keep once one of them is streamed.
+///
+/// A pack (more than one numbered episode) keeps every numbered episode, so the
+/// planner can fetch the next ones from the same torrent; any other torrent keeps
+/// only the video played.
+#[must_use]
+pub fn kept_after_stream(
+    videos: &[crate::episode::VideoFile],
+    played: usize,
+) -> std::collections::BTreeSet<usize> {
+    let numbered: std::collections::BTreeSet<usize> = videos
+        .iter()
+        .filter(|v| v.number.is_some())
+        .map(|v| v.file_id)
+        .collect();
+    if numbered.len() > 1 && numbered.contains(&played) {
+        numbered
+    } else {
+        std::collections::BTreeSet::from([played])
+    }
 }
 
 /// The episodes to fetch next while `current` plays: the next `lookahead` unwatched
@@ -515,21 +633,6 @@ pub const MAX_RACE_CANDIDATES: usize = 3;
 /// Seconds allowed for Phase 1 tracker/DHT handshake before dropping 0-peer candidates.
 pub const RACE_HANDSHAKE_SECS: f32 = 2.0;
 
-/// Maximum surviving candidates promoted into Phase 2 header/buffer race.
-pub const RACE_MAX_SURVIVORS: usize = 2;
-
-/// Speed multiplier over estimated bitrate required to win the startup race.
-pub const RACE_SPEED_FACTOR: f64 = 1.3;
-
-/// Seconds with 0 peers during startup before silent failover.
-pub const STARTUP_ZERO_PEERS_SECS: f32 = 5.0;
-
-/// Seconds below `STARTUP_SLOW_FACTOR * bitrate` before frame 1 triggers failover.
-pub const STARTUP_SLOW_SECS: f32 = 6.0;
-
-/// Minimum fraction of estimated bitrate before frame 1.
-pub const STARTUP_SLOW_FACTOR: f64 = 0.8;
-
 /// Mid-playback stall duration (seconds) before silent failover.
 pub const MID_PLAYBACK_STALL_SECS: f32 = 6.0;
 
@@ -544,7 +647,8 @@ pub fn estimated_bitrate_bps(file_size: u64, duration_secs: Option<f64>) -> f64 
     (file_size as f64 / secs).max(125_000.0)
 }
 
-/// Computes `(head_bytes, tail_bytes)` (~2% head, ~1% tail) for container header priming.
+/// Computes `(head_bytes, tail_bytes)` (~0.5% head capped at 2 MiB, ~0.25% tail capped at 1 MiB)
+/// so container headers (`moov` / `Cues`) and the first few seconds arrive fast.
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
@@ -556,11 +660,11 @@ pub fn head_tail_bytes(file_size: u64) -> (u64, u64) {
     if file_size == 0 {
         return (0, 0);
     }
-    let head = ((file_size as f64) * 0.02).round() as u64;
-    let tail = ((file_size as f64) * 0.01).round() as u64;
-    let head = head.clamp(512 * 1024, 16 * 1024 * 1024).min(file_size);
+    let head = ((file_size as f64) * 0.005).round() as u64;
+    let tail = ((file_size as f64) * 0.0025).round() as u64;
+    let head = head.clamp(256 * 1024, 2 * 1024 * 1024).min(file_size);
     let tail = tail
-        .clamp(256 * 1024, 8 * 1024 * 1024)
+        .clamp(128 * 1024, 1024 * 1024)
         .min(file_size.saturating_sub(head));
     (head, tail)
 }
@@ -571,15 +675,78 @@ pub fn race_candidate_count(available: usize) -> usize {
     available.min(MAX_RACE_CANDIDATES)
 }
 
-/// Whether a racing candidate satisfies the winner criteria.
+/// The video in a torrent to play for `video_key`.
+///
+/// That is the file the source named, else the one numbered as that episode, else
+/// (for a movie, or a torrent with one unnumbered video) the largest. `None` when
+/// the torrent holds videos but none is that episode, so a season pack never plays
+/// the wrong one.
 #[must_use]
-pub fn is_race_winner(
-    headers_ready: bool,
-    buffer_ready: bool,
-    speed_bps: f64,
-    est_bitrate_bps: f64,
-) -> bool {
-    headers_ready && buffer_ready && speed_bps > est_bitrate_bps * RACE_SPEED_FACTOR
+pub fn pick_video<'a>(
+    videos: &'a [crate::episode::VideoFile],
+    file_idx: Option<usize>,
+    video_key: &str,
+) -> Option<&'a crate::episode::VideoFile> {
+    if let Some(found) = file_idx.and_then(|idx| videos.iter().find(|v| v.file_id == idx)) {
+        return Some(found);
+    }
+    let Some((season, episode)) = crate::library::parse_episode_key(video_key) else {
+        return videos.iter().max_by_key(|v| v.len);
+    };
+    videos
+        .iter()
+        .find(|v| {
+            v.number
+                .is_some_and(|n| n.season == season && n.episode == episode)
+        })
+        .or_else(|| match videos {
+            [only] if only.number.is_none() => Some(only),
+            _ => None,
+        })
+}
+
+/// Most bytes a race waits for before playing, past the container headers.
+pub const RACE_START_CAP: u64 = 2 * 1024 * 1024;
+
+/// Header bytes a race needs before mpv can open the file.
+pub const RACE_HEADER_CAP: u64 = 512 * 1024;
+
+/// What a racing candidate must have downloaded from the start of its file to win.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaceStart {
+    /// Bytes for mpv to read the container headers.
+    pub headers: u64,
+    /// Bytes for the opening second or so of video, headers included.
+    pub buffer: u64,
+}
+
+/// How much of a `file_len` byte video (with `head_bytes` of headers primed) a
+/// race needs before it plays: the headers plus about a second of video, never
+/// more than [`RACE_START_CAP`] nor the file itself.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an estimated byte rate, well inside u64"
+)]
+pub fn race_start_bytes(file_len: u64, head_bytes: u64) -> RaceStart {
+    let headers = head_bytes.min(RACE_HEADER_CAP).min(file_len);
+    let one_second = estimated_bitrate_bps(file_len, None) as u64;
+    let buffer = (one_second + headers).min(RACE_START_CAP).min(file_len);
+    RaceStart {
+        headers,
+        buffer: buffer.max(headers),
+    }
+}
+
+/// `part` as a percentage of `whole`, 0 to 100; 100 when `whole` is 0.
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "a display percentage")]
+pub fn percent_of(part: u64, whole: u64) -> f32 {
+    if whole == 0 {
+        return 100.0;
+    }
+    (part as f32 / whole as f32 * 100.0).clamp(0.0, 100.0)
 }
 
 /// Whether a stream has stalled for good and should fail over to the next one.
@@ -692,6 +859,9 @@ mod tests {
             binge_group,
             release_group,
             quality,
+            languages: &[],
+            codec: None,
+            seeders: None,
         }
     }
 
@@ -741,25 +911,131 @@ mod tests {
             group: Some("torrentio|1080p|NTb".into()),
             release_group: Some("NTb".into()),
             quality: Some("1080p".into()),
+            ..Binge::default()
         };
         let offers = [
-            offer(None, Some("ETHEL"), Some("1080p")),
+            offer(None, Some("ETHEL"), Some("2160p")),
             offer(None, Some("ntb"), Some("720p")),
             offer(None, Some("NTb"), Some("1080p")),
             offer(Some("torrentio|1080p|NTb"), Some("NTb"), Some("1080p")),
         ];
         // The add-on's group wins over a name match.
-        assert_eq!(pick_binge(&binge, &offers), Some(3));
+        assert_eq!(
+            pick_binge(&binge, &offers),
+            Some((3, BingeMatch::SameGroup))
+        );
         // Without it, the same group at the same resolution, case aside.
-        assert_eq!(pick_binge(&binge, &offers[..3]), Some(2));
-        // Nothing alike: no guess.
-        assert_eq!(pick_binge(&binge, &offers[..2]), None);
-        let unnamed = Binge {
+        assert_eq!(
+            pick_binge(&binge, &offers[..3]),
+            Some((2, BingeMatch::SameRelease))
+        );
+        // No 1080p left: the nearest below, never the 4K one above.
+        assert_eq!(
+            pick_binge(&binge, &offers[..2]),
+            Some((1, BingeMatch::Nearest))
+        );
+        assert_eq!(pick_binge(&binge, &offers[..1]), None);
+    }
+
+    #[test]
+    fn falls_back_to_the_same_resolution_and_language() {
+        let italian = vec!["it".to_owned()];
+        let english = vec!["en".to_owned()];
+        let multi = vec!["multi".to_owned()];
+        let binge = Binge {
+            release_group: Some("NTb".into()),
             quality: Some("1080p".into()),
+            languages: italian.clone(),
+            codec: Some("hevc".into()),
             ..Binge::default()
         };
-        assert!(!unnamed.is_usable());
-        assert_eq!(pick_binge(&unnamed, &offers), None);
+        let with = |quality, languages: &'static [String], codec, seeders| Offer {
+            languages,
+            codec,
+            seeders,
+            ..offer(None, Some("Other"), quality)
+        };
+        let english: &'static [String] = english.leak();
+        let italian: &'static [String] = italian.leak();
+        let multi: &'static [String] = multi.leak();
+        let offers = [
+            with(Some("1080p"), english, Some("hevc"), Some(90)),
+            with(Some("1080p"), italian, Some("avc"), Some(0)),
+            with(Some("1080p"), italian, Some("avc"), Some(5)),
+            with(Some("1080p"), italian, Some("hevc"), Some(3)),
+        ];
+        // Same resolution and language, same codec first; dead and English ones never.
+        assert_eq!(
+            pick_binge(&binge, &offers),
+            Some((3, BingeMatch::SameQuality))
+        );
+        assert_eq!(
+            pick_binge(&binge, &offers[..3]),
+            Some((2, BingeMatch::SameQuality))
+        );
+        assert_eq!(pick_binge(&binge, &offers[..2]), None);
+        // A multi-audio release carries the language too.
+        let dual = [with(Some("720p"), multi, None, None)];
+        assert_eq!(pick_binge(&binge, &dual), Some((0, BingeMatch::Nearest)));
+        // Nothing known about the release: the best healthy in the original language.
+        let unknown = Binge::default();
+        assert_eq!(
+            pick_binge(&unknown, &offers),
+            Some((0, BingeMatch::Nearest))
+        );
+    }
+
+    #[test]
+    fn matches_audio_languages() {
+        let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(languages_match(&v(&[]), &v(&[])));
+        assert!(languages_match(&v(&[]), &v(&["en"])));
+        assert!(!languages_match(&v(&[]), &v(&["it"])));
+        assert!(languages_match(&v(&["it"]), &v(&["en", "it"])));
+        assert!(!languages_match(&v(&["it"]), &v(&[])));
+        assert!(languages_match(&v(&["it"]), &v(&["multi"])));
+        assert!(languages_match(&v(&["multi"]), &v(&[])));
+    }
+
+    #[test]
+    fn yields_bandwidth_while_playback_starts_or_stalls() {
+        assert!(yield_prefetch(true, false, None));
+        assert!(yield_prefetch(false, true, None));
+        assert!(yield_prefetch(false, false, Some(5.0)));
+        assert!(!yield_prefetch(false, false, Some(PREFETCH_RECOVER_SECS)));
+        assert!(!yield_prefetch(false, false, None));
+    }
+
+    #[test]
+    fn picks_the_video_for_an_episode() {
+        use crate::episode::{EpisodeNumber, VideoFile};
+        let video = |file_id, number: Option<(u32, u32)>, len| VideoFile {
+            file_id,
+            path: format!("v{file_id}.mkv"),
+            len,
+            number: number.map(|(season, episode)| EpisodeNumber { season, episode }),
+        };
+        let pack = [
+            video(0, Some((1, 1)), 12),
+            video(1, Some((1, 2)), 10),
+            video(2, None, 1),
+        ];
+        assert_eq!(pick_video(&pack, None, "1:2").map(|v| v.file_id), Some(1));
+        assert_eq!(
+            pick_video(&pack, Some(2), "1:2").map(|v| v.file_id),
+            Some(2)
+        );
+        // A pack without the episode is never played as it.
+        assert_eq!(pick_video(&pack, None, "1:5"), None);
+        assert_eq!(pick_video(&[], None, "1:5"), None);
+        // One unnumbered video is the episode; a movie is the biggest file.
+        let single = [video(4, None, 7)];
+        assert_eq!(pick_video(&single, None, "3:3").map(|v| v.file_id), Some(4));
+        assert_eq!(pick_video(&pack, None, "movie").map(|v| v.file_id), Some(0));
+
+        assert_eq!(kept_after_stream(&pack, 1), BTreeSet::from([0, 1]));
+        assert_eq!(kept_after_stream(&pack, 2), BTreeSet::from([2]));
+        assert_eq!(kept_after_stream(&single, 4), BTreeSet::from([4]));
     }
 
     #[test]
@@ -1001,19 +1277,39 @@ mod tests {
     }
 
     #[test]
-    fn race_policy_caps_candidates_and_checks_winner() {
+    fn race_policy_caps_candidates_and_sizes_the_start() {
         assert_eq!(race_candidate_count(0), 0);
         assert_eq!(race_candidate_count(2), 2);
         assert_eq!(race_candidate_count(8), 3);
 
         let est = estimated_bitrate_bps(1_350_000_000, Some(2700.0));
         assert!((est - 500_000.0).abs() < 1.0);
-        assert!(!is_race_winner(true, true, est * 1.2, est));
-        assert!(!is_race_winner(false, true, est * 2.0, est));
-        assert!(is_race_winner(true, true, est * 1.4, est));
+
+        // A 1 GB episode: the headers plus about a second (~370 kB) of video.
+        let start = race_start_bytes(1_000_000_000, 2 * 1024 * 1024);
+        assert_eq!(start.headers, RACE_HEADER_CAP);
+        assert_eq!(start.buffer, RACE_HEADER_CAP + 370_370);
+        // A 60 GB remux is capped.
+        assert_eq!(
+            race_start_bytes(60_000_000_000, 2 << 20).buffer,
+            RACE_START_CAP
+        );
+        let tiny = race_start_bytes(100_000, 50_000);
+        assert_eq!(
+            tiny,
+            RaceStart {
+                headers: 50_000,
+                buffer: 100_000
+            }
+        );
+        assert_eq!(race_start_bytes(0, 0).buffer, 0);
+
+        assert!((percent_of(5, 10) - 50.0).abs() < f32::EPSILON);
+        assert!((percent_of(20, 10) - 100.0).abs() < f32::EPSILON);
+        assert!((percent_of(0, 0) - 100.0).abs() < f32::EPSILON);
 
         let (head, tail) = head_tail_bytes(1_000_000_000);
-        assert_eq!(head, 16 * 1024 * 1024);
-        assert_eq!(tail, 8 * 1024 * 1024);
+        assert_eq!(head, 2 * 1024 * 1024);
+        assert_eq!(tail, 1024 * 1024);
     }
 }

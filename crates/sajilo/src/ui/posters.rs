@@ -37,7 +37,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, &card.id)),
         response.hovered(),
-        0.14,
+        theme::HOVER_SECS,
     );
     let image = Rect::from_min_size(outer.min, vec2(width, height));
     let image = Rect::from_center_size(image.center(), image.size() * 0.03f32.mul_add(hover, 1.0));

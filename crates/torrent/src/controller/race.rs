@@ -5,13 +5,13 @@ use std::time::Instant;
 
 use crate::engine::{Engine, TorrentHandle};
 use crate::library::now_secs;
-use crate::planner::{
-    self, MID_PLAYBACK_STALL_SECS, RACE_HANDSHAKE_SECS, RACE_MAX_SURVIVORS, STARTUP_SLOW_FACTOR,
-    STARTUP_SLOW_SECS, STARTUP_ZERO_PEERS_SECS,
-};
+use crate::planner::{self, MID_PLAYBACK_STALL_SECS, RACE_HANDSHAKE_SECS};
 use crate::streams::{Candidate, Source};
 
 use super::view::{LoadingPhase, LoadingSnapshot};
+
+/// Longest a start-up holds downloads ahead back, should it never get going.
+const YIELD_STARTUP_SECS: f32 = 90.0;
 use super::{CatalogReply, Controller, StreamRequest, StreamTarget};
 
 /// One candidate participating in the startup race.
@@ -35,16 +35,11 @@ pub(super) struct LoadingRace {
     pub max_progress: f32,
     pub entries: Vec<RaceEntry>,
     pub winner: Option<usize>,
-    pub phase1_pruned: bool,
-    pub zero_peer_since: Option<Instant>,
-    pub slow_since: Option<Instant>,
     pub tasks: Vec<tokio::task::AbortHandle>,
     pub source_name: String,
     pub peers: usize,
     pub speed_mbps: f64,
     pub buffer_pct: f32,
-    /// Fallback candidates beyond the top 3 if all raced candidates fail.
-    pub reserve: Vec<Candidate>,
 }
 
 impl LoadingRace {
@@ -95,15 +90,11 @@ impl Controller {
             max_progress: 0.04,
             entries: Vec::new(),
             winner: None,
-            phase1_pruned: false,
-            zero_peer_since: None,
-            slow_since: None,
             tasks: Vec::new(),
             source_name: String::new(),
             peers: 0,
             speed_mbps: 0.0,
             buffer_pct: 0.0,
-            reserve: Vec::new(),
         });
     }
 
@@ -145,6 +136,51 @@ impl Controller {
         }
     }
 
+    /// On exit: stops the start-up race and pre-warms and deletes their torrents
+    /// (awaited, not in the background), so nothing speculative keeps downloading
+    /// or stays on disk.
+    pub(super) async fn shutdown_speculative(&mut self) {
+        let mut handles = Vec::new();
+        if let Some(race) = self.loading_race.take() {
+            let winner = race.winner;
+            for task in race.tasks {
+                task.abort();
+            }
+            handles.extend(
+                race.entries
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| winner != Some(*i))
+                    .filter_map(|(_, e)| e.handle),
+            );
+        }
+        for mut entry in self.prewarms.drain(..) {
+            entry.abort_tasks();
+            handles.extend(entry.take_all_handles());
+        }
+        for handle in handles {
+            if let Err(e) = self.engine.remove(&handle, true).await {
+                tracing::debug!(error = %e, "removing a speculative torrent on exit");
+            }
+        }
+    }
+
+    /// Pauses downloads ahead while the chosen video starts (for at most
+    /// [`YIELD_STARTUP_SECS`]) or stalls, and for a while after a stall clears.
+    pub(super) fn update_prefetch_yield(&mut self) {
+        let starting = self.loading_race.as_ref().is_some_and(|r| {
+            !matches!(r.phase, LoadingPhase::Ready | LoadingPhase::Failed(_))
+                && r.started.elapsed().as_secs_f32() < YIELD_STARTUP_SECS
+        });
+        let stalled = self.mid_stall_since.is_some();
+        let since = self.stall_cleared_at.map(|t| t.elapsed().as_secs_f32());
+        let wanted = planner::yield_prefetch(starting, stalled, since);
+        if wanted != self.prefetch_yield {
+            tracing::debug!(yielding = wanted, starting, stalled, "downloads ahead");
+            self.prefetch_yield = wanted;
+        }
+    }
+
     /// Starts racing up to 3 top ranked candidates in parallel.
     pub(super) async fn start_stream_race(
         &mut self,
@@ -182,8 +218,7 @@ impl Controller {
         }
 
         let count = planner::race_candidate_count(viable.len());
-        let raced: Vec<Candidate> = viable.iter().take(count).cloned().collect();
-        let reserve: Vec<Candidate> = viable.into_iter().skip(count).collect();
+        let raced: Vec<Candidate> = viable.into_iter().take(count).collect();
 
         self.cancel_race_handles();
         self.race_seq += 1;
@@ -206,40 +241,7 @@ impl Controller {
                 primed: false,
                 dropped: false,
             });
-            let engine = self.engine.clone();
-            let tx = self.catalog_tx.clone();
-            let torrents_dir = self.torrents_dir.clone();
-            let task = tokio::spawn(async move {
-                let resolved_source = if link.starts_with("magnet:") {
-                    Ok(link)
-                } else {
-                    match crate::indexer::resolve(&link).await {
-                        Ok(crate::indexer::Resolved::Magnet(m)) => Ok(m),
-                        Ok(crate::indexer::Resolved::Torrent(bytes)) => {
-                            let id = super::streams::fnv1a_64_pub(&bytes);
-                            let path = torrents_dir.join(format!("race-{id:016x}.torrent"));
-                            let _ = tokio::fs::create_dir_all(&torrents_dir).await;
-                            match tokio::fs::write(&path, &bytes).await {
-                                Ok(()) => Ok(path.to_string_lossy().into_owned()),
-                                Err(e) => Err(anyhow::anyhow!(e)),
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
-                };
-                let result = match resolved_source {
-                    Ok(src) => engine.add_for_race(&src).await.map(|h| (src, h)),
-                    Err(e) => Err(e),
-                };
-                let _ = tx
-                    .send(CatalogReply::RaceHandle {
-                        race_id,
-                        index,
-                        result,
-                    })
-                    .await;
-            })
-            .abort_handle();
+            let task = self.spawn_race_add(race_id, index, link);
             tasks.push(task);
         }
 
@@ -255,17 +257,47 @@ impl Controller {
             max_progress: 0.08,
             entries,
             winner: None,
-            phase1_pruned: false,
-            zero_peer_since: None,
-            slow_since: None,
             tasks,
             source_name,
             peers: 0,
             speed_mbps: 0.0,
             buffer_pct: 0.0,
-            reserve,
         });
         Ok(())
+    }
+
+    /// Resolves a race candidate's link and adds its torrent in the background,
+    /// reporting back as `CatalogReply::RaceHandle`.
+    fn spawn_race_add(&self, race_id: u64, index: usize, link: String) -> tokio::task::AbortHandle {
+        let engine = self.engine.clone();
+        let tx = self.catalog_tx.clone();
+        let torrents_dir = self.torrents_dir.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let source = resolve_race_link(link, &torrents_dir).await?;
+                let handle = engine.add_for_race(&source).await?;
+                anyhow::Ok((source, handle))
+            }
+            .await;
+            let _closed_receiver_is_fine = tx
+                .send(CatalogReply::RaceHandle {
+                    race_id,
+                    index,
+                    result,
+                })
+                .await;
+        })
+        .abort_handle()
+    }
+
+    /// Removes a torrent the race no longer needs, with its files, in the background.
+    pub(super) fn discard_handle(&self, handle: TorrentHandle) {
+        let engine = self.engine.clone();
+        tokio::spawn(async move {
+            if let Err(e) = engine.remove(&handle, true).await {
+                tracing::debug!(error = %e, "removing a discarded torrent");
+            }
+        });
     }
 
     pub(super) fn on_race_handle(
@@ -276,10 +308,7 @@ impl Controller {
     ) {
         let Some(race) = self.loading_race.as_mut().filter(|r| r.id == race_id) else {
             if let Ok((_, handle)) = result {
-                let engine = self.engine.clone();
-                tokio::spawn(async move {
-                    let _ = engine.remove(&handle, true).await;
-                });
+                self.discard_handle(handle);
             }
             return;
         };
@@ -288,10 +317,7 @@ impl Controller {
         };
         if entry.dropped || race.winner.is_some() {
             if let Ok((_, handle)) = result {
-                let engine = self.engine.clone();
-                tokio::spawn(async move {
-                    let _ = engine.remove(&handle, true).await;
-                });
+                self.discard_handle(handle);
             }
             return;
         }
@@ -328,106 +354,33 @@ impl Controller {
         let elapsed = race.started.elapsed().as_secs_f32();
         let video_key = race.request.video_key.clone();
 
-        // Phase 1 -> Phase 2 at 2s: drop 0-peer candidates and keep top 2 survivors.
-        if !race.phase1_pruned && elapsed >= RACE_HANDSHAKE_SECS {
-            race.phase1_pruned = true;
-            let mut active_with_peers: Vec<(usize, usize)> = Vec::new();
-            let mut active_indices: Vec<usize> = Vec::new();
-            for (i, entry) in race.entries.iter().enumerate() {
-                if entry.dropped {
-                    continue;
-                }
-                active_indices.push(i);
-                let peers = entry
-                    .handle
-                    .as_ref()
-                    .map_or(0, |h| Engine::stats(h).peers);
-                if peers > 0 {
-                    active_with_peers.push((i, usize::try_from(peers).unwrap_or(usize::MAX)));
-                }
-            }
-            let keep: BTreeSet<usize> = if active_with_peers.is_empty() {
-                // None have peers yet; keep top 2 so they can still connect.
-                active_indices.into_iter().take(RACE_MAX_SURVIVORS).collect()
-            } else {
-                active_with_peers
-                    .into_iter()
-                    .take(RACE_MAX_SURVIVORS)
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            let mut to_remove = Vec::new();
-            for (i, entry) in race.entries.iter_mut().enumerate() {
-                if !keep.contains(&i) && !entry.dropped {
-                    entry.dropped = true;
-                    if let Some(h) = entry.handle.take() {
-                        to_remove.push(h);
-                    }
-                }
-            }
-            if !to_remove.is_empty() {
-                let engine = self.engine.clone();
-                tokio::spawn(async move {
-                    for h in to_remove {
-                        let _ = engine.remove(&h, true).await;
-                    }
-                });
-            }
-        }
-
-        // Phase 2: inspect survivors, select & prime head/tail, check winner.
+        // Keep all top 3 candidates alive in parallel; no automatic pruning or
+        // stream-hopping. Whichever reaches initial playable buffer first wins,
+        // and the UI shows "Try Another Stream" after 12s if the user wants to switch.
         let mut best_peers = 0_usize;
         let mut best_speed_mbps = 0.0_f64;
         let mut best_buf_pct = 0.0_f32;
         let mut best_name = String::new();
         let mut winner_idx = None;
         let mut any_has_metadata = false;
-        let mut all_dropped = true;
+        let mut discard = Vec::new();
 
         for (i, entry) in race.entries.iter_mut().enumerate() {
-            if entry.dropped {
+            if entry.dropped || entry.handle.is_none() {
                 continue;
             }
-            all_dropped = false;
+            if entry.file_id.is_none() {
+                choose_race_file(&self.engine, entry, &video_key).await;
+                if entry.dropped {
+                    discard.extend(entry.handle.take());
+                    continue;
+                }
+            }
             let Some(handle) = entry.handle.as_ref() else {
                 continue;
             };
-            if entry.file_id.is_none()
-                && let Ok(videos) = Engine::videos(handle)
-            {
-                let wanted_ep = crate::library::parse_episode_key(&video_key);
-                let picked = match &entry.candidate.source {
-                    Source::Torrent {
-                        file_idx: Some(idx),
-                        ..
-                    } => videos.iter().find(|v| v.file_id == *idx),
-                    _ => None,
-                }
-                .or_else(|| {
-                    wanted_ep.and_then(|(s, e)| {
-                        videos
-                            .iter()
-                            .find(|v| v.number.is_some_and(|n| n.season == s && n.episode == e))
-                    })
-                })
-                .or_else(|| videos.first());
-
-                if let Some(v) = picked {
-                    entry.file_id = Some(v.file_id);
-                    entry.file_len = v.len;
-                    let (head, _) = planner::head_tail_bytes(v.len);
-                    entry.head_bytes = head;
-                    let _ = self
-                        .engine
-                        .select_files(handle, &std::collections::HashSet::from([v.file_id]))
-                        .await;
-                    self.engine.prime_for_race(handle, v.file_id);
-                    entry.primed = true;
-                }
-            }
 
             let stats = Engine::stats(handle);
-            let speed_bps = stats.down_mibps * 1_048_576.0;
             if usize::try_from(stats.peers).unwrap_or(usize::MAX) > best_peers {
                 best_peers = usize::try_from(stats.peers).unwrap_or(usize::MAX);
             }
@@ -438,37 +391,31 @@ impl Controller {
             if let Some(fid) = entry.file_id {
                 any_has_metadata = true;
                 let downloaded = stats.file_progress.get(fid).copied().unwrap_or(0);
-                let est_bitrate = planner::estimated_bitrate_bps(entry.file_len, None);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    clippy::cast_precision_loss,
-                    reason = "buffer target in bytes"
-                )]
-                let buffer_target = ((est_bitrate * 2.5) as u64 + entry.head_bytes).min(entry.file_len);
-                #[expect(clippy::cast_precision_loss, reason = "display percentage")]
-                let buf_pct = if buffer_target == 0 {
-                    100.0
-                } else {
-                    (downloaded as f32 / buffer_target as f32 * 100.0).clamp(0.0, 100.0)
-                };
+                let start = planner::race_start_bytes(entry.file_len, entry.head_bytes);
+                let buf_pct = planner::percent_of(downloaded, start.buffer);
                 if buf_pct > best_buf_pct {
                     best_buf_pct = buf_pct;
                     best_name.clone_from(&entry.candidate.title);
                 }
-                let headers_ready = downloaded >= entry.head_bytes;
-                let buffer_ready = downloaded >= buffer_target;
-                if planner::is_race_winner(headers_ready, buffer_ready, speed_bps, est_bitrate)
-                    || (headers_ready && buffer_ready && elapsed >= 4.0)
-                {
+                if downloaded >= start.headers && downloaded >= start.buffer {
+                    // Enough to open the file and play its first second: start now,
+                    // the stream server keeps reading ahead from the play head.
                     winner_idx = Some(i);
                     break;
                 }
             }
         }
 
+        let all_dropped = race.entries.iter().all(|e| e.dropped);
+        for handle in discard {
+            self.discard_handle(handle);
+        }
+        let Some(race) = self.loading_race.as_mut() else {
+            return Ok(());
+        };
         if all_dropped {
-            return self.promote_reserve_or_fail("No working peers found for this title.".to_owned()).await;
+            race.phase = LoadingPhase::Failed("No working peers found for this title.".to_owned());
+            return Ok(());
         }
 
         race.peers = best_peers;
@@ -482,80 +429,19 @@ impl Controller {
         }
 
         let raw = match race.phase {
-            LoadingPhase::RacingSources => 0.06 + (elapsed / RACE_HANDSHAKE_SECS).min(1.0) * 0.24,
+            LoadingPhase::RacingSources => {
+                (elapsed / RACE_HANDSHAKE_SECS).min(1.0).mul_add(0.24, 0.06)
+            }
             LoadingPhase::Buffering | LoadingPhase::SwitchingSource => {
-                0.30 + (best_buf_pct / 100.0) * 0.55
+                (best_buf_pct / 100.0).mul_add(0.55, 0.30)
             }
             _ => race.max_progress,
         };
         race.advance_progress(raw);
 
-        // Startup stall detection before frame 1: 0 peers at 5s or slow for 6s.
-        let now = Instant::now();
-        if best_peers == 0 {
-            let since = *race.zero_peer_since.get_or_insert(now);
-            if elapsed >= STARTUP_ZERO_PEERS_SECS && since.elapsed().as_secs_f32() >= 2.0 {
-                return self.promote_reserve_or_fail("No peers responded for these sources.".to_owned()).await;
-            }
-        } else {
-            race.zero_peer_since = None;
-        }
-
-        if any_has_metadata {
-            let est_mbps = 2.0; // ~2 MB/s (~16 Mbps) baseline when exact bitrate unknown
-            if best_speed_mbps < est_mbps * STARTUP_SLOW_FACTOR && best_buf_pct < 95.0 {
-                let since = *race.slow_since.get_or_insert(now);
-                if since.elapsed().as_secs_f32() >= STARTUP_SLOW_SECS && !race.reserve.is_empty() {
-                    return self
-                        .promote_reserve_or_fail("Sources were too slow to start.".to_owned())
-                        .await;
-                }
-            } else {
-                race.slow_since = None;
-            }
-        }
-
         if let Some(win) = winner_idx {
             self.crown_race_winner(win).await?;
         }
-        Ok(())
-    }
-
-    async fn promote_reserve_or_fail(&mut self, fail_msg: String) -> anyhow::Result<()> {
-        let Some(mut race) = self.loading_race.take() else {
-            return Ok(());
-        };
-        for task in race.tasks {
-            task.abort();
-        }
-        let handles: Vec<TorrentHandle> = race
-            .entries
-            .into_iter()
-            .filter_map(|e| e.handle)
-            .collect();
-        if !handles.is_empty() {
-            let engine = self.engine.clone();
-            tokio::spawn(async move {
-                for h in handles {
-                    let _ = engine.remove(&h, true).await;
-                }
-            });
-        }
-        if !race.reserve.is_empty() {
-            let next_batch: Vec<Candidate> = race.reserve.drain(..).collect();
-            let prev_progress = race.max_progress;
-            let request = race.request.clone();
-            self.start_stream_race(request, next_batch).await?;
-            if let Some(new_race) = self.loading_race.as_mut() {
-                new_race.phase = LoadingPhase::SwitchingSource;
-                new_race.max_progress = prev_progress;
-            }
-            return Ok(());
-        }
-        race.entries = Vec::new();
-        race.tasks = Vec::new();
-        race.phase = LoadingPhase::Failed(fail_msg);
-        self.loading_race = Some(race);
         Ok(())
     }
 
@@ -600,9 +486,12 @@ impl Controller {
             });
         }
 
-        let (Some(handle), Some(source), Some(file_id), Some(candidate)) =
-            (winning_handle, winning_source, winning_file, winning_candidate)
-        else {
+        let (Some(handle), Some(source), Some(file_id), Some(candidate)) = (
+            winning_handle,
+            winning_source,
+            winning_file,
+            winning_candidate,
+        ) else {
             return Ok(());
         };
         let request = race.request.clone();
@@ -619,25 +508,14 @@ impl Controller {
             .title(&request.title.id)
             .cloned()
             .unwrap_or_else(|| request.title.clone());
-        let season_pack = matches!(
-            candidate.source,
-            Source::Torrent {
-                season_pack: true,
-                ..
-            }
-        );
-        let binge = crate::planner::Binge {
-            group: candidate.binge_group.clone(),
-            release_group: crate::streams::release_group(&candidate.title),
-            quality: candidate.quality.clone(),
-        };
+        let binge = crate::streams::binge_of(&candidate);
         self.attempts += 1;
         self.watch_stream(&request, &candidate);
         let target = StreamTarget {
             title,
             video_key: request.video_key.clone(),
             file_idx: Some(file_id),
-            binge: (!season_pack && binge.is_usable()).then_some(binge),
+            binge: Some(binge),
             play: true,
             grab: false,
             attempt: self.attempts,
@@ -653,4 +531,56 @@ impl Controller {
 #[must_use]
 pub fn mid_playback_stalled(stalled_for_secs: f32) -> bool {
     stalled_for_secs > MID_PLAYBACK_STALL_SECS
+}
+
+/// A magnet as it is; an indexer's download link followed to its magnet, or to a
+/// `.torrent` saved under `torrents_dir`.
+async fn resolve_race_link(link: String, torrents_dir: &std::path::Path) -> anyhow::Result<String> {
+    if link.starts_with("magnet:") {
+        return Ok(link);
+    }
+    match crate::indexer::resolve(&link).await? {
+        crate::indexer::Resolved::Magnet(magnet) => Ok(magnet),
+        crate::indexer::Resolved::Torrent(bytes) => {
+            let id = super::streams::fnv1a_64_pub(&bytes);
+            let path = torrents_dir.join(format!("race-{id:016x}.torrent"));
+            tokio::fs::create_dir_all(torrents_dir).await?;
+            tokio::fs::write(&path, &bytes).await?;
+            Ok(path.to_string_lossy().into_owned())
+        }
+    }
+}
+
+/// Picks the file to play in a race entry whose torrent has just sent its file
+/// list, selects it and fetches its start and end first; drops the entry when the
+/// torrent doesn't hold the episode.
+async fn choose_race_file(engine: &Engine, entry: &mut RaceEntry, video_key: &str) {
+    let Some(handle) = entry.handle.as_ref() else {
+        return;
+    };
+    let Ok(videos) = Engine::videos(handle) else {
+        return;
+    };
+    let file_idx = match &entry.candidate.source {
+        Source::Torrent { file_idx, .. } => *file_idx,
+        Source::Http { .. } => None,
+    };
+    let Some(video) = planner::pick_video(&videos, file_idx, video_key) else {
+        if !videos.is_empty() {
+            tracing::debug!(release = %entry.candidate.title, "torrent lacks this episode; dropping it");
+            entry.dropped = true;
+        }
+        return;
+    };
+    entry.file_id = Some(video.file_id);
+    entry.file_len = video.len;
+    entry.head_bytes = planner::head_tail_bytes(video.len).0;
+    if let Err(e) = engine
+        .select_files(handle, &std::collections::HashSet::from([video.file_id]))
+        .await
+    {
+        tracing::debug!(error = %e, "selecting a race file");
+    }
+    engine.prime_for_race(handle, video.file_id);
+    entry.primed = true;
 }

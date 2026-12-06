@@ -312,6 +312,10 @@ impl Controller {
         } else {
             settings.lookahead
         });
+        // While the episode on screen starts or stalls, it gets all the bandwidth:
+        // nothing ahead of it, and no other show, downloads meanwhile.
+        let yielding = self.prefetch_yield;
+        let lookahead = if yielding { 0 } else { lookahead };
         let plan = planner::plan(
             &states,
             playing,
@@ -336,6 +340,7 @@ impl Controller {
             .iter()
             .copied()
             .filter(|f| !deleted.contains(f))
+            .filter(|_| !yielding || playing.is_some())
             .collect();
         for file_id in &plan.download {
             if let Some(subs) = loaded.subtitles.get(file_id) {
