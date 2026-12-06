@@ -120,6 +120,10 @@ pub fn show(
                             theme::switch(ui, &mut draft.autoplay_next);
                         });
                         divider(ui);
+                        row(ui, "Scroll for volume", "Scroll over the video to turn the volume up or down.", |ui| {
+                            theme::switch(ui, &mut draft.wheel_volume);
+                        });
+                        divider(ui);
                         row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
                             theme::switch(ui, &mut draft.level_loudness);
                         });

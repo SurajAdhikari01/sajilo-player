@@ -98,6 +98,7 @@ pub fn show(
                                 d.insert_temp(tab_id, DrawerTab::Streams);
                             });
                         }
+                        super::launch::Outcome::Retry => actions.push(Action::RetryLaunch),
                         super::launch::Outcome::Finished => {
                             actions.push(Action::ClearLaunch);
                         }

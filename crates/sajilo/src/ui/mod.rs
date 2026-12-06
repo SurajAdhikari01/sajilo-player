@@ -48,6 +48,8 @@ use theme::{ACCENT, BG, ERROR, MARGIN, MUTED, TEXT};
 pub enum Action {
     /// Send a command to the controller as it is.
     Send(Command),
+    /// Start the video that failed to load again (it resumes where it left off).
+    RetryLaunch,
     /// Open a title's page.
     OpenTitle(Box<torrent::discovery::TitleCard>),
     QuickPlay(Box<torrent::discovery::TitleCard>),
@@ -260,6 +262,11 @@ pub struct SajiloApp {
     /// When a search result was sent to play: its title page opens when it starts.
     awaiting_play: Option<Instant>,
     quick_play: Option<String>,
+    /// The last command that started a video, for Retry.
+    last_launch: Option<Command>,
+    /// The volume and mute last saved, and a change waiting to be saved with when
+    /// it was first seen.
+    volume: VolumeSaver,
     /// What is being started, shown full screen until its video plays.
     launching: Option<launch::Launch>,
     /// The Who's watching screen.
@@ -330,6 +337,8 @@ impl SajiloApp {
             title_search: search::State::default(),
             awaiting_play: None,
             quick_play: None,
+            last_launch: None,
+            volume: VolumeSaver::default(),
             launching: None,
             profiles: profiles::Picker::default(),
             cancelled_launch: None,
@@ -427,9 +436,42 @@ impl SajiloApp {
     }
 
     fn send(&mut self, command: Command) {
+        let starts_video = match &command {
+            Command::FindStreams(request) => request.auto_play,
+            Command::PlayStream { .. } | Command::Play { .. } => true,
+            _ => false,
+        };
+        if starts_video {
+            self.last_launch = Some(command.clone());
+        }
         if let Err(e) = self.commands.try_send(command) {
             self.toast = Some((format!("Sajilo is busy, try again ({e})"), Instant::now()));
         }
+    }
+
+    /// Starts the last video again after it failed: reloads its download first if
+    /// that is what failed, then asks for it as before. The controller resumes
+    /// from the saved position.
+    fn retry_launch(&mut self, snap: &Snapshot) {
+        let Some(command) = self.last_launch.clone() else {
+            return;
+        };
+        if let Command::Play { show, .. } = &command
+            && snap
+                .shows
+                .iter()
+                .any(|s| &s.id == show && s.load_error.is_some())
+        {
+            self.send(Command::RetryLoad(show.clone()));
+        }
+        if let Some(launch) = &mut self.launching {
+            launch.restart(snap);
+        }
+        if let Some(video) = &mut self.video {
+            video.clear();
+        }
+        self.awaiting_play = Some(Instant::now());
+        self.send(command);
     }
 
     fn apply(&mut self, ctx: &egui::Context, snap: &Snapshot, action: Action) {
@@ -698,6 +740,7 @@ impl SajiloApp {
                 self.send(Command::PlayStream { request, candidate });
             }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
+            Action::RetryLaunch => self.retry_launch(snap),
             Action::ClearLaunch => {
                 self.launching = None;
                 self.quick_play = None;
@@ -2338,6 +2381,12 @@ impl SajiloApp {
 const SLOW_FRAME: Duration = Duration::from_millis(250);
 
 impl eframe::App for SajiloApp {
+    /// Only the window's size, position and maximized state are kept between
+    /// launches (eframe's `persist_window`); egui's own memory is not.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
         self.draw(ui, frame);
@@ -2358,6 +2407,14 @@ impl SajiloApp {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(500));
         let snap = self.snapshot.borrow().clone();
+        // The window comes back as it was left, but never in full screen: that is
+        // tied to a video, and the app starts on Home.
+        if ctx.cumulative_frame_nr() < 2
+            && !self.fullscreen
+            && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
         // A poster the pointer rested on last frame: warm its stream up now.
         if let Some(card) = posters::take_warm(&ctx) {
             self.send(Command::PrewarmTitle(Box::new(card)));
@@ -2537,6 +2594,20 @@ impl SajiloApp {
             }
             if keys.toggle_stats {
                 self.stats_for_nerds = !self.stats_for_nerds;
+            }
+            if keys.next_episode
+                && let Some((show, file_id)) = next_episode(&snap)
+            {
+                self.send(Command::Play { show, file_id });
+            }
+            let volume = mpv.get_property::<f64>("volume").unwrap_or(100.0);
+            let muted = mpv.get_property::<bool>("mute").unwrap_or(false);
+            if let Some((volume, muted)) = self.volume.observe(
+                Instant::now(),
+                (volume, muted),
+                (snap.settings.volume, snap.settings.muted),
+            ) {
+                self.send(Command::SetVolume { volume, muted });
             }
         } else if self.launching.is_some()
             && !ctx.egui_wants_keyboard_input()
@@ -2727,6 +2798,7 @@ impl SajiloApp {
                                 cast: &snap.cast,
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
+                                wheel_volume: snap.settings.wheel_volume,
                             });
                             watch_view::show(
                                 ui,
@@ -2766,6 +2838,7 @@ impl SajiloApp {
                                 .map(|ch| (ch, snap.tv.channels.as_slice())),
                             loading_state: snap.loading_state.as_ref(),
                             stats_for_nerds: self.stats_for_nerds,
+                            wheel_volume: snap.settings.wheel_volume,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -2858,6 +2931,7 @@ impl SajiloApp {
                                             cast: &snap.cast,
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
+                                            wheel_volume: snap.settings.wheel_volume,
                                         });
                                     title_page::show(
                                         ui,
@@ -2916,6 +2990,7 @@ impl SajiloApp {
                 cast: &snap.cast,
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
+                wheel_volume: snap.settings.wheel_volume,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)
@@ -3023,6 +3098,48 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
             duration: e.duration_secs,
         })
         .collect()
+}
+
+/// Saves the player's volume once it has stopped moving, so dragging the slider
+/// or holding an arrow key writes the library once, not every frame.
+#[derive(Default)]
+struct VolumeSaver {
+    /// A volume and mute that differ from the saved ones, and when they were first
+    /// seen like that.
+    pending: Option<((f64, bool), Instant)>,
+}
+
+impl VolumeSaver {
+    /// How long the volume must stay put before it is saved.
+    const SETTLE: Duration = Duration::from_millis(800);
+
+    /// Looks at the player's volume this frame; returns it when it should be saved.
+    fn observe(
+        &mut self,
+        now: Instant,
+        current: (f64, bool),
+        saved: (f64, bool),
+    ) -> Option<(f64, bool)> {
+        let same = |a: (f64, bool), b: (f64, bool)| (a.0 - b.0).abs() < 0.5 && a.1 == b.1;
+        if same(current, saved) {
+            self.pending = None;
+            return None;
+        }
+        match self.pending {
+            Some((value, since)) if same(value, current) => {
+                if now.duration_since(since) >= Self::SETTLE {
+                    self.pending = None;
+                    Some(current)
+                } else {
+                    None
+                }
+            }
+            _ => {
+                self.pending = Some((current, now));
+                None
+            }
+        }
+    }
 }
 
 /// `part` of `whole`, from 0 to 1.
@@ -3243,5 +3360,42 @@ fn launching_show_view(launch: &launch::Launch, snap: &Snapshot) -> torrent::con
         loading: true,
         episodes,
         ..torrent::controller::ShowView::default()
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn saves_the_volume_once_it_settles() {
+        let start = Instant::now();
+        let mut pending = VolumeSaver::default();
+        let stored = (100.0, false);
+        // Unchanged: nothing to save.
+        assert_eq!(pending.observe(start, stored, stored), None);
+        // Dragging: each new value restarts the wait.
+        assert_eq!(pending.observe(start, (80.0, false), stored), None);
+        let later = start + Duration::from_millis(500);
+        assert_eq!(pending.observe(later, (60.0, false), stored), None);
+        let settled = later + VolumeSaver::SETTLE;
+        assert_eq!(
+            pending.observe(settled, (60.0, false), stored),
+            Some((60.0, false))
+        );
+        // Muting counts as a change too.
+        let mut pending = VolumeSaver::default();
+        assert_eq!(pending.observe(start, (100.0, true), stored), None);
+        assert_eq!(
+            pending.observe(start + VolumeSaver::SETTLE, (100.0, true), stored),
+            Some((100.0, true))
+        );
+        // Moved back before it settled: nothing to save.
+        let mut pending = VolumeSaver::default();
+        assert_eq!(pending.observe(start, (70.0, false), stored), None);
+        assert_eq!(
+            pending.observe(start + VolumeSaver::SETTLE, stored, stored),
+            None
+        );
     }
 }

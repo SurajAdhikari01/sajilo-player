@@ -159,6 +159,15 @@ impl Launch {
         }
     }
 
+    /// Starts the overlay over for a retry: the clock, the bar, and which error
+    /// is old news.
+    pub fn restart(&mut self, snap: &Snapshot) {
+        self.since = Instant::now();
+        self.lerped_progress = 0.04;
+        self.ready_at = None;
+        self.error_before.clone_from(&snap.last_error);
+    }
+
     /// Updates metadata (e.g. richer still/backdrop or episode name) without
     /// resetting `since` or `lerped_progress`.
     pub fn enrich(&mut self, title: &Title, video_key: &str, snap: &Snapshot) {
@@ -208,6 +217,8 @@ pub enum Outcome {
     Wait,
     /// Open the Streams drawer so the viewer can pick another stream.
     ChooseStream,
+    /// Try the same video again, from where the viewer left off.
+    Retry,
     /// Fade-out finished after frame 1; clear the launch state.
     Finished,
 }
@@ -401,15 +412,32 @@ pub fn show_in_video_rect(
             ui.add_space(14.0);
             ui.label(RichText::new(err).size(13.0).color(ERROR));
             ui.add_space(12.0);
-            if theme::pill(
-                ui,
-                &icons::with_label(Icon::ListVideo, "Try Another Stream"),
-                false,
-            )
-            .clicked()
-            {
-                outcome = Outcome::ChooseStream;
-            }
+            let retry = icons::with_label(Icon::RotateCw, "Retry");
+            let another = icons::with_label(Icon::ListVideo, "Try another version");
+            let width = 150.0f32.mul_add(2.0, 10.0);
+            ui.allocate_ui_with_layout(
+                vec2(width, 36.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if theme::Btn::new(&retry, theme::Kind::Primary)
+                        .size(theme::Size::Medium)
+                        .min_width(150.0)
+                        .show(ui)
+                        .clicked()
+                    {
+                        outcome = Outcome::Retry;
+                    }
+                    if theme::Btn::new(&another, theme::Kind::Secondary)
+                        .size(theme::Size::Medium)
+                        .min_width(150.0)
+                        .show(ui)
+                        .clicked()
+                    {
+                        outcome = Outcome::ChooseStream;
+                    }
+                },
+            );
         } else if (elapsed >= STATUS_AFTER_SECS || (state.is_none() && elapsed >= 0.8)) && !is_ready
         {
             let threshold = if state.is_none() {

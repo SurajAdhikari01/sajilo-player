@@ -478,6 +478,7 @@ impl Controller {
         if self.library.settings.level_loudness {
             self.apply_loudness(true);
         }
+        self.apply_volume();
         if self.library.settings.lan_streaming {
             let _ = self.ensure_lan_server().await;
         }
@@ -613,7 +614,19 @@ impl Controller {
                 }
                 self.apply_plan(&show).await?;
             }
-            Command::UpdateSettings(settings) => {
+            Command::SetVolume { volume, muted } => {
+                let settings = &mut self.library.settings;
+                if (settings.volume - volume).abs() > f64::EPSILON || settings.muted != muted {
+                    settings.volume = volume;
+                    settings.muted = muted;
+                    self.dirty = true;
+                    self.publish();
+                }
+            }
+            Command::UpdateSettings(mut settings) => {
+                // The Settings page edits a copy; the player's volume moves on its own.
+                settings.volume = self.library.settings.volume;
+                settings.muted = self.library.settings.muted;
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
                 if settings.level_loudness != self.library.settings.level_loudness {
                     self.apply_loudness(settings.level_loudness);

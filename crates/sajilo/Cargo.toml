@@ -23,7 +23,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "links", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "links", "persistence", "wayland", "x11"] }
 glow = "0.17"
 libmpv2 = "7"
 lucide-icons = "1.83"

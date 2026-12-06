@@ -109,6 +109,12 @@ pub struct Settings {
     /// Preferred 2-letter country code for Live TV (e.g. `"NP"`, `"US"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tv_country: Option<String>,
+    /// Scrolling over the video changes the volume.
+    pub wheel_volume: bool,
+    /// Player volume, 0–130, as left last time.
+    pub volume: f64,
+    /// The player was muted last time.
+    pub muted: bool,
 }
 
 /// How the picture fills the player when their shapes differ.
@@ -165,6 +171,9 @@ impl Default for Settings {
             onboarding_done: false,
             offline_mode: false,
             tv_country: None,
+            wheel_volume: true,
+            volume: 100.0,
+            muted: false,
         }
     }
 }

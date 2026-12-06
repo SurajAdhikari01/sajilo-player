@@ -31,6 +31,13 @@ pub enum Command {
     },
     /// Drop a torrent from `Snapshot::choosing` without adding it.
     CancelAdd(String),
+    /// Remember the player's volume and mute for the next start.
+    SetVolume {
+        /// 0–130.
+        volume: f64,
+        /// Muted.
+        muted: bool,
+    },
     /// Load a library download again after it failed (see `ShowView::load_error`).
     RetryLoad(String),
     /// Keep the stream picker open instead of playing the best stream by itself.

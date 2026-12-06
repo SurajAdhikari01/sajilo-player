@@ -281,6 +281,16 @@ impl Controller {
         }
     }
 
+    /// Gives the player the volume and mute saved last time.
+    pub(super) fn apply_volume(&self) {
+        let settings = &self.library.settings;
+        if let Some(player) = &self.player
+            && let Err(e) = player.set_volume(settings.volume, settings.muted)
+        {
+            tracing::warn!(error = format!("{e:#}"), "restoring volume");
+        }
+    }
+
     pub(super) fn apply_loudness(&self, on: bool) {
         if let Some(player) = &self.player
             && let Err(e) = player.level_loudness(on)

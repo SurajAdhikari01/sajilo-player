@@ -717,6 +717,17 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("setting loudness leveling: {e}"))
     }
 
+    /// Sets the volume (0–130) and mute.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects a property.
+    pub fn set_volume(&self, volume: f64, muted: bool) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("volume", volume.clamp(0.0, 130.0))
+            .and_then(|()| self.mpv.set_property("mute", muted))
+            .map_err(|e| anyhow::anyhow!("setting volume: {e}"))
+    }
+
     /// Styles subtitles; it applies to what is playing at once.
     ///
     /// # Errors
