@@ -120,6 +120,12 @@ pub fn show(
                             theme::switch(ui, &mut draft.autoplay_next);
                         });
                         divider(ui);
+                        row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
+                            let mut episodes = draft.still_there_after as usize;
+                            stepper(ui, &mut episodes, 0, 10);
+                            draft.still_there_after = u32::try_from(episodes).unwrap_or(3);
+                        });
+                        divider(ui);
                         row(ui, "Scroll for volume", "Scroll over the video to turn the volume up or down.", |ui| {
                             theme::switch(ui, &mut draft.wheel_volume);
                         });

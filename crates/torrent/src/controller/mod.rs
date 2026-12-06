@@ -205,6 +205,7 @@ pub async fn run(
         player: player.ok(),
         playing: None,
         pending_play: None,
+        private: None,
         dirty: false,
         save_task: None,
         last_save: Instant::now(),
@@ -403,6 +404,9 @@ struct Controller {
     adding: Vec<String>,
     player: Option<Player>,
     playing: Option<(String, usize)>,
+    /// A private session's starting watch history, put back when it ends and
+    /// in every save meanwhile.
+    private: Option<crate::library::WatchHistory>,
     pending_play: Option<(String, usize)>,
     dirty: bool,
     save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
@@ -758,6 +762,26 @@ impl Controller {
                     }
                 }
             }
+            Command::HideFromContinue(id) => {
+                if let Some(title) = self.library.title_mut(&id) {
+                    title.continue_hidden_at = now_secs().max(title.last_watched_at);
+                    self.dirty = true;
+                }
+            }
+            Command::SetIntroMarker { title, intro } => {
+                if let Some(title) = self.library.title_mut(&title) {
+                    title.intro_marker = intro;
+                    self.dirty = true;
+                }
+            }
+            Command::SetPrivateSession(on) => match (on, self.private.take()) {
+                (true, None) => self.private = Some(self.library.watch_history()),
+                (false, Some(saved)) => {
+                    self.library.restore_watch_history(&saved);
+                    self.dirty = true;
+                }
+                (_, kept) => self.private = kept,
+            },
             Command::SetVideoWatched {
                 title,
                 video_key,
@@ -1139,11 +1163,20 @@ impl Controller {
         }
     }
 
+    /// The library as it is saved: without a private session's watching.
+    fn library_to_save(&self) -> Library {
+        let mut library = self.library.clone();
+        if let Some(saved) = &self.private {
+            library.restore_watch_history(saved);
+        }
+        library
+    }
+
     fn save(&mut self) {
         if self.save_task.is_some() {
             return;
         }
-        let library = self.library.clone();
+        let library = self.library_to_save();
         let path = self.library_path.clone();
         self.dirty = false;
         self.last_save = Instant::now();
@@ -1155,7 +1188,7 @@ impl Controller {
             self.record_save_result(task.await);
         }
         if self.dirty {
-            let library = self.library.clone();
+            let library = self.library_to_save();
             let path = self.library_path.clone();
             self.dirty = false;
             let result = tokio::task::spawn_blocking(move || library.save(&path)).await;

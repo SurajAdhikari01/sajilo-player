@@ -227,6 +227,10 @@ impl Picker {
                 self.mode = Mode::Pick;
             }
         } else {
+            if !self.gate {
+                private_session_row(ui, snap.private_session, commands);
+                ui.add_space(24.0);
+            }
             ui.horizontal(|ui| {
                 let buttons = if self.gate { 190.0 } else { 300.0 };
                 ui.add_space(((ui.available_width() - buttons) / 2.0).max(0.0));
@@ -750,7 +754,55 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
 }
 
 /// The profile button in the sidebar footer: avatar, name, and chevron spanning up to Settings.
-pub fn top_button(ui: &mut Ui, profile: &ProfileView) -> egui::Response {
+/// Turns the private session on or off: while on, nothing watched is kept
+/// in Continue watching or the watch history.
+fn private_session_row(ui: &mut Ui, on: bool, commands: &mut Vec<Command>) {
+    let width = 420.0;
+    ui.allocate_ui_with_layout(
+        vec2(width, 56.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            egui::Frame::new()
+                .fill(theme::SIDEBAR_BG)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(12)
+                .inner_margin(vec2(16.0, 10.0))
+                .show(ui, |ui| {
+                    ui.set_width(width - 32.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(icons::icon(Icon::EyeOff))
+                                .size(18.0)
+                                .color(MUTED),
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Private session")
+                                    .size(14.5)
+                                    .strong()
+                                    .color(TEXT),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Nothing you watch is remembered until you turn it off.",
+                                )
+                                .size(12.0)
+                                .color(MUTED),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut value = on;
+                            if theme::switch(ui, &mut value) {
+                                commands.push(Command::SetPrivateSession(value));
+                            }
+                        });
+                    });
+                });
+        },
+    );
+}
+
+pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Response {
     let galley =
         ui.painter()
             .layout_no_wrap(profile.name.clone(), FontId::proportional(13.5), TEXT);
@@ -758,7 +810,11 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Switch or manage profiles");
+        .on_hover_text(if private {
+            "Private session: nothing you watch is remembered"
+        } else {
+            "Switch or manage profiles"
+        });
     if response.hovered() {
         ui.painter().rect_filled(rect, 8, SURFACE_HOVER);
     }
@@ -779,9 +835,13 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView) -> egui::Response {
     ui.painter().text(
         pos2(rect.right() - 10.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        icons::icon(Icon::ChevronsUpDown),
+        icons::icon(if private {
+            Icon::EyeOff
+        } else {
+            Icon::ChevronsUpDown
+        }),
         FontId::proportional(14.0),
-        MUTED,
+        if private { theme::ACCENT } else { MUTED },
     );
     response
 }

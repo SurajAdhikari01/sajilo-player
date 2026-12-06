@@ -144,6 +144,18 @@ pub enum Command {
     },
     /// Delete a non-default local household profile.
     DeleteProfile(String),
+    /// Take a title off Continue watching until something in it is played again.
+    HideFromContinue(String),
+    /// Mark where a title's opening runs, for files whose chapters don't say;
+    /// `None` forgets it.
+    SetIntroMarker {
+        /// Title id.
+        title: String,
+        /// (start, end) seconds.
+        intro: Option<(f64, f64)>,
+    },
+    /// Start or end a private session: nothing watched during it is remembered.
+    SetPrivateSession(bool),
     /// Mark one video of a title watched or unwatched; `None` marks every known one.
     SetVideoWatched {
         /// Title id.
@@ -748,6 +760,8 @@ pub struct TitleView {
     pub watched: usize,
     /// Videos known.
     pub total: usize,
+    /// Taken off Continue watching.
+    pub hidden_from_continue: bool,
 }
 
 /// Everything the window draws.
@@ -821,6 +835,10 @@ pub struct Snapshot {
     pub active_profile: ProfileView,
     /// Startup race progress for the in-player loading overlay.
     pub loading_state: Option<LoadingSnapshot>,
+    /// A private session is on: watch history isn't kept.
+    pub private_session: bool,
+    /// The viewer's own intro marker for the title playing.
+    pub intro_marker: Option<(f64, f64)>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -999,6 +1017,7 @@ impl Controller {
                     up_next,
                     watched: titles::watched_count(title, &order),
                     total: order.len(),
+                    hidden_from_continue: title.hidden_from_continue(),
                 }
             })
             .collect()
@@ -1039,6 +1058,10 @@ impl Controller {
         };
         let titles = self.title_views();
         let playing_title = self.playing_title_id();
+        let intro_marker = playing_title
+            .as_deref()
+            .and_then(|id| self.library.title(id))
+            .and_then(|t| t.intro_marker);
         let addons = self.addons_view();
         let tv = self.tv_view();
         let (settings_arc, discover_arc, addons_arc, tv_arc) = {
@@ -1084,7 +1107,10 @@ impl Controller {
             detail: self.detail_view(),
             addon_shelves: self.addon_shelves.clone(),
             now_playing_direct: self.playing_direct.clone(),
-            marks: crate::player::marks(&self.file.chapters, self.file.duration),
+            marks: crate::player::marks(&self.file.chapters, self.file.duration)
+                .with_marker(intro_marker, self.file.duration),
+            intro_marker,
+            private_session: self.private.is_some(),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             tv: tv_arc,

@@ -14,6 +14,7 @@ mod posters;
 mod profiles;
 mod search;
 mod settings;
+mod sleep;
 mod stream_picker;
 pub mod theme;
 mod title_page;
@@ -313,6 +314,8 @@ pub struct SajiloApp {
     window_made_fullscreen: bool,
     /// The window floats small on top of others, showing only the video.
     popped: Option<PopOut>,
+    sleep: sleep::SleepTimer,
+    still_there: sleep::StillThere,
     /// Where the window was before full screen moved it to the main screen,
     /// and whether it is waiting to go back there.
     fullscreen_return: Option<(egui::Pos2, bool)>,
@@ -379,6 +382,8 @@ impl SajiloApp {
             motion: Motion::default(),
             window_made_fullscreen: false,
             popped: None,
+            sleep: sleep::SleepTimer::Off,
+            still_there: sleep::StillThere::default(),
             fullscreen_return: None,
             welcome: welcome::WelcomeState::default(),
             back_stack: Vec::new(),
@@ -593,6 +598,80 @@ impl SajiloApp {
         actions
     }
 
+    /// The sleep timer and "Still watching?": pause when due, and the cards
+    /// that ask.
+    fn sleep_and_still_there(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &Snapshot,
+        active: bool,
+    ) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let Some(mpv) = self.mpv.filter(|_| active) else {
+            self.sleep = sleep::SleepTimer::Off;
+            self.still_there.answered();
+            return actions;
+        };
+        let now = Instant::now();
+        let interacted = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+        if self.still_there.observe(
+            snap.now_playing.as_ref(),
+            interacted,
+            snap.settings.still_there_after,
+        ) {
+            let _ignored = mpv.set_property("pause", true);
+        }
+        let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
+        let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+        let end = snap.marks.credits.unwrap_or(duration);
+        match self.sleep.tick(now, position, end) {
+            sleep::SleepTick::Nothing => {}
+            sleep::SleepTick::Pause => {
+                let _ignored = mpv.set_property("pause", true);
+                self.sleep = sleep::SleepTimer::Off;
+                self.toast = Some(("Sleep timer paused the video".to_owned(), now));
+            }
+            sleep::SleepTick::Warn(left) => {
+                let text = format!(
+                    "Pausing in {}",
+                    theme::format_time(left.as_secs_f64().ceil())
+                );
+                match timer_card(ctx, "sleep-card", Icon::Moon, &text, "+10 min", "Turn off") {
+                    Some(true) => self.sleep = self.sleep.snooze(now),
+                    Some(false) => self.sleep = sleep::SleepTimer::Off,
+                    None => ctx.request_repaint_after(Duration::from_millis(250)),
+                }
+            }
+        }
+        if self.still_there.asking {
+            let show = now_playing_info(snap, 0.0)
+                .and_then(|p| p.show.or(Some(p.title)))
+                .unwrap_or_default();
+            let text = format!("Still watching {show}?");
+            match timer_card(ctx, "still-card", Icon::Tv, &text, "Continue", "Stop") {
+                Some(true) => {
+                    self.still_there.answered();
+                    let _ignored = mpv.set_property("pause", false);
+                }
+                Some(false) => {
+                    self.still_there.answered();
+                    actions.push(Action::Video(PlayerAction::Close));
+                }
+                None => {}
+            }
+        }
+        actions
+    }
+
     /// A link or file handed over by a later launch.
     fn open_argument(&mut self, arg: String) {
         self.send(Command::Add(arg));
@@ -698,6 +777,20 @@ impl SajiloApp {
                 self.set_fullscreen(ctx, !self.fullscreen);
             }
             Action::Video(PlayerAction::TogglePopOut) => self.toggle_pop_out(ctx),
+            Action::Video(PlayerAction::SetSleepTimer(choice)) => {
+                self.sleep = match choice {
+                    player_view::SleepChoice::Off => sleep::SleepTimer::Off,
+                    player_view::SleepChoice::Minutes(m) => {
+                        sleep::SleepTimer::minutes(m, Instant::now())
+                    }
+                    player_view::SleepChoice::EndOfVideo => sleep::SleepTimer::EndOfVideo,
+                };
+            }
+            Action::Video(PlayerAction::SetIntroMarker(intro)) => {
+                if let Some(title) = playing_title_id(snap) {
+                    self.send(Command::SetIntroMarker { title, intro });
+                }
+            }
             Action::Video(PlayerAction::SearchSubtitles) => {
                 let query = subtitle_query_for(snap);
                 self.send(Command::SearchSubtitles(query.clone()));
@@ -1195,7 +1288,7 @@ impl SajiloApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let active_profile = snap.active_profile.clone();
-                    if profiles::top_button(ui, &active_profile).clicked() {
+                    if profiles::top_button(ui, &active_profile, snap.private_session).clicked() {
                         self.profiles.open();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2833,6 +2926,7 @@ impl SajiloApp {
 
         let mut mini_dock: Option<Rect> = None;
         let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some());
+        actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some()));
         if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
@@ -2978,6 +3072,8 @@ impl SajiloApp {
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
                                 wheel_volume: snap.settings.wheel_volume,
+                                sleep: self.sleep,
+                                intro_marker: snap.intro_marker,
                             });
                             watch_view::show(
                                 ui,
@@ -3018,6 +3114,8 @@ impl SajiloApp {
                             loading_state: snap.loading_state.as_ref(),
                             stats_for_nerds: self.stats_for_nerds,
                             wheel_volume: snap.settings.wheel_volume,
+                            sleep: self.sleep,
+                            intro_marker: snap.intro_marker,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3111,6 +3209,8 @@ impl SajiloApp {
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
                                             wheel_volume: snap.settings.wheel_volume,
+                                            sleep: self.sleep,
+                                            intro_marker: snap.intro_marker,
                                         });
                                     title_page::show(
                                         ui,
@@ -3170,6 +3270,8 @@ impl SajiloApp {
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
                 wheel_volume: snap.settings.wheel_volume,
+                sleep: self.sleep,
+                intro_marker: snap.intro_marker,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)
@@ -3232,6 +3334,50 @@ impl SajiloApp {
         }
         self.update_banner(&ctx, &snap);
     }
+}
+
+/// A card above the player with a message and two buttons. `Some(true)` for
+/// the first, `Some(false)` for the second.
+fn timer_card(
+    ctx: &egui::Context,
+    id: &str,
+    icon: Icon,
+    text: &str,
+    yes: &str,
+    no: &str,
+) -> Option<bool> {
+    let mut answer = None;
+    egui::Area::new(egui::Id::NULL.with(id))
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -140.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .corner_radius(16)
+                .inner_margin(vec2(18.0, 14.0))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 28,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.label(RichText::new(icons::icon(icon)).size(20.0).color(ACCENT));
+                        ui.label(RichText::new(text).size(15.5).strong().color(TEXT));
+                        ui.add_space(8.0);
+                        if theme::primary_button(ui, yes).clicked() {
+                            answer = Some(true);
+                        }
+                        if theme::secondary_button(ui, no).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+        });
+    answer
 }
 
 /// What the system's now-playing controls show for the video playing.

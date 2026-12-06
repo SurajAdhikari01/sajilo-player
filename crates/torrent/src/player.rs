@@ -59,6 +59,23 @@ pub struct Marks {
     pub intro: Option<(f64, f64)>,
     /// Where the end credits start.
     pub credits: Option<f64>,
+    /// The "previously on" recap, as (start, end) seconds.
+    pub recap: Option<(f64, f64)>,
+}
+
+impl Marks {
+    /// Uses the viewer's own intro marker for a file whose chapters don't
+    /// mark the opening. A marker past the end of a shorter file is ignored.
+    #[must_use]
+    pub fn with_marker(self, marker: Option<(f64, f64)>, duration: f64) -> Self {
+        let fits = |(start, end): (f64, f64)| {
+            start >= 0.0 && end > start && (duration <= 0.0 || end < duration)
+        };
+        Self {
+            intro: self.intro.or_else(|| marker.filter(|m| fits(*m))),
+            ..self
+        }
+    }
 }
 
 /// Longest an opening can run; a longer "intro" chapter is part of the episode.
@@ -105,7 +122,21 @@ pub fn marks(chapters: &[Chapter], duration: f64) -> Marks {
             closing && chapter.start > 0.0 && !in_first_half(chapter.start)
         })
         .map(|chapter| chapter.start);
-    Marks { intro, credits }
+    let recap = chapters.iter().enumerate().find_map(|(i, chapter)| {
+        let title = name(chapter);
+        let is_recap = title.contains("recap") || title.starts_with("previously");
+        if !is_recap || !in_first_half(chapter.start) {
+            return None;
+        }
+        let end = chapters.get(i + 1).map(|next| next.start)?;
+        (end > chapter.start && end - chapter.start <= MAX_INTRO_SECS)
+            .then_some((chapter.start, end))
+    });
+    Marks {
+        intro,
+        credits,
+        recap,
+    }
 }
 
 /// Reads mpv's `chapter-list`, given as JSON.
@@ -1068,6 +1099,7 @@ mod tests {
             Marks {
                 intro: Some((95.0, 185.0)),
                 credits: Some(1290.0),
+                recap: None,
             }
         );
     }
@@ -1085,8 +1117,30 @@ mod tests {
             Marks {
                 intro: Some((40.0, 100.0)),
                 credits: Some(2500.0),
+                recap: Some((0.0, 40.0)),
             }
         );
+    }
+
+    #[test]
+    fn falls_back_to_the_viewers_own_intro_marker() {
+        let none = Marks::default();
+        assert_eq!(
+            none.with_marker(Some((30.0, 110.0)), 1400.0).intro,
+            Some((30.0, 110.0))
+        );
+        // Chapters win.
+        let chaptered = Marks {
+            intro: Some((5.0, 60.0)),
+            ..Marks::default()
+        };
+        assert_eq!(
+            chaptered.with_marker(Some((30.0, 110.0)), 1400.0).intro,
+            Some((5.0, 60.0))
+        );
+        // A marker that doesn't fit this file.
+        assert_eq!(none.with_marker(Some((30.0, 110.0)), 100.0).intro, None);
+        assert_eq!(none.with_marker(Some((50.0, 20.0)), 1400.0).intro, None);
     }
 
     #[test]

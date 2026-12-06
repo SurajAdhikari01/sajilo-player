@@ -52,6 +52,13 @@ pub struct ProfileTitleState {
     /// When it was followed.
     #[serde(default, skip_serializing_if = "super::is_zero")]
     pub followed_at: u64,
+    /// The audio and subtitle tracks this profile picked. Files from before
+    /// tracks were kept per profile leave them with the profile that was active.
+    #[serde(default, skip_serializing_if = "crate::player::TrackMemory::is_empty")]
+    pub tracks: crate::player::TrackMemory,
+    /// When this profile took it off Continue watching.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub continue_hidden_at: u64,
 }
 
 impl Library {
@@ -173,6 +180,8 @@ impl Library {
                 favorite: t.favorite,
                 follow: t.follow,
                 followed_at: t.followed_at,
+                tracks: t.tracks.clone(),
+                continue_hidden_at: t.continue_hidden_at,
             })
             .collect();
         if let Some(cur) = self
@@ -196,6 +205,8 @@ impl Library {
                 title.favorite = saved.favorite;
                 title.follow = saved.follow;
                 title.followed_at = saved.followed_at;
+                title.tracks.clone_from(&saved.tracks);
+                title.continue_hidden_at = saved.continue_hidden_at;
             } else {
                 title.progress.clear();
                 title.last_watched_at = 0;
@@ -203,6 +214,8 @@ impl Library {
                 title.favorite = false;
                 title.follow = false;
                 title.followed_at = 0;
+                title.tracks = crate::player::TrackMemory::default();
+                title.continue_hidden_at = 0;
             }
         }
         target_id.clone_into(&mut self.active_profile);
@@ -291,6 +304,10 @@ mod tests {
                 name: "Movie".to_owned(),
                 watchlist: true,
                 last_watched_at: 500,
+                tracks: crate::player::TrackMemory {
+                    audio: None,
+                    subtitle: Some(crate::player::SubtitleChoice::Off),
+                },
                 ..Title::default()
             }),
         );
@@ -301,15 +318,14 @@ mod tests {
         assert_eq!(lib.downloads.len(), 1);
         assert!(
             lib.title("tt1")
-                .is_some_and(|t| !t.watchlist && t.last_watched_at == 0)
+                .is_some_and(|t| !t.watchlist && t.last_watched_at == 0 && t.tracks.is_empty())
         );
 
         // Switching back restores Default's watchlist and watch timestamp.
         assert!(lib.switch_profile(DEFAULT_PROFILE_ID));
         assert!(!lib.is_kids_profile());
-        assert!(
-            lib.title("tt1")
-                .is_some_and(|t| t.watchlist && t.last_watched_at == 500)
-        );
+        assert!(lib.title("tt1").is_some_and(|t| t.watchlist
+            && t.last_watched_at == 500
+            && t.tracks.subtitle == Some(crate::player::SubtitleChoice::Off)));
     }
 }

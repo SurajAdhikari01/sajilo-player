@@ -17,6 +17,10 @@ pub enum PlayerAction {
     TogglePip,
     /// Shrink the whole window to the video, floating above other windows.
     TogglePopOut,
+    /// Set or turn off the sleep timer.
+    SetSleepTimer(SleepChoice),
+    /// Mark where this title's opening runs, or forget it with `None`.
+    SetIntroMarker(Option<(f64, f64)>),
     /// Open the title page of what is playing (from the mini player).
     Expand,
     /// Open the online subtitle search.
@@ -47,6 +51,14 @@ pub enum PlayerAction {
     StopCast,
     /// Open the Streams drawer to switch to another source.
     SwitchSource,
+}
+
+/// A sleep timer picked in the More menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepChoice {
+    Off,
+    Minutes(u64),
+    EndOfVideo,
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
@@ -91,6 +103,10 @@ pub struct VideoFrame<'a> {
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// The sleep timer as set.
+    pub sleep: super::sleep::SleepTimer,
+    /// The viewer's own intro marker for this title.
+    pub intro_marker: Option<(f64, f64)>,
 }
 
 /// One episode in the player's episode list.
@@ -290,7 +306,32 @@ pub fn show(
         next_episode_prompt(ui, rect, video.marks, &status, opacity, &mut actions);
     }
     if !compact && !video.moving {
-        skip_intro_prompt(ui, rect, mpv, video.marks, &status, opacity);
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                intro_available_id(),
+                skip_target(video.marks, status.position),
+            );
+        });
+        skip_prompt(
+            ui,
+            rect,
+            mpv,
+            video.marks.recap,
+            "Skip recap",
+            "Jump past the recap",
+            &status,
+            opacity,
+        );
+        skip_prompt(
+            ui,
+            rect,
+            mpv,
+            video.marks.intro,
+            "Skip intro",
+            "Jump past the opening",
+            &status,
+            opacity,
+        );
     }
     if opacity <= 0.0 {
         if fullscreen {
@@ -472,7 +513,7 @@ fn full_controls(
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        9.0 + list_slots,
+        10.0 + list_slots,
         5.0 + list_slots,
         &time_widths,
     );
@@ -587,7 +628,7 @@ fn full_controls(
     // Right group, laid out from the right edge: full screen, then (or folded into
     // More) mini-player, subtitles, audio, picture fit, speed, screenshot and
     // shortcuts, then cast and the episodes or channels.
-    let slots = if fit.fold { 5.0 } else { 9.0 } + list_slots;
+    let slots = if fit.fold { 5.0 } else { 10.0 } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -613,12 +654,17 @@ fn full_controls(
     }
 
     let menu_height = (rect.height() - 160.0).max(160.0);
-    if fit.fold {
-        let more = icon_button(ui, next_slot(), Icon::Ellipsis, "More");
-        popup(&more, 300.0).show(|ui| {
-            more_menu(ui, video, actions);
+    // More holds the sleep timer and intro marker always, and on a narrow
+    // window the buttons that folded away too.
+    let more = icon_button(ui, next_slot(), Icon::Ellipsis, "More");
+    popup(&more, 320.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            egui::ScrollArea::vertical()
+                .max_height(menu_height)
+                .show(ui, |ui| more_menu(ui, video, status, fit.fold, actions));
         });
-    } else {
+    if !fit.fold {
         let pip = icon_button(
             ui,
             next_slot(),
@@ -875,16 +921,33 @@ fn toggle_shortcuts(ctx: &egui::Context) {
     });
 }
 
-/// The buttons that fold away on a narrow window: speed, picture, mini-player,
-/// screenshot and shortcuts.
-fn more_menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>) {
-    menu_section(ui, Icon::Gauge, "Speed");
-    speed_choice(ui, video.mpv);
-    menu_section(ui, Icon::Scaling, "Picture");
-    fit_choice(ui, video.fit, actions);
+/// The sleep timer, the intro marker and floating on top; on a narrow window
+/// also the buttons that folded away: speed, picture, mini-player, screenshot
+/// and shortcuts.
+fn more_menu(
+    ui: &mut Ui,
+    video: &VideoFrame<'_>,
+    status: &Status,
+    folded: bool,
+    actions: &mut Vec<PlayerAction>,
+) {
+    if folded {
+        menu_section(ui, Icon::Gauge, "Speed");
+        speed_choice(ui, video.mpv);
+        menu_section(ui, Icon::Scaling, "Picture");
+        fit_choice(ui, video.fit, actions);
+    }
+    menu_section(ui, Icon::Moon, "Sleep timer");
+    sleep_choice(ui, video.sleep, actions);
+    if video.live.is_none() {
+        menu_section(ui, Icon::SkipForward, "Intro");
+        intro_marker_rows(ui, video.intro_marker, status.position, actions);
+    }
     ui.add_space(10.0);
     menu_card(ui, |ui| {
-        if menu_row(ui, false, Some(Icon::PictureInPicture2), "Mini-Player", "P").clicked() {
+        if folded
+            && menu_row(ui, false, Some(Icon::PictureInPicture2), "Mini-Player", "P").clicked()
+        {
             actions.push(PlayerAction::TogglePip);
             ui.close();
         }
@@ -892,20 +955,109 @@ fn more_menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction
             actions.push(PlayerAction::TogglePopOut);
             ui.close();
         }
-        if menu_row(
-            ui,
-            false,
-            Some(Icon::Camera),
-            "Screenshot",
-            "Saved to Pictures/Sajilo",
-        )
-        .clicked()
+        if folded
+            && menu_row(
+                ui,
+                false,
+                Some(Icon::Camera),
+                "Screenshot",
+                "Saved to Pictures/Sajilo",
+            )
+            .clicked()
         {
             screenshot(video.mpv);
             ui.close();
         }
-        if menu_row(ui, false, Some(Icon::Keyboard), "Keyboard shortcuts", "?").clicked() {
+        if folded && menu_row(ui, false, Some(Icon::Keyboard), "Keyboard shortcuts", "?").clicked()
+        {
             toggle_shortcuts(ui.ctx());
+            ui.close();
+        }
+    });
+}
+
+/// Off, a length in minutes, or the end of this video, as one segmented control.
+fn sleep_choice(ui: &mut Ui, sleep: super::sleep::SleepTimer, actions: &mut Vec<PlayerAction>) {
+    use super::sleep::{CHOICES, SleepTimer};
+    let mut labels = vec!["Off".to_owned()];
+    labels.extend(CHOICES.iter().map(|m| format!("{m}m")));
+    labels.push("End".to_owned());
+    let selected = match sleep {
+        SleepTimer::Off => 0,
+        SleepTimer::At(_) => usize::MAX,
+        SleepTimer::EndOfVideo => labels.len() - 1,
+    };
+    let width = ((ui.available_width() - 18.0) / 7.0).max(30.0);
+    if let Some(index) = theme::segmented_tabs(
+        ui,
+        ui.scope_id().with("sleep-choice"),
+        &labels,
+        selected,
+        true,
+        false,
+        width,
+        30.0,
+    ) {
+        let choice = match index {
+            0 => SleepChoice::Off,
+            i if i == labels.len() - 1 => SleepChoice::EndOfVideo,
+            i => CHOICES
+                .get(i - 1)
+                .map_or(SleepChoice::Off, |&m| SleepChoice::Minutes(m)),
+        };
+        actions.push(PlayerAction::SetSleepTimer(choice));
+    }
+    let note = match sleep {
+        SleepTimer::Off => None,
+        SleepTimer::At(_) => sleep
+            .minutes_left(std::time::Instant::now())
+            .map(|m| format!("Pauses in {m} min")),
+        SleepTimer::EndOfVideo => Some("Pauses when this video ends".to_owned()),
+    };
+    if let Some(note) = note {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(note).size(12.5).color(theme::MUTED));
+    }
+}
+
+/// Mark where the opening runs, for titles whose files don't say: "starts
+/// here", then "ends here". Every episode of the title gets the button.
+fn intro_marker_rows(
+    ui: &mut Ui,
+    marker: Option<(f64, f64)>,
+    position: f64,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let start_id = egui::Id::NULL.with("intro-marker-start");
+    let start = ui.ctx().data(|d| d.get_temp::<f64>(start_id));
+    let now = theme::format_time(position);
+    menu_card(ui, |ui| {
+        match start {
+            Some(start) if position > start + 1.0 => {
+                let detail = format!("{} – {now}", theme::format_time(start));
+                if menu_row(ui, false, Some(Icon::Flag), "Intro ends here", &detail).clicked() {
+                    actions.push(PlayerAction::SetIntroMarker(Some((start, position))));
+                    ui.ctx().data_mut(|d| d.remove::<f64>(start_id));
+                    ui.close();
+                }
+            }
+            _ => {
+                if menu_row(ui, false, Some(Icon::Flag), "Intro starts here", &now).clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(start_id, position));
+                }
+            }
+        }
+        if let Some((from, to)) = marker
+            && menu_row(
+                ui,
+                false,
+                Some(Icon::X),
+                "Forget marked intro",
+                &format!("{} – {}", theme::format_time(from), theme::format_time(to)),
+            )
+            .clicked()
+        {
+            actions.push(PlayerAction::SetIntroMarker(None));
             ui.close();
         }
     });
@@ -2265,26 +2417,33 @@ fn next_episode_prompt(
 
 /// A "Skip intro" button in the bottom-right corner during the opening, which jumps
 /// to its end. It rides above the control bar while that shows.
-fn skip_intro_prompt(
+/// Where S jumps to: the end of the recap or opening playing now.
+fn skip_target(marks: torrent::player::Marks, position: f64) -> Option<f64> {
+    [marks.recap, marks.intro]
+        .into_iter()
+        .flatten()
+        .find(|(start, end)| position >= *start && position < end - 1.0)
+        .map(|(_, end)| end)
+}
+
+/// A "Skip intro" or "Skip recap" button while that part plays.
+fn skip_prompt(
     ui: &Ui,
     rect: Rect,
     mpv: &Mpv,
-    marks: torrent::player::Marks,
+    range: Option<(f64, f64)>,
+    label: &str,
+    tip: &str,
     status: &Status,
     controls: f32,
 ) {
-    let Some((start, end)) = marks.intro else {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp::<Option<f64>>(intro_available_id(), None));
+    let Some((start, end)) = range else {
         return;
     };
     let showing = status.position >= start && status.position < end - 1.0;
-    ui.ctx().data_mut(|d| {
-        d.insert_temp::<Option<f64>>(intro_available_id(), showing.then_some(end));
-    });
     let t = ui
         .ctx()
-        .animate_bool_with_time(ui.scope_id().with("intro-prompt"), showing, 0.24);
+        .animate_bool_with_time(ui.scope_id().with((label, "prompt")), showing, 0.24);
     if t <= 0.0 {
         return;
     }
@@ -2296,9 +2455,9 @@ fn skip_intro_prompt(
     );
     let button = Rect::from_min_size(min, size);
     let response = ui
-        .interact(button, ui.scope_id().with("skip-intro"), Sense::click())
+        .interact(button, ui.scope_id().with((label, "skip")), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Jump past the opening");
+        .on_hover_text(tip);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -2327,7 +2486,7 @@ fn skip_intro_prompt(
     painter.text(
         pos2(button.left() + 46.0, button.center().y),
         Align2::LEFT_CENTER,
-        "Skip intro",
+        label,
         FontId::proportional(16.0),
         Color32::WHITE.gamma_multiply(t),
     );
@@ -3349,6 +3508,19 @@ mod tests {
         let mut gone = episode(5, false, false, 0.5);
         gone.deleted = true;
         assert_eq!(readiness(&gone), Readiness::Streams);
+    }
+
+    #[test]
+    fn s_skips_whichever_part_is_playing() {
+        let marks = torrent::player::Marks {
+            recap: Some((0.0, 40.0)),
+            intro: Some((40.0, 100.0)),
+            credits: None,
+        };
+        assert_eq!(skip_target(marks, 10.0), Some(40.0));
+        assert_eq!(skip_target(marks, 60.0), Some(100.0));
+        assert_eq!(skip_target(marks, 99.5), None);
+        assert_eq!(skip_target(marks, 500.0), None);
     }
 
     #[test]

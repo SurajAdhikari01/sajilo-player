@@ -117,6 +117,9 @@ pub struct Settings {
     pub muted: bool,
     /// Which screen video full screen uses.
     pub fullscreen_screen: FullscreenScreen,
+    /// Ask "Still watching?" after this many episodes start on their own with
+    /// nobody touching anything; 0 never asks.
+    pub still_there_after: u32,
 }
 
 /// Which screen video full screen fills.
@@ -188,6 +191,7 @@ impl Default for Settings {
             volume: 100.0,
             muted: false,
             fullscreen_screen: FullscreenScreen::Current,
+            still_there_after: 3,
         }
     }
 }
@@ -339,6 +343,54 @@ pub struct Title {
     /// When its episode list was last refreshed for following; 0 if never.
     #[serde(skip_serializing_if = "is_zero")]
     pub checked_at: u64,
+    /// When the viewer took it off Continue watching; it comes back once
+    /// something in it is played again. 0 if never.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub continue_hidden_at: u64,
+    /// The opening, as (start, end) seconds, marked by the viewer for files
+    /// whose chapters don't say. Used for each episode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intro_marker: Option<(f64, f64)>,
+}
+
+impl Title {
+    /// Taken off Continue watching, and not played since.
+    #[must_use]
+    pub const fn hidden_from_continue(&self) -> bool {
+        self.continue_hidden_at > 0 && self.continue_hidden_at >= self.last_watched_at
+    }
+}
+
+/// Every title's watch history at one moment: a private session puts it back
+/// so nothing watched during it is remembered.
+#[derive(Debug, Clone, Default)]
+pub struct WatchHistory(Vec<(String, BTreeMap<String, Progress>, u64)>);
+
+impl Library {
+    /// The watch history as it is now.
+    #[must_use]
+    pub fn watch_history(&self) -> WatchHistory {
+        WatchHistory(
+            self.titles
+                .iter()
+                .map(|t| (t.id.clone(), t.progress.clone(), t.last_watched_at))
+                .collect(),
+        )
+    }
+
+    /// Puts back the watch history from `saved`. A title added since keeps no
+    /// progress.
+    pub fn restore_watch_history(&mut self, saved: &WatchHistory) {
+        for title in &mut self.titles {
+            if let Some((_, progress, last)) = saved.0.iter().find(|(id, _, _)| *id == title.id) {
+                title.progress.clone_from(progress);
+                title.last_watched_at = *last;
+            } else {
+                title.progress.clear();
+                title.last_watched_at = 0;
+            }
+        }
+    }
 }
 
 #[expect(
@@ -918,6 +970,46 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_from_continue_lasts_until_played_again() {
+        let mut title = Title {
+            last_watched_at: 100,
+            ..Title::default()
+        };
+        assert!(!title.hidden_from_continue());
+        title.continue_hidden_at = 150;
+        assert!(title.hidden_from_continue());
+        title.last_watched_at = 200;
+        assert!(!title.hidden_from_continue());
+    }
+
+    #[test]
+    fn a_private_session_leaves_no_history() {
+        let mut lib = Library::default();
+        lib.titles.push(Title {
+            id: "tt1".to_owned(),
+            last_watched_at: 10,
+            ..Title::default()
+        });
+        let saved = lib.watch_history();
+        if let Some(t) = lib.title_mut("tt1") {
+            t.last_watched_at = 99;
+            t.progress.insert("1:1".to_owned(), Progress::default());
+        }
+        lib.titles.push(Title {
+            id: "tt2".to_owned(),
+            last_watched_at: 50,
+            progress: BTreeMap::from([("movie".to_owned(), Progress::default())]),
+            ..Title::default()
+        });
+        lib.restore_watch_history(&saved);
+        let t1 = lib.title("tt1").cloned().unwrap_or_default();
+        assert_eq!((t1.last_watched_at, t1.progress.len()), (10, 0));
+        // Added during the session: stays, without what was watched.
+        let t2 = lib.title("tt2").cloned().unwrap_or_default();
+        assert_eq!((t2.last_watched_at, t2.progress.len()), (0, 0));
+    }
     use crate::episode::order_episodes;
 
     fn videos(names: &[&str]) -> Vec<VideoFile> {

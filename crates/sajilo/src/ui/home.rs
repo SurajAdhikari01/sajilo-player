@@ -43,20 +43,24 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .titles
         .iter()
         .filter(|t| {
-            t.up_next.as_ref().is_some_and(|n| n.resume) && (!offline || t.bytes_on_disk > 0)
+            t.up_next.as_ref().is_some_and(|n| n.resume)
+                && !t.hidden_from_continue
+                && (!offline || t.bytes_on_disk > 0)
         })
         .collect();
     resume.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    poster_row(ui, "Continue watching", &resume, actions);
+    poster_row(ui, "Continue watching", &resume, true, actions);
     let mut next: Vec<&TitleView> = snap
         .titles
         .iter()
         .filter(|t| {
-            t.up_next.as_ref().is_some_and(|n| !n.resume) && (!offline || t.bytes_on_disk > 0)
+            t.up_next.as_ref().is_some_and(|n| !n.resume)
+                && !t.hidden_from_continue
+                && (!offline || t.bytes_on_disk > 0)
         })
         .collect();
     next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    poster_row(ui, "Next up", &next, actions);
+    poster_row(ui, "Next up", &next, true, actions);
     if !offline {
         upcoming(ui, &snap.upcoming, actions);
     }
@@ -70,7 +74,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         })
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
-    poster_row(ui, "Your watchlist", &watchlist, actions);
+    poster_row(ui, "Your watchlist", &watchlist, false, actions);
 
     for name in &snap.adding {
         indented(ui, |ui| {
@@ -147,7 +151,7 @@ pub fn show_kind(
         .filter(|t| t.kind == kind && (!offline || t.bytes_on_disk > 0))
         .collect();
     owned.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at.max(t.added_at)));
-    poster_row(ui, heading, &owned, actions);
+    poster_row(ui, heading, &owned, false, actions);
 
     if !offline {
         let width = super::posters::row_width(ui.available_width(), 20.0);
@@ -314,7 +318,15 @@ fn upcoming_day(ui: &mut Ui, when: &str, list: &[&UpcomingView], actions: &mut V
         });
 }
 
-fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
+/// A row of posters. `continuing` rows (Continue watching, Next up) let the
+/// viewer take a title off them from its right-click menu.
+fn poster_row(
+    ui: &mut Ui,
+    heading: &str,
+    titles: &[&TitleView],
+    continuing: bool,
+    actions: &mut Vec<Action>,
+) {
     if titles.is_empty() {
         return;
     }
@@ -325,6 +337,23 @@ fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut V
             let card = super::library::card_of(title);
             let response = super::posters::sized(ui, heading, &card, width);
             progress_under(ui, title, response.rect);
+            if continuing {
+                response.context_menu(|ui| {
+                    if ui
+                        .button(icons::with_label(
+                            Icon::EyeOff,
+                            "Remove from Continue watching",
+                        ))
+                        .on_hover_text("It comes back when you play it again")
+                        .clicked()
+                    {
+                        actions.push(Action::Send(
+                            torrent::controller::Command::HideFromContinue(title.id.clone()),
+                        ));
+                        ui.close();
+                    }
+                });
+            }
             if response.clicked() {
                 // Resume where it left off; else open it.
                 actions.push(if title.up_next.is_some() {
