@@ -147,7 +147,93 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
             super::theme::WARN,
         );
     }
+    info_card(ui, row, card, image, response.hovered());
     response
+}
+
+/// How long the pointer rests on a poster before its info card shows.
+const INFO_AFTER_SECS: f64 = 0.7;
+const INFO_WIDTH: f32 = 280.0;
+
+/// Whether the info card shows, `rested` seconds after the pointer came to
+/// rest on a poster.
+fn info_due(rested: Option<f64>) -> bool {
+    rested.is_some_and(|secs| secs >= INFO_AFTER_SECS)
+}
+
+/// The card beside a poster the pointer rests on: name, year, rating and
+/// what it's about.
+fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) {
+    let id = egui::Id::NULL.with(("poster-info-card", row, &card.id));
+    let now = ui.input(|i| i.time);
+    if !hovered {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return;
+    }
+    let since: f64 = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+    if !info_due(Some(now - since)) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(120));
+        return;
+    }
+    if card.overview.trim().is_empty() {
+        return;
+    }
+    let screen = ui.ctx().content_rect();
+    let left = if poster.right() + 12.0 + INFO_WIDTH <= screen.right() {
+        poster.right() + 12.0
+    } else {
+        poster.left() - 12.0 - INFO_WIDTH
+    };
+    egui::Area::new(id.with("area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pos2(left, poster.top()))
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .corner_radius(10)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(INFO_WIDTH - 24.0);
+                    ui.label(
+                        egui::RichText::new(&card.name)
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT),
+                    );
+                    let mut line = Vec::new();
+                    if let Some(year) = card.year {
+                        line.push(year.to_string());
+                    }
+                    line.push(
+                        match card.kind {
+                            TitleKind::Movie => "Film",
+                            TitleKind::Series => "Series",
+                        }
+                        .to_owned(),
+                    );
+                    if let Some(rating) = card.rating {
+                        line.push(format!("★ {}.{}", rating / 10, rating % 10));
+                    }
+                    ui.label(
+                        egui::RichText::new(line.join("  ·  "))
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    ui.add_space(6.0);
+                    let mut job = egui::text::LayoutJob::single_section(
+                        card.overview.trim().to_owned(),
+                        egui::TextFormat::simple(FontId::proportional(12.5), theme::TEXT_SOFT),
+                    );
+                    job.wrap = egui::text::TextWrapping {
+                        max_rows: 6,
+                        ..egui::text::TextWrapping::truncate_at_width(INFO_WIDTH - 24.0)
+                    };
+                    ui.label(job);
+                });
+        });
 }
 
 /// How many cards fit across `width`, with `gap` between them.
@@ -160,4 +246,16 @@ pub fn per_row(width: f32, gap: f32) -> usize {
     )]
     let count = ((width + gap) / (WIDTH + gap)).floor().max(1.0) as usize;
     count
+}
+
+#[cfg(test)]
+mod info_tests {
+    use super::info_due;
+
+    #[test]
+    fn the_info_card_waits_for_the_pointer_to_rest() {
+        assert!(!info_due(None));
+        assert!(!info_due(Some(0.2)));
+        assert!(info_due(Some(0.7)));
+    }
 }

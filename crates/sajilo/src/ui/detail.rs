@@ -529,6 +529,10 @@ fn header(
             profile_choice(ui, title, profiles, actions);
         }
     });
+    child.add_space(4.0);
+    child.horizontal_wrapped(|ui| {
+        extras_row(ui, title, &meta, actions);
+    });
     child.add_space(6.0);
     if !meta.overview.is_empty() {
         theme::expandable_text(
@@ -1030,6 +1034,102 @@ fn scope_of(code: i64) -> torrent::planner::GrabScope {
         torrent::planner::GrabScope::Next(usize::try_from(-code).unwrap_or(1))
     } else {
         torrent::planner::GrabScope::Season(u32::try_from(code).unwrap_or(1))
+    }
+}
+
+/// Genre chips, Remind me for the next episode not out yet, and Share.
+fn extras_row(
+    ui: &mut Ui,
+    title: &Title,
+    meta: &torrent::metadata::Metadata,
+    actions: &mut Vec<Action>,
+) {
+    for genre in &meta.genres {
+        let known = torrent::genres::named(genre);
+        let chip = theme::Btn::new(genre, theme::Kind::Chip)
+            .size(theme::Size::Chip)
+            .enabled(known.is_some())
+            .show(ui);
+        if chip.on_hover_text(format!("Browse {genre}")).clicked()
+            && let Some(known) = known
+        {
+            actions.push(Action::OpenGenre(known.name.to_owned()));
+        }
+    }
+    if let Some((key, day)) = next_unaired(meta) {
+        let on = title.reminders.contains(&key);
+        let when = torrent::calendar::label(day, torrent::calendar::today());
+        let label = torrent::controller::episode_label(&key);
+        let text = if on {
+            icons::with_label(Icon::BellRing, &format!("Reminding you · {label} {when}"))
+        } else {
+            icons::with_label(Icon::Bell, &format!("Remind me · {label} {when}"))
+        };
+        if theme::pill(ui, &text, on)
+            .on_hover_text("Get a notice in Sajilo the day this episode comes out.")
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SetReminder {
+                title: title.id.clone(),
+                video: key,
+                on: !on,
+            }));
+        }
+    }
+    let share = theme::pill(ui, &icons::with_label(Icon::Share2, "Share"), false)
+        .on_hover_text("Copy a link that opens this title in Sajilo, and a web link");
+    if share.clicked() {
+        ui.ctx()
+            .copy_text(share_text(&title.name, meta.year, &title.id));
+        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), ui.input(|i| i.time)));
+    }
+    let copied: Option<f64> = ui.data(|d| d.get_temp(egui::Id::NULL.with("share-copied")));
+    if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {
+        ui.label(RichText::new("Link copied").size(12.5).color(GOOD));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+/// The text Share copies: name, year, the app link and a web link.
+fn share_text(name: &str, year: Option<u16>, id: &str) -> String {
+    let mut text = year.map_or_else(|| name.to_owned(), |year| format!("{name} ({year})"));
+    text.push('\n');
+    text.push_str(&torrent::deeplink::title_link(id));
+    if let Some(web) = torrent::deeplink::web_link(id) {
+        text.push('\n');
+        text.push_str(&web);
+    }
+    text
+}
+
+/// The first episode that hasn't aired yet, and the day it airs.
+fn next_unaired(meta: &torrent::metadata::Metadata) -> Option<(String, i64)> {
+    let today = torrent::calendar::today();
+    meta.episodes
+        .iter()
+        .filter(|e| e.season > 0)
+        .filter_map(|e| {
+            let day = e.aired.as_deref().and_then(torrent::calendar::day_of)?;
+            (day > today).then(|| (episode_key(e.season, e.episode), day))
+        })
+        .min_by_key(|(_, day)| *day)
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::share_text;
+
+    #[test]
+    fn share_text_has_the_app_and_web_links() {
+        assert_eq!(
+            share_text("Dune", Some(2021), "tmdb:movie:438631"),
+            "Dune (2021)\nsajilo://title/tmdb:movie:438631\nhttps://www.themoviedb.org/movie/438631"
+        );
+        assert_eq!(
+            share_text("X", None, "kitsu:1"),
+            "X\nsajilo://title/kitsu:1"
+        );
     }
 }
 

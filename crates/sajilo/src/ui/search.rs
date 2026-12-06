@@ -80,20 +80,78 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
     });
 }
 
-/// Library titles whose name has every word of `query`, as typed, then what
+/// Edits (insertions, deletions, substitutions) between two words.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if ca == *cb {
+                diagonal
+            } else {
+                1 + diagonal.min(above).min(row[j])
+            };
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// How well `query` matches a title's `name`, forgiving typos; `None` when
+/// some typed word matches nothing. Higher is better.
+fn fuzzy_score(query: &str, name: &str) -> Option<u32> {
+    let wanted = words(query);
+    if wanted.is_empty() {
+        return None;
+    }
+    let have = words(name);
+    let mut score = 0;
+    for word in &wanted {
+        let best = have
+            .iter()
+            .filter_map(|h| {
+                let len = word.chars().count();
+                if h == word {
+                    Some(4)
+                } else if h.starts_with(word.as_str()) {
+                    Some(3)
+                } else if len >= 4 && h.contains(word.as_str()) {
+                    Some(2)
+                } else {
+                    let allowed = match len {
+                        0..=3 => 0,
+                        4..=7 => 1,
+                        _ => 2,
+                    };
+                    // A typo in a word, or in the part typed so far.
+                    let prefix: String = h.chars().take(len).collect();
+                    (allowed > 0
+                        && (edit_distance(word, h) <= allowed
+                            || edit_distance(word, &prefix) <= allowed))
+                        .then_some(1)
+                }
+            })
+            .max()?;
+        score += best;
+    }
+    Some(score)
+}
+
+/// Library titles matching `query` (typos forgiven), best first, then what
 /// TMDB and add-ons found, without repeats.
 fn found(snap: &Snapshot, query: &str) -> Vec<TitleCard> {
     let search = &snap.title_search;
-    let wanted = words(query);
-    let mut cards: Vec<TitleCard> = snap
+    let mut scored: Vec<(u32, TitleCard)> = snap
         .titles
         .iter()
         .map(library::card_of)
-        .filter(|c| {
-            let name = words(&c.name);
-            !wanted.is_empty() && wanted.iter().all(|w| name.contains(w))
-        })
+        .filter_map(|c| Some((fuzzy_score(query, &c.name)?, c)))
         .collect();
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let mut cards: Vec<TitleCard> = scored.into_iter().map(|(_, c)| c).collect();
     let mut seen = Owned::default();
     for card in &cards {
         seen.insert(card);
@@ -180,6 +238,43 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                 .size(12.5)
                 .color(MUTED),
         );
+    }
+    if let Some(genre) = &search.genre {
+        ui.add_space(10.0);
+        if theme::pill(
+            ui,
+            &icons::with_label(Icon::Tags, &format!("Browse {genre}")),
+            false,
+        )
+        .on_hover_text("Popular films and series in this genre")
+        .clicked()
+        {
+            actions.push(Action::OpenGenre(genre.clone()));
+        }
+    }
+    for person in &search.people {
+        ui.add_space(18.0);
+        ui.label(
+            RichText::new(format!(
+                "{} {}",
+                if person.known_for == "Acting" || person.known_for.is_empty() {
+                    "With"
+                } else {
+                    "By"
+                },
+                person.name
+            ))
+            .size(17.0)
+            .strong(),
+        );
+        ui.add_space(6.0);
+        super::carousel::show(ui, ("search-person", &person.name), 0.0, 120.0, |ui| {
+            for card in &person.titles {
+                if super::posters::sized(ui, "person", card, super::posters::WIDTH).clicked() {
+                    actions.push(Action::OpenTitle(Box::new(card.clone())));
+                }
+            }
+        });
     }
     ui.add_space(14.0);
     let gap = 18.0;
@@ -342,4 +437,23 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
 
 const fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_search_forgives_typos() {
+        assert!(fuzzy_score("breaking", "Breaking Bad").is_some());
+        assert!(fuzzy_score("braking bad", "Breaking Bad").is_some());
+        assert!(fuzzy_score("severence", "Severance").is_some());
+        assert!(fuzzy_score("sev", "Severance").is_some());
+        assert!(fuzzy_score("xyz", "Severance").is_none());
+        assert!(fuzzy_score("bad", "The Office").is_none());
+        assert!(
+            fuzzy_score("office", "The Office") > fuzzy_score("ofice", "The Office"),
+            "exact beats a typo"
+        );
+    }
 }

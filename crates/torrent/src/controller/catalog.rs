@@ -28,6 +28,7 @@ impl Controller {
         self.title_search = TitleSearchView {
             query: query.clone(),
             loading: !query.is_empty(),
+            genre: crate::genres::named(&query).map(|g| g.name.to_owned()),
             ..TitleSearchView::default()
         };
         if query.is_empty() {

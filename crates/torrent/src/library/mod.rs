@@ -344,6 +344,9 @@ pub struct Title {
     /// When it was followed, in seconds since the Unix epoch.
     #[serde(skip_serializing_if = "is_zero")]
     pub followed_at: u64,
+    /// Episodes (video keys) the viewer asked to be told about once they air.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub reminders: BTreeSet<String>,
     /// When its episode list was last refreshed for following; 0 if never.
     #[serde(skip_serializing_if = "is_zero")]
     pub checked_at: u64,

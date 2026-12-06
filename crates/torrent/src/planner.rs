@@ -524,6 +524,17 @@ pub fn expires_label(until: u64, now: u64) -> String {
     }
 }
 
+/// The reminders due today: episodes (`key`, the day they air) that have aired.
+/// Unknown days are never due.
+#[must_use]
+pub fn due_reminders<'a>(reminders: &[(&'a str, Option<i64>)], today: i64) -> Vec<&'a str> {
+    reminders
+        .iter()
+        .filter(|(_, day)| day.is_some_and(|d| d <= today))
+        .map(|(key, _)| *key)
+        .collect()
+}
+
 /// The id of the built-in profile, used when a title has none of its own.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -1635,6 +1646,13 @@ mod download_tests {
         );
         let all = downloads_to_run(&queue, 0);
         assert!(all.contains("c") && !all.contains("paused"));
+    }
+
+    #[test]
+    fn reminders_come_due_once_aired() {
+        let reminders = [("1:1", Some(10)), ("1:2", Some(11)), ("1:3", None)];
+        assert_eq!(due_reminders(&reminders, 10), ["1:1"]);
+        assert_eq!(due_reminders(&reminders, 99), ["1:1", "1:2"]);
     }
 
     #[test]

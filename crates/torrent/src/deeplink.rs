@@ -1,0 +1,191 @@
+//! `sajilo://` links: to share a title, a moment in a video, or (later) a
+//! watch party, and to open them again from the browser or another app.
+//!
+//! - `sajilo://title/<id>` opens a title's page.
+//! - `sajilo://watch/<id>?v=<video>&t=<seconds>` opens it and plays a video
+//!   from a moment (`v` is `1:2` or `movie`; both optional).
+//! - `sajilo://party/<code>` joins a watch party.
+
+use std::fmt::Write as _;
+
+/// The scheme, without `://`.
+pub const SCHEME: &str = "sajilo";
+
+/// What a link asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeepLink {
+    /// Open a title's page.
+    Title(String),
+    /// Play a title's video from a moment.
+    Watch {
+        /// Title id.
+        title: String,
+        /// Video key; `None` plays what's up next.
+        video: Option<String>,
+        /// Seconds from the start.
+        at: Option<f64>,
+    },
+    /// Join a watch party.
+    Party(String),
+}
+
+/// A link to a title's page.
+#[must_use]
+pub fn title_link(id: &str) -> String {
+    format!("{SCHEME}://title/{}", encode(id))
+}
+
+/// A link that plays `video` of a title from `at` seconds.
+#[must_use]
+pub fn watch_link(id: &str, video: Option<&str>, at: Option<f64>) -> String {
+    let mut link = format!("{SCHEME}://watch/{}", encode(id));
+    let mut query = Vec::new();
+    if let Some(video) = video {
+        query.push(format!("v={}", encode(video)));
+    }
+    if let Some(at) = at.filter(|t| t.is_finite() && *t >= 1.0) {
+        query.push(format!("t={}", at.floor()));
+    }
+    if !query.is_empty() {
+        link.push('?');
+        link.push_str(&query.join("&"));
+    }
+    link
+}
+
+/// A web page for the title, for people without Sajilo: TMDB or `IMDb`.
+#[must_use]
+pub fn web_link(id: &str) -> Option<String> {
+    if let Some(rest) = id.strip_prefix("tmdb:") {
+        let (kind, number) = rest.split_once(':')?;
+        let kind = if kind == "movie" { "movie" } else { "tv" };
+        return Some(format!("https://www.themoviedb.org/{kind}/{number}"));
+    }
+    id.starts_with("tt")
+        .then(|| format!("https://www.imdb.com/title/{id}/"))
+}
+
+/// Reads a `sajilo://` link; `None` for anything else.
+#[must_use]
+pub fn parse(link: &str) -> Option<DeepLink> {
+    let rest = link.trim().strip_prefix(SCHEME)?.strip_prefix("://")?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (kind, id) = path.trim_end_matches('/').split_once('/')?;
+    let id = decode(id)?;
+    if id.is_empty() {
+        return None;
+    }
+    let param = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| decode(value))
+            .filter(|v| !v.is_empty())
+    };
+    match kind {
+        "title" => Some(DeepLink::Title(id)),
+        "watch" => Some(DeepLink::Watch {
+            title: id,
+            video: param("v"),
+            at: param("t")
+                .and_then(|t| t.parse::<f64>().ok())
+                .filter(|t| t.is_finite() && *t >= 0.0),
+        }),
+        "party" => Some(DeepLink::Party(id)),
+        _ => None,
+    }
+}
+
+/// Percent-encodes what isn't safe in a link's path or query; `:` stays.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            let _infallible = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_round_trip() {
+        let title = title_link("tmdb:tv:1399");
+        assert_eq!(title, "sajilo://title/tmdb:tv:1399");
+        assert_eq!(
+            parse(&title),
+            Some(DeepLink::Title("tmdb:tv:1399".to_owned()))
+        );
+        let watch = watch_link("tt0944947", Some("1:2"), Some(754.6));
+        assert_eq!(watch, "sajilo://watch/tt0944947?v=1:2&t=754");
+        assert_eq!(
+            parse(&watch),
+            Some(DeepLink::Watch {
+                title: "tt0944947".to_owned(),
+                video: Some("1:2".to_owned()),
+                at: Some(754.0),
+            })
+        );
+        assert_eq!(
+            parse("sajilo://party/ABC123/"),
+            Some(DeepLink::Party("ABC123".to_owned()))
+        );
+        let odd = title_link("addon id/with space");
+        assert_eq!(
+            parse(&odd),
+            Some(DeepLink::Title("addon id/with space".to_owned()))
+        );
+    }
+
+    #[test]
+    fn ignores_what_isnt_a_sajilo_link() {
+        assert_eq!(parse("magnet:?xt=urn:btih:abc"), None);
+        assert_eq!(parse("https://example.com/title/x"), None);
+        assert_eq!(parse("sajilo://title/"), None);
+        assert_eq!(parse("sajilo://nothing/x"), None);
+        assert_eq!(
+            parse("sajilo://watch/tt1?t=abc"),
+            Some(DeepLink::Watch {
+                title: "tt1".to_owned(),
+                video: None,
+                at: None,
+            })
+        );
+    }
+
+    #[test]
+    fn web_links_for_people_without_the_app() {
+        assert_eq!(
+            web_link("tmdb:movie:603").as_deref(),
+            Some("https://www.themoviedb.org/movie/603")
+        );
+        assert_eq!(
+            web_link("tt0133093").as_deref(),
+            Some("https://www.imdb.com/title/tt0133093/")
+        );
+        assert_eq!(web_link("kitsu:1"), None);
+    }
+}

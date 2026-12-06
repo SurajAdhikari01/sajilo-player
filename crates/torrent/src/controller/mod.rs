@@ -7,6 +7,7 @@
 
 mod addons;
 mod auto_subtitles;
+mod browse;
 mod cast;
 mod catalog;
 mod downloads;
@@ -40,10 +41,10 @@ use crate::subtitles::{self, SubtitleHit};
 
 pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
-    DetailView, DiscoverView, EpisodeView, FileChoice, HISTORY_SECS, LabView, LoadingPhase,
-    LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView, Snapshot,
-    StreamRequest, StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView,
-    TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
+    DetailView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS, LabView,
+    LoadingPhase, LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView,
+    Snapshot, StreamRequest, StreamsView, SubtitleSearchView, SwarmSample, TitleList,
+    TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -93,6 +94,14 @@ enum CatalogReply {
     Streams(String, String, u64, crate::streams::Found),
     Titles(String, crate::discovery::Found),
     TitleDetails(String, anyhow::Result<Box<crate::library::Title>>),
+    /// A genre's films and series.
+    Genre(
+        String,
+        anyhow::Result<(
+            Vec<crate::discovery::TitleCard>,
+            Vec<crate::discovery::TitleCard>,
+        )>,
+    ),
     /// A followed series' details, refreshed in the background.
     FollowRefresh(String, anyhow::Result<Box<crate::library::Title>>),
     AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
@@ -235,6 +244,7 @@ pub async fn run(
         streams: StreamsView::default(),
         title_search: TitleSearchView::default(),
         detail: DetailView::default(),
+        genre: GenreView::default(),
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
         stream_targets: HashMap::new(),
@@ -341,6 +351,7 @@ fn is_temp_torrent(name: &str) -> bool {
 struct Controller {
     title_search: TitleSearchView,
     detail: DetailView,
+    genre: GenreView,
     addon_shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
     addon_shelves_loading: bool,
     streams: StreamsView,
@@ -625,6 +636,8 @@ impl Controller {
             Command::PauseDownload { id, paused } => self.pause_download(&id, paused).await?,
             Command::MoveDownload { id, to } => self.move_download(&id, to).await?,
             Command::DeleteDownload(id) => self.delete_download(&id).await?,
+            Command::OpenGenre(name) => self.open_genre(&name),
+            Command::SetReminder { title, video, on } => self.set_reminder(&title, &video, on),
             Command::DownloadEpisodes { title, scope } => {
                 self.download_episodes(&title, scope);
                 self.last_space_check = None;
@@ -1048,6 +1061,7 @@ impl Controller {
             self.title_search.loading = false;
             self.title_search.results = found.results;
             self.title_search.failures = found.failures;
+            self.title_search.people = found.people;
         }
     }
 
@@ -1103,6 +1117,10 @@ impl Controller {
             }
             CatalogReply::TitleDetails(id, found) => {
                 self.title_details(&id, found);
+                return Ok(());
+            }
+            CatalogReply::Genre(name, found) => {
+                self.genre_found(&name, found);
                 return Ok(());
             }
             CatalogReply::FollowRefresh(id, found) => {
@@ -1168,6 +1186,7 @@ impl Controller {
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)
+            | CatalogReply::Genre(..)
             | CatalogReply::FollowRefresh(..)
             | CatalogReply::AddonShelves(..)
             | CatalogReply::StreamLink(..)
@@ -1190,6 +1209,7 @@ impl Controller {
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();
             self.check_offline_expiry();
+            self.check_reminders();
             self.clean_cache().await?;
         }
         if self
@@ -1368,7 +1388,8 @@ async fn test_addon(addon: &crate::addon::store::InstalledAddon) -> Result<Strin
 }
 
 /// `4:2` → `S04E02`; `movie` → `the film`; anything else as is.
-fn episode_label(video_key: &str) -> String {
+#[must_use]
+pub fn episode_label(video_key: &str) -> String {
     crate::library::parse_episode_key(video_key).map_or_else(
         || {
             if video_key == crate::library::MOVIE_KEY {

@@ -204,6 +204,167 @@ struct MultiHit {
     vote_average: Option<f32>,
     #[serde(default)]
     known_for: Vec<Self>,
+    #[serde(default)]
+    popularity: f32,
+    /// A person's portrait.
+    profile_path: Option<String>,
+    /// What a person is known for: `Acting`, `Directing`.
+    known_for_department: Option<String>,
+}
+
+/// Someone found by a search, with what they made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Person {
+    /// Their name.
+    pub name: String,
+    /// Portrait URL.
+    pub photo: Option<String>,
+    /// `Acting`, `Directing`, …
+    pub known_for: String,
+    /// Their films and series, most popular first.
+    pub titles: Vec<TitleCard>,
+}
+
+#[derive(Deserialize)]
+struct PeopleResponse {
+    #[serde(default)]
+    results: Vec<MultiHit>,
+}
+
+#[derive(Deserialize)]
+struct CreditsResponse {
+    #[serde(default)]
+    cast: Vec<MultiHit>,
+    #[serde(default)]
+    crew: Vec<CrewHit>,
+}
+
+#[derive(Deserialize)]
+struct CrewHit {
+    #[serde(default)]
+    job: String,
+    #[serde(flatten)]
+    hit: MultiHit,
+}
+
+/// How many people a search shows.
+const PEOPLE_SHOWN: usize = 2;
+/// How many of someone's titles are shown.
+const FILMOGRAPHY_SHOWN: usize = 30;
+
+/// The people a TMDB person search found worth showing: those whose name has
+/// every word of the query, most popular first.
+fn people_matching(query: &str, hits: Vec<MultiHit>) -> Vec<MultiHit> {
+    let wanted = crate::indexer::aggregate::words(query);
+    let mut people: Vec<MultiHit> = hits
+        .into_iter()
+        .filter(|h| {
+            let name = crate::indexer::aggregate::words(h.name.as_deref().unwrap_or_default());
+            !wanted.is_empty() && wanted.iter().all(|w| name.contains(w))
+        })
+        .collect();
+    people.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+    people.truncate(PEOPLE_SHOWN);
+    people
+}
+
+/// Someone's films and series: roles, or for directors and writers what they
+/// made; once each, most popular first.
+fn filmography(credits: CreditsResponse, department: &str) -> Vec<TitleCard> {
+    let behind_camera = department != "Acting";
+    let mut hits: Vec<MultiHit> = credits.cast;
+    if behind_camera || hits.is_empty() {
+        hits.extend(
+            credits
+                .crew
+                .into_iter()
+                .filter(|c| {
+                    matches!(
+                        c.job.as_str(),
+                        "Director" | "Writer" | "Screenplay" | "Creator" | "Executive Producer"
+                    )
+                })
+                .map(|c| c.hit),
+        );
+    }
+    hits.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+    let mut seen = std::collections::HashSet::new();
+    hits.into_iter()
+        .filter(|h| seen.insert((h.media_type.clone(), h.id)))
+        .filter_map(|h| card_from_hit(h, None))
+        .take(FILMOGRAPHY_SHOWN)
+        .collect()
+}
+
+/// People on TMDB matching `query`, with their films and series.
+///
+/// # Errors
+/// Fails on network errors or a rejected key.
+pub async fn search_people(api_key: &str, query: &str) -> anyhow::Result<Vec<Person>> {
+    let request = client()?
+        .get(format!("{}/search/person", metadata::API))
+        .query(&[("query", query), ("include_adult", "false")]);
+    let body: PeopleResponse = metadata::authorize(request, api_key)
+        .send()
+        .await
+        .context("contacting TMDB")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB's answer")?;
+    let mut people = Vec::new();
+    for hit in people_matching(query, body.results) {
+        let request = client()?.get(format!(
+            "{}/person/{}/combined_credits",
+            metadata::API,
+            hit.id
+        ));
+        let credits: CreditsResponse = metadata::authorize(request, api_key)
+            .send()
+            .await
+            .context("contacting TMDB")?
+            .error_for_status()?
+            .json()
+            .await
+            .context("reading TMDB's answer")?;
+        let department = hit.known_for_department.clone().unwrap_or_default();
+        let titles = filmography(credits, &department);
+        if titles.is_empty() {
+            continue;
+        }
+        people.push(Person {
+            name: hit.name.clone().unwrap_or_default(),
+            photo: hit
+                .profile_path
+                .as_ref()
+                .map(|p| format!("{}/w185{p}", metadata::IMAGES)),
+            known_for: department,
+            titles,
+        });
+    }
+    Ok(people)
+}
+
+/// A genre's popular films and series on TMDB.
+///
+/// # Errors
+/// Fails when both lists fail, with the first error.
+pub async fn genre_titles(
+    api_key: &str,
+    genre: &crate::genres::Genre,
+    kids: bool,
+) -> anyhow::Result<(Vec<TitleCard>, Vec<TitleCard>)> {
+    let list = |media: &'static str| async move {
+        match crate::genres::discover_path(genre, media, kids) {
+            Some(path) => tmdb_list(api_key, &path, media).await,
+            None => Ok(Vec::new()),
+        }
+    };
+    let (films, series) = tokio::join!(list("movie"), list("tv"));
+    match (films, series) {
+        (Err(e), Err(_)) => Err(e),
+        (films, series) => Ok((films.unwrap_or_default(), series.unwrap_or_default())),
+    }
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
@@ -281,11 +442,32 @@ pub struct Found {
     pub results: Vec<TitleCard>,
     /// Sources that failed, with why.
     pub failures: Vec<(String, String)>,
+    /// People whose name matches, with what they made.
+    pub people: Vec<Person>,
 }
 
-/// Searches TMDB (when there is a key) and every add-on catalog that takes a
-/// search, at once.
+/// Searches TMDB (when there is a key) for titles and people, and every
+/// add-on catalog that takes a search, at once.
 pub async fn search(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -> Found {
+    let people = async {
+        let Some(key) = tmdb_key.as_deref() else {
+            return Vec::new();
+        };
+        match tokio::time::timeout(TIMEOUT, search_people(key, query)).await {
+            Ok(Ok(people)) => people,
+            Ok(Err(e)) => {
+                tracing::warn!(error = format!("{e:#}"), "people search");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+    let (mut found, people) = tokio::join!(search_titles(tmdb_key.clone(), addons, query), people);
+    found.people = people;
+    found
+}
+
+async fn search_titles(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -> Found {
     let mut jobs: tokio::task::JoinSet<(usize, String, Result<Vec<TitleCard>, String>)> =
         tokio::task::JoinSet::new();
     if let Some(key) = tmdb_key {
@@ -946,6 +1128,35 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_search_keeps_matching_names_and_their_best_known_work() -> anyhow::Result<()> {
+        let people: PeopleResponse = serde_json::from_str(
+            r#"{"results": [
+                {"id": 1, "name": "Tom Hanks", "popularity": 50.0, "known_for_department": "Acting"},
+                {"id": 2, "name": "Tom Hardy", "popularity": 60.0},
+                {"id": 3, "name": "Colin Hanks", "popularity": 10.0}
+            ]}"#,
+        )?;
+        let found = people_matching("tom hanks", people.results);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, 1);
+        let credits: CreditsResponse = serde_json::from_str(
+            r#"{"cast": [
+                {"id": 13, "media_type": "movie", "title": "Forrest Gump", "popularity": 40.0},
+                {"id": 862, "media_type": "movie", "title": "Toy Story", "popularity": 90.0},
+                {"id": 13, "media_type": "movie", "title": "Forrest Gump", "popularity": 40.0}
+            ], "crew": [
+                {"id": 5, "media_type": "movie", "title": "That Thing You Do!", "job": "Director", "popularity": 5.0}
+            ]}"#,
+        )?;
+        let names: Vec<String> = filmography(credits, "Acting")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["Toy Story", "Forrest Gump"]);
+        Ok(())
+    }
 
     #[test]
     fn reads_ratings_and_genres_from_tmdb_details() -> anyhow::Result<()> {

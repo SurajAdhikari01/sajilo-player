@@ -172,6 +172,17 @@ pub enum Command {
     },
     /// Delete a download and its files; its title and what was watched stay.
     DeleteDownload(String),
+    /// Open a genre's page, fetching its popular films and series.
+    OpenGenre(String),
+    /// Ask to be told when an episode airs, or stop asking.
+    SetReminder {
+        /// Title id.
+        title: String,
+        /// Video key.
+        video: String,
+        /// On or off.
+        on: bool,
+    },
     /// Download a season, or the next few episodes, of a series.
     DownloadEpisodes {
         /// Title id.
@@ -417,6 +428,25 @@ pub struct TitleSearchView {
     pub results: Vec<crate::discovery::TitleCard>,
     /// Sources that failed, with why.
     pub failures: Vec<(String, String)>,
+    /// People whose name matches, with their films and series.
+    pub people: Vec<crate::discovery::Person>,
+    /// The genre the query names, for a link to its page.
+    pub genre: Option<String>,
+}
+
+/// A genre's page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GenreView {
+    /// Genre name; empty before one is opened.
+    pub name: String,
+    /// Its lists are being fetched.
+    pub loading: bool,
+    /// Popular films.
+    pub films: Vec<crate::discovery::TitleCard>,
+    /// Popular series.
+    pub series: Vec<crate::discovery::TitleCard>,
+    /// Why they couldn't be fetched.
+    pub error: Option<String>,
 }
 
 /// The title page being shown.
@@ -854,6 +884,8 @@ pub struct Snapshot {
     pub choosing: Vec<FileChoice>,
     /// Free bytes on the download drive, when known.
     pub free_space: Option<u64>,
+    /// The genre page.
+    pub genre: GenreView,
     /// The opening and end credits of what is playing, from its chapters.
     pub marks: crate::player::Marks,
     /// Something done for the viewer that they may want to undo.
@@ -1164,6 +1196,7 @@ impl Controller {
             cast: self.cast.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             free_space: self.free_space,
+            genre: self.genre.clone(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),
             subtitle_style: self.library.subtitle_style_for(playing_title.as_deref()),

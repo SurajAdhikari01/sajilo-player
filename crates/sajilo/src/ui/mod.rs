@@ -6,6 +6,7 @@ mod detail;
 mod discover;
 mod downloads;
 mod episode_tile;
+mod genre;
 mod home;
 pub mod icons;
 mod launch;
@@ -55,6 +56,8 @@ pub enum Action {
     RetryLaunch,
     /// Open a title's page.
     OpenTitle(Box<torrent::discovery::TitleCard>),
+    /// Open a genre's page.
+    OpenGenre(String),
     QuickPlay(Box<torrent::discovery::TitleCard>),
     /// Search titles or an actor's filmography.
     SearchTitles(String),
@@ -225,6 +228,8 @@ enum Screen {
     Search,
     Library,
     Settings,
+    /// A genre's page, by name.
+    Genre(String),
 }
 
 impl Screen {
@@ -244,6 +249,7 @@ impl Screen {
             Self::Search => "search".to_owned(),
             Self::Library => "library".to_owned(),
             Self::Settings => "settings".to_owned(),
+            Self::Genre(name) => format!("genre:{name}"),
         }
     }
 }
@@ -977,6 +983,10 @@ impl SajiloApp {
                     },
                 )));
             }
+            Action::OpenGenre(name) => {
+                self.go(Screen::Genre(name.clone()));
+                self.send(Command::OpenGenre(name));
+            }
             Action::OpenTitle(card) => {
                 self.screen = Screen::Detail(card.id.clone());
                 self.send(Command::PrewarmTitle(card.clone()));
@@ -1432,6 +1442,7 @@ impl SajiloApp {
                         Screen::Library => "Library",
                         Screen::Search => "Search",
                         Screen::Settings => "Settings",
+                        Screen::Genre(_) => "Genre",
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
                     ui.label(RichText::new(label).size(18.0).strong().color(TEXT));
@@ -3189,6 +3200,7 @@ impl SajiloApp {
                                 detail::show(ui, &snap, id, detail_focus, &mut actions);
                             }
                             Screen::Library => library::show(ui, &snap, &mut actions),
+                            Screen::Genre(name) => genre::show(ui, &snap, name, &mut actions),
                             Screen::Tv => {}
                             Screen::Settings => {
                                 if let Some(draft) = settings_draft.as_mut() {
