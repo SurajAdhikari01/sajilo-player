@@ -35,6 +35,8 @@ pub struct Release {
     pub page_url: String,
     /// Download URL of this platform's package.
     pub asset_url: String,
+    /// Expected byte size of the release asset (0 when unknown).
+    pub size: u64,
 }
 
 #[derive(Deserialize)]
@@ -51,10 +53,12 @@ struct GithubRelease {
     assets: Vec<GithubAsset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: u64,
 }
 
 /// The end of this platform's package name in a release, if releases have one.
@@ -63,7 +67,7 @@ pub const fn asset_suffix() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("-macos-arm64.zip")
     } else if cfg!(all(windows, target_arch = "x86_64")) {
-        Some("-windows-x64.zip")
+        Some(".exe")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("-linux-x64.tar.gz")
     } else {
@@ -126,15 +130,25 @@ fn pick(current: &str, suffix: &str, release: GithubRelease) -> Option<Release> 
     if release.draft || release.prerelease || !is_newer(current, &release.tag_name) {
         return None;
     }
-    let asset = release
-        .assets
-        .into_iter()
-        .find(|a| a.name.ends_with(suffix))?;
+    let asset = if suffix == ".exe" {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.starts_with("Sajilo-Setup-") && a.name.ends_with(".exe"))
+            .or_else(|| release.assets.iter().find(|a| a.name.ends_with("-windows-x64.zip")))
+            .cloned()?
+    } else {
+        release
+            .assets
+            .into_iter()
+            .find(|a| a.name.ends_with(suffix))?
+    };
     Some(Release {
         version: release.tag_name.trim_start_matches('v').to_owned(),
         notes: release.body.unwrap_or_default(),
         page_url: release.html_url,
         asset_url: asset.browser_download_url,
+        size: asset.size,
     })
 }
 
@@ -185,7 +199,26 @@ pub async fn download_and_install(release: &Release) -> anyhow::Result<Installed
         .bytes()
         .await
         .context("downloading the update")?;
+    if release.size > 0 && bytes.len() as u64 != release.size {
+        bail!(
+            "downloaded size mismatch: got {} bytes, expected {}",
+            bytes.len(),
+            release.size
+        );
+    }
     std::fs::write(&archive, &bytes).context("saving the update")?;
+    if cfg!(windows) && name.to_ascii_lowercase().ends_with(".exe") {
+        return Ok(Installed {
+            program: archive,
+            args: vec![
+                "/VERYSILENT".to_owned(),
+                "/SUPPRESSMSGBOXES".to_owned(),
+                "/NORESTART".to_owned(),
+                "/CLOSEAPPLICATIONS".to_owned(),
+                "/RESTARTAPPLICATIONS".to_owned(),
+            ],
+        });
+    }
     let unpacked = work.join("unpacked");
     std::fs::create_dir_all(&unpacked)?;
     let installed = tokio::task::spawn_blocking(move || {
@@ -395,6 +428,7 @@ mod tests {
                 .map(|n| GithubAsset {
                     name: (*n).into(),
                     browser_download_url: format!("https://example.invalid/{n}"),
+                    size: 0,
                 })
                 .collect(),
         }
@@ -404,14 +438,15 @@ mod tests {
     fn picks_this_platforms_package_of_a_newer_release() {
         let assets = [
             "Sajilo-v0.2.0-macos-arm64.zip",
+            "Sajilo-Setup-0.2.0.exe",
             "Sajilo-v0.2.0-windows-x64.zip",
         ];
-        let found = pick("0.1.0", "-windows-x64.zip", release("v0.2.0", &assets));
+        let found = pick("0.1.0", ".exe", release("v0.2.0", &assets));
         assert_eq!(
             found.map(|r| (r.version, r.asset_url)),
             Some((
                 "0.2.0".into(),
-                "https://example.invalid/Sajilo-v0.2.0-windows-x64.zip".into()
+                "https://example.invalid/Sajilo-Setup-0.2.0.exe".into()
             ))
         );
         assert!(pick("0.2.0", "-windows-x64.zip", release("v0.2.0", &assets)).is_none());

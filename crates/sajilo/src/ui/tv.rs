@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    vec2,
+    self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, TextEdit, Ui, vec2,
 };
 use torrent::controller::{Command, Snapshot, TvChannelView};
 use torrent::iptv::IptvSource;
@@ -13,13 +12,13 @@ use super::Action;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
 use super::theme::{
-    self, ACCENT, BORDER, ERROR, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN,
+    self, ACCENT, BORDER, ERROR, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN,
 };
 
-const CARD_MIN_WIDTH: f32 = 260.0;
+const CARD_MIN_WIDTH: f32 = 250.0;
 const CARD_MAX_WIDTH: f32 = 380.0;
-const CARD_HEIGHT: f32 = 96.0;
-const GAP: f32 = 16.0;
+const CARD_HEIGHT: f32 = 76.0;
+const GAP: f32 = 14.0;
 const PROBE_LIMIT: usize = 48;
 
 /// Which subset of channels is shown.
@@ -77,14 +76,27 @@ pub fn show(
             .mul_add(-MARGIN, ui.available_width())
             .clamp(320.0, 960.0);
         let stage_h = (stage_w * 9.0 / 16.0).min(480.0);
+        let has_fresh = video.texture.is_some();
+        let live_fade = ui.ctx().animate_bool_with_time(
+            ui.scope_id().with("tv-live-fade"),
+            has_fresh,
+            0.18,
+        );
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.add_space(((ui.available_width() - stage_w) / 2.0).max(MARGIN));
+            let left_pad = ((ui.available_width() - stage_w) / 2.0).max(MARGIN);
+            ui.add_space(left_pad);
+            let stage_rect = Rect::from_min_size(ui.cursor().min, vec2(stage_w, stage_h));
             actions.extend(
                 player_view::show(ui, video, vec2(stage_w, stage_h), false, false)
                     .into_iter()
                     .map(Action::Video),
             );
+            if live_fade < 1.0
+                && let Some(ch) = snap.now_playing_live.as_ref()
+            {
+                paint_channel_loading(ui, stage_rect, ch, 1.0 - live_fade);
+            }
         });
     }
 
@@ -124,11 +136,25 @@ pub fn show(
     }
 
     let has_offline = snap.tv.channels.iter().any(|ch| ch.offline);
-    header(ui, snap, &cache.filtered_indices, has_offline, actions);
+    ui.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::NULL.with("tv-filtered-count"),
+            cache.filtered_indices.len(),
+        );
+    });
     errors_banner(ui, snap);
 
     let prev_country = filter.country.clone();
-    filter_bar(ui, snap, &mut filter, &cache.countries, &cache.categories);
+    filter_bar(
+        ui,
+        snap,
+        &mut filter,
+        &cache.countries,
+        &cache.categories,
+        &cache.filtered_indices,
+        has_offline,
+        actions,
+    );
     if filter.country != prev_country {
         let mut settings = (*snap.settings).clone();
         settings.tv_country.clone_from(&filter.country);
@@ -251,104 +277,6 @@ fn add_source(snap: &Snapshot, source: IptvSource, actions: &mut Vec<Action>) {
     actions.push(Action::Send(Command::LoadIptv { refresh: true }));
 }
 
-fn header(
-    ui: &mut Ui,
-    snap: &Snapshot,
-    filtered: &[usize],
-    has_offline: bool,
-    actions: &mut Vec<Action>,
-) {
-    ui.add_space(28.0);
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        ui.label(RichText::new("Live TV").size(28.0).strong());
-        ui.add_space(10.0);
-
-        let total = snap.tv.channels.len();
-        let count_text = if filtered.len() == total {
-            format!("{total} channels")
-        } else {
-            format!("{} of {total} channels", filtered.len())
-        };
-        ui.label(RichText::new(count_text).size(13.5).color(MUTED));
-
-        if snap.tv.loading || snap.tv.probing {
-            ui.add_space(8.0);
-            ui.add(egui::Spinner::new().size(15.0));
-            let status = if snap.tv.loading {
-                "Loading…"
-            } else {
-                "Checking…"
-            };
-            ui.label(RichText::new(status).size(12.5).color(MUTED));
-        }
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(MARGIN);
-
-            let refresh_btn = ui.add_enabled(
-                !snap.tv.loading,
-                egui::Button::new(
-                    RichText::new(icons::with_label(Icon::RefreshCw, "Refresh")).size(13.0),
-                )
-                .fill(SURFACE)
-                .stroke(Stroke::new(1.0, BORDER))
-                .corner_radius(16)
-                .min_size(vec2(0.0, 32.0)),
-            );
-            if refresh_btn
-                .on_hover_text("Reload channels from configured IPTV sources")
-                .clicked()
-            {
-                actions.push(Action::Send(Command::LoadIptv { refresh: true }));
-            }
-
-            let probe_btn = ui.add_enabled(
-                !snap.tv.probing && !filtered.is_empty(),
-                egui::Button::new(
-                    RichText::new(icons::with_label(Icon::Zap, "Check playable")).size(13.0),
-                )
-                .fill(SURFACE)
-                .stroke(Stroke::new(1.0, BORDER))
-                .corner_radius(16)
-                .min_size(vec2(0.0, 32.0)),
-            );
-            if probe_btn
-                .on_hover_text("Probe up to 48 visible channels to see which streams are live")
-                .clicked()
-            {
-                let visible_ids: Vec<String> = filtered
-                    .iter()
-                    .take(PROBE_LIMIT)
-                    .filter_map(|&idx| snap.tv.channels.get(idx).map(|ch| ch.id.clone()))
-                    .collect();
-                actions.push(Action::Send(Command::ProbeIptv(visible_ids)));
-            }
-
-            if has_offline {
-                let retry_btn = ui.add(
-                    egui::Button::new(
-                        RichText::new(icons::with_label(Icon::RotateCcw, "Retry offline"))
-                            .size(13.0),
-                    )
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(16)
-                    .min_size(vec2(0.0, 32.0)),
-                );
-                if retry_btn
-                    .on_hover_text(
-                        "Clear offline marks so previously failed channels can be retried",
-                    )
-                    .clicked()
-                {
-                    actions.push(Action::Send(Command::ClearIptvOffline));
-                }
-            }
-        });
-    });
-}
-
 fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
     if snap.tv.errors.is_empty() {
         return;
@@ -374,54 +302,68 @@ fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
 
 fn filter_bar(
     ui: &mut Ui,
-    _snap: &Snapshot,
+    snap: &Snapshot,
     filter: &mut FilterState,
     countries: &[(String, String)],
     categories: &[String],
+    filtered: &[usize],
+    has_offline: bool,
+    actions: &mut Vec<Action>,
 ) {
-    ui.add_space(14.0);
+    ui.add_space(18.0);
     ui.horizontal_wrapped(|ui| {
         ui.add_space(MARGIN);
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 
-        ui.add(
-            TextEdit::singleline(&mut filter.query)
-                .hint_text(icons::with_label(
-                    Icon::Search,
-                    "Search all channels globally…",
-                ))
-                .desired_width(220.0),
-        );
-        if !filter.query.is_empty() {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(icons::icon(Icon::X)).size(12.0).color(MUTED))
-                        .frame(false),
-                )
-                .on_hover_text("Clear search")
-                .clicked()
-            {
-                filter.query.clear();
-            }
-            if filter.country.is_some() {
-                ui.label(
-                    RichText::new("Searching all countries")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            }
+        // Search input
+        egui::Frame::new()
+            .fill(SURFACE)
+            .corner_radius(8)
+            .inner_margin(vec2(10.0, 6.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(icons::sized(Icon::Search, 14.0).color(MUTED));
+                    ui.add(
+                        TextEdit::singleline(&mut filter.query)
+                            .frame(egui::Frame::NONE)
+                            .hint_text("Filter channels...")
+                            .desired_width(190.0),
+                    );
+                    if !filter.query.is_empty()
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(icons::icon(Icon::X)).size(12.0).color(MUTED),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text("Clear search")
+                            .clicked()
+                    {
+                        filter.query.clear();
+                    }
+                });
+            });
+
+        // Segmented tab bar: All | Favorites | Recent
+        let labels: Vec<String> = Tab::ALL.iter().map(|(_, l)| (*l).to_owned()).collect();
+        let selected = Tab::ALL
+            .iter()
+            .position(|(t, _)| *t == filter.tab)
+            .unwrap_or(0);
+        if let Some(idx) = theme::segmented_tabs(
+            ui,
+            ui.scope_id().with("tv-tabs"),
+            &labels,
+            selected,
+            true,
+            false,
+            0.0,
+            26.0,
+        ) {
+            filter.tab = Tab::ALL[idx].0;
         }
 
-        ui.add_space(6.0);
-        for (tab, label) in Tab::ALL {
-            if theme::pill(ui, label, filter.tab == tab).clicked() {
-                filter.tab = tab;
-            }
-        }
-
-        ui.add_space(6.0);
-        ui.checkbox(&mut filter.show_offline, "Show offline");
-
-        ui.add_space(6.0);
         let selected_country = filter
             .country
             .as_deref()
@@ -464,6 +406,110 @@ fn filter_bar(
                     );
                 }
             });
+
+        // Stream health utilities
+        let hide_offline = !filter.show_offline;
+        if ui
+            .add(
+                egui::Button::new(
+                    RichText::new(icons::with_label(
+                        if hide_offline {
+                            Icon::EyeOff
+                        } else {
+                            Icon::Eye
+                        },
+                        if hide_offline {
+                            "Hide offline"
+                        } else {
+                            "Showing offline"
+                        },
+                    ))
+                    .size(12.5)
+                    .color(if hide_offline { MUTED } else { TEXT }),
+                )
+                .fill(if hide_offline {
+                    SURFACE
+                } else {
+                    theme::SURFACE_HIGHEST
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(8)
+                .min_size(vec2(0.0, 30.0)),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            filter.show_offline = !filter.show_offline;
+        }
+
+        if ui
+            .add_enabled(
+                !snap.tv.probing && !filtered.is_empty(),
+                egui::Button::new(
+                    RichText::new(icons::with_label(Icon::Zap, "Check playable"))
+                        .size(12.5)
+                        .color(MUTED),
+                )
+                .fill(SURFACE)
+                .stroke(Stroke::NONE)
+                .corner_radius(8)
+                .min_size(vec2(0.0, 30.0)),
+            )
+            .on_hover_text("Probe up to 48 visible channels to see which streams are live")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            let visible_ids: Vec<String> = filtered
+                .iter()
+                .take(PROBE_LIMIT)
+                .filter_map(|&idx| snap.tv.channels.get(idx).map(|ch| ch.id.clone()))
+                .collect();
+            actions.push(Action::Send(Command::ProbeIptv(visible_ids)));
+        }
+
+        if has_offline
+            && ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(icons::with_label(Icon::RotateCcw, "Retry offline"))
+                            .size(12.5)
+                            .color(MUTED),
+                    )
+                    .fill(SURFACE)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(8)
+                    .min_size(vec2(0.0, 30.0)),
+                )
+                .on_hover_text("Clear offline marks so previously failed channels can be retried")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
+            actions.push(Action::Send(Command::ClearIptvOffline));
+        }
+
+        if ui
+            .add_enabled(
+                !snap.tv.loading,
+                egui::Button::new(
+                    RichText::new(icons::icon(Icon::RefreshCw))
+                        .size(13.5)
+                        .color(MUTED),
+                )
+                .fill(SURFACE)
+                .stroke(Stroke::NONE)
+                .corner_radius(8)
+                .min_size(vec2(30.0, 30.0)),
+            )
+            .on_hover_text("Reload channels from configured IPTV sources")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::LoadIptv { refresh: true }));
+        }
+
+        if snap.tv.loading || snap.tv.probing {
+            ui.add(egui::Spinner::new().size(15.0));
+        }
     });
 }
 
@@ -627,90 +673,121 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
 
     let fill = if card_resp.hovered() && !fav_hovered {
         SURFACE_HOVER
+    } else if ch.live_verified {
+        theme::SURFACE_HIGHEST
     } else {
         SURFACE
     };
-    let stroke_color = if card_resp.hovered() && !fav_hovered {
-        Color32::from_white_alpha(45)
-    } else {
-        BORDER
-    };
-
     ui.painter().rect_filled(rect, 10, fill);
-    ui.painter()
-        .rect_stroke(rect, 10, Stroke::new(1.0, stroke_color), StrokeKind::Inside);
 
     // Logo or initial badge on the left.
-    let logo_size = 56.0;
+    let logo_size = 48.0;
     let logo_rect = Rect::from_min_size(
-        rect.left_top() + vec2(14.0, (CARD_HEIGHT - logo_size) / 2.0),
+        rect.left_top() + vec2(12.0, (CARD_HEIGHT - logo_size) / 2.0),
         vec2(logo_size, logo_size),
     );
-    let (top_color, bottom_color) = theme::title_colors(&ch.name);
-    ui.painter().rect_filled(logo_rect, 8, bottom_color);
-    theme::vertical_gradient(ui, logo_rect.shrink(2.0), top_color, bottom_color);
+    let badge_bg = if ch.live_verified {
+        ACCENT
+    } else {
+        theme::SURFACE_HIGHEST
+    };
+    ui.painter().rect_filled(logo_rect, 8, badge_bg);
     let initial = channel_initials(&ch.name);
     ui.painter().text(
         logo_rect.center(),
         egui::Align2::CENTER_CENTER,
         initial,
-        FontId::proportional(18.0),
-        TEXT,
+        FontId::proportional(15.0),
+        if ch.live_verified {
+            Color32::WHITE
+        } else {
+            TEXT
+        },
     );
     if let Some(url) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
         theme::paint_cover(ui, url, logo_rect, 1.0, 8);
     }
 
-    // Channel name and metadata badges.
+    // Channel name and compact monospace metadata.
     let text_left = logo_rect.right() + 12.0;
     let text_right = fav_rect.left() - 6.0;
     let text_width = (text_right - text_left).max(40.0);
 
     let title_rect = Rect::from_min_size(
-        egui::pos2(text_left, rect.top() + 18.0),
-        vec2(text_width, 24.0),
+        egui::pos2(text_left, rect.top() + 16.0),
+        vec2(text_width, 22.0),
     );
     let mut title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
     title_ui
         .add(egui::Label::new(RichText::new(&ch.name).size(14.5).strong().color(TEXT)).truncate());
 
     let meta_rect = Rect::from_min_size(
-        egui::pos2(text_left, rect.top() + 48.0),
-        vec2(text_width + 24.0, 24.0),
+        egui::pos2(text_left, rect.top() + 40.0),
+        vec2(text_width + 20.0, 20.0),
     );
     let mut meta_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(meta_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    meta_ui.spacing_mut().item_spacing.x = 6.0;
+    meta_ui.spacing_mut().item_spacing.x = 5.0;
 
-    if ch.live_verified {
-        let (dot_rect, _) = meta_ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-        meta_ui
-            .painter()
-            .circle_filled(dot_rect.center(), 4.0, GOOD);
-        meta_ui.label(RichText::new("LIVE").size(11.0).strong().color(GOOD));
-    }
-    if ch.offline {
-        tag(&mut meta_ui, "Offline", ERROR);
-    }
+    let mut parts = Vec::new();
     if !ch.country_code.is_empty() {
-        tag(&mut meta_ui, &ch.country_code, MUTED);
+        parts.push(ch.country_code.clone());
     }
     if let Some(quality) = ch.quality.as_deref().filter(|q| !q.is_empty()) {
-        tag(&mut meta_ui, quality, MUTED);
+        parts.push(quality.to_owned());
+    }
+    if ch.live_verified {
+        meta_ui.label(
+            RichText::new("LIVE")
+                .font(FontId::monospace(11.0))
+                .strong()
+                .color(ACCENT),
+        );
+        if !parts.is_empty() {
+            meta_ui.label(
+                RichText::new(format!("· {}", parts.join(" · ")))
+                    .font(FontId::monospace(11.0))
+                    .color(MUTED),
+            );
+        }
+    } else if ch.offline {
+        meta_ui.label(
+            RichText::new("OFFLINE")
+                .font(FontId::monospace(11.0))
+                .color(ERROR),
+        );
+        if !parts.is_empty() {
+            meta_ui.label(
+                RichText::new(format!("· {}", parts.join(" · ")))
+                    .font(FontId::monospace(11.0))
+                    .color(MUTED),
+            );
+        }
+    } else if !parts.is_empty() {
+        meta_ui.label(
+            RichText::new(parts.join(" · "))
+                .font(FontId::monospace(11.0))
+                .color(MUTED),
+        );
     }
 
-    // Favorite toggle button.
+    // Favorite toggle button: always visible when favorited, shown on hover otherwise.
+    let show_fav = ch.favorite || card_resp.hovered() || fav_hovered;
     let fav_color = if ch.favorite { ACCENT } else { MUTED };
     let fav_btn = ui
         .put(
             fav_rect,
             egui::Button::new(
-                RichText::new(icons::icon(Icon::Heart))
-                    .size(14.0)
-                    .color(fav_color),
+                RichText::new(if show_fav {
+                    icons::icon(Icon::Heart)
+                } else {
+                    String::new()
+                })
+                .size(14.0)
+                .color(fav_color),
             )
             .frame(false),
         )
@@ -728,17 +805,6 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
     }
 }
 
-fn tag(ui: &mut Ui, text: &str, color: Color32) {
-    egui::Frame::NONE
-        .fill(Color32::from_black_alpha(90))
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(5)
-        .inner_margin(egui::Margin::symmetric(5, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).color(color));
-        });
-}
-
 fn channel_initials(name: &str) -> String {
     let mut chars = name
         .split_whitespace()
@@ -751,4 +817,66 @@ fn channel_initials(name: &str) -> String {
     } else {
         initials
     }
+}
+
+fn paint_channel_loading(
+    ui: &Ui,
+    rect: Rect,
+    ch: &torrent::controller::TvChannelView,
+    alpha: f32,
+) {
+    ui.ctx().request_repaint();
+    let (top, bottom) = theme::title_colors(&ch.name);
+    theme::vertical_gradient(
+        ui,
+        rect,
+        top.gamma_multiply(0.35 * alpha),
+        bottom.gamma_multiply(0.28 * alpha),
+    );
+    ui.painter().rect_filled(
+        rect,
+        0,
+        Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 195).gamma_multiply(alpha),
+    );
+
+    let center = rect.center();
+    let logo_rect =
+        Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
+    if let Some(logo) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
+        theme::paint_cover(ui, logo, logo_rect, 1.0, 10);
+    } else {
+        ui.painter()
+            .rect_filled(logo_rect, 10, theme::SURFACE_HIGHEST.gamma_multiply(alpha));
+        ui.painter().text(
+            logo_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            channel_initials(&ch.name),
+            FontId::proportional(20.0),
+            TEXT.gamma_multiply(alpha),
+        );
+    }
+
+    ui.painter().text(
+        egui::pos2(center.x, center.y + 18.0),
+        egui::Align2::CENTER_CENTER,
+        &ch.name,
+        FontId::proportional(17.0),
+        TEXT.gamma_multiply(alpha),
+    );
+
+    // Subtle pulsing/moving thin crimson progress bar.
+    let bar_w = (rect.width() * 0.30).clamp(140.0, 280.0);
+    let bar_rect =
+        Rect::from_center_size(egui::pos2(center.x, center.y + 44.0), vec2(bar_w, 3.5));
+    ui.painter().rect_filled(
+        bar_rect,
+        2,
+        Color32::from_rgb(0x25, 0x2B, 0x37).gamma_multiply(alpha),
+    );
+    let t = (ui.input(|i| i.time) as f32 * 0.9).fract();
+    let seg_w = bar_w * 0.35;
+    let start_x = bar_rect.left() + (bar_w - seg_w) * ((t * std::f32::consts::PI).sin());
+    let seg_rect = Rect::from_min_size(egui::pos2(start_x, bar_rect.top()), vec2(seg_w, 3.5));
+    ui.painter()
+        .rect_filled(seg_rect, 2, ACCENT.gamma_multiply(alpha));
 }

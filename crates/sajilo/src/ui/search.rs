@@ -12,7 +12,7 @@ use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
 
 use super::Action;
-use super::discover::{Owned, poster};
+use super::discover::Owned;
 use super::icons::{self, Icon};
 use super::library;
 use super::theme::{self, MARGIN, MUTED};
@@ -151,15 +151,186 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     ui.add_space(14.0);
     let gap = 18.0;
     let per_row = super::posters::per_row(width, gap);
-    let owned = Owned::new(&snap.titles);
+
+    let mut hovered_card: Option<&torrent::discovery::TitleCard> = None;
+
     for row in cards.chunks(per_row) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for card in row {
-                poster(ui, "titles", card, super::posters::WIDTH, &owned, actions);
+                let response = super::posters::sized(ui, "titles", card, super::posters::WIDTH);
+                let poster_rect = eframe::egui::Rect::from_min_size(
+                    response.rect.min,
+                    eframe::egui::vec2(super::posters::WIDTH, super::posters::WIDTH * 1.5),
+                );
+                let pointer_over_card = ui.rect_contains_pointer(response.rect);
+                if pointer_over_card {
+                    hovered_card = Some(card);
+                }
+
+                let hover_alpha = ui.ctx().animate_bool_with_time(
+                    ui.scope_id().with(("poster-dock", &card.id)),
+                    pointer_over_card,
+                    0.14,
+                );
+
+                let play_rect = eframe::egui::Rect::from_min_size(
+                    eframe::egui::pos2(
+                        poster_rect.right() - 10.0 - 32.0,
+                        poster_rect.bottom() - 10.0 - 32.0,
+                    ),
+                    eframe::egui::vec2(32.0, 32.0),
+                );
+                let info_rect = eframe::egui::Rect::from_min_size(
+                    eframe::egui::pos2(play_rect.left() - 6.0 - 32.0, play_rect.top()),
+                    eframe::egui::vec2(32.0, 32.0),
+                );
+
+                let mut action_clicked = false;
+                if hover_alpha > 0.01 {
+                    let scrim = eframe::egui::Rect::from_min_max(
+                        eframe::egui::pos2(
+                            poster_rect.left(),
+                            poster_rect.bottom() - poster_rect.height() * 0.35,
+                        ),
+                        poster_rect.max,
+                    );
+                    theme::vertical_gradient(
+                        ui,
+                        scrim,
+                        eframe::egui::Color32::TRANSPARENT,
+                        eframe::egui::Color32::from_black_alpha(205).gamma_multiply(hover_alpha),
+                    );
+
+                    let info_resp = ui
+                        .interact(
+                            info_rect,
+                            ui.scope_id().with(("poster-info", &card.id)),
+                            eframe::egui::Sense::click(),
+                        )
+                        .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                        .on_hover_text("View details");
+                    let play_resp = ui
+                        .interact(
+                            play_rect,
+                            ui.scope_id().with(("poster-play", &card.id)),
+                            eframe::egui::Sense::click(),
+                        )
+                        .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                        .on_hover_text("Play best stream");
+
+                    let info_hover = ui.ctx().animate_bool_with_time(
+                        ui.scope_id().with(("poster-info-h", &card.id)),
+                        info_resp.hovered(),
+                        0.14,
+                    );
+                    let play_hover = ui.ctx().animate_bool_with_time(
+                        ui.scope_id().with(("poster-play-h", &card.id)),
+                        play_resp.hovered(),
+                        0.14,
+                    );
+
+                    let base_fill = eframe::egui::Color32::from_rgba_unmultiplied(0x14, 0x18, 0x21, 217);
+                    let base_border = eframe::egui::Color32::from_white_alpha(55);
+
+                    let info_fill = base_fill
+                        .lerp_to_gamma(theme::SURFACE_HIGHEST, info_hover)
+                        .gamma_multiply(hover_alpha);
+                    let info_border = base_border
+                        .lerp_to_gamma(eframe::egui::Color32::from_white_alpha(204), info_hover)
+                        .gamma_multiply(hover_alpha);
+                    ui.painter()
+                        .circle_filled(info_rect.center(), 16.0, info_fill);
+                    ui.painter().circle_stroke(
+                        info_rect.center(),
+                        16.0,
+                        eframe::egui::Stroke::new(1.0, info_border),
+                    );
+                    ui.painter().text(
+                        info_rect.center(),
+                        eframe::egui::Align2::CENTER_CENTER,
+                        icons::icon(Icon::Info),
+                        eframe::egui::FontId::proportional(15.0),
+                        eframe::egui::Color32::WHITE.gamma_multiply(hover_alpha),
+                    );
+
+                    let play_radius = 16.0 + 2.0 * play_hover;
+                    let play_fill = base_fill
+                        .lerp_to_gamma(theme::ACCENT, play_hover)
+                        .gamma_multiply(hover_alpha);
+                    let play_border = base_border
+                        .lerp_to_gamma(eframe::egui::Color32::WHITE, play_hover)
+                        .gamma_multiply(hover_alpha);
+                    ui.painter()
+                        .circle_filled(play_rect.center(), play_radius, play_fill);
+                    ui.painter().circle_stroke(
+                        play_rect.center(),
+                        play_radius,
+                        eframe::egui::Stroke::new(1.0, play_border),
+                    );
+                    ui.painter().text(
+                        play_rect.center(),
+                        eframe::egui::Align2::CENTER_CENTER,
+                        icons::icon(Icon::Play),
+                        eframe::egui::FontId::proportional(15.0),
+                        eframe::egui::Color32::WHITE.gamma_multiply(hover_alpha),
+                    );
+
+                    if play_resp.clicked() {
+                        actions.push(Action::QuickPlay(Box::new(card.clone())));
+                        action_clicked = true;
+                    } else if info_resp.clicked() {
+                        actions.push(Action::OpenTitle(Box::new(card.clone())));
+                        action_clicked = true;
+                    }
+                }
+
+                if response.clicked()
+                    && !action_clicked
+                    && !ui.input(|i| {
+                        i.pointer
+                            .interact_pos()
+                            .is_some_and(|p| play_rect.contains(p))
+                    })
+                {
+                    actions.push(Action::OpenTitle(Box::new(card.clone())));
+                }
             }
         });
         ui.add_space(gap);
+    }
+
+    // 500ms hover-intent debounce for pre-warming.
+    let now = ui.input(|i| i.time);
+    let hover_id = eframe::egui::Id::NULL.with("search-hover-prewarm");
+    let (prev_id, since, sent): (Option<String>, f64, bool) = ui
+        .ctx()
+        .data_mut(|d| d.get_temp(hover_id).unwrap_or((None, now, false)));
+    match hovered_card {
+        Some(card) if prev_id.as_deref() == Some(card.id.as_str()) => {
+            if !sent && now - since >= 0.5 {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(hover_id, (Some(card.id.clone()), since, true)));
+                actions.push(Action::Send(torrent::controller::Command::PrewarmTitle(
+                    Box::new(card.clone()),
+                )));
+            } else if !sent {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(150));
+            }
+        }
+        Some(card) => {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(hover_id, (Some(card.id.clone()), now, false)));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        None => {
+            if prev_id.is_some() {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(hover_id, (None::<String>, now, false)));
+            }
+        }
     }
     if !busy && cards.is_empty() {
         ui.add_space(30.0);

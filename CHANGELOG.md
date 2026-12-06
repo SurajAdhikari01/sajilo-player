@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-05
+
+### Changed
+
+- Refreshed desktop navigation, title pages, search, profiles, and player sidebars.
+- Added hover Play in search and automatic stream selection from title pages.
+- Added animated playback previews with story and cast views.
+- Stream providers return independently when the title ID is known.
+
+### Fixed
+
+- Narrow stream drawer rows and filter layouts.
+- Hover Play shifting adjacent search results.
+- Episode queues showing only files from the current torrent.
+- Slow display checks incorrectly triggering a sleep pause.
+
+
+
 ### Added
 
 - Streamlined zero-jargon UX (`streamlined-ux`):

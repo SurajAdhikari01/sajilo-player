@@ -38,3 +38,6 @@ tokio = { workspace = true }
 torrent = { path = "../torrent" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

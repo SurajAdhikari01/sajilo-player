@@ -13,7 +13,7 @@ const GAP: f32 = 22.0;
 
 /// Which titles the grid shows.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Shelf {
+pub enum Shelf {
     #[default]
     All,
     Watchlist,
@@ -28,6 +28,15 @@ impl Shelf {
         (Self::Favorites, "Favorites"),
         (Self::Following, "Following"),
     ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Watchlist => "Watchlist",
+            Self::Favorites => "Favorites",
+            Self::Following => "Following",
+        }
+    }
 
     const fn keeps(self, title: &TitleView) -> bool {
         match self {
@@ -56,6 +65,15 @@ impl Sort {
         (Self::Name, "A–Z"),
         (Self::OnDisk, "Downloaded"),
     ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyWatched => "Recently watched",
+            Self::RecentlyAdded => "Recently added",
+            Self::Name => "A–Z",
+            Self::OnDisk => "Downloaded",
+        }
+    }
 
     fn apply(self, titles: &mut Vec<&TitleView>) {
         match self {
@@ -101,10 +119,32 @@ pub fn card_of(title: &TitleView) -> TitleCard {
 }
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    show_with_default(ui, snap, None, None, actions);
+}
+
+/// Shows only titles stored on disk (`Downloads` sidebar item).
+pub fn show_downloads(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    show_with_default(ui, snap, Some(Sort::OnDisk), None, actions);
+}
+
+/// Shows a dedicated collection (`Watchlist`, `Favorites`, or `Following`).
+pub fn show_shelf(ui: &mut Ui, snap: &Snapshot, shelf: Shelf, actions: &mut Vec<Action>) {
+    show_with_default(ui, snap, None, Some(shelf), actions);
+}
+
+fn show_with_default(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    forced_sort: Option<Sort>,
+    forced_shelf: Option<Shelf>,
+    actions: &mut Vec<Action>,
+) {
     let id = ui.scope_id().with("library-sort");
-    let mut sort: Sort = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let mut sort: Sort =
+        forced_sort.unwrap_or_else(|| ui.data_mut(|d| d.get_temp(id)).unwrap_or_default());
     let shelf_id = id.with("shelf");
-    let mut shelf: Shelf = ui.data_mut(|d| d.get_temp(shelf_id)).unwrap_or_default();
+    let mut shelf: Shelf =
+        forced_shelf.unwrap_or_else(|| ui.data_mut(|d| d.get_temp(shelf_id)).unwrap_or_default());
     let offline = snap.settings.offline_mode || snap.auto_offline;
     let mut titles: Vec<&TitleView> = snap
         .titles
@@ -112,16 +152,47 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .filter(|t| shelf.keeps(t) && (!offline || t.bytes_on_disk > 0))
         .collect();
 
-    ui.add_space(28.0);
+    let dedicated = forced_shelf.is_some() || forced_sort.is_some();
+    sort.apply(&mut titles);
+
+    if dedicated && titles.is_empty() {
+        empty_state(
+            ui,
+            shelf,
+            forced_sort == Some(Sort::OnDisk),
+            snap.titles.is_empty(),
+        );
+        return;
+    }
+
+    ui.add_space(20.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(RichText::new("Library").size(28.0).strong());
-        ui.add_space(10.0);
         ui.label(
             RichText::new(format!("{} titles", titles.len()))
                 .size(13.5)
                 .color(MUTED),
         );
+        if !dedicated {
+            ui.add_space(12.0);
+            let shelf_count = snap.titles.iter().filter(|t| shelf.keeps(t)).count();
+            egui::ComboBox::from_id_salt(shelf_id.with("combo"))
+                .selected_text(format!("{} ({shelf_count})", shelf.label()))
+                .show_ui(ui, |ui| {
+                    for (option, name) in Shelf::ALL {
+                        let count = snap.titles.iter().filter(|t| option.keeps(t)).count();
+                        ui.selectable_value(&mut shelf, option, format!("{name} ({count})"));
+                    }
+                });
+            ui.add_space(6.0);
+            egui::ComboBox::from_id_salt(id.with("combo"))
+                .selected_text(sort.label())
+                .show_ui(ui, |ui| {
+                    for (option, name) in Sort::ALL {
+                        ui.selectable_value(&mut sort, option, name);
+                    }
+                });
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(MARGIN);
             let unfinished: Vec<&TitleView> = titles
@@ -129,70 +200,36 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .copied()
                 .filter(|t| t.total == 0 || t.watched < t.total)
                 .collect();
-            let random = ui.add_enabled(
-                !unfinished.is_empty(),
-                egui::Button::new(
-                    RichText::new(icons::with_label(Icon::Shuffle, "Random pick")).size(13.5),
-                )
-                .corner_radius(16)
-                .min_size(vec2(0.0, 32.0)),
-            );
-            if random
-                .on_hover_text("Open a title you haven't finished, at random")
-                .clicked()
-                && let Some(pick) = pick_random(&unfinished)
-            {
-                actions.push(Action::OpenLibraryTitle(pick.id.clone()));
+            if !unfinished.is_empty() {
+                let random = ui.add(
+                    egui::Button::new(
+                        RichText::new(icons::with_label(Icon::Shuffle, "Random pick")).size(13.5),
+                    )
+                    .corner_radius(16)
+                    .min_size(vec2(0.0, 32.0)),
+                );
+                if random
+                    .on_hover_text("Open a title you haven't finished, at random")
+                    .clicked()
+                    && let Some(pick) = pick_random(&unfinished)
+                {
+                    actions.push(Action::OpenLibraryTitle(pick.id.clone()));
+                }
             }
         });
     });
-    ui.add_space(14.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(MARGIN);
-        for (option, name) in Shelf::ALL {
-            let count = snap.titles.iter().filter(|t| option.keeps(t)).count();
-            if theme::pill(ui, &format!("{name}  {count}"), shelf == option).clicked() {
-                shelf = option;
-            }
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(8.0);
-        for (option, name) in Sort::ALL {
-            if theme::pill(ui, name, sort == option).clicked() {
-                sort = option;
-            }
-        }
-    });
     ui.data_mut(|d| {
-        d.insert_temp(id, sort);
-        d.insert_temp(shelf_id, shelf);
+        if forced_sort.is_none() {
+            d.insert_temp(id, sort);
+        }
+        if forced_shelf.is_none() {
+            d.insert_temp(shelf_id, shelf);
+        }
     });
     ui.add_space(20.0);
 
-    sort.apply(&mut titles);
     if titles.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            ui.label(
-                RichText::new(match (snap.titles.is_empty(), shelf, sort) {
-                    (true, _, _) => {
-                        "Nothing saved yet. Titles you play from Home or Search show up here."
-                    }
-                    (_, Shelf::Watchlist, _) => {
-                        "Your Watchlist is empty. Add titles from their page in Search."
-                    }
-                    (_, Shelf::Favorites, _) => {
-                        "No favorites yet. Use the heart on a title's page."
-                    }
-                    (_, Shelf::Following, _) => {
-                        "You don't follow any series. Use Follow on a series' page."
-                    }
-                    (_, Shelf::All, _) => "Nothing downloaded right now.",
-                })
-                .color(MUTED),
-            );
-        });
+        empty_state(ui, shelf, false, snap.titles.is_empty());
         return;
     }
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
@@ -309,6 +346,66 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
         }));
         ui.close();
     }
+}
+
+/// Centered blank state for empty collections or library views.
+fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: bool) {
+    let (icon, title, subtitle) = match (downloads_only, library_empty, shelf) {
+        (true, _, _) => (
+            Icon::Download,
+            "No downloads yet",
+            "Seems empty here. Download a movie or episode to watch it offline.",
+        ),
+        (_, _, Shelf::Watchlist) => (
+            Icon::Star,
+            "Your Watchlist is empty",
+            "Seems empty here. Add a movie or series from Home or Search to save it for later.",
+        ),
+        (_, _, Shelf::Favorites) => (
+            Icon::Heart,
+            "No favorites yet",
+            "Seems empty here. Use the heart on a movie or series page to add it to Favorites.",
+        ),
+        (_, _, Shelf::Following) => (
+            Icon::Bell,
+            "Not following any series",
+            "Seems empty here. Open a series page and click Follow to track new episodes.",
+        ),
+        (_, true, Shelf::All) => (
+            Icon::Film,
+            "Your library is empty",
+            "Seems empty here. Add a movie or series from Home or Search to get started.",
+        ),
+        (_, false, Shelf::All) => (
+            Icon::Download,
+            "Nothing downloaded right now",
+            "Download a movie or episode to keep it cached for offline playback.",
+        ),
+    };
+
+    let top_pad = ((ui.available_height() - 180.0) * 0.38).max(48.0);
+    ui.add_space(top_pad);
+    ui.vertical_centered(|ui| {
+        let (badge, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
+        ui.painter().rect(
+            badge,
+            18.0,
+            theme::SURFACE,
+            egui::Stroke::new(1.0, theme::BORDER),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(icon),
+            FontId::proportional(32.0),
+            MUTED,
+        );
+        ui.add_space(16.0);
+        ui.label(RichText::new(title).size(18.0).strong().color(TEXT));
+        ui.add_space(6.0);
+        ui.label(RichText::new(subtitle).size(13.5).color(MUTED));
+    });
 }
 
 /// One title at random, seeded from the clock.

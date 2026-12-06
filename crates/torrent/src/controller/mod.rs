@@ -14,6 +14,8 @@ mod follow;
 mod iptv;
 mod library;
 mod playback;
+mod prewarm;
+mod race;
 mod streams;
 mod view;
 
@@ -37,10 +39,10 @@ use crate::subtitles::{self, SubtitleHit};
 
 pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
-    DetailView, DiscoverView, EpisodeView, FileChoice, HISTORY_SECS, LabView, LocalVideo, Notice,
-    ProfileView, ServerStatus, ShowView, Snapshot, StreamRequest, StreamsView, SubtitleSearchView,
-    SwarmSample, TitleList, TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView,
-    VideoRef,
+    DetailView, DiscoverView, EpisodeView, FileChoice, HISTORY_SECS, LabView, LoadingPhase,
+    LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView, Snapshot,
+    StreamRequest, StreamsView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView,
+    TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -109,6 +111,21 @@ enum CatalogReply {
     CastStarted(String, anyhow::Result<()>),
     CastPosition(anyhow::Result<crate::cast::dlna::PositionInfo>),
     CastError(String),
+    RaceHandle {
+        race_id: u64,
+        index: usize,
+        result: anyhow::Result<(String, TorrentHandle)>,
+    },
+    PrewarmStreams {
+        title_id: String,
+        video_key: String,
+        found: crate::streams::Found,
+    },
+    PrewarmHandle {
+        title_id: String,
+        index: usize,
+        result: anyhow::Result<(String, TorrentHandle)>,
+    },
 }
 
 struct Loaded {
@@ -254,6 +271,11 @@ pub async fn run(
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
         auto_offline: false,
+        loading_race: None,
+        race_seq: 0,
+        pending_seek_after_start: None,
+        mid_stall_since: None,
+        prewarms: Vec::new(),
     };
     controller.sync_server().await;
     controller.load_saved();
@@ -285,7 +307,7 @@ struct Controller {
     /// are dropped.
     streams_search: u64,
     /// Halves of the current stream search still out.
-    streams_pending: u8,
+    streams_pending: usize,
     /// The torrent stream just chosen, until it plays through or is replaced.
     failover: Option<Failover>,
     /// `play_stream` calls so far.
@@ -377,6 +399,11 @@ struct Controller {
     /// mpv reports before jumping to the resume point).
     position_trusted: bool,
     file: FileState,
+    loading_race: Option<race::LoadingRace>,
+    race_seq: u64,
+    pending_seek_after_start: Option<f64>,
+    mid_stall_since: Option<Instant>,
+    prewarms: Vec<prewarm::PrewarmEntry>,
 }
 
 /// What mpv told about the playing file.
@@ -404,6 +431,8 @@ impl Controller {
     ) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut race_tick = tokio::time::interval(Duration::from_millis(250));
+        race_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         if self.library.settings.level_loudness {
             self.apply_loudness(true);
         }
@@ -427,6 +456,10 @@ impl Controller {
                     Ok(())
                 }
                 _ = tick.tick() => self.on_tick().await,
+                _ = race_tick.tick(), if self.loading_race.is_some() || !self.prewarms.is_empty() => {
+                    self.tick_prewarms().await;
+                    self.tick_race().await
+                }
             };
             if let Err(e) = result {
                 tracing::warn!(error = format!("{e:#}"), "controller");
@@ -519,6 +552,9 @@ impl Controller {
                 self.remove_show(&show, delete_files).await?;
             }
             Command::StopPlayback => {
+                self.cancel_race();
+                self.pending_seek_after_start = None;
+                self.mid_stall_since = None;
                 if let Some(player) = &self.player {
                     player.stop()?;
                 }
@@ -557,10 +593,13 @@ impl Controller {
                 self.sync_server().await;
                 self.apply_all_plans().await?;
             }
-            Command::FindStreams(request) => self.find_streams(*request),
+            Command::FindStreams(request) => self.find_streams(*request).await?,
+            Command::PrewarmTitle(card) => self.prewarm_title(*card),
+            Command::ClearPrewarms => self.clear_prewarms(),
             Command::ChooseStream => {
                 self.auto_play = None;
                 self.streams.auto_play = false;
+                self.cancel_race();
             }
             Command::SetTitleProfile { title, profile } => {
                 if let Some(t) = self.library.title_mut(&title) {
@@ -679,6 +718,7 @@ impl Controller {
             Command::OpenTitle(card) => self.open_title(&card),
             Command::PlayStream { request, candidate } => {
                 self.last_error = None;
+                self.clear_prewarms();
                 self.play_stream(*request, *candidate).await?;
             }
             Command::BlockStream { request, candidate } => {
@@ -948,6 +988,30 @@ impl Controller {
             }
             CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
+            CatalogReply::RaceHandle {
+                race_id,
+                index,
+                result,
+            } => {
+                self.on_race_handle(race_id, index, result);
+                return Ok(());
+            }
+            CatalogReply::PrewarmStreams {
+                title_id,
+                video_key,
+                found,
+            } => {
+                self.on_prewarm_streams(&title_id, &video_key, found);
+                return Ok(());
+            }
+            CatalogReply::PrewarmHandle {
+                title_id,
+                index,
+                result,
+            } => {
+                self.on_prewarm_handle(&title_id, index, result);
+                return Ok(());
+            }
             CatalogReply::IptvProbed(results) => self.on_iptv_probed(results),
             CatalogReply::CastDiscovered(found) => self.on_cast_discovered(found),
             CatalogReply::CastStarted(udn, result) => self.on_cast_started(&udn, result),
@@ -984,6 +1048,7 @@ impl Controller {
         self.sample_swarms();
         self.check_live_timeout();
         self.poll_cast_position();
+        self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_follows();
         self.apply_all_plans().await?;

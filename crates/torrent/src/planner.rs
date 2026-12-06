@@ -509,6 +509,79 @@ impl Stall {
     }
 }
 
+/// Maximum number of ranked candidates raced in parallel on click-to-play.
+pub const MAX_RACE_CANDIDATES: usize = 3;
+
+/// Seconds allowed for Phase 1 tracker/DHT handshake before dropping 0-peer candidates.
+pub const RACE_HANDSHAKE_SECS: f32 = 2.0;
+
+/// Maximum surviving candidates promoted into Phase 2 header/buffer race.
+pub const RACE_MAX_SURVIVORS: usize = 2;
+
+/// Speed multiplier over estimated bitrate required to win the startup race.
+pub const RACE_SPEED_FACTOR: f64 = 1.3;
+
+/// Seconds with 0 peers during startup before silent failover.
+pub const STARTUP_ZERO_PEERS_SECS: f32 = 5.0;
+
+/// Seconds below `STARTUP_SLOW_FACTOR * bitrate` before frame 1 triggers failover.
+pub const STARTUP_SLOW_SECS: f32 = 6.0;
+
+/// Minimum fraction of estimated bitrate before frame 1.
+pub const STARTUP_SLOW_FACTOR: f64 = 0.8;
+
+/// Mid-playback stall duration (seconds) before silent failover.
+pub const MID_PLAYBACK_STALL_SECS: f32 = 6.0;
+
+/// Estimates stream bitrate in bytes/sec from file size and optional duration.
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "byte rate estimate")]
+pub fn estimated_bitrate_bps(file_size: u64, duration_secs: Option<f64>) -> f64 {
+    if file_size == 0 {
+        return 350_000.0;
+    }
+    let secs = duration_secs.filter(|d| *d >= 60.0).unwrap_or(2700.0);
+    (file_size as f64 / secs).max(125_000.0)
+}
+
+/// Computes `(head_bytes, tail_bytes)` (~2% head, ~1% tail) for container header priming.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "byte range sizes"
+)]
+pub fn head_tail_bytes(file_size: u64) -> (u64, u64) {
+    if file_size == 0 {
+        return (0, 0);
+    }
+    let head = ((file_size as f64) * 0.02).round() as u64;
+    let tail = ((file_size as f64) * 0.01).round() as u64;
+    let head = head.clamp(512 * 1024, 16 * 1024 * 1024).min(file_size);
+    let tail = tail
+        .clamp(256 * 1024, 8 * 1024 * 1024)
+        .min(file_size.saturating_sub(head));
+    (head, tail)
+}
+
+/// Number of top ranked candidates to race (at most `MAX_RACE_CANDIDATES`).
+#[must_use]
+pub fn race_candidate_count(available: usize) -> usize {
+    available.min(MAX_RACE_CANDIDATES)
+}
+
+/// Whether a racing candidate satisfies the winner criteria.
+#[must_use]
+pub fn is_race_winner(
+    headers_ready: bool,
+    buffer_ready: bool,
+    speed_bps: f64,
+    est_bitrate_bps: f64,
+) -> bool {
+    headers_ready && buffer_ready && speed_bps > est_bitrate_bps * RACE_SPEED_FACTOR
+}
+
 /// Whether a stream has stalled for good and should fail over to the next one.
 #[must_use]
 pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
@@ -925,5 +998,22 @@ mod tests {
             None,
             "the viewer is picking the file"
         );
+    }
+
+    #[test]
+    fn race_policy_caps_candidates_and_checks_winner() {
+        assert_eq!(race_candidate_count(0), 0);
+        assert_eq!(race_candidate_count(2), 2);
+        assert_eq!(race_candidate_count(8), 3);
+
+        let est = estimated_bitrate_bps(1_350_000_000, Some(2700.0));
+        assert!((est - 500_000.0).abs() < 1.0);
+        assert!(!is_race_winner(true, true, est * 1.2, est));
+        assert!(!is_race_winner(false, true, est * 2.0, est));
+        assert!(is_race_winner(true, true, est * 1.4, est));
+
+        let (head, tail) = head_tail_bytes(1_000_000_000);
+        assert_eq!(head, 16 * 1024 * 1024);
+        assert_eq!(tail, 8 * 1024 * 1024);
     }
 }

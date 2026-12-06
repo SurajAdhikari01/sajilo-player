@@ -39,6 +39,7 @@ pub struct VideoSurface {
     render: RenderContext<'static>,
     new_frame: Arc<AtomicBool>,
     target: Option<Target>,
+    has_fresh_frame: bool,
 }
 
 impl VideoSurface {
@@ -72,7 +73,33 @@ impl VideoSurface {
             render,
             new_frame,
             target: None,
+            has_fresh_frame: false,
         })
+    }
+
+    /// Clears the FBO to opaque black and marks the surface as having no fresh
+    /// frame yet, preventing stale frames from flashing when switching titles or
+    /// Live TV channels.
+    pub fn clear(&mut self) {
+        self.has_fresh_frame = false;
+        self.new_frame.store(false, Ordering::Release);
+        if let Some(target) = &self.target {
+            // SAFETY: plain state changes on the context eframe made current for this
+            // frame; the framebuffer is ours and owned by this struct.
+            unsafe {
+                self.gl
+                    .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
+                self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                self.gl.clear(glow::COLOR_BUFFER_BIT);
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            }
+        }
+    }
+
+    /// Whether `mpv` has rendered at least one fresh frame since the last `clear()`.
+    #[must_use]
+    pub const fn has_fresh_frame(&self) -> bool {
+        self.has_fresh_frame
     }
 
     /// Renders the newest frame at `size` pixels when there is one, and returns the
@@ -91,7 +118,11 @@ impl VideoSurface {
             }
         };
         let target = self.target.as_ref()?;
-        if resized || self.new_frame.swap(false, Ordering::AcqRel) {
+        let got_new = self.new_frame.swap(false, Ordering::AcqRel);
+        if got_new {
+            self.has_fresh_frame = true;
+        }
+        if resized || got_new {
             let fbo = i32::try_from(target.framebuffer.0.get()).unwrap_or(0);
             if let Err(e) = self.render.render::<GlLoader>(fbo, size[0], size[1], false) {
                 tracing::warn!(error = %e, "mpv render");
@@ -111,12 +142,15 @@ impl VideoSurface {
                 self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             }
         }
-        Some(target.id)
+        self.has_fresh_frame.then_some(target.id)
     }
 
     /// The texture with the last frame drawn, even after playback stopped.
     pub fn last_texture(&self) -> Option<egui::TextureId> {
-        self.target.as_ref().map(|t| t.id)
+        self.target
+            .as_ref()
+            .filter(|_| self.has_fresh_frame)
+            .map(|t| t.id)
     }
 
     /// Creates the framebuffer and texture, or resizes the texture's storage in place

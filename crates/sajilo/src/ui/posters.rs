@@ -12,7 +12,7 @@ pub const WIDTH: f32 = 168.0;
 const RADIUS: u8 = 8;
 
 /// Height of the title and year under a poster.
-pub const CAPTION: f32 = 50.0;
+pub const CAPTION: f32 = 58.0;
 
 /// A poster card for `card`; clicking it opens the title.
 pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
@@ -61,13 +61,13 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         ui.painter().rect_stroke(
             image,
             RADIUS,
-            egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(hover * 0.35)),
-            egui::StrokeKind::Outside,
+            egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(hover * 0.45)),
+            egui::StrokeKind::Inside,
         );
     }
     let text = Rect::from_min_size(
         pos2(outer.left(), outer.top() + height + 8.0),
-        vec2(width, 40.0),
+        vec2(width, 50.0),
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
     child.add(egui::Label::new(egui::RichText::new(&card.name).size(13.5).color(TEXT)).truncate());
@@ -79,7 +79,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         .year
         .map_or_else(|| kind.to_owned(), |y| format!("{y} · {kind}"));
     ui.painter().text(
-        pos2(text.left(), text.top() + 24.0),
+        pos2(text.left(), text.top() + 30.0),
         egui::Align2::LEFT_TOP,
         line,
         FontId::proportional(12.0),
@@ -87,18 +87,14 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     );
     if let Some(rating) = card.rating {
         ui.painter().text(
-            pos2(text.right(), text.top() + 24.0),
+            pos2(text.right(), text.top() + 30.0),
             egui::Align2::RIGHT_TOP,
             format!("★ {}.{}", rating / 10, rating % 10),
             FontId::proportional(12.0),
             super::theme::WARN,
         );
     }
-    response.on_hover_text(if card.overview.is_empty() {
-        format!("{} · from {}", card.name, card.source)
-    } else {
-        format!("{}\n\n{}", card.name, truncate(&card.overview, 280))
-    })
+    response
 }
 
 /// How many cards fit across `width`, with `gap` between them.
@@ -111,12 +107,4 @@ pub fn per_row(width: f32, gap: f32) -> usize {
     )]
     let count = ((width + gap) / (WIDTH + gap)).floor().max(1.0) as usize;
     count
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(max).collect();
-    format!("{}…", cut.trim_end())
 }
