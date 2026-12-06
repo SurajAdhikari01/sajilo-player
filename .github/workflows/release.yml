@@ -17,11 +17,26 @@ env:
   SAJILO_TMDB_KEY: ${{ secrets.TMDB_API_KEY }}
   # Windows libmpv (shinchiro's builds); bump together with its checksum-free URL.
   MPV_WINDOWS_DEV: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+  # Code signing is off until the certificates exist. To turn it on, set these
+  # to 'true' and add the secrets each signing step names.
+  MACOS_SIGNING: 'false'
+  WINDOWS_SIGNING: 'false'
 
 jobs:
   macos:
-    name: macOS (Apple silicon)
-    runs-on: macos-latest
+    # One build per architecture rather than a universal binary: the bundled
+    # Homebrew mpv libraries are built for one architecture each.
+    name: macOS (${{ matrix.label }})
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            label: Apple silicon
+          - runner: macos-15-intel
+            arch: x64
+            label: Intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
@@ -53,10 +68,45 @@ jobs:
           EOF
           dylibbundler -od -b -x "$app/MacOS/sajilo" -d "$app/libs" -p @executable_path/../libs/
           codesign --force --deep --sign - dist/Sajilo.app
-          cd dist && ditto -c -k --keepParent Sajilo.app "Sajilo-${GITHUB_REF_NAME}-macos-arm64.zip"
+      # Off until MACOS_SIGNING is 'true'. Needs the secrets MACOS_CERTIFICATE
+      # (base64 .p12 of a "Developer ID Application" certificate),
+      # MACOS_CERTIFICATE_PASSWORD, MACOS_SIGNING_IDENTITY, APPLE_ID,
+      # APPLE_TEAM_ID and APPLE_APP_PASSWORD (an app-specific password).
+      - name: Sign with Developer ID
+        if: env.MACOS_SIGNING == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          find dist/Sajilo.app/Contents/libs -name '*.dylib' -exec \
+            codesign --force --timestamp --options runtime --sign "$IDENTITY" {} \;
+          codesign --force --timestamp --options runtime --sign "$IDENTITY" dist/Sajilo.app
+          codesign --verify --strict --verbose=2 dist/Sajilo.app
+      - name: Notarize
+        if: env.MACOS_SIGNING == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          ditto -c -k --keepParent dist/Sajilo.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --wait \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          xcrun stapler staple dist/Sajilo.app
+      - name: Zip
+        run: cd dist && ditto -c -k --keepParent Sajilo.app "Sajilo-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: dist/*.zip
 
   windows:
@@ -79,15 +129,28 @@ jobs:
         run: cargo build --release --locked -p sajilo
       - name: Package Windows installer (Inno Setup)
         shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
           Copy-Item target\release\sajilo.exe dist\windows\
           if (Test-Path mpv\libmpv-2.dll) { Copy-Item mpv\libmpv-2.dll dist\windows\ }
           if (Test-Path mpv\mpv-2.dll) { Copy-Item mpv\mpv-2.dll dist\windows\ }
+          if ($env:WINDOWS_SIGNING -eq 'true') { & "$env:GITHUB_WORKSPACE\installer\sign.ps1" dist\windows\sajilo.exe }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y }
           & $iscc "/DMyAppVersion=$ver" installer\sajilo.iss
+      # Off until WINDOWS_SIGNING is 'true'. Needs the secrets WINDOWS_CERTIFICATE
+      # (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD.
+      - name: Sign the installer
+        if: env.WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: Get-ChildItem dist\Sajilo-Setup-*.exe | ForEach-Object { & installer\sign.ps1 $_.FullName }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: windows
@@ -134,7 +197,7 @@ jobs:
           cat > notes.md <<'EOF'
           ## Downloads
 
-          - **macOS (Apple silicon):** `Sajilo-*-macos-arm64.zip` — unzip and move Sajilo to Applications. It is not notarized, so the first time right-click it and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Sajilo.app`).
+          - **macOS:** `Sajilo-*-macos-arm64.zip` (Apple silicon) or `Sajilo-*-macos-x64.zip` (Intel) — unzip and move Sajilo to Applications. It is not notarized, so the first time right-click it and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Sajilo.app`).
           - **Windows (x64):** `Sajilo-Setup-*.exe` — per-user installer (no admin required), creates Start Menu shortcut and supports automatic in-app updates. SmartScreen may warn because the installer is unsigned: choose **More info → Run anyway**.
           - **Linux (x64):** `Sajilo-*-linux-x64.tar.gz` — needs libmpv (`sudo apt install libmpv2` or your distro's mpv package).
 

@@ -639,7 +639,8 @@ fn save(draft: &Draft, commands: &mut Vec<Command>) {
 /// One profile's tile: avatar, name, and a lock when it has a PIN.
 fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(TILE, TILE + 56.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = super::access::button(response, &profile.name)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
     let grow = ui
         .ctx()
@@ -684,7 +685,8 @@ fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui:
 /// The plus tile that adds a profile.
 fn add_tile(ui: &mut Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(TILE, TILE + 56.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = super::access::button(response, "Add a profile")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let picture = Rect::from_min_size(rect.min, vec2(TILE, TILE));
     let hovered = response.hovered();
     ui.painter().rect(

@@ -83,7 +83,8 @@ pub fn row_width(available: f32, gap: f32) -> f32 {
 pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     let height = width * 1.5;
     let (outer, response) = ui.allocate_exact_size(vec2(width, height + CAPTION), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response =
+        super::access::button(response, &card.name).on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.hovered() {
         note_hover(ui, card);
     }

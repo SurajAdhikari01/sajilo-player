@@ -6,6 +6,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use libmpv2::Mpv;
 
+use super::access;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT};
 
@@ -817,6 +818,7 @@ fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         .interact(rect, ui.scope_id().with(tip), Sense::click())
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = access::button(response, tip);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -1266,7 +1268,7 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
     }
     if cast.devices.is_empty() && !cast.discovering {
         ui.label(
-            egui::RichText::new("No DLNA TVs found on your network.")
+            egui::RichText::new("No Chromecasts or DLNA TVs found on your network.")
                 .size(12.5)
                 .color(super::theme::MUTED),
         );
@@ -1276,7 +1278,12 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
                 .active_device
                 .as_ref()
                 .is_some_and(|a| a.udn == dev.udn);
-            if menu_row(ui, active, Some(Icon::Tv), &dev.friendly_name, "DLNA TV").clicked() {
+            let kind = if dev.chromecast {
+                "Chromecast"
+            } else {
+                "DLNA TV"
+            };
+            if menu_row(ui, active, Some(Icon::Tv), &dev.friendly_name, kind).clicked() {
                 actions.push(PlayerAction::CastToDevice(dev.udn.clone()));
                 ui.close();
             }
@@ -1925,7 +1932,7 @@ fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
 /// A small round button with an icon, for the timing stepper.
 fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-    let response = response
+    let response = access::button(response, tip)
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
@@ -2394,6 +2401,7 @@ fn next_episode_prompt(
         .interact(button, ui.scope_id().with("next-episode"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Play the next episode now");
+    let response = access::button(response, "Play the next episode now");
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -2486,6 +2494,7 @@ fn skip_prompt(
         .interact(button, ui.scope_id().with((label, "skip")), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip);
+    let response = access::button(response, label);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -2757,6 +2766,7 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(tip), Sense::click())
         .on_hover_text(tip);
+    let response = access::button(response, tip);
     if response.hovered() {
         ui.painter().circle_filled(
             rect.center(),
@@ -2778,6 +2788,7 @@ fn round_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(("round", tip)), Sense::click())
         .on_hover_text(tip);
+    let response = access::button(response, tip);
     let fill = if response.hovered() {
         ACCENT
     } else {
@@ -3388,6 +3399,7 @@ fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with("player-back"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = access::button(response, label);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);

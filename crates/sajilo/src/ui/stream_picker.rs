@@ -247,6 +247,7 @@ fn row(
         ROW_HEIGHT
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let response = super::access::button(response, &candidate.title);
     response.context_menu(|ui| {
         let (label, command) = if candidate.blocked.is_some() {
             (

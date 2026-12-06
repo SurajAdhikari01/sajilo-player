@@ -32,6 +32,7 @@ pub struct Card<'a> {
 pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
     let (outer, response) =
         ui.allocate_exact_size(vec2(CARD_WIDTH, CARD_IMAGE_HEIGHT + 62.0), Sense::click());
+    let response = super::access::button(response, &format!("{}, {}", card.title, card.subtitle));
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, card.id)),
         response.hovered(),

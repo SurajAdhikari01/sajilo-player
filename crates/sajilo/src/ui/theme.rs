@@ -386,6 +386,8 @@ impl<'a> Btn<'a> {
                 Color32::from_white_alpha(alpha).gamma_multiply(hover),
             );
         }
+        // Icon glyphs mean nothing read aloud.
+        let response = super::access::button(response, self.text);
         if self.enabled {
             response.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
@@ -691,6 +693,8 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
     if flipped {
         *on = !*on;
     }
+    let (enabled, state) = (response.enabled(), *on);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, state, ""));
     paint_switch(ui, rect, response.id, *on);
     flipped
 }

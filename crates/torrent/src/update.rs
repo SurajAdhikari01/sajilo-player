@@ -37,6 +37,85 @@ pub struct Release {
     pub asset_url: String,
     /// Expected byte size of the release asset (0 when unknown).
     pub size: u64,
+    /// Set when this copy can't replace itself (a distro package, Flatpak,
+    /// Snap or `AppImage`, or a folder the user can't write to): how to update
+    /// it instead. The release page is the way to get it.
+    pub manual: Option<&'static str>,
+}
+
+/// How a Linux copy of Sajilo was installed, as far as updating it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxInstall {
+    /// Unpacked from the release archive into a folder the user owns.
+    Archive,
+    /// Flatpak, Snap or a system package: updated by the store or package manager.
+    Managed(&'static str),
+    /// An `AppImage`: replaced by downloading the new one.
+    AppImage,
+    /// In a folder the user can't write to.
+    ReadOnly,
+}
+
+/// Works out how a Linux copy was installed from its path, the sandbox
+/// variables set (`FLATPAK_ID`, `SNAP`, `APPIMAGE`) and whether its folder is
+/// writable.
+#[must_use]
+pub fn linux_install(exe: &Path, env_set: impl Fn(&str) -> bool, writable: bool) -> LinuxInstall {
+    if env_set("FLATPAK_ID") {
+        return LinuxInstall::Managed("Flatpak");
+    }
+    if env_set("SNAP") {
+        return LinuxInstall::Managed("Snap");
+    }
+    if env_set("APPIMAGE") {
+        return LinuxInstall::AppImage;
+    }
+    if ["/usr/", "/nix/store/", "/gnu/store/"]
+        .iter()
+        .any(|dir| exe.starts_with(dir))
+    {
+        return LinuxInstall::Managed("your package manager");
+    }
+    if writable {
+        LinuxInstall::Archive
+    } else {
+        LinuxInstall::ReadOnly
+    }
+}
+
+/// What to tell the viewer instead of updating in place, or `None` when the
+/// copy can replace itself.
+#[must_use]
+pub fn manual_update(install: LinuxInstall) -> Option<&'static str> {
+    match install {
+        LinuxInstall::Archive => None,
+        LinuxInstall::Managed("Flatpak") => {
+            Some("Update Sajilo with Flatpak or your software store.")
+        }
+        LinuxInstall::Managed("Snap") => Some("Update Sajilo with Snap or your software store."),
+        LinuxInstall::Managed(_) => Some("Update Sajilo with your package manager."),
+        LinuxInstall::AppImage => Some("Download the new version from the release page."),
+        LinuxInstall::ReadOnly => Some(
+            "Sajilo's folder isn't writable, so download the new version from the release page.",
+        ),
+    }
+}
+
+/// [`manual_update`] for this running copy (always `None` off Linux).
+fn manual_here() -> Option<&'static str> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let probe = dir.join(".sajilo-write-test");
+    let writable = std::fs::write(&probe, b"").is_ok();
+    let _absent_is_fine = std::fs::remove_file(&probe);
+    manual_update(linux_install(
+        &exe,
+        |name| std::env::var_os(name).is_some(),
+        writable,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -66,6 +145,8 @@ struct GithubAsset {
 pub const fn asset_suffix() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("-macos-arm64.zip")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("-macos-x64.zip")
     } else if cfg!(all(windows, target_arch = "x86_64")) {
         Some(".exe")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -123,7 +204,10 @@ pub async fn check(current: &str) -> anyhow::Result<Option<Release>> {
         .json()
         .await
         .context("reading the release")?;
-    Ok(pick(current, suffix, release))
+    Ok(pick(current, suffix, release).map(|mut release| {
+        release.manual = manual_here();
+        release
+    }))
 }
 
 fn pick(current: &str, suffix: &str, release: GithubRelease) -> Option<Release> {
@@ -159,6 +243,7 @@ fn pick(current: &str, suffix: &str, release: GithubRelease) -> Option<Release> 
         page_url: release.html_url,
         asset_url: asset.browser_download_url,
         size: asset.size,
+        manual: None,
     })
 }
 
@@ -189,6 +274,9 @@ impl Installed {
 /// Fails when the download, unpacking or replacing files fails (for example when
 /// the app sits in a folder the user cannot write to).
 pub async fn download_and_install(release: &Release) -> anyhow::Result<Installed> {
+    if let Some(how) = release.manual {
+        bail!("{how}");
+    }
     let work = std::env::temp_dir().join(format!("sajilo-update-{}", release.version));
     let _absent_is_fine = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).context("making a folder for the update")?;
@@ -464,6 +552,47 @@ mod tests {
         let mut pre = release("v0.3.0", &assets);
         pre.prerelease = true;
         assert!(pick("0.1.0", "-windows-x64.zip", pre).is_none());
+    }
+
+    #[test]
+    fn knows_when_linux_copies_update_elsewhere() {
+        let none = |_: &str| false;
+        let home = Path::new("/home/a/Sajilo/sajilo");
+        assert_eq!(linux_install(home, none, true), LinuxInstall::Archive);
+        assert_eq!(manual_update(LinuxInstall::Archive), None);
+        assert_eq!(linux_install(home, none, false), LinuxInstall::ReadOnly);
+        assert_eq!(
+            linux_install(Path::new("/usr/bin/sajilo"), none, true),
+            LinuxInstall::Managed("your package manager")
+        );
+        assert_eq!(
+            linux_install(Path::new("/app/bin/sajilo"), |v| v == "FLATPAK_ID", true),
+            LinuxInstall::Managed("Flatpak")
+        );
+        assert_eq!(
+            linux_install(Path::new("/tmp/.mount_x/sajilo"), |v| v == "APPIMAGE", true),
+            LinuxInstall::AppImage
+        );
+        for install in [
+            LinuxInstall::Managed("Snap"),
+            LinuxInstall::AppImage,
+            LinuxInstall::ReadOnly,
+        ] {
+            assert!(manual_update(install).is_some());
+        }
+    }
+
+    #[test]
+    fn picks_the_intel_mac_package() {
+        let assets = [
+            "Sajilo-v0.2.0-macos-arm64.zip",
+            "Sajilo-v0.2.0-macos-x64.zip",
+        ];
+        let found = pick("0.1.0", "-macos-x64.zip", release("v0.2.0", &assets));
+        assert_eq!(
+            found.map(|r| r.asset_url),
+            Some("https://example.invalid/Sajilo-v0.2.0-macos-x64.zip".into())
+        );
     }
 
     #[test]

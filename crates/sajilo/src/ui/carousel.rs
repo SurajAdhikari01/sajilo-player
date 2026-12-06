@@ -136,6 +136,7 @@ fn arrow(ui: &Ui, id: Id, center: egui::Pos2, back: bool, shown: f32) -> Option<
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = super::access::button(response, if back { "Scroll back" } else { "Scroll on" });
     let fill = if response.hovered() { 235 } else { 200 };
     let painter = ui.painter();
     painter.circle(

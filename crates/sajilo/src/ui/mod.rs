@@ -1,5 +1,6 @@
 //! The Sajilo window: a top bar, then either the home screen or a title page.
 
+mod access;
 mod carousel;
 mod charts;
 mod detail;
@@ -34,6 +35,7 @@ use eframe::egui::{
 };
 
 use crate::video::VideoSurface;
+use access::Named as _;
 use icons::Icon;
 use libmpv2::Mpv;
 use player_view::{PlayerAction, VideoFrame};
@@ -1907,6 +1909,7 @@ impl SajiloApp {
                                     .frame(false),
                             )
                             .on_hover_text("Close (Esc)")
+                            .pipe_name("Close")
                             .clicked()
                         {
                             close = true;
@@ -2486,17 +2489,26 @@ impl SajiloApp {
                                             .size(15.5)
                                             .strong(),
                                     );
-                                    ui.label(
-                                        RichText::new(format!("You have {VERSION}. Updating takes a minute and restarts the app."))
-                                            .size(12.5)
-                                            .color(MUTED),
+                                    let note = release.manual.map_or_else(
+                                        || format!("You have {VERSION}. Updating takes a minute and restarts the app."),
+                                        |how| format!("You have {VERSION}. {how}"),
                                     );
+                                    ui.add(egui::Label::new(RichText::new(note).size(12.5).color(MUTED)).wrap());
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
-                                        let update = theme::Btn::new("Update & restart", theme::Kind::Primary)
+                                        if release.manual.is_some() {
+                                            if theme::Btn::new("Open release page", theme::Kind::Primary)
+                                                .size(theme::Size::Small)
+                                                .show(ui)
+                                                .clicked()
+                                            {
+                                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.page_url));
+                                            }
+                                        } else if theme::Btn::new("Update & restart", theme::Kind::Primary)
                                             .size(theme::Size::Small)
-                                            .show(ui);
-                                        if update.clicked() {
+                                            .show(ui)
+                                            .clicked()
+                                        {
                                             install = Some(release.clone());
                                         }
                                         let later = theme::Btn::new("Later", theme::Kind::Quiet)
@@ -3073,6 +3085,7 @@ impl SajiloApp {
 
         let mut mini_dock: Option<Rect> = None;
         let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some());
+        access::paint_focus_ring(&ctx);
         actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some()));
         if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()

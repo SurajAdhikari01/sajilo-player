@@ -391,6 +391,12 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("text/vtt; charset=utf-8")
         );
+        assert_eq!(
+            vtt.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
         let body = vtt.text().await?;
         assert!(body.starts_with("WEBVTT\n\n"));
         assert!(body.contains("00:00:01.000 --> 00:00:02.000"));
@@ -642,9 +648,19 @@ fn lan_router(state: LanState) -> Router {
             get(lan_stream_named_file),
         )
         .route("/subtitles/{token}/{id}", get(lan_subtitle))
+        // Chromecast's player fetches subtitles (and some media) cross-origin.
+        .route_layer(axum::middleware::map_response(allow_any_origin))
         .route("/watch/{token}", get(lan_watch))
         .route("/api/progress/{token}", post(lan_progress))
         .with_state(state)
+}
+
+async fn allow_any_origin(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    response
 }
 
 async fn lan_watch(State(state): State<LanState>, Path(token): Path<String>) -> Response {

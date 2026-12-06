@@ -117,10 +117,7 @@ enum CatalogReply {
     AutoSubtitle(String, anyhow::Result<Option<(String, SubtitleHit)>>),
     IptvLoaded(crate::iptv::Catalog, Vec<(String, String)>),
     IptvProbed(Vec<(String, bool)>),
-    CastDiscovered(anyhow::Result<Vec<crate::cast::dlna::DlnaDevice>>),
-    CastStarted(String, anyhow::Result<()>),
-    CastPosition(anyhow::Result<crate::cast::dlna::PositionInfo>),
-    CastError(String),
+    Cast(cast::CastReply),
     RaceHandle {
         race_id: u64,
         index: usize,
@@ -275,6 +272,7 @@ pub async fn run(
         playing_direct_url: None,
         lan_server: None,
         cast_devices: Vec::new(),
+        chromecasts: Vec::new(),
         cast_active: None,
         cast: CastView::default(),
         last_cast_poll: Instant::now(),
@@ -401,7 +399,8 @@ struct Controller {
     playing_direct_url: Option<String>,
     lan_server: Option<stream_server::LanServer>,
     cast_devices: Vec<crate::cast::dlna::DlnaDevice>,
-    cast_active: Option<crate::cast::dlna::DlnaDevice>,
+    chromecasts: Vec<crate::cast::chromecast::ChromecastDevice>,
+    cast_active: Option<cast::ActiveCast>,
     cast: CastView,
     last_cast_poll: Instant,
     cast_progress_tx: mpsc::UnboundedSender<crate::cast::web_player::ProgressUpdate>,
@@ -1173,10 +1172,7 @@ impl Controller {
                 result,
             } => self.on_prewarm_handle(&title_id, index, result),
             CatalogReply::IptvProbed(results) => self.on_iptv_probed(results),
-            CatalogReply::CastDiscovered(found) => self.on_cast_discovered(found),
-            CatalogReply::CastStarted(udn, result) => self.on_cast_started(&udn, result),
-            CatalogReply::CastPosition(info) => self.on_cast_position(info),
-            CatalogReply::CastError(err) => self.cast.error = Some(err),
+            CatalogReply::Cast(reply) => self.on_cast_reply(reply),
             CatalogReply::SubtitleDownload(file_id, saved) => {
                 self.on_subtitle_downloaded(file_id, saved);
             }

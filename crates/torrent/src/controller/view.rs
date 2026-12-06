@@ -326,6 +326,8 @@ pub struct CastDeviceView {
     pub udn: String,
     /// Human-friendly TV or speaker name.
     pub friendly_name: String,
+    /// A Chromecast (Google Cast) rather than a DLNA TV.
+    pub chromecast: bool,
 }
 
 /// Current LAN casting and web-player state.

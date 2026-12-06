@@ -115,7 +115,8 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     const THUMB_H: f32 = 99.0;
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
-    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut response = super::access::button(response, &tile_name(tile))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some(tip) = tile.tip {
         response = response.on_hover_text(tip);
     }
@@ -314,11 +315,26 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     }
 }
 
+/// What a screen reader says for an episode: "Episode 3, The Long Night, 52 min".
+fn tile_name(tile: &Tile<'_>) -> String {
+    let mut parts = Vec::new();
+    if let Some(n) = tile.number {
+        parts.push(format!("Episode {n}"));
+    }
+    parts.push(tile.name.clone());
+    parts.extend(tile.details.iter().cloned());
+    if let Some((state, _)) = &tile.state {
+        parts.push(state.clone());
+    }
+    parts.join(", ")
+}
+
 /// Draws one tile `width` wide and says what was clicked.
 pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     let still_height = width * 9.0 / 16.0;
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, still_height + TEXT_HEIGHT), Sense::click());
+    let response = super::access::button(response, &tile_name(tile));
     let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some(tip) = tile.tip {
         response = response.on_hover_text(tip);
@@ -519,6 +535,7 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
         )
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = super::access::name(response, egui::Role::Button, tip);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);

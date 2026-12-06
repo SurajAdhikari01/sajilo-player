@@ -9,6 +9,7 @@ use torrent::controller::{Command, Snapshot, TvChannelView};
 use torrent::iptv::IptvSource;
 
 use super::Action;
+use super::access::Named as _;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
 use super::theme::{self, ACCENT, ERROR, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN};
@@ -451,6 +452,7 @@ fn filter_bar(
             .min_width(32.0)
             .show(ui)
             .on_hover_text("Reload channels from configured IPTV sources")
+            .pipe_name("Reload channels")
             .clicked()
         {
             actions.push(Action::Send(Command::LoadIptv { refresh: true }));
@@ -608,7 +610,8 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
 
 fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<Action>) {
     let (rect, card_resp) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
-    let card_resp = card_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let card_resp =
+        super::access::button(card_resp, &ch.name).on_hover_cursor(egui::CursorIcon::PointingHand);
 
     let fav_size = 28.0;
     let fav_rect = Rect::from_min_size(

@@ -7,6 +7,7 @@ use eframe::egui::{
 use torrent::controller::{AddonView, AddonsView, Command, ServerStatus, Snapshot};
 
 use super::Action;
+use super::access::Named as _;
 use torrent::indexer::{Indexer, Kind};
 use torrent::library::Settings;
 use torrent::planner::QualityProfile;
@@ -402,6 +403,7 @@ fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 && ui
                     .small_button(icons::icon(Icon::Trash2))
                     .on_hover_text("Delete profile")
+                    .pipe_name("Delete profile")
                     .clicked()
             {
                 actions.push(Action::Send(Command::DeleteProfile(p.id.clone())));
@@ -1464,7 +1466,10 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
     };
     row(ui, "Version", &description, |ui| match &state {
         State::Available(release) => {
-            if ui
+            if let Some(how) = release.manual {
+                ui.hyperlink_to("Open releases page", &release.page_url)
+                    .on_hover_text(how);
+            } else if ui
                 .button(icons::with_label(Icon::Download, "Update & Restart"))
                 .clicked()
             {
@@ -1587,6 +1592,7 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
                 && ui
                     .small_button(icons::icon(Icon::ArrowLeft))
                     .on_hover_text("Prefer it over the one before")
+                    .pipe_name("Move earlier")
                     .clicked()
             {
                 raise = Some(index);

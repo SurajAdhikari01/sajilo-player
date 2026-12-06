@@ -233,12 +233,12 @@ fn row_frame(
 }
 
 fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool) -> bool {
-    theme::Btn::new(&icons::icon(icon), theme::Kind::Quiet)
+    let response = theme::Btn::new(&icons::icon(icon), theme::Kind::Quiet)
         .size(theme::Size::Small)
         .enabled(enabled)
         .show(ui)
-        .on_hover_text(tip)
-        .clicked()
+        .on_hover_text(tip);
+    super::access::button(response, tip).clicked()
 }
 
 fn title_of<'a>(snap: &'a Snapshot, show: &ShowView) -> Option<&'a TitleView> {
