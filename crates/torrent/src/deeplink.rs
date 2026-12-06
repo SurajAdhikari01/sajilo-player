@@ -157,18 +157,22 @@ mod tests {
 
     #[test]
     fn links_round_trip() {
-        let title = title_link("tmdb:tv:1399");
-        assert_eq!(title, "sajilo://title/tmdb:tv:1399");
+        let title = title_link("tmdb:tv:1399", TitleKind::Series);
+        assert_eq!(title, "sajilo://title/tmdb:tv:1399?k=series");
         assert_eq!(
             parse(&title),
-            Some(DeepLink::Title("tmdb:tv:1399".to_owned()))
+            Some(DeepLink::Title {
+                id: "tmdb:tv:1399".to_owned(),
+                kind: Some(TitleKind::Series)
+            })
         );
-        let watch = watch_link("tt0944947", Some("1:2"), Some(754.6));
-        assert_eq!(watch, "sajilo://watch/tt0944947?v=1:2&t=754");
+        let watch = watch_link("tt0944947", TitleKind::Series, Some("1:2"), Some(754.6));
+        assert_eq!(watch, "sajilo://watch/tt0944947?k=series&v=1:2&t=754");
         assert_eq!(
             parse(&watch),
             Some(DeepLink::Watch {
                 title: "tt0944947".to_owned(),
+                kind: Some(TitleKind::Series),
                 video: Some("1:2".to_owned()),
                 at: Some(754.0),
             })

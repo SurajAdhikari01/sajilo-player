@@ -13,6 +13,10 @@ use crate::single_instance::Mailbox;
 
 /// Registers the scheme for this user where the system allows an app to do
 /// it itself; macOS reads it from the bundle instead.
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::missing_const_for_fn, reason = "does work on other systems")
+)]
 pub fn register() {
     #[cfg(windows)]
     windows::register();
@@ -31,7 +35,10 @@ pub fn listen(mailbox: &Mailbox) {
 
 /// The `.desktop` entry that makes Linux desktops open `sajilo://` links with
 /// `exe`.
-#[cfg_attr(any(windows, target_os = "macos"), expect(dead_code, reason = "Linux only"))]
+#[cfg_attr(
+    all(not(test), any(windows, target_os = "macos")),
+    expect(dead_code, reason = "Linux only")
+)]
 fn desktop_entry(exe: &str) -> String {
     let quoted = format!("\"{}\"", exe.replace('\\', "\\\\").replace('"', "\\\""));
     format!(
@@ -41,7 +48,10 @@ fn desktop_entry(exe: &str) -> String {
 
 /// The registry values that make Windows open `sajilo://` links with `exe`:
 /// (key, value name or empty for the default, data).
-#[cfg_attr(not(windows), expect(dead_code, reason = "Windows only"))]
+#[cfg_attr(
+    all(not(test), not(windows)),
+    expect(dead_code, reason = "Windows only")
+)]
 fn registry_entries(exe: &str) -> Vec<(String, &'static str, String)> {
     let root = r"HKCU\Software\Classes\sajilo".to_owned();
     vec![
@@ -81,7 +91,11 @@ mod windows {
         // Already pointing at this copy: nothing to do.
         let command = format!("\"{exe}\" \"%1\"");
         let current = Command::new("reg")
-            .args(["query", r"HKCU\Software\Classes\sajilo\shell\open\command", "/ve"])
+            .args([
+                "query",
+                r"HKCU\Software\Classes\sajilo\shell\open\command",
+                "/ve",
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -113,7 +127,9 @@ mod linux {
             std::env::current_exe(),
             std::env::var_os("XDG_DATA_HOME")
                 .map(std::path::PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share"))),
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share"))
+                }),
         ) else {
             return;
         };
@@ -192,15 +208,15 @@ mod macos {
         let handler = LinkHandler::new(mailbox);
         let manager = NSAppleEventManager::sharedAppleEventManager();
         let handler_object: &NSObject = &handler;
-        let () = unsafe {
-            msg_send![
+        unsafe {
+            let (): () = msg_send![
                 &*manager,
                 setEventHandler: handler_object,
                 andSelector: sel!(handleGetURLEvent:withReplyEvent:),
                 forEventClass: GET_URL,
                 andEventID: GET_URL
-            ]
-        };
+            ];
+        }
         // The manager doesn't keep its handler alive; it lives as long as the app.
         std::mem::forget(handler);
     }
@@ -221,7 +237,11 @@ mod tests {
     fn windows_entries_open_links_with_this_exe() {
         let entries = registry_entries(r"C:\Sajilo\sajilo.exe");
         assert!(entries.iter().any(|(_, name, _)| *name == "URL Protocol"));
-        assert!(entries.iter().any(|(key, _, data)| key.ends_with(r"shell\open\command")
-            && data == r#""C:\Sajilo\sajilo.exe" "%1""#));
+        assert!(
+            entries
+                .iter()
+                .any(|(key, _, data)| key.ends_with(r"shell\open\command")
+                    && data == r#""C:\Sajilo\sajilo.exe" "%1""#)
+        );
     }
 }

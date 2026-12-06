@@ -762,14 +762,16 @@ impl SajiloApp {
                     .iter()
                     .find(|t| t.id == title.id)
                     .and_then(|t| t.up_next.as_ref())
-                    .map(|n| n.key.clone())
-                    .unwrap_or_else(|| {
-                        if series {
-                            torrent::library::episode_key(1, 1)
-                        } else {
-                            torrent::library::MOVIE_KEY.to_owned()
-                        }
-                    })
+                    .map_or_else(
+                        || {
+                            if series {
+                                torrent::library::episode_key(1, 1)
+                            } else {
+                                torrent::library::MOVIE_KEY.to_owned()
+                            }
+                        },
+                        |n| n.key.clone(),
+                    )
             });
             watch.started = true;
             let title = title.clone();

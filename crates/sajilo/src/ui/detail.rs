@@ -1123,12 +1123,12 @@ mod share_tests {
     #[test]
     fn share_text_has_the_app_and_web_links() {
         assert_eq!(
-            share_text("Dune", Some(2021), "tmdb:movie:438631"),
-            "Dune (2021)\nsajilo://title/tmdb:movie:438631\nhttps://www.themoviedb.org/movie/438631"
+            share_text("Dune", Some(2021), "tmdb:movie:438631", TitleKind::Movie),
+            "Dune (2021)\nsajilo://title/tmdb:movie:438631?k=movie\nhttps://www.themoviedb.org/movie/438631"
         );
         assert_eq!(
-            share_text("X", None, "kitsu:1"),
-            "X\nsajilo://title/kitsu:1"
+            share_text("X", None, "kitsu:1", TitleKind::Series),
+            "X\nsajilo://title/kitsu:1?k=series"
         );
     }
 }

@@ -16,11 +16,11 @@ mod artwork;
 mod media_controls;
 mod preview;
 mod single_instance;
-mod url_scheme;
 mod sleep_guard;
 mod thumbnails;
 mod ui;
 mod updater;
+mod url_scheme;
 mod video;
 
 use std::path::PathBuf;
