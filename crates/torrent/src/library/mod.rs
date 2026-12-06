@@ -115,6 +115,19 @@ pub struct Settings {
     pub volume: f64,
     /// The player was muted last time.
     pub muted: bool,
+    /// Which screen video full screen uses.
+    pub fullscreen_screen: FullscreenScreen,
+}
+
+/// Which screen video full screen fills.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FullscreenScreen {
+    /// The screen the window is on.
+    #[default]
+    Current,
+    /// The main screen (the one with the menu bar or taskbar).
+    Main,
 }
 
 /// How the picture fills the player when their shapes differ.
@@ -174,6 +187,7 @@ impl Default for Settings {
             wheel_volume: true,
             volume: 100.0,
             muted: false,
+            fullscreen_screen: FullscreenScreen::Current,
         }
     }
 }

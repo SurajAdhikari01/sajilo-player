@@ -1,5 +1,6 @@
 //! Pauses the video when the laptop's lid closes or the computer has been
 //! asleep, and leaves it paused: the viewer presses play when they're back.
+//! While a video plays it also keeps the screen from dimming or sleeping.
 
 use std::time::{Duration, SystemTime};
 
@@ -25,6 +26,7 @@ pub fn start(mpv: &'static Mpv) {
 fn run(mpv: &'static Mpv) {
     let mut last = SystemTime::now();
     let mut lid_was_closed = false;
+    let mut awake = WakeLock::default();
     loop {
         std::thread::sleep(TICK);
         let now = SystemTime::now();
@@ -32,6 +34,7 @@ fn run(mpv: &'static Mpv) {
         last = now;
         let playing = !mpv.get_property::<bool>("pause").unwrap_or(true)
             && !mpv.get_property::<bool>("idle-active").unwrap_or(true);
+        awake.hold(playing);
         if !playing {
             continue;
         }
@@ -49,6 +52,57 @@ fn run(mpv: &'static Mpv) {
             tracing::info!(slept, lid_closed, "pausing for sleep");
             let _ignored = mpv.set_property("pause", true);
         }
+    }
+}
+
+/// Keeps the display awake while held: `SetThreadExecutionState` on Windows,
+/// an `IOPMAssertion` on macOS and `org.freedesktop.ScreenSaver.Inhibit` (or
+/// logind) on Linux, all through `keepawake`. Released when dropped.
+#[derive(Default)]
+struct WakeLock {
+    held: Option<keepawake::KeepAwake>,
+    /// Asking failed once (no D-Bus session, say): don't ask every second.
+    failed: bool,
+}
+
+impl WakeLock {
+    fn hold(&mut self, playing: bool) {
+        match wake_change(playing, self.held.is_some(), self.failed) {
+            WakeChange::Take => {
+                match keepawake::Builder::default()
+                    .display(true)
+                    .idle(true)
+                    .reason("Playing a video")
+                    .app_name("Sajilo")
+                    .app_reverse_domain("app.sajilo.Sajilo")
+                    .create()
+                {
+                    Ok(lock) => self.held = Some(lock),
+                    Err(e) => {
+                        self.failed = true;
+                        tracing::warn!(error = %e, "couldn't keep the screen awake");
+                    }
+                }
+            }
+            WakeChange::Release => self.held = None,
+            WakeChange::Keep => {}
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WakeChange {
+    Take,
+    Release,
+    Keep,
+}
+
+/// Take the wake lock when playback starts, release it when playback stops.
+const fn wake_change(playing: bool, held: bool, failed: bool) -> WakeChange {
+    match (playing, held) {
+        (true, false) if !failed => WakeChange::Take,
+        (false, true) => WakeChange::Release,
+        _ => WakeChange::Keep,
     }
 }
 
@@ -152,6 +206,16 @@ mod tests {
         assert!(!has_external_display(laptop));
         assert!(has_external_display(docked));
         assert!(!has_external_display(""));
+    }
+
+    #[test]
+    fn holds_the_screen_awake_only_while_playing() {
+        assert_eq!(wake_change(true, false, false), WakeChange::Take);
+        assert_eq!(wake_change(true, true, false), WakeChange::Keep);
+        assert_eq!(wake_change(false, true, false), WakeChange::Release);
+        assert_eq!(wake_change(false, false, false), WakeChange::Keep);
+        // A system that refused once isn't asked again every second.
+        assert_eq!(wake_change(true, false, true), WakeChange::Keep);
     }
 
     #[test]

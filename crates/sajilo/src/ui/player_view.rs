@@ -15,6 +15,8 @@ pub enum PlayerAction {
     ToggleFullscreen,
     /// Toggle the borderless desktop Mini-Player (`PiP`) window.
     TogglePip,
+    /// Shrink the whole window to the video, floating above other windows.
+    TogglePopOut,
     /// Open the title page of what is playing (from the mini player).
     Expand,
     /// Open the online subtitle search.
@@ -616,8 +618,20 @@ fn full_controls(
         popup(&more, 300.0).show(|ui| {
             more_menu(ui, video, actions);
         });
-    } else if icon_button(ui, next_slot(), Icon::PictureInPicture2, "Mini-Player (P)").clicked() {
-        actions.push(PlayerAction::TogglePip);
+    } else {
+        let pip = icon_button(
+            ui,
+            next_slot(),
+            Icon::PictureInPicture2,
+            "Mini-Player (P)\nShift-click to float on top (Shift P)",
+        );
+        if pip.clicked() {
+            if ui.input(|i| i.modifiers.shift) {
+                actions.push(PlayerAction::TogglePopOut);
+            } else {
+                actions.push(PlayerAction::TogglePip);
+            }
+        }
     }
 
     let subs = icon_button(ui, next_slot(), Icon::Captions, "Subtitles");
@@ -872,6 +886,10 @@ fn more_menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction
     menu_card(ui, |ui| {
         if menu_row(ui, false, Some(Icon::PictureInPicture2), "Mini-Player", "P").clicked() {
             actions.push(PlayerAction::TogglePip);
+            ui.close();
+        }
+        if menu_row(ui, false, Some(Icon::Pin), "Float on top", "Shift P").clicked() {
+            actions.push(PlayerAction::TogglePopOut);
             ui.close();
         }
         if menu_row(
@@ -2745,6 +2763,8 @@ const fn alpha(value: f32) -> u8 {
 pub struct KeyResult {
     pub toggle_fullscreen: bool,
     pub toggle_pip: bool,
+    /// Shift+P: float the video on top of other windows.
+    pub toggle_pop_out: bool,
     pub toggle_stats: bool,
     /// N was pressed and there is a next episode.
     pub next_episode: bool,
@@ -2851,7 +2871,8 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     }
     KeyResult {
         toggle_fullscreen: pressed(egui::Key::F),
-        toggle_pip: pressed(egui::Key::P),
+        toggle_pip: !shift && pressed(egui::Key::P),
+        toggle_pop_out: shift && pressed(egui::Key::P),
         toggle_stats: pressed(egui::Key::I),
         next_episode: has_next && pressed(egui::Key::N),
     }
@@ -2962,6 +2983,7 @@ const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
         &[
             ("Full screen", &["F"]),
             ("Mini-player", &["P"]),
+            ("Float on top of other windows", &["Shift", "P"]),
             ("Stats for nerds", &["I"]),
             ("This list", &["?"]),
             ("Back, or leave full screen", &["Esc"]),

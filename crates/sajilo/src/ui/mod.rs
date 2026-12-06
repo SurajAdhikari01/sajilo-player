@@ -267,6 +267,10 @@ pub struct SajiloApp {
     /// The volume and mute last saved, and a change waiting to be saved with when
     /// it was first seen.
     volume: VolumeSaver,
+    /// Links and files from later launches of the app.
+    inbox: Option<crate::single_instance::Inbox>,
+    /// Media keys and the system's now-playing controls.
+    media: Option<crate::media_controls::MediaKeys>,
     /// What is being started, shown full screen until its video plays.
     launching: Option<launch::Launch>,
     /// The Who's watching screen.
@@ -307,6 +311,11 @@ pub struct SajiloApp {
     motion: Motion,
     /// Video full screen put the window into full screen, so leaving it should undo that.
     window_made_fullscreen: bool,
+    /// The window floats small on top of others, showing only the video.
+    popped: Option<PopOut>,
+    /// Where the window was before full screen moved it to the main screen,
+    /// and whether it is waiting to go back there.
+    fullscreen_return: Option<(egui::Pos2, bool)>,
     /// Muted player for card hover previews.
     preview: Option<crate::preview::Preview>,
     updater: crate::updater::Updater,
@@ -323,6 +332,8 @@ impl SajiloApp {
         mpv: Option<&'static Mpv>,
         video: Option<VideoSurface>,
         preview: Option<crate::preview::Preview>,
+        inbox: Option<crate::single_instance::Inbox>,
+        media: Option<crate::media_controls::MediaKeys>,
     ) -> Self {
         // Home opens first; start fetching its browse rows.
         let _full_queue_is_retried_on_next_visit = commands.try_send(Command::LoadDiscover);
@@ -339,6 +350,8 @@ impl SajiloApp {
             quick_play: None,
             last_launch: None,
             volume: VolumeSaver::default(),
+            inbox,
+            media,
             launching: None,
             profiles: profiles::Picker::default(),
             cancelled_launch: None,
@@ -365,6 +378,8 @@ impl SajiloApp {
             picking: None,
             motion: Motion::default(),
             window_made_fullscreen: false,
+            popped: None,
+            fullscreen_return: None,
             welcome: welcome::WelcomeState::default(),
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
@@ -408,10 +423,82 @@ impl SajiloApp {
             tracing::debug!(window_full, "entering video full screen");
             self.window_made_fullscreen = !window_full;
             if !window_full {
+                self.end_pop_out(ctx);
+                let main_screen = self.snapshot.borrow().settings.fullscreen_screen
+                    == torrent::library::FullscreenScreen::Main;
+                if main_screen && let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+                    // The main screen's top left is the desktop's origin on every
+                    // system; step in so the menu bar or taskbar can't catch it.
+                    self.fullscreen_return = Some((rect.min, false));
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(48.0, 48.0)));
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
             }
         } else if std::mem::take(&mut self.window_made_fullscreen) {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            if let Some((_, waiting)) = &mut self.fullscreen_return {
+                *waiting = true;
+            }
+        }
+    }
+
+    /// Puts a window that full screen moved to the main screen back where it
+    /// was, once it has left full screen (moving it before is ignored).
+    fn return_from_main_screen(&mut self, ctx: &egui::Context) {
+        let left_fullscreen = ctx.input(|i| i.viewport().fullscreen) == Some(false);
+        if let Some((position, true)) = self.fullscreen_return
+            && left_fullscreen
+        {
+            self.fullscreen_return = None;
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+        }
+    }
+
+    /// Floats the window small above other windows with just the video, or
+    /// puts it back as it was.
+    fn toggle_pop_out(&mut self, ctx: &egui::Context) {
+        if self.popped.is_some() {
+            self.end_pop_out(ctx);
+            return;
+        }
+        self.set_fullscreen(ctx, false);
+        let (outer, inner, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false))
+        });
+        self.popped = Some(PopOut {
+            position: outer.map(|r| r.min),
+            size: inner.map(|r| r.size()),
+            maximized,
+        });
+        let size = POP_OUT_SIZE;
+        if maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(POP_OUT_MIN));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        // The bottom right of where the window was, so it stays on that screen.
+        if let Some(outer) = outer {
+            let at = pop_out_position(outer, size);
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+    }
+
+    fn end_pop_out(&mut self, ctx: &egui::Context) {
+        let Some(popped) = self.popped.take() else {
+            return;
+        };
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(WINDOW_MIN));
+        if let Some(size) = popped.size {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.max(WINDOW_MIN)));
+        }
+        if let Some(position) = popped.position {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+        }
+        if popped.maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
     }
 
@@ -433,6 +520,82 @@ impl SajiloApp {
         } else if let Some((show, _)) = &snap.now_playing {
             self.go(Screen::Title(show.clone()));
         }
+    }
+
+    /// Links from later launches, media keys, and what the system's
+    /// now-playing controls show.
+    fn desktop_hooks(&mut self, ctx: &egui::Context, snap: &Snapshot, active: bool) -> Vec<Action> {
+        use crate::media_controls::{PlayState, Remote};
+        let launches = self
+            .inbox
+            .as_ref()
+            .map(crate::single_instance::Inbox::drain)
+            .unwrap_or_default();
+        for args in launches {
+            crate::media_controls::raise(ctx);
+            for arg in args {
+                self.open_argument(arg);
+            }
+        }
+        let mut actions = Vec::new();
+        let Some(mpv) = self.mpv else {
+            return actions;
+        };
+        let presses = self
+            .media
+            .as_ref()
+            .map(crate::media_controls::MediaKeys::presses)
+            .unwrap_or_default();
+        for press in presses {
+            match press {
+                Remote::Raise => crate::media_controls::raise(ctx),
+                Remote::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+                _ if !active => {}
+                Remote::Play => {
+                    let _ignored = mpv.set_property("pause", false);
+                }
+                Remote::Pause => {
+                    let _ignored = mpv.set_property("pause", true);
+                }
+                Remote::Toggle => {
+                    let _ignored = mpv.command("cycle", &["pause"]);
+                }
+                Remote::Next => {
+                    if let Some((show, file_id)) = next_episode(snap) {
+                        self.send(Command::Play { show, file_id });
+                    }
+                }
+                Remote::Restart => {
+                    let _ignored = mpv.command("seek", &["0", "absolute"]);
+                }
+                Remote::Stop => actions.push(Action::Video(PlayerAction::Close)),
+                Remote::SeekBy(secs) => player_view::seek_relative(mpv, secs),
+                Remote::SeekTo(secs) => {
+                    let _ignored = mpv.command("seek", &[&format!("{secs:.1}"), "absolute"]);
+                }
+                Remote::Volume(volume) => {
+                    let _ignored = mpv.set_property("volume", volume);
+                }
+            }
+        }
+        if let Some(media) = &mut self.media {
+            let paused = mpv.get_property::<bool>("pause").unwrap_or(true);
+            let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
+            let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+            let playing = active.then(|| now_playing_info(snap, duration)).flatten();
+            let state = match (&playing, paused) {
+                (None, _) => PlayState::Stopped,
+                (Some(_), true) => PlayState::Paused,
+                (Some(_), false) => PlayState::Playing,
+            };
+            media.update(playing.as_ref(), state, position);
+        }
+        actions
+    }
+
+    /// A link or file handed over by a later launch.
+    fn open_argument(&mut self, arg: String) {
+        self.send(Command::Add(arg));
     }
 
     fn send(&mut self, command: Command) {
@@ -516,7 +679,9 @@ impl SajiloApp {
             // Full screen steps back to the page; the page steps back home and the
             // video carries on in the mini player.
             Action::Video(PlayerAction::Back) => {
-                if self.fullscreen {
+                if self.popped.is_some() {
+                    self.end_pop_out(ctx);
+                } else if self.fullscreen {
                     self.set_fullscreen(ctx, false);
                 } else if self.launching.is_some() {
                     self.cancel_launch();
@@ -532,6 +697,7 @@ impl SajiloApp {
             Action::Video(PlayerAction::ToggleFullscreen) => {
                 self.set_fullscreen(ctx, !self.fullscreen);
             }
+            Action::Video(PlayerAction::TogglePopOut) => self.toggle_pop_out(ctx),
             Action::Video(PlayerAction::SearchSubtitles) => {
                 let query = subtitle_query_for(snap);
                 self.send(Command::SearchSubtitles(query.clone()));
@@ -2590,7 +2756,11 @@ impl SajiloApp {
                 self.set_fullscreen(&ctx, !self.fullscreen);
             }
             if keys.toggle_pip {
+                self.end_pop_out(&ctx);
                 self.toggle_mini_player(&ctx, &snap);
+            }
+            if keys.toggle_pop_out {
+                self.toggle_pop_out(&ctx);
             }
             if keys.toggle_stats {
                 self.stats_for_nerds = !self.stats_for_nerds;
@@ -2615,8 +2785,15 @@ impl SajiloApp {
         {
             self.stats_for_nerds = !self.stats_for_nerds;
         }
+        // Nothing left to float: the window goes back as it was.
+        if active.is_none() && self.launching.is_none() {
+            self.end_pop_out(&ctx);
+        }
+        self.return_from_main_screen(&ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open {
-            if self.fullscreen {
+            if self.popped.is_some() {
+                self.end_pop_out(&ctx);
+            } else if self.fullscreen {
                 self.set_fullscreen(&ctx, false);
             } else if self.launching.is_some() {
                 self.cancel_launch();
@@ -2635,7 +2812,9 @@ impl SajiloApp {
         let on_playing_page = playing_here(&self.screen)
             || (self.screen == Screen::Tv && snap.now_playing_live.is_some());
         let mode = match (&active, self.mpv) {
-            (Some(()), Some(_)) if self.fullscreen => Some(VideoMode::Full),
+            (Some(()), Some(_)) if self.fullscreen || self.popped.is_some() => {
+                Some(VideoMode::Full)
+            }
             (Some(()), Some(_)) if on_playing_page => Some(VideoMode::Page),
             (Some(()), Some(_)) => Some(VideoMode::Mini),
             _ => None,
@@ -2653,7 +2832,7 @@ impl SajiloApp {
         let slot = std::cell::Cell::new(None);
 
         let mut mini_dock: Option<Rect> = None;
-        let mut actions = Vec::new();
+        let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some());
         if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
@@ -3055,6 +3234,44 @@ impl SajiloApp {
     }
 }
 
+/// What the system's now-playing controls show for the video playing.
+fn now_playing_info(
+    snap: &Snapshot,
+    duration_secs: f64,
+) -> Option<crate::media_controls::NowPlaying> {
+    use crate::media_controls::NowPlaying;
+    if let Some(channel) = &snap.now_playing_live {
+        return Some(NowPlaying {
+            title: channel.name.clone(),
+            show: Some("Live TV".to_owned()),
+            cover_url: channel.logo.clone(),
+            duration_secs: 0.0,
+        });
+    }
+    if let Some((show_id, file_id)) = &snap.now_playing {
+        let show = snap.shows.iter().find(|s| &s.id == show_id)?;
+        let episode = show.episodes.iter().find(|e| e.file_id == *file_id);
+        let (title, series) = match episode {
+            Some(e) if show.is_series => (e.label.clone(), Some(show.title.clone())),
+            _ => (show.title.clone(), None),
+        };
+        return Some(NowPlaying {
+            title,
+            show: series,
+            cover_url: show.poster_url.clone(),
+            duration_secs,
+        });
+    }
+    let (title_id, _) = snap.now_playing_direct.as_ref()?;
+    let title = snap.titles.iter().find(|t| &t.id == title_id);
+    Some(NowPlaying {
+        title: title.map_or_else(|| "Sajilo".to_owned(), |t| t.name.clone()),
+        show: None,
+        cover_url: title.and_then(|t| t.poster_url.clone()),
+        duration_secs,
+    })
+}
+
 /// The library title of what is playing, downloaded or streamed.
 fn playing_title_id(snap: &Snapshot) -> Option<String> {
     if let Some((show, _)) = &snap.now_playing {
@@ -3098,6 +3315,28 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
             duration: e.duration_secs,
         })
         .collect()
+}
+
+/// The window's smallest size normally, as `main.rs` sets it.
+const WINDOW_MIN: egui::Vec2 = egui::Vec2::new(900.0, 560.0);
+/// The floating window: a 16:9 video.
+const POP_OUT_SIZE: egui::Vec2 = egui::Vec2::new(480.0, 270.0);
+const POP_OUT_MIN: egui::Vec2 = egui::Vec2::new(320.0, 180.0);
+
+/// How the window was before it floated on top.
+struct PopOut {
+    position: Option<egui::Pos2>,
+    size: Option<egui::Vec2>,
+    maximized: bool,
+}
+
+/// The floating window's spot: tucked into the bottom right of where the
+/// window was, so it stays on the same screen.
+fn pop_out_position(window: Rect, size: egui::Vec2) -> egui::Pos2 {
+    const MARGIN: f32 = 24.0;
+    let x = (window.right() - size.x - MARGIN).max(window.left());
+    let y = (window.bottom() - size.y - MARGIN).max(window.top());
+    egui::pos2(x, y)
 }
 
 /// Saves the player's volume once it has stopped moving, so dragging the slider
@@ -3366,6 +3605,18 @@ fn launching_show_view(launch: &launch::Launch, snap: &Snapshot) -> torrent::con
 #[cfg(test)]
 mod volume_tests {
     use super::*;
+
+    #[test]
+    fn floats_in_the_corner_of_the_old_window() {
+        let window = Rect::from_min_size(egui::pos2(100.0, 50.0), vec2(1280.0, 800.0));
+        assert_eq!(
+            pop_out_position(window, POP_OUT_SIZE),
+            egui::pos2(100.0 + 1280.0 - 480.0 - 24.0, 50.0 + 800.0 - 270.0 - 24.0)
+        );
+        // A window smaller than the float keeps its top left.
+        let tiny = Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(200.0, 100.0));
+        assert_eq!(pop_out_position(tiny, POP_OUT_SIZE), egui::pos2(10.0, 10.0));
+    }
 
     #[test]
     fn saves_the_volume_once_it_settles() {

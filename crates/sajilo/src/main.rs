@@ -13,7 +13,9 @@
 
 mod app_icon;
 mod artwork;
+mod media_controls;
 mod preview;
+mod single_instance;
 mod sleep_guard;
 mod thumbnails;
 mod ui;
@@ -86,6 +88,15 @@ fn main() -> anyhow::Result<()> {
     torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
+    // A second launch hands its links to the copy already open and exits.
+    let inbox = match single_instance::claim(&data_dir, &single_instance::absolute_args(&args.add))
+    {
+        single_instance::Claim::Forwarded => {
+            tracing::info!("Sajilo is already open; passed the arguments to it");
+            return Ok(());
+        }
+        single_instance::Claim::Primary(inbox) => inbox,
+    };
     let artwork_dir = data_dir.join("artwork");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -148,6 +159,8 @@ fn main() -> anyhow::Result<()> {
             artwork::install(&cc.egui_ctx, artwork_dir);
             ui::icons::install(&cc.egui_ctx);
             ui::theme::apply(&cc.egui_ctx, false);
+            inbox.attach(&cc.egui_ctx);
+            let media = media_controls::MediaKeys::new(cc);
             let video = mpv.and_then(|mpv| {
                 video::VideoSurface::new(cc, mpv)
                     .inspect_err(|e| tracing::error!(error = format!("{e:#}"), "video surface"))
@@ -162,6 +175,8 @@ fn main() -> anyhow::Result<()> {
                 mpv,
                 video,
                 preview,
+                Some(inbox),
+                media,
             )))
         }),
     )

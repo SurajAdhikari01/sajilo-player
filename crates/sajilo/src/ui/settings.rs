@@ -124,6 +124,15 @@ pub fn show(
                             theme::switch(ui, &mut draft.wheel_volume);
                         });
                         divider(ui);
+                        row(ui, "Full screen on", "With more than one screen: the one the window is on, or the main one.", |ui| {
+                            use torrent::library::FullscreenScreen;
+                            for (choice, label) in [(FullscreenScreen::Current, "This screen"), (FullscreenScreen::Main, "Main screen")] {
+                                if theme::pill(ui, label, draft.fullscreen_screen == choice).clicked() {
+                                    draft.fullscreen_screen = choice;
+                                }
+                            }
+                        });
+                        divider(ui);
                         row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
                             theme::switch(ui, &mut draft.level_loudness);
                         });

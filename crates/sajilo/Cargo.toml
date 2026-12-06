@@ -25,6 +25,10 @@ anyhow = "1"
 clap.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "links", "persistence", "wayland", "x11"] }
 glow = "0.17"
+# Keeps the screen awake while a video plays (SetThreadExecutionState, IOPMAssertion, D-Bus Inhibit).
+keepawake = "0.6"
+# Media keys and the OS now-playing controls (SMTC, MPNowPlayingInfoCenter, MPRIS).
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 libmpv2 = "7"
 lucide-icons = "1.83"
 egui_extras = { version = "0.37", features = ["file", "http", "image"] }
@@ -38,6 +42,10 @@ tokio = { workspace = true }
 torrent = { path = "../torrent" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The window handle souvlaki needs on Windows (already in the tree through eframe).
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
