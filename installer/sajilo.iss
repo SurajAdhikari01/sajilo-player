@@ -48,5 +48,12 @@ Source: "..\LICENSE*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesnt
 Name: "{autoprograms}\Sajilo\Sajilo"; Filename: "{app}\sajilo.exe"
 Name: "{autodesktop}\Sajilo"; Filename: "{app}\sajilo.exe"; Tasks: desktopicon
 
+[Registry]
+; sajilo:// links (shared titles, "watch from here", watch parties) open Sajilo.
+Root: HKCU; Subkey: "Software\Classes\sajilo"; ValueType: string; ValueName: ""; ValueData: "URL:Sajilo link"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\sajilo"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\sajilo\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\sajilo.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\sajilo\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\sajilo.exe"" ""%1"""
+
 [Run]
 Filename: "{app}\sajilo.exe"; Description: "{cm:LaunchProgram,Sajilo}"; Flags: nowait postinstall skipifsilent

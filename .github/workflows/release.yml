@@ -44,6 +44,11 @@ jobs:
             <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleURLTypes</key>
+            <array><dict>
+              <key>CFBundleURLName</key><string>Sajilo link</string>
+              <key>CFBundleURLSchemes</key><array><string>sajilo</string></array>
+            </dict></array>
           </dict></plist>
           EOF
           dylibbundler -od -b -x "$app/MacOS/sajilo" -d "$app/libs" -p @executable_path/../libs/

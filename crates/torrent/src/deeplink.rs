@@ -1,12 +1,15 @@
 //! `sajilo://` links: to share a title, a moment in a video, or (later) a
 //! watch party, and to open them again from the browser or another app.
 //!
-//! - `sajilo://title/<id>` opens a title's page.
-//! - `sajilo://watch/<id>?v=<video>&t=<seconds>` opens it and plays a video
-//!   from a moment (`v` is `1:2` or `movie`; both optional).
+//! - `sajilo://title/<id>?k=series` opens a title's page (`k` is `movie` or
+//!   `series`, for ids that don't say).
+//! - `sajilo://watch/<id>?k=series&v=<video>&t=<seconds>` opens it and plays a
+//!   video from a moment (`v` is `1:2` or `movie`; all optional).
 //! - `sajilo://party/<code>` joins a watch party.
 
 use std::fmt::Write as _;
+
+use crate::library::TitleKind;
 
 /// The scheme, without `://`.
 pub const SCHEME: &str = "sajilo";
@@ -15,11 +18,18 @@ pub const SCHEME: &str = "sajilo";
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeepLink {
     /// Open a title's page.
-    Title(String),
+    Title {
+        /// Title id.
+        id: String,
+        /// Film or series, when the link says.
+        kind: Option<TitleKind>,
+    },
     /// Play a title's video from a moment.
     Watch {
         /// Title id.
         title: String,
+        /// Film or series, when the link says.
+        kind: Option<TitleKind>,
         /// Video key; `None` plays what's up next.
         video: Option<String>,
         /// Seconds from the start.
@@ -29,27 +39,32 @@ pub enum DeepLink {
     Party(String),
 }
 
+const fn kind_name(kind: TitleKind) -> &'static str {
+    match kind {
+        TitleKind::Movie => "movie",
+        TitleKind::Series => "series",
+    }
+}
+
 /// A link to a title's page.
 #[must_use]
-pub fn title_link(id: &str) -> String {
-    format!("{SCHEME}://title/{}", encode(id))
+pub fn title_link(id: &str, kind: TitleKind) -> String {
+    format!("{SCHEME}://title/{}?k={}", encode(id), kind_name(kind))
 }
 
 /// A link that plays `video` of a title from `at` seconds.
 #[must_use]
-pub fn watch_link(id: &str, video: Option<&str>, at: Option<f64>) -> String {
+pub fn watch_link(id: &str, kind: TitleKind, video: Option<&str>, at: Option<f64>) -> String {
     let mut link = format!("{SCHEME}://watch/{}", encode(id));
-    let mut query = Vec::new();
+    let mut query = vec![format!("k={}", kind_name(kind))];
     if let Some(video) = video {
         query.push(format!("v={}", encode(video)));
     }
     if let Some(at) = at.filter(|t| t.is_finite() && *t >= 1.0) {
         query.push(format!("t={}", at.floor()));
     }
-    if !query.is_empty() {
-        link.push('?');
-        link.push_str(&query.join("&"));
-    }
+    link.push('?');
+    link.push_str(&query.join("&"));
     link
 }
 
@@ -83,10 +98,19 @@ pub fn parse(link: &str) -> Option<DeepLink> {
             .and_then(|(_, value)| decode(value))
             .filter(|v| !v.is_empty())
     };
+    let title_kind = match param("k").as_deref() {
+        Some("movie") => Some(TitleKind::Movie),
+        Some("series" | "tv") => Some(TitleKind::Series),
+        _ => None,
+    };
     match kind {
-        "title" => Some(DeepLink::Title(id)),
+        "title" => Some(DeepLink::Title {
+            id,
+            kind: title_kind,
+        }),
         "watch" => Some(DeepLink::Watch {
             title: id,
+            kind: title_kind,
             video: param("v"),
             at: param("t")
                 .and_then(|t| t.parse::<f64>().ok())
@@ -153,10 +177,20 @@ mod tests {
             parse("sajilo://party/ABC123/"),
             Some(DeepLink::Party("ABC123".to_owned()))
         );
-        let odd = title_link("addon id/with space");
+        let odd = title_link("addon id/with space", TitleKind::Movie);
         assert_eq!(
             parse(&odd),
-            Some(DeepLink::Title("addon id/with space".to_owned()))
+            Some(DeepLink::Title {
+                id: "addon id/with space".to_owned(),
+                kind: Some(TitleKind::Movie)
+            })
+        );
+        assert_eq!(
+            parse("sajilo://title/tt1"),
+            Some(DeepLink::Title {
+                id: "tt1".to_owned(),
+                kind: None
+            })
         );
     }
 
@@ -170,6 +204,7 @@ mod tests {
             parse("sajilo://watch/tt1?t=abc"),
             Some(DeepLink::Watch {
                 title: "tt1".to_owned(),
+                kind: None,
                 video: None,
                 at: None,
             })

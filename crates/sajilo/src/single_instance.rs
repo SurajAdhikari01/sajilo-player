@@ -33,7 +33,26 @@ pub enum Claim {
 /// Arguments sent by later launches, and the window to raise for them.
 pub struct Inbox {
     rx: mpsc::Receiver<Vec<String>>,
+    tx: mpsc::Sender<Vec<String>>,
     ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+}
+
+/// Puts arguments in the inbox from elsewhere in this copy (links macOS
+/// hands over, links given at start), waking the window.
+#[derive(Clone)]
+pub struct Mailbox {
+    tx: mpsc::Sender<Vec<String>>,
+    ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+}
+
+impl Mailbox {
+    pub fn send(&self, args: Vec<String>) {
+        if self.tx.send(args).is_ok()
+            && let Some(ctx) = self.ctx.get()
+        {
+            ctx.request_repaint();
+        }
+    }
 }
 
 impl Inbox {
@@ -48,11 +67,20 @@ impl Inbox {
         self.rx.try_iter().collect()
     }
 
-    /// An inbox nothing ever sends to, for when the listener couldn't start.
+    /// A way to put arguments in this inbox from this copy.
+    pub fn mailbox(&self) -> Mailbox {
+        Mailbox {
+            tx: self.tx.clone(),
+            ctx: self.ctx.clone(),
+        }
+    }
+
+    /// An inbox only this copy sends to, for when the listener couldn't start.
     fn closed() -> Self {
-        let (_tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         Self {
             rx,
+            tx,
             ctx: std::sync::Arc::default(),
         }
     }
@@ -115,6 +143,7 @@ fn listen(data_dir: &Path, lock: &Path) -> anyhow::Result<Inbox> {
     std::fs::create_dir_all(data_dir)?;
     std::fs::write(lock, format!("{port} {secret}\n"))?;
     let (tx, rx) = mpsc::channel();
+    let inbox_tx = tx.clone();
     let ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>> = std::sync::Arc::default();
     let wake = ctx.clone();
     std::thread::Builder::new()
@@ -132,7 +161,11 @@ fn listen(data_dir: &Path, lock: &Path) -> anyhow::Result<Inbox> {
                 }
             }
         })?;
-    Ok(Inbox { rx, ctx })
+    Ok(Inbox {
+        rx,
+        tx: inbox_tx,
+        ctx,
+    })
 }
 
 fn receive(stream: &TcpStream, secret: &str) -> Option<Vec<String>> {

@@ -16,6 +16,7 @@ mod artwork;
 mod media_controls;
 mod preview;
 mod single_instance;
+mod url_scheme;
 mod sleep_guard;
 mod thumbnails;
 mod ui;
@@ -105,10 +106,18 @@ fn main() -> anyhow::Result<()> {
         .context("starting async runtime")?;
     let (commands, command_rx) = mpsc::channel(64);
     let (snapshot_tx, snapshot_rx) = watch::channel(Snapshot::default());
+    url_scheme::register();
+    let mailbox = inbox.mailbox();
+    url_scheme::listen(&mailbox);
     for source in args.add {
-        commands
-            .try_send(Command::Add(source))
-            .context("queueing startup link")?;
+        // `sajilo://` links go where later launches' do: the window opens them.
+        if torrent::deeplink::parse(&source).is_some() {
+            mailbox.send(vec![source]);
+        } else {
+            commands
+                .try_send(Command::Add(source))
+                .context("queueing startup link")?;
+        }
     }
 
     let (player_tx, player_rx) = mpsc::channel(256);
@@ -160,6 +169,8 @@ fn main() -> anyhow::Result<()> {
             ui::icons::install(&cc.egui_ctx);
             ui::theme::apply(&cc.egui_ctx, false);
             inbox.attach(&cc.egui_ctx);
+            // Again once the app has launched, in case AppKit replaced it.
+            url_scheme::listen(&mailbox);
             let media = media_controls::MediaKeys::new(cc);
             let video = mpv.and_then(|mpv| {
                 video::VideoSurface::new(cc, mpv)

@@ -322,6 +322,8 @@ pub struct SajiloApp {
     window_made_fullscreen: bool,
     /// The window floats small on top of others, showing only the video.
     popped: Option<PopOut>,
+    /// A `sajilo://watch` link waiting for its title to load, then to play.
+    link_watch: Option<LinkWatch>,
     sleep: sleep::SleepTimer,
     still_there: sleep::StillThere,
     /// Where the window was before full screen moved it to the main screen,
@@ -390,6 +392,7 @@ impl SajiloApp {
             motion: Motion::default(),
             window_made_fullscreen: false,
             popped: None,
+            link_watch: None,
             sleep: sleep::SleepTimer::Off,
             still_there: sleep::StillThere::default(),
             fullscreen_return: None,
@@ -550,6 +553,7 @@ impl SajiloApp {
                 self.open_argument(arg);
             }
         }
+        self.follow_link_watch(snap);
         let mut actions = Vec::new();
         let Some(mpv) = self.mpv else {
             return actions;
@@ -680,9 +684,123 @@ impl SajiloApp {
         actions
     }
 
-    /// A link or file handed over by a later launch.
+    /// A link or file handed over by a later launch, or a `sajilo://` link.
     fn open_argument(&mut self, arg: String) {
-        self.send(Command::Add(arg));
+        use torrent::deeplink::DeepLink;
+        match torrent::deeplink::parse(&arg) {
+            Some(DeepLink::Title { id, kind }) => self.open_link_title(&id, kind),
+            Some(DeepLink::Watch {
+                title,
+                kind,
+                video,
+                at,
+            }) => {
+                self.open_link_title(&title, kind);
+                self.link_watch = Some(LinkWatch {
+                    title,
+                    video,
+                    at,
+                    since: Instant::now(),
+                    started: false,
+                });
+            }
+            Some(DeepLink::Party(_)) => {
+                self.toast = Some((
+                    "Watch parties aren't in this version of Sajilo yet.".to_owned(),
+                    Instant::now(),
+                ));
+            }
+            None => self.send(Command::Add(arg)),
+        }
+    }
+
+    /// Opens the page of a title a link names.
+    fn open_link_title(&mut self, id: &str, kind: Option<torrent::library::TitleKind>) {
+        let known = self
+            .snapshot
+            .borrow()
+            .titles
+            .iter()
+            .find(|t| t.id == id)
+            .map(library::card_of);
+        let card = known.unwrap_or_else(|| torrent::discovery::TitleCard {
+            id: id.to_owned(),
+            kind: kind.unwrap_or_else(|| link_kind_guess(id)),
+            name: String::new(),
+            year: None,
+            poster: None,
+            overview: String::new(),
+            source: "a link".to_owned(),
+            rating: None,
+        });
+        self.go(Screen::Detail(id.to_owned()));
+        self.send(Command::OpenTitle(Box::new(card)));
+    }
+
+    /// Moves a `sajilo://watch` link along: plays its video once the title
+    /// has loaded, then jumps to its moment once the video runs.
+    fn follow_link_watch(&mut self, snap: &Snapshot) {
+        let Some(watch) = self.link_watch.as_mut() else {
+            return;
+        };
+        if watch.since.elapsed() > LINK_WATCH_TIMEOUT {
+            self.link_watch = None;
+            return;
+        }
+        if !watch.started {
+            let detail = &snap.detail;
+            let Some(title) = detail
+                .title
+                .as_ref()
+                .filter(|_| detail.id == watch.title && !detail.loading)
+            else {
+                return;
+            };
+            let series = title.kind == torrent::library::TitleKind::Series;
+            let key = watch.video.clone().unwrap_or_else(|| {
+                snap.titles
+                    .iter()
+                    .find(|t| t.id == title.id)
+                    .and_then(|t| t.up_next.as_ref())
+                    .map(|n| n.key.clone())
+                    .unwrap_or_else(|| {
+                        if series {
+                            torrent::library::episode_key(1, 1)
+                        } else {
+                            torrent::library::MOVIE_KEY.to_owned()
+                        }
+                    })
+            });
+            watch.started = true;
+            let title = title.clone();
+            if watch.at.is_none() {
+                self.link_watch = None;
+            }
+            if let Some(video) = &mut self.video {
+                video.clear();
+            }
+            self.launching = Some(launch::Launch::new(&title, &key, snap));
+            self.go(Screen::Title(title.id.clone()));
+            self.awaiting_play = Some(Instant::now());
+            self.send(Command::FindStreams(Box::new(
+                torrent::controller::StreamRequest {
+                    title,
+                    video_key: key,
+                    auto_play: true,
+                },
+            )));
+            return;
+        }
+        let playing = playing_title_id(snap).is_some_and(|t| t == watch.title);
+        let Some(mpv) = self.mpv.filter(|_| playing) else {
+            return;
+        };
+        if mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0 {
+            if let Some(at) = watch.at {
+                let _ignored = mpv.set_property("time-pos", at);
+            }
+            self.link_watch = None;
+        }
     }
 
     fn send(&mut self, command: Command) {
@@ -3451,6 +3569,28 @@ fn now_playing_info(
 }
 
 /// The library title of what is playing, downloaded or streamed.
+/// How long a `sajilo://watch` link waits for its title and video.
+const LINK_WATCH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A `sajilo://watch` link on its way to playing.
+struct LinkWatch {
+    title: String,
+    video: Option<String>,
+    at: Option<f64>,
+    since: Instant,
+    /// Its streams were asked for.
+    started: bool,
+}
+
+/// Film or series, from an id that says (`tmdb:tv:1`); films otherwise.
+fn link_kind_guess(id: &str) -> torrent::library::TitleKind {
+    if id.contains(":tv:") || id.contains(":series:") {
+        torrent::library::TitleKind::Series
+    } else {
+        torrent::library::TitleKind::Movie
+    }
+}
+
 fn playing_title_id(snap: &Snapshot) -> Option<String> {
     if let Some((show, _)) = &snap.now_playing {
         return snap

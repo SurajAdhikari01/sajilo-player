@@ -1080,7 +1080,7 @@ fn extras_row(
         .on_hover_text("Copy a link that opens this title in Sajilo, and a web link");
     if share.clicked() {
         ui.ctx()
-            .copy_text(share_text(&title.name, meta.year, &title.id));
+            .copy_text(share_text(&title.name, meta.year, &title.id, title.kind));
         ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), ui.input(|i| i.time)));
     }
     let copied: Option<f64> = ui.data(|d| d.get_temp(egui::Id::NULL.with("share-copied")));
@@ -1092,10 +1092,10 @@ fn extras_row(
 }
 
 /// The text Share copies: name, year, the app link and a web link.
-fn share_text(name: &str, year: Option<u16>, id: &str) -> String {
+fn share_text(name: &str, year: Option<u16>, id: &str, kind: TitleKind) -> String {
     let mut text = year.map_or_else(|| name.to_owned(), |year| format!("{name} ({year})"));
     text.push('\n');
-    text.push_str(&torrent::deeplink::title_link(id));
+    text.push_str(&torrent::deeplink::title_link(id, kind));
     if let Some(web) = torrent::deeplink::web_link(id) {
         text.push('\n');
         text.push_str(&web);
@@ -1118,7 +1118,7 @@ fn next_unaired(meta: &torrent::metadata::Metadata) -> Option<(String, i64)> {
 
 #[cfg(test)]
 mod share_tests {
-    use super::share_text;
+    use super::{TitleKind, share_text};
 
     #[test]
     fn share_text_has_the_app_and_web_links() {
