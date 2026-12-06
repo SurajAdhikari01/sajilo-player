@@ -43,6 +43,8 @@ pub enum PlayerAction {
     CastControl(torrent::controller::CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Open the Streams drawer to switch to another source.
+    SwitchSource,
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
@@ -77,6 +79,10 @@ pub struct VideoFrame<'a> {
     )>,
     /// LAN casting state (DLNA devices, active TV remote, and web player URL).
     pub cast: &'a torrent::controller::CastView,
+    /// Active startup race / loading state for Stats for Nerds.
+    pub loading_state: Option<&'a torrent::controller::LoadingSnapshot>,
+    /// Whether the `I` ("Stats for Nerds") overlay is toggled on.
+    pub stats_for_nerds: bool,
 }
 
 /// One episode in the player's episode list.
@@ -115,6 +121,7 @@ struct Status {
     volume: f64,
     muted: bool,
     waiting: bool,
+    buffering_pct: i64,
     /// Playback speed, 1.0 normally.
     speed: f64,
 }
@@ -135,6 +142,7 @@ impl Status {
             speed: mpv.get_property("speed").unwrap_or(1.0),
             waiting: mpv.get_property("paused-for-cache").unwrap_or(false)
                 || mpv.get_property::<f64>("time-pos").is_err(),
+            buffering_pct: mpv.get_property::<i64>("cache-buffering-state").unwrap_or(0),
         }
     }
 }
@@ -174,12 +182,72 @@ pub fn show(
     }
     let mpv = video.mpv;
     let status = Status::read(mpv);
-    if status.waiting {
-        let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
-        ui.place(
-            spinner,
-            egui::Spinner::new().size(44.0).color(Color32::WHITE),
-        );
+    if status.waiting && (compact || video.texture.is_some()) {
+        if compact {
+            let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
+            ui.place(
+                spinner,
+                egui::Spinner::new().size(44.0).color(Color32::WHITE),
+            );
+        } else {
+            // Keep the last frame frozen at 80% brightness and float a compact pill.
+            ui.painter()
+                .rect_filled(rect, 0, Color32::from_black_alpha(51));
+            let now_secs = ui.input(|i| i.time);
+            let rebuf_id = egui::Id::NULL.with("rebuffer-history");
+            let rebuffer_count = ui.ctx().data_mut(|d| {
+                let (was_waiting, mut times): (bool, Vec<f64>) =
+                    d.get_temp(rebuf_id).unwrap_or((false, Vec::new()));
+                times.retain(|t| now_secs - *t <= 60.0);
+                if !was_waiting {
+                    times.push(now_secs);
+                }
+                let count = times.len();
+                d.insert_temp(rebuf_id, (true, times));
+                count
+            });
+            let pill_w = if rebuffer_count >= 2 { 258.0 } else { 148.0 };
+            let pill_rect = Rect::from_center_size(rect.center(), vec2(pill_w, 36.0));
+            ui.painter()
+                .rect_filled(pill_rect, 18, Color32::from_black_alpha(200));
+            let mut pill_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(pill_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            pill_ui.add_space(14.0);
+            let label = if status.buffering_pct > 0 {
+                format!("Buffering {}%", status.buffering_pct.clamp(0, 100))
+            } else {
+                "Buffering…".to_owned()
+            };
+            pill_ui.label(
+                egui::RichText::new(label)
+                    .size(13.0)
+                    .color(Color32::WHITE),
+            );
+            if rebuffer_count >= 2 {
+                pill_ui.add_space(10.0);
+                if theme::pill(&mut pill_ui, "Switch Source", false).clicked() {
+                    actions.push(PlayerAction::SwitchSource);
+                }
+            }
+        }
+    } else if !compact {
+        let rebuf_id = egui::Id::NULL.with("rebuffer-history");
+        let now_secs = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| {
+            if let Some((_, mut times)) = d.get_temp::<(bool, Vec<f64>)>(rebuf_id) {
+                times.retain(|t| now_secs - *t <= 60.0);
+                d.insert_temp(rebuf_id, (false, times));
+            }
+        });
+    }
+    if video.stats_for_nerds
+        && !compact
+        && let Some(state) = video.loading_state
+    {
+        super::launch::paint_stats_for_nerds(ui, rect, state);
     }
 
     if response.double_clicked() {
@@ -2172,6 +2240,7 @@ const fn alpha(value: f32) -> u8 {
 pub struct KeyResult {
     pub toggle_fullscreen: bool,
     pub toggle_pip: bool,
+    pub toggle_stats: bool,
 }
 
 pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
@@ -2240,6 +2309,7 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     KeyResult {
         toggle_fullscreen: pressed(egui::Key::F),
         toggle_pip: pressed(egui::Key::P),
+        toggle_stats: pressed(egui::Key::I),
     }
 }
 
@@ -2267,6 +2337,7 @@ const SHORTCUTS: [(&str, &[(&str, &[&str])]); 3] = [
         &[
             ("Full screen", &["F"]),
             ("Mini-player", &["P"]),
+            ("Stats for nerds", &["I"]),
             ("This list", &["?"]),
             ("Back, or leave full screen", &["Esc"]),
         ],

@@ -51,6 +51,19 @@ impl Controller {
 
     /// Checks the watched stream, once a second; fails over when it stalled.
     pub(super) async fn check_failover(&mut self) -> anyhow::Result<()> {
+        if self.position_trusted
+            && self
+                .mid_stall_since
+                .is_some_and(|s| super::race::mid_playback_stalled(s.elapsed().as_secs_f32()))
+        {
+            self.mid_stall_since = None;
+            self.pending_seek_after_start = self
+                .player
+                .as_ref()
+                .and_then(crate::player::Player::time_pos)
+                .map(|p| (p - 2.0).max(0.0));
+            return self.fail_over(Stall::NoData).await;
+        }
         let Some(failover) = self.failover.as_mut() else {
             return Ok(());
         };

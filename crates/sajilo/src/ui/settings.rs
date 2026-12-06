@@ -1390,9 +1390,9 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
         State::Idle => String::new(),
         State::Checking => "Checking…".to_owned(),
         State::UpToDate => "You're up to date.".to_owned(),
-        State::Available(r) => format!("Sajilo {} is available.", r.version),
-        State::Installing(r) => format!("Installing {}…", r.version),
-        State::Ready => "Restarting…".to_owned(),
+        State::Available(r) => format!("v{} available.", r.version),
+        State::Installing(r) => format!("Downloading & installing v{}…", r.version),
+        State::Ready => "Restart to apply.".to_owned(),
         State::Failed { message, .. } => message.clone(),
     };
     let description = if status.is_empty() {
@@ -1403,7 +1403,7 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
     row(ui, "Version", &description, |ui| match &state {
         State::Available(release) => {
             if ui
-                .button(icons::with_label(Icon::Download, "Update & restart"))
+                .button(icons::with_label(Icon::Download, "Update & Restart"))
                 .clicked()
             {
                 updater.install(ui.ctx(), release.clone());
@@ -1412,9 +1412,23 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
         State::Checking | State::Installing(_) | State::Ready => {
             ui.spinner();
         }
+        State::Failed {
+            page_url: Some(url),
+            ..
+        } => {
+            ui.horizontal(|ui| {
+                ui.hyperlink_to("Open releases page", url);
+                if ui
+                    .button(icons::with_label(Icon::RefreshCw, "Check for Updates"))
+                    .clicked()
+                {
+                    updater.check(ui.ctx());
+                }
+            });
+        }
         _ => {
             if ui
-                .button(icons::with_label(Icon::RefreshCw, "Check now"))
+                .button(icons::with_label(Icon::RefreshCw, "Check for Updates"))
                 .clicked()
             {
                 updater.check(ui.ctx());

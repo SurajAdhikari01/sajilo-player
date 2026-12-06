@@ -26,7 +26,8 @@ pub fn show(
 ) {
     let playing = video.is_some();
     if let Some(video) = video {
-        super::watch_view::show(ui, snap, show, season, video, actions);
+        let fresh = video.texture.is_some();
+        super::watch_view::show(ui, snap, show, season, Some(video), fresh, None, false, actions);
         return;
     }
     banner(ui, show, actions);
@@ -350,12 +351,11 @@ fn runtime_label(ep: &EpisodeView) -> Option<String> {
 /// What loading the torrent is doing: fetching it, or checking the files on disk
 /// with a bar for how far along it is.
 fn loading_status(ui: &mut Ui, show: &ShowView) {
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.spinner();
         let text = show.check_progress.map_or_else(
-            || "Fetching the torrent…".to_owned(),
+            || "Loading…".to_owned(),
             |p| format!("Checking files on disk…  {:.0}%", p * 100.0),
         );
         ui.label(RichText::new(text).color(MUTED));

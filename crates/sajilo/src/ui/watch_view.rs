@@ -13,8 +13,7 @@ use super::player_view::{self, VideoFrame};
 use super::stream_picker;
 use super::theme::{self, ACCENT, BORDER, MUTED, SURFACE, SURFACE_HIGHEST, SURFACE_HOVER, TEXT};
 
-const DRAWER_W: f32 = 308.0;
-const STREAMS_DRAWER_W: f32 = 380.0;
+const DRAWER_W: f32 = 356.0;
 const DETAILS_H: f32 = 74.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -30,7 +29,10 @@ pub fn show(
     snap: &Snapshot,
     show: &ShowView,
     season: &mut Option<u32>,
-    video: &mut VideoFrame<'_>,
+    video: Option<&mut VideoFrame<'_>>,
+    video_fresh_frame: bool,
+    launching: Option<&mut super::launch::Launch>,
+    stats_for_nerds: bool,
     actions: &mut Vec<Action>,
 ) {
     let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
@@ -47,12 +49,7 @@ pub fn show(
     let full = ui.available_size();
     let show_drawer =
         drawer_open && full.x > 760.0 && (show.is_series || effective_tab == DrawerTab::Streams);
-    let drawer_w = if effective_tab == DrawerTab::Streams {
-        STREAMS_DRAWER_W
-    } else {
-        DRAWER_W
-    };
-    let video_w = (full.x - if show_drawer { drawer_w } else { 0.0 }).max(320.0);
+    let video_w = (full.x - if show_drawer { DRAWER_W } else { 0.0 }).max(320.0);
     let stage_h = (full.y - DETAILS_H).max(240.0);
 
     ui.horizontal_top(|ui| {
@@ -63,14 +60,50 @@ pub fn show(
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let frame = Rect::from_min_size(ui.cursor().min, vec2(video_w, stage_h));
                 ui.painter().rect_filled(frame, 0, Color32::BLACK);
-                ui.scope(|ui| {
-                    ui.set_clip_rect(frame.intersect(ui.clip_rect()));
-                    actions.extend(
-                        player_view::show(ui, video, vec2(video_w, stage_h), false, false)
-                            .into_iter()
-                            .map(Action::Video),
-                    );
-                });
+                let mut drew_video = false;
+                if let Some(video) = video {
+                    drew_video = true;
+                    ui.scope(|ui| {
+                        ui.set_clip_rect(frame.intersect(ui.clip_rect()));
+                        let player_actions =
+                            player_view::show(ui, video, vec2(video_w, stage_h), false, false);
+                        for act in player_actions {
+                            if matches!(act, player_view::PlayerAction::SwitchSource) {
+                                ui.data_mut(|d| {
+                                    d.insert_temp(open_id, true);
+                                    d.insert_temp(tab_id, DrawerTab::Streams);
+                                });
+                            } else {
+                                actions.push(Action::Video(act));
+                            }
+                        }
+                    });
+                }
+                if let Some(launch) = launching {
+                    if !drew_video {
+                        ui.allocate_rect(frame, Sense::hover());
+                    }
+                    match super::launch::show_in_video_rect(
+                        ui,
+                        frame,
+                        launch,
+                        snap,
+                        video_fresh_frame,
+                        stats_for_nerds,
+                    ) {
+                        super::launch::Outcome::Wait => {}
+                        super::launch::Outcome::ChooseStream => {
+                            ui.data_mut(|d| {
+                                d.insert_temp(open_id, true);
+                                d.insert_temp(tab_id, DrawerTab::Streams);
+                            });
+                            actions.push(Action::ClearLaunch);
+                        }
+                        super::launch::Outcome::Finished => {
+                            actions.push(Action::ClearLaunch);
+                        }
+                    }
+                }
                 details_bar(ui, snap, show, video_w, actions);
             });
         });
@@ -304,7 +337,7 @@ fn episode_drawer(
     );
     let watched = visible.iter().filter(|e| e.watched).count();
 
-    let inner = rect.shrink2(vec2(14.0, 14.0));
+    let inner = rect.shrink2(vec2(16.0, 14.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -318,28 +351,35 @@ fn episode_drawer(
             && let Some(cur) = current_season
             && let Some(idx) = seasons.iter().position(|&s| s == cur)
         {
-            if idx > 0
-                && ui
-                    .add(
-                        egui::Button::new(RichText::new(icons::icon(Icon::ChevronLeft)).size(13.0))
-                            .frame(false),
-                    )
+            ui.add_space(8.0);
+            let prev_pad = ui.spacing().button_padding;
+            ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+            let nav_btn = |icon: Icon, enabled: bool| {
+                egui::Button::new(
+                    RichText::new(icons::icon(icon))
+                        .size(13.0)
+                        .color(if enabled { TEXT } else { MUTED.gamma_multiply(0.5) }),
+                )
+                .fill(SURFACE)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(6)
+                .min_size(vec2(24.0, 24.0))
+            };
+            let prev = ui.add_enabled(idx > 0, nav_btn(Icon::ChevronLeft, idx > 0));
+            if idx > 0 {
+                prev.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
-            {
-                *season = Some(seasons[idx - 1]);
+                    .then(|| *season = Some(seasons[idx - 1]));
             }
-            if idx + 1 < seasons.len()
-                && ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(icons::icon(Icon::ChevronRight)).size(13.0),
-                        )
-                        .frame(false),
-                    )
+            ui.add_space(4.0);
+            let has_next = idx + 1 < seasons.len();
+            let next = ui.add_enabled(has_next, nav_btn(Icon::ChevronRight, has_next));
+            if has_next {
+                next.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
-            {
-                *season = Some(seasons[idx + 1]);
+                    .then(|| *season = Some(seasons[idx + 1]));
             }
+            ui.spacing_mut().button_padding = prev_pad;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
@@ -395,7 +435,7 @@ fn streams_drawer(
     height: f32,
     actions: &mut Vec<Action>,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(STREAMS_DRAWER_W, height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(DRAWER_W, height), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 0, theme::SIDEBAR_BG);
     painter.line_segment(
@@ -409,8 +449,6 @@ fn streams_drawer(
             .max_rect(inner)
             .layout(Layout::top_down(Align::Min)),
     );
-    child.label(RichText::new("Streams").size(16.0).strong().color(TEXT));
-    child.add_space(10.0);
 
     let playing_ep = show.episodes.iter().find(|e| e.playing);
     let video_key = if show.is_series {

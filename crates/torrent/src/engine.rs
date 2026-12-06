@@ -162,6 +162,37 @@ impl Engine {
         Ok(handle)
     }
 
+    /// Adds a torrent unpaused with no files selected, returning immediately so
+    /// a startup race can track peer discovery and metadata in real time.
+    ///
+    /// # Errors
+    /// Fails when the source cannot be read or parsed.
+    pub async fn add_for_race(&self, source: &str) -> anyhow::Result<TorrentHandle> {
+        let add = if source.starts_with("magnet:")
+            || source.starts_with("http://")
+            || source.starts_with("https://")
+        {
+            AddTorrent::from_url(source)
+        } else {
+            AddTorrent::from_bytes(
+                tokio::fs::read(source)
+                    .await
+                    .with_context(|| format!("reading {source}"))?,
+            )
+        };
+        let opts = AddTorrentOptions {
+            paused: false,
+            overwrite: true,
+            only_files: Some(Vec::new()),
+            ..Default::default()
+        };
+        self.session
+            .add_torrent(add, Some(opts))
+            .await?
+            .into_handle()
+            .context("torrent was not added")
+    }
+
     /// How much of the torrent `info_hash` has been checked against the files on
     /// disk, from 0 to 1, while it starts up; `None` when it is not being checked
     /// (not in the session yet, still fetching its metadata, or running).
@@ -294,6 +325,43 @@ impl Engine {
         primed.insert(key, reads);
     }
 
+    /// Prioritizes the head (~2%) and tail (~1%) of `file_id` for a startup race
+    /// candidate so container headers (`moov` / `Cues`) and initial playable buffer
+    /// arrive first.
+    pub fn prime_for_race(&self, handle: &TorrentHandle, file_id: usize) {
+        let Ok(Some(len)) = handle.with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
+        else {
+            return;
+        };
+        let Ok(mut primed) = self.primed.lock() else {
+            return;
+        };
+        let key = (handle.id(), file_id);
+        if primed.contains_key(&key) {
+            return;
+        }
+        let (head, tail) = crate::planner::head_tail_bytes(len);
+        let mut ranges = Vec::new();
+        if head > 0 {
+            ranges.push(0..head);
+        }
+        if tail > 0 && head + tail <= len {
+            ranges.push((len - tail)..len);
+        }
+        let reads = ranges
+            .into_iter()
+            .map(|range| {
+                let handle = Arc::clone(handle);
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
+                        .await;
+                })
+                .abort_handle()
+            })
+            .collect();
+        primed.insert(key, reads);
+    }
+
     /// Starts a torrent again after it stopped on an error (such as a full disk):
     /// its data on disk is checked, then it carries on.
     ///
@@ -301,6 +369,14 @@ impl Engine {
     /// Fails when librqbit cannot restart it.
     pub async fn resume(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
         self.session.unpause(handle).await
+    }
+
+    /// Pauses an active torrent (used when pre-warming reaches its buffer cap).
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot pause it.
+    pub async fn pause(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        self.session.pause(handle).await
     }
 
     /// Removes torrents the session restored from its saved state that `keep`
@@ -388,6 +464,19 @@ impl Engine {
                 })
                 .collect()
         })
+    }
+
+    /// On-disk path of `file_id` inside `handle`'s output folder, if metadata is available.
+    #[must_use]
+    pub fn file_path(handle: &TorrentHandle, file_id: usize) -> Option<PathBuf> {
+        let relative = handle
+            .with_metadata(|meta| {
+                meta.file_infos
+                    .get(file_id)
+                    .map(|f| f.relative_filename.clone())
+            })
+            .ok()??;
+        Some(handle.output_folder().join(relative))
     }
 
     /// Deletes one file of a torrent from disk. A file that is already gone is fine.

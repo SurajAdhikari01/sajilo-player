@@ -163,9 +163,25 @@ impl Controller {
         match event {
             PlayerEvent::Started => {
                 self.position_trusted = true;
+                self.mid_stall_since = None;
+                self.mark_loading_ready();
+                if let Some(seek_to) = self.pending_seek_after_start.take()
+                    && let Some(player) = &self.player
+                {
+                    let _ = player.seek_to(seek_to);
+                }
                 self.settle_tracks();
             }
-            PlayerEvent::Buffering { .. } | PlayerEvent::Tracks(_) | PlayerEvent::Chapters(_) => {}
+            PlayerEvent::Buffering { stalled } => {
+                if self.position_trusted {
+                    if stalled {
+                        self.mid_stall_since.get_or_insert_with(Instant::now);
+                    } else {
+                        self.mid_stall_since = None;
+                    }
+                }
+            }
+            PlayerEvent::Tracks(_) | PlayerEvent::Chapters(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
                 let crossed =
@@ -442,13 +458,31 @@ impl Controller {
             .find(|v| v.file_id == file_id)
             .context("no such episode")?;
         let torrent_id = loaded.handle.id();
-        let url = stream_server::url(self.stream_addr, torrent_id, file_id, &video.path);
+        let stats = Engine::stats(&loaded.handle);
+        let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
+        let local_path = (downloaded >= video.len && video.len > 0)
+            .then(|| Engine::file_path(&loaded.handle, file_id))
+            .flatten()
+            .filter(|p| p.is_file());
+        let url = local_path.as_ref().map_or_else(
+            || stream_server::url(self.stream_addr, torrent_id, file_id, &video.path),
+            |p| p.to_string_lossy().into_owned(),
+        );
         let subtitle_urls: Vec<String> = loaded
             .subtitles
             .get(&file_id)
             .map(|subs| {
                 subs.iter()
-                    .map(|s| stream_server::url(self.stream_addr, torrent_id, s.file_id, &s.path))
+                    .map(|s| {
+                        let sub_done = stats.file_progress.get(s.file_id).copied().unwrap_or(0);
+                        if sub_done > 0
+                            && let Some(p) = Engine::file_path(&loaded.handle, s.file_id)
+                            && p.is_file()
+                        {
+                            return p.to_string_lossy().into_owned();
+                        }
+                        stream_server::url(self.stream_addr, torrent_id, s.file_id, &s.path)
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -457,9 +491,6 @@ impl Controller {
             .context("show is not in the library")?;
         let title = format!("{name} — {}", video.label());
         let start = self.resume_at(show, file_id);
-
-        let stats = Engine::stats(&loaded.handle);
-        let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
         let record = PlayRecord {
             at: now_secs(),
             title: name,

@@ -76,14 +76,27 @@ pub fn show(
             .mul_add(-MARGIN, ui.available_width())
             .clamp(320.0, 960.0);
         let stage_h = (stage_w * 9.0 / 16.0).min(480.0);
+        let has_fresh = video.texture.is_some();
+        let live_fade = ui.ctx().animate_bool_with_time(
+            ui.scope_id().with("tv-live-fade"),
+            has_fresh,
+            0.18,
+        );
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.add_space(((ui.available_width() - stage_w) / 2.0).max(MARGIN));
+            let left_pad = ((ui.available_width() - stage_w) / 2.0).max(MARGIN);
+            ui.add_space(left_pad);
+            let stage_rect = Rect::from_min_size(ui.cursor().min, vec2(stage_w, stage_h));
             actions.extend(
                 player_view::show(ui, video, vec2(stage_w, stage_h), false, false)
                     .into_iter()
                     .map(Action::Video),
             );
+            if live_fade < 1.0
+                && let Some(ch) = snap.now_playing_live.as_ref()
+            {
+                paint_channel_loading(ui, stage_rect, ch, 1.0 - live_fade);
+            }
         });
     }
 
@@ -804,4 +817,66 @@ fn channel_initials(name: &str) -> String {
     } else {
         initials
     }
+}
+
+fn paint_channel_loading(
+    ui: &Ui,
+    rect: Rect,
+    ch: &torrent::controller::TvChannelView,
+    alpha: f32,
+) {
+    ui.ctx().request_repaint();
+    let (top, bottom) = theme::title_colors(&ch.name);
+    theme::vertical_gradient(
+        ui,
+        rect,
+        top.gamma_multiply(0.35 * alpha),
+        bottom.gamma_multiply(0.28 * alpha),
+    );
+    ui.painter().rect_filled(
+        rect,
+        0,
+        Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 195).gamma_multiply(alpha),
+    );
+
+    let center = rect.center();
+    let logo_rect =
+        Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
+    if let Some(logo) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
+        theme::paint_cover(ui, logo, logo_rect, 1.0, 10);
+    } else {
+        ui.painter()
+            .rect_filled(logo_rect, 10, theme::SURFACE_HIGHEST.gamma_multiply(alpha));
+        ui.painter().text(
+            logo_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            channel_initials(&ch.name),
+            FontId::proportional(20.0),
+            TEXT.gamma_multiply(alpha),
+        );
+    }
+
+    ui.painter().text(
+        egui::pos2(center.x, center.y + 18.0),
+        egui::Align2::CENTER_CENTER,
+        &ch.name,
+        FontId::proportional(17.0),
+        TEXT.gamma_multiply(alpha),
+    );
+
+    // Subtle pulsing/moving thin crimson progress bar.
+    let bar_w = (rect.width() * 0.30).clamp(140.0, 280.0);
+    let bar_rect =
+        Rect::from_center_size(egui::pos2(center.x, center.y + 44.0), vec2(bar_w, 3.5));
+    ui.painter().rect_filled(
+        bar_rect,
+        2,
+        Color32::from_rgb(0x25, 0x2B, 0x37).gamma_multiply(alpha),
+    );
+    let t = (ui.input(|i| i.time) as f32 * 0.9).fract();
+    let seg_w = bar_w * 0.35;
+    let start_x = bar_rect.left() + (bar_w - seg_w) * ((t * std::f32::consts::PI).sin());
+    let seg_rect = Rect::from_min_size(egui::pos2(start_x, bar_rect.top()), vec2(seg_w, 3.5));
+    ui.painter()
+        .rect_filled(seg_rect, 2, ACCENT.gamma_multiply(alpha));
 }

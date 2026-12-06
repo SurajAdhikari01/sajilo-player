@@ -13,15 +13,15 @@ use super::{
 const MAX_BINGE_AHEAD: usize = 6;
 
 /// Where to look for one video's streams.
-struct Search {
-    target: crate::streams::Target,
-    addons: Vec<crate::streams::AddonTarget>,
-    indexers: Vec<std::sync::Arc<dyn indexer::Source>>,
+pub(super) struct Search {
+    pub(super) target: crate::streams::Target,
+    pub(super) addons: Vec<crate::streams::AddonTarget>,
+    pub(super) indexers: Vec<std::sync::Arc<dyn indexer::Source>>,
 }
 
 /// A title with no `IMDb` id yet, which add-ons need: how to ask TMDB for it,
 /// and the add-ons to choose from once it is known.
-struct ImdbLookup {
+pub(super) struct ImdbLookup {
     key: String,
     kind: crate::metadata::Kind,
     tmdb_id: u64,
@@ -30,7 +30,7 @@ struct ImdbLookup {
 
 impl ImdbLookup {
     /// Finds the `IMDb` id and the add-ons that serve the video, or none.
-    async fn run(self, target: &mut crate::streams::Target) -> Vec<crate::streams::AddonTarget> {
+    pub(super) async fn run(self, target: &mut crate::streams::Target) -> Vec<crate::streams::AddonTarget> {
         match crate::metadata::lookup_imdb_id(&self.key, self.kind, self.tmdb_id).await {
             Ok(Some(imdb)) => target.imdb_id = Some(imdb),
             Ok(None) => return Vec::new(),
@@ -67,7 +67,7 @@ fn addon_targets<'a>(
 
 impl Controller {
     /// The add-ons and indexers to ask for `video_key` of `title`.
-    fn search_for(&self, title: &crate::library::Title, video_key: &str) -> Search {
+    pub(super) fn search_for(&self, title: &crate::library::Title, video_key: &str) -> Search {
         // The details page may have found it after this copy was made.
         let shown = self.detail.title.as_ref().filter(|t| t.id == title.id);
         let imdb_id = [
@@ -101,7 +101,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn find_streams(&mut self, request: StreamRequest) {
+    pub(super) async fn find_streams(&mut self, request: StreamRequest) -> anyhow::Result<()> {
         // The stream list asks for the video it shows before the click's own
         // search has reached it: that must not cancel the click's Auto-Play.
         let playing_this = self
@@ -109,7 +109,7 @@ impl Controller {
             .as_ref()
             .is_some_and(|r| r.title.id == request.title.id && r.video_key == request.video_key);
         if !request.auto_play && playing_this {
-            return;
+            return Ok(());
         }
         let title = self
             .library
@@ -135,6 +135,19 @@ impl Controller {
             video_key: request.video_key.clone(),
             auto_play: true,
         });
+        if request.auto_play {
+            let req = StreamRequest {
+                title: title.clone(),
+                video_key: request.video_key.clone(),
+                auto_play: true,
+            };
+            self.begin_loading_state(&req);
+            if self.try_promote_prewarm(&req).await? {
+                self.auto_play = None;
+                self.streams.auto_play = false;
+                return Ok(());
+            }
+        }
         // Add-ons usually answer in a second or two, indexers can take much
         // longer: asked apart, the add-ons' streams show (and play) first.
         tracing::info!(
@@ -173,11 +186,12 @@ impl Controller {
                 let _closed_receiver_is_fine = tx.send(reply).await;
             });
         }
+        Ok(())
     }
 
     /// How to find the `IMDb` id add-ons need, when `target` lacks it and the
     /// title came from TMDB.
-    fn imdb_lookup(
+    pub(super) fn imdb_lookup(
         &self,
         title: &crate::library::Title,
         target: &crate::streams::Target,
@@ -613,17 +627,22 @@ impl Controller {
             if done {
                 self.auto_play = None;
                 self.streams.auto_play = false;
-                self.streams.message = Some(format!(
+                let msg = format!(
                     "No stream fits the “{}” profile, so pick one yourself.",
                     self.streams.profile
-                ));
+                );
+                self.streams.message = Some(msg.clone());
+                if let Some(race) = self.loading_race.as_mut() {
+                    race.phase = super::view::LoadingPhase::Failed(msg);
+                }
             }
             return Ok(());
         };
         self.streams.auto_play = false;
-        tracing::info!(title = %request.title.name, episode = %video_key, release = %best.title, "playing the best stream");
+        tracing::info!(title = %request.title.name, episode = %video_key, release = %best.title, "racing top streams");
         self.last_error = None;
-        self.play_stream(request, best).await
+        let ranked = self.streams.candidates.clone();
+        self.start_stream_race(request, ranked).await
     }
 
     pub(super) fn add_stream_source(&mut self, source: String, target: StreamTarget) {
@@ -729,6 +748,10 @@ impl Controller {
         self.streams.message = None;
         self.play(download_id, file).await
     }
+}
+
+pub(super) const fn fnv1a_64_pub(bytes: &[u8]) -> u64 {
+    fnv1a_64(bytes)
 }
 
 /// Deterministic 64-bit FNV-1a hash so `.torrent` filenames remain stable across restarts.

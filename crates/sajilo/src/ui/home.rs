@@ -82,9 +82,62 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     }
     // Then things to browse: recommendations, trending, add-on catalogs.
     if !offline {
-        super::discover::rows(ui, snap, actions);
+        let shelves_loading = snap.discover.loading
+            && snap.discover.shelves.is_empty()
+            && snap.addon_shelves.is_empty();
+        let real_alpha = ui.ctx().animate_bool_with_time(
+            ui.scope_id().with("home-shelves-ready"),
+            !shelves_loading,
+            0.22,
+        );
+        if shelves_loading {
+            startup_skeleton(ui);
+        } else if real_alpha < 1.0 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(real_alpha);
+                super::discover::rows(ui, snap, actions);
+            });
+        } else {
+            super::discover::rows(ui, snap, actions);
+        }
     }
     ui.add_space(48.0);
+}
+
+fn startup_skeleton(ui: &mut Ui) {
+    ui.ctx().request_repaint();
+    let t = ui.input(|i| i.time) as f32;
+    let pulse = (t * 2.2).sin().mul_add(0.5, 0.5);
+    let shimmer = theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, pulse * 0.65);
+
+    indented(ui, |ui| {
+        let w = (ui.available_width() - MARGIN).max(240.0);
+        let (hero, _) = ui.allocate_exact_size(vec2(w, 200.0), Sense::hover());
+        ui.painter().rect_filled(hero, 12, shimmer);
+        ui.add_space(26.0);
+
+        for row_idx in 0..2 {
+            let (title_bar, _) = ui.allocate_exact_size(vec2(160.0, 18.0), Sense::hover());
+            ui.painter().rect_filled(title_bar, 6, shimmer);
+            ui.add_space(12.0);
+            let card_w = super::posters::WIDTH;
+            let card_h = card_w * 1.5;
+            let count = ((w + 18.0) / (card_w + 18.0)).floor().max(2.0) as usize;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                for col in 0..count {
+                    let local_pulse = ((t * 2.2) - (row_idx as f32 * 0.3 + col as f32 * 0.12))
+                        .sin()
+                        .mul_add(0.5, 0.5);
+                    let card_fill =
+                        theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, local_pulse * 0.65);
+                    let (rect, _) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::hover());
+                    ui.painter().rect_filled(rect, 8, card_fill);
+                }
+            });
+            ui.add_space(28.0);
+        }
+    });
 }
 
 /// Filtered Series / Movies screen driven by the sidebar navigation.

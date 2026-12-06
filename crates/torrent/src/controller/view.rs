@@ -168,6 +168,10 @@ pub enum Command {
     /// Look for ways to watch a film or episode: streams from add-ons and releases
     /// from indexers, merged into `Snapshot::streams`.
     FindStreams(Box<StreamRequest>),
+    /// Pre-buffer the opening seconds of a title on hover or detail open.
+    PrewarmTitle(Box<crate::discovery::TitleCard>),
+    /// Cancel and delete all unused speculative pre-warm handles.
+    ClearPrewarms,
     /// Play one of the found streams.
     PlayStream {
         /// The film or episode.
@@ -514,7 +518,7 @@ pub struct LabView {
 }
 
 /// How one episode looks right now.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent flags the window reads directly"
@@ -569,7 +573,7 @@ pub struct EpisodeView {
 }
 
 /// How one show looks right now.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShowView {
     /// Show id (info hash).
     pub id: String,
@@ -808,6 +812,50 @@ pub struct Snapshot {
     pub household_profiles: Vec<ProfileView>,
     /// Currently active household profile.
     pub active_profile: ProfileView,
+    /// Startup race progress for the in-player loading overlay.
+    pub loading_state: Option<LoadingSnapshot>,
+}
+
+/// High-level phase of the parallel stream startup race.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadingPhase {
+    /// Discovering peers and fetching metadata across top ranked candidates.
+    RacingSources,
+    /// Priming container headers and buffering playable data.
+    Buffering,
+    /// Silently promoting a fallback candidate after a stall.
+    SwitchingSource,
+    /// Handing the stream off to `libmpv` until frame 1 renders.
+    StartingDecoder,
+    /// Frame 1 rendered.
+    Ready,
+    /// Startup failed with a human-readable message.
+    Failed(String),
+}
+
+/// Decoupled startup progress published on [`Snapshot`] for the video loading overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadingSnapshot {
+    /// Title being started.
+    pub title_id: String,
+    /// Episode key (`"1:2"`) or movie key.
+    pub video_key: String,
+    /// Current loading phase.
+    pub phase: LoadingPhase,
+    /// Seconds elapsed since Play was clicked.
+    pub elapsed_secs: f32,
+    /// Strictly monotonic progress in `0.0..=1.0`, capped at `0.96` until frame 1.
+    pub progress: f32,
+    /// True when stalled `>= 12s` or failed.
+    pub show_switch_button: bool,
+    /// Debug-only: active source name (for Stats for Nerds).
+    pub source_name: String,
+    /// Debug-only: connected peer count (for Stats for Nerds).
+    pub peers: usize,
+    /// Debug-only: current download speed in Mbps (for Stats for Nerds).
+    pub speed_mbps: f64,
+    /// Debug-only: startup buffer percentage `0.0..=100.0` (for Stats for Nerds).
+    pub buffer_pct: f32,
 }
 
 /// Summary of one local household profile.
@@ -1046,6 +1094,7 @@ impl Controller {
             auto_offline: self.auto_offline,
             household_profiles,
             active_profile,
+            loading_state: self.loading_snapshot(),
         });
     }
 

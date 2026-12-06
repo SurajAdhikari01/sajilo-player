@@ -5,24 +5,26 @@
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
-use torrent::controller::Snapshot;
+use torrent::controller::{LoadingPhase, Snapshot};
 use torrent::library::Title;
 
 use super::icons::{self, Icon};
-use super::theme::{self, BG, ERROR, MUTED, TEXT, TEXT_SOFT};
+use super::theme::{self, ACCENT, ERROR, MUTED, TEXT, TEXT_SOFT};
 
 /// A video being started.
 pub struct Launch {
     pub title_id: String,
     pub video_key: String,
-    name: String,
-    /// `S1 · E2 · Name` for an episode, the year for a film.
-    detail: String,
+    pub name: String,
+    /// `S05E07 · Hitting Home` for an episode, the year for a film.
+    pub detail: String,
     backdrop: Option<String>,
+    backdrop_aspect: f32,
     since: Instant,
-    poster: Option<String>,
-    overview: String,
-    cast: Vec<torrent::metadata::CastMember>,
+    /// Smoothed progress value in `0.0..=1.0`.
+    lerped_progress: f32,
+    /// When `LoadingPhase::Ready` was first observed, for the 200ms fade-out.
+    ready_at: Option<Instant>,
     /// The last error when this started, so only a new one counts.
     error_before: Option<String>,
 }
@@ -46,8 +48,8 @@ impl Launch {
                     .map(|e| e.name.clone())
                     .filter(|n| !n.is_empty());
                 name.map_or_else(
-                    || format!("Season {season} · Episode {episode}"),
-                    |name| format!("S{season} · E{episode} · {name}"),
+                    || format!("S{season:02}E{episode:02}"),
+                    |name| format!("S{season:02}E{episode:02} · {name}"),
                 )
             },
         );
@@ -59,240 +61,285 @@ impl Launch {
                     .and_then(|ep| ep.still_url.clone())
             })
         });
+        let (backdrop, backdrop_aspect) = if let Some(still) = episode_still {
+            (Some(still), 16.0 / 9.0)
+        } else if let Some(bd) = meta.and_then(|m| m.backdrop_url.clone()) {
+            (Some(bd), 16.0 / 9.0)
+        } else {
+            (meta.and_then(|m| m.poster_url.clone()), 2.0 / 3.0)
+        };
         Self {
             title_id: title.id.clone(),
             video_key: video_key.to_owned(),
             name: title.name.clone(),
             detail,
-            backdrop: episode_still.or_else(|| {
-                meta.and_then(|m| m.backdrop_url.clone().or_else(|| m.poster_url.clone()))
-            }),
+            backdrop,
+            backdrop_aspect,
             since: Instant::now(),
-            poster: meta.and_then(|m| m.poster_url.clone()),
-            overview: meta.map(|m| m.overview.clone()).unwrap_or_default(),
-            cast: meta
-                .map(|m| m.cast.iter().take(8).cloned().collect())
-                .unwrap_or_default(),
+            lerped_progress: 0.04,
+            ready_at: None,
             error_before: snap.last_error.clone(),
         }
     }
 }
 
-/// What the viewer chose on the launch screen.
+/// What happened on the loading overlay this frame.
 pub enum Outcome {
     Wait,
-    /// Stop starting it.
-    Cancel,
-    /// It couldn't start: back to the page, to pick a stream by hand.
-    Close,
+    /// Open the Streams drawer so the viewer can pick another stream.
+    ChooseStream,
+    /// Fade-out finished after frame 1; clear the launch state.
+    Finished,
 }
 
-/// How far along starting is.
-enum Stage {
-    Finding,
-    Connecting,
-    Failed(String),
-}
+/// Renders the Netflix-style loading overlay strictly inside `video_rect` using
+/// proportion-based layout.
+pub fn show_in_video_rect(
+    ui: &mut Ui,
+    rect: Rect,
+    launch: &mut Launch,
+    snap: &Snapshot,
+    video_fresh_frame: bool,
+    stats_for_nerds: bool,
+) -> Outcome {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
 
-fn stage(launch: &Launch, snap: &Snapshot) -> Stage {
-    if let Some(error) = snap
-        .last_error
+    let state = snap
+        .loading_state
         .as_ref()
-        .filter(|e| Some(*e) != launch.error_before.as_ref())
-    {
-        return Stage::Failed(error.clone());
-    }
-    let streams = &snap.streams;
-    if streams.title_id != launch.title_id || streams.video_key != launch.video_key {
-        return Stage::Finding;
-    }
-    if streams.auto_play {
-        return Stage::Finding;
-    }
-    if streams.loading && streams.message.is_none() {
-        return Stage::Finding;
-    }
-    match &streams.message {
-        Some(message) if message.starts_with("No stream fits") => Stage::Failed(message.clone()),
-        None if streams.candidates.is_empty() => {
-            Stage::Failed("No streams found for this one. Your add-ons had nothing for it.".into())
-        }
-        _ => Stage::Connecting,
-    }
-}
+        .filter(|s| s.title_id == launch.title_id && s.video_key == launch.video_key);
 
-pub fn show(ui: &mut Ui, launch: &Launch, snap: &Snapshot) -> Outcome {
-    let rect = ui.max_rect();
-    ui.allocate_rect(rect, Sense::hover());
-    ui.painter().rect_filled(rect, 0, Color32::BLACK);
+    let is_ready = video_fresh_frame
+        && match state {
+            Some(s) => matches!(s.phase, LoadingPhase::Ready),
+            None => snap.now_playing.is_some() || snap.now_playing_direct.is_some(),
+        };
+    if is_ready {
+        launch.ready_at.get_or_insert_with(Instant::now);
+        launch.lerped_progress = 1.0;
+    }
+
+    let enter_fade = (launch.since.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0);
+    let exit_fade = launch.ready_at.map_or(1.0, |t| {
+        1.0 - (t.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0)
+    });
+    if exit_fade <= 0.0 {
+        return Outcome::Finished;
+    }
+    let fade = enter_fade * exit_fade;
+    if fade < 1.0 {
+        ui.multiply_opacity(fade);
+    }
+    ui.ctx().request_repaint();
+
+    // Backdrop: never stretch a 2:3 portrait poster to 16:9.
+    let elapsed_all = launch.since.elapsed().as_secs_f32();
+    let (ambient_top, ambient_bottom) = theme::title_colors(&launch.name);
+    theme::vertical_gradient(&ui, rect, ambient_top.gamma_multiply(0.45), ambient_bottom.gamma_multiply(0.35));
     if let Some(url) = &launch.backdrop {
-        let elapsed = launch.since.elapsed().as_secs_f32();
-        let zoom = (elapsed * 0.15).sin().abs().mul_add(0.035, 1.0);
-        let bg_rect = Rect::from_center_size(rect.center(), rect.size() * zoom);
-        theme::paint_cover(ui, url, bg_rect, 16.0 / 9.0, 0);
-        ui.ctx().request_repaint();
+        if launch.backdrop_aspect < 1.0 {
+            // Portrait poster fallback: keep true 2:3 aspect-fill + stronger dark scrim.
+            theme::paint_cover(&ui, url, rect, launch.backdrop_aspect, 0);
+            ui.painter().rect_filled(
+                rect,
+                0,
+                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 208),
+            );
+        } else {
+            // 16:9 still/fanart with gentle Ken Burns zoom + ~72% #0E1014 scrim.
+            let zoom = (elapsed_all * 0.15).sin().abs().mul_add(0.035, 1.0);
+            let bg_rect = Rect::from_center_size(rect.center(), rect.size() * zoom);
+            theme::paint_cover(&ui, url, bg_rect, launch.backdrop_aspect, 0);
+            ui.painter().rect_filled(
+                rect,
+                0,
+                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 184),
+            );
+        }
+    } else {
+        ui.painter().rect_filled(
+            rect,
+            0,
+            Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 196),
+        );
     }
-    // Darken the picture, most of all in the middle where the text sits.
-    ui.painter()
-        .rect_filled(rect, 0, Color32::from_black_alpha(175));
-    theme::vertical_gradient(
-        ui,
-        Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max),
-        Color32::TRANSPARENT,
-        BG,
+
+    // Dimmed (~35% opacity), non-interactive bottom playback controls placeholder
+    // so frame 1 has zero layout jump.
+    paint_dimmed_controls_placeholder(&ui, rect, fade);
+
+    // Smoothly lerp progress toward the backend target.
+    let elapsed = state.map_or_else(|| launch.since.elapsed().as_secs_f32(), |s| s.elapsed_secs);
+    let target_progress = state.map_or_else(
+        || (0.25 + elapsed * 0.25).min(0.92),
+        |s| s.progress,
+    );
+    let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+    launch.lerped_progress += (target_progress - launch.lerped_progress) * (dt * 6.0).min(1.0);
+
+    // Centered stack at (50% width, 46% height) of video_rect.
+    let stack_w = (rect.width() * 0.45).clamp(220.0, 560.0);
+    let max_title_h = rect.height() * 0.14;
+    let title_size = (rect.height() * 0.052).clamp(18.0, 34.0).min(max_title_h);
+    let center = pos2(
+        rect.left() + rect.width() * 0.5,
+        rect.top() + rect.height() * 0.46,
+    );
+    let stack_rect = Rect::from_center_size(center, vec2(stack_w, rect.height() * 0.42));
+    let mut stack = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(stack_rect)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
     );
 
-    let stage = stage(launch, snap);
     let mut outcome = Outcome::Wait;
-    let column = Rect::from_center_size(
-        rect.center(),
-        vec2(rect.width().min(560.0), rect.height().min(620.0)),
-    );
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(column));
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(&launch.name).size(30.0).strong().color(TEXT));
+    stack.vertical_centered(|ui| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(&launch.name)
+                    .size(title_size)
+                    .strong()
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
         if !launch.detail.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new(&launch.detail).size(15.0).color(TEXT_SOFT));
+            ui.label(
+                RichText::new(&launch.detail)
+                    .size((rect.height() * 0.025).clamp(12.5, 16.0))
+                    .color(TEXT_SOFT),
+            );
         }
-        ui.add_space(28.0);
-        match &stage {
-            Stage::Failed(why) => {
-                ui.label(
-                    RichText::new(icons::icon(Icon::CircleAlert))
-                        .size(30.0)
-                        .color(ERROR),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new(why).size(14.0).color(TEXT_SOFT));
-                ui.add_space(20.0);
-                if theme::primary_button(ui, &icons::with_label(Icon::ListVideo, "Choose a stream"))
-                    .clicked()
-                {
-                    outcome = Outcome::Close;
-                }
+
+        ui.add_space((rect.height() * 0.032).clamp(12.0, 22.0));
+
+        // Thin crimson determinate progress bar (width = 35% of video_rect.width).
+        let bar_w = (rect.width() * 0.35).clamp(160.0, 440.0);
+        let (bar_rect, _) = ui.allocate_exact_size(vec2(bar_w, 4.0), Sense::hover());
+        ui.painter()
+            .rect_filled(bar_rect, 2, Color32::from_rgb(0x25, 0x2B, 0x37));
+        let fill_w = (bar_rect.width() * launch.lerped_progress.clamp(0.0, 1.0)).max(0.0);
+        if fill_w > 0.0 {
+            let fill_rect =
+                Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
+            ui.painter().rect_filled(fill_rect, 2, ACCENT);
+        }
+
+        // Progressive disclosure:
+        // 0.0s - 3.5s: no status text.
+        // >= 3.5s: fade in a single calm human-language line below the bar.
+        let new_error = snap
+            .last_error
+            .as_ref()
+            .filter(|e| Some(*e) != launch.error_before.as_ref());
+        let failed_msg = state
+            .and_then(|s| match &s.phase {
+                LoadingPhase::Failed(msg) => Some(msg.as_str()),
+                _ => None,
+            })
+            .or_else(|| new_error.map(String::as_str));
+
+        if let Some(err) = failed_msg {
+            ui.add_space(14.0);
+            ui.label(RichText::new(err).size(13.0).color(ERROR));
+            ui.add_space(12.0);
+            if theme::pill(
+                ui,
+                &icons::with_label(Icon::ListVideo, "Try Another Stream"),
+                false,
+            )
+            .clicked()
+            {
+                outcome = Outcome::ChooseStream;
             }
-            Stage::Finding | Stage::Connecting => {
-                let elapsed = launch.since.elapsed().as_secs_f32();
-                ui.ctx().request_repaint();
-                if let Some(poster) = &launch.poster {
-                    let (cover, _) = ui.allocate_exact_size(vec2(120.0, 180.0), Sense::hover());
-                    let scale = (elapsed * 0.65).sin().mul_add(0.025, 1.0);
-                    theme::paint_cover(
-                        ui,
-                        poster,
-                        Rect::from_center_size(cover.center(), cover.size() * scale),
-                        2.0 / 3.0,
-                        8,
-                    );
-                    ui.add_space(20.0);
-                }
-                let meta = snap
-                    .detail
-                    .title
-                    .as_ref()
-                    .filter(|t| t.id == launch.title_id)
-                    .and_then(|t| t.metadata.as_ref());
-                let cast = meta
-                    .map(|m| m.cast.as_slice())
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or(&launch.cast);
-                let overview = meta
-                    .map(|m| m.overview.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&launch.overview);
-                let page_id = ui.scope_id().with(("launch-preview", &launch.title_id));
-                let automatic_cast =
-                    !cast.is_empty() && (launch.since.elapsed().as_secs() / 7) % 2 == 1;
-                let mut show_cast = ui
-                    .data_mut(|d| d.get_temp::<bool>(page_id))
-                    .unwrap_or(automatic_cast);
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(!show_cast, "The story").clicked() {
-                        show_cast = false;
-                        ui.data_mut(|d| d.insert_temp(page_id, false));
-                    }
-                    if !cast.is_empty() && ui.selectable_label(show_cast, "Meet the cast").clicked()
-                    {
-                        show_cast = true;
-                        ui.data_mut(|d| d.insert_temp(page_id, true));
-                    }
-                });
-                ui.add_space(10.0);
-                // Reserve the same space for each preview so controls never jump.
-                ui.allocate_ui(vec2(ui.available_width(), 112.0), |ui| {
-                    ui.set_min_height(112.0);
-                    if show_cast && !cast.is_empty() {
-                        let count = [330.0, 220.0, 110.0]
-                            .iter()
-                            .filter(|width| ui.available_width() >= **width + 110.0)
-                            .count()
-                            + 1;
-                        ui.horizontal(|ui| {
-                            for actor in cast.iter().take(count) {
-                                ui.allocate_ui(vec2(100.0, 112.0), |ui| {
-                                    ui.vertical_centered(|ui| {
-                                        if let Some(url) = &actor.profile_url {
-                                            let (portrait, _) = ui.allocate_exact_size(
-                                                vec2(46.0, 60.0),
-                                                Sense::hover(),
-                                            );
-                                            theme::paint_cover(ui, url, portrait, 2.0 / 3.0, 6);
-                                        }
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&actor.name).size(12.0).color(TEXT),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&actor.name);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&actor.role).size(11.0).color(MUTED),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&actor.role);
-                                    });
-                                });
-                            }
-                        });
-                    } else if !overview.is_empty() {
-                        let mut job = egui::text::LayoutJob::simple(
-                            overview.to_owned(),
-                            FontId::proportional(14.0),
-                            TEXT_SOFT,
-                            ui.available_width().min(480.0),
-                        );
-                        job.wrap.max_rows = 4;
-                        ui.label(job);
-                    } else {
-                        ui.label(
-                            RichText::new("Your next watch is on its way.")
-                                .size(14.0)
-                                .color(TEXT_SOFT),
-                        );
-                    }
-                });
+        } else if (elapsed >= 3.5 || (state.is_none() && elapsed >= 0.8)) && !is_ready {
+            let threshold = if state.is_none() { 0.8 } else { 3.5 };
+            let text_alpha = ((elapsed - threshold) / 0.35).clamp(0.0, 1.0);
+            let status_copy = match state.map(|s| (&s.phase, s.progress)) {
+                Some((LoadingPhase::SwitchingSource, _)) => "Trying a faster source…",
+                Some((LoadingPhase::StartingDecoder, _)) => "Almost ready…",
+                Some((LoadingPhase::Buffering, p)) if p >= 0.60 => "Almost ready…",
+                Some(_) => "Preparing stream…",
+                None => "Opening from library…",
+            };
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(status_copy)
+                    .size(13.0)
+                    .color(MUTED.gamma_multiply(text_alpha)),
+            );
+            if state.is_some_and(|s| s.show_switch_button) {
                 ui.add_space(12.0);
-                let status = if matches!(stage, Stage::Finding) {
-                    "Finding a stream for your profile"
-                } else {
-                    "Connecting to your stream"
-                };
-                ui.label(RichText::new(status).size(12.0).color(MUTED));
-                ui.add_space(22.0);
-                if theme::secondary_button(ui, "  Cancel  ").clicked() {
-                    outcome = Outcome::Cancel;
+                if theme::pill(
+                    ui,
+                    &icons::with_label(Icon::ListVideo, "Try Another Stream"),
+                    false,
+                )
+                .clicked()
+                {
+                    outcome = Outcome::ChooseStream;
                 }
             }
         }
     });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        outcome = match stage {
-            Stage::Failed(_) => Outcome::Close,
-            _ => Outcome::Cancel,
-        };
+
+    if stats_for_nerds && let Some(s) = state {
+        paint_stats_for_nerds(&ui, rect, s);
     }
+
     outcome
+}
+
+fn paint_dimmed_controls_placeholder(ui: &Ui, rect: Rect, fade: f32) {
+    let alpha = 0.35 * fade;
+    let bar_y = rect.bottom() - 56.0;
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 20.0, bar_y),
+        pos2(rect.right() - 20.0, bar_y + 4.0),
+    );
+    ui.painter()
+        .rect_filled(track, 2, Color32::WHITE.gamma_multiply(0.18 * alpha));
+    let btn_y = rect.bottom() - 28.0;
+    for i in 0..3 {
+        let cx = rect.left() + 34.0 + (i as f32) * 34.0;
+        ui.painter().circle_filled(
+            pos2(cx, btn_y),
+            8.0,
+            Color32::WHITE.gamma_multiply(0.25 * alpha),
+        );
+    }
+    let pill = Rect::from_min_size(pos2(rect.right() - 180.0, btn_y - 12.0), vec2(160.0, 24.0));
+    ui.painter()
+        .rect_filled(pill, 12, Color32::WHITE.gamma_multiply(0.15 * alpha));
+}
+
+/// Compact debug overlay shown only when the user toggles `I` ("Stats for Nerds").
+pub fn paint_stats_for_nerds(
+    ui: &Ui,
+    rect: Rect,
+    state: &torrent::controller::LoadingSnapshot,
+) {
+    let box_rect = Rect::from_min_size(rect.left_top() + vec2(16.0, 16.0), vec2(320.0, 66.0));
+    ui.painter()
+        .rect_filled(box_rect, 8, Color32::from_black_alpha(180));
+    let text = format!(
+        "Source: {}\nPeers: {} · Speed: {:.1} Mbps · Buffer: {:.0}%",
+        if state.source_name.is_empty() {
+            "—"
+        } else {
+            &state.source_name
+        },
+        state.peers,
+        state.speed_mbps,
+        state.buffer_pct,
+    );
+    ui.painter().text(
+        box_rect.left_top() + vec2(10.0, 10.0),
+        egui::Align2::LEFT_TOP,
+        text,
+        FontId::monospace(11.0),
+        TEXT_SOFT,
+    );
 }
