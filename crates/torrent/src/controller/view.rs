@@ -156,6 +156,29 @@ pub enum Command {
     },
     /// Start or end a private session: nothing watched during it is remembered.
     SetPrivateSession(bool),
+    /// Pause a download on the Downloads page, or let it go on.
+    PauseDownload {
+        /// Download id.
+        id: String,
+        /// Paused.
+        paused: bool,
+    },
+    /// Move a download to place `to` in the Downloads queue.
+    MoveDownload {
+        /// Download id.
+        id: String,
+        /// Its new place, from 0.
+        to: usize,
+    },
+    /// Delete a download and its files; its title and what was watched stay.
+    DeleteDownload(String),
+    /// Download a season, or the next few episodes, of a series.
+    DownloadEpisodes {
+        /// Title id.
+        title: String,
+        /// Which episodes.
+        scope: crate::planner::GrabScope,
+    },
     /// Mark one video of a title watched or unwatched; `None` marks every known one.
     SetVideoWatched {
         /// Title id.
@@ -593,6 +616,10 @@ pub struct EpisodeView {
 
 /// How one show looks right now.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one download, each shown on its own"
+)]
 pub struct ShowView {
     /// Show id (info hash).
     pub id: String,
@@ -652,6 +679,12 @@ pub struct ShowView {
     pub episodes: Vec<EpisodeView>,
     /// This show's own download-ahead count, if it overrides Settings.
     pub lookahead: Option<usize>,
+    /// The viewer paused it.
+    pub paused: bool,
+    /// Waiting for an earlier download to finish (see Settings' downloads at once).
+    pub queued: bool,
+    /// Bytes fetched and wanted of the episodes it is set to download.
+    pub planned: (u64, u64),
 }
 
 /// The viewer's own title lists.
@@ -817,6 +850,8 @@ pub struct Snapshot {
     pub cast: CastView,
     /// Torrents waiting for the viewer to choose which videos to add.
     pub choosing: Vec<FileChoice>,
+    /// Free bytes on the download drive, when known.
+    pub free_space: Option<u64>,
     /// The opening and end credits of what is playing, from its chapters.
     pub marks: crate::player::Marks,
     /// Something done for the viewer that they may want to undo.
@@ -1117,6 +1152,7 @@ impl Controller {
             now_playing_live: self.now_playing_live_view(),
             cast: self.cast.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
+            free_space: self.free_space,
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),
             subtitle_style: self.library.subtitle_style_for(playing_title.as_deref()),
@@ -1176,7 +1212,11 @@ impl Controller {
             },
             load_error: self.load_errors.get(&show.id).cloned(),
             episodes: Vec::new(),
+            paused: show.paused,
+            queued: false,
+            planned: self.planned.get(&show.id).copied().unwrap_or_default(),
         };
+        view.queued = !show.paused && view.planned.0 < view.planned.1 && !self.queue_runs(&show.id);
         let Some(loaded) = self.loaded.get(&show.id) else {
             return view;
         };

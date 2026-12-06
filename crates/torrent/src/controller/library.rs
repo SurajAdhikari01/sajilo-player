@@ -349,6 +349,20 @@ impl Controller {
                 download.extend(subs.iter().map(|s| s.file_id));
             }
         }
+        let transfer = Engine::stats(&handle);
+        let planned = loaded
+            .videos
+            .iter()
+            .filter(|v| download.contains(&v.file_id))
+            .fold((0, 0), |(done, total), v| {
+                let have = transfer.file_progress.get(v.file_id).copied().unwrap_or(0);
+                (done + have.min(v.len), total + v.len)
+            });
+        self.planned.insert(show_id.to_owned(), planned);
+        // Paused by the viewer, or waiting its turn in the queue.
+        if !self.queue_runs(show_id) {
+            download.clear();
+        }
         self.engine.select_files(&handle, &download).await?;
         for file_id in plan.delete {
             Engine::delete_file(&handle, file_id).await?;

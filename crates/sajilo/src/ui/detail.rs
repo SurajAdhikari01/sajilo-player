@@ -536,10 +536,10 @@ fn offline_control(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
             }));
         }
         egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
-            .selected_text(match title.offline_until {
-                Some(_) => "Auto-expire",
-                None => "Until removed",
-            })
+            .selected_text(title.offline_until.map_or_else(
+                || "Until removed".to_owned(),
+                |until| torrent::planner::expires_label(until, torrent::library::now_secs()),
+            ))
             .show_ui(ui, |ui| {
                 for (label, expiry) in [
                     ("7 days", OfflineExpiry::Days(7)),
@@ -756,6 +756,7 @@ fn episodes(
         d.insert_temp(season_id, season);
         d.insert_temp(view_id, list_view);
     });
+    download_buttons(ui, snap, title, &meta, season, actions);
     let next = snap
         .titles
         .iter()
@@ -858,5 +859,170 @@ fn episodes(
         episode_tile::list(ui, &in_season, draw_episode);
     } else {
         episode_tile::grid(ui, &in_season, draw_episode);
+    }
+}
+
+/// How many episodes "Download next" offers.
+const DOWNLOAD_NEXT: [usize; 3] = [3, 5, 10];
+
+/// Download season / Download next N, asking first when it may not fit on
+/// the drive.
+fn download_buttons(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    title: &Title,
+    meta: &torrent::metadata::Metadata,
+    season: u32,
+    actions: &mut Vec<Action>,
+) {
+    use torrent::planner::{self, Airing, GrabScope};
+    let mut episodes: Vec<&torrent::metadata::EpisodeMeta> =
+        meta.episodes.iter().filter(|e| e.season > 0).collect();
+    episodes.sort_by_key(|e| (e.season, e.episode));
+    let keys: Vec<String> = episodes
+        .iter()
+        .map(|e| episode_key(e.season, e.episode))
+        .collect();
+    let airings: Vec<(u32, Airing<'_>)> = episodes
+        .iter()
+        .zip(&keys)
+        .map(|(e, key)| {
+            (
+                e.season,
+                Airing {
+                    key,
+                    aired: e.aired.as_deref().and_then(torrent::calendar::day_of),
+                    watched: title.progress.get(key).is_some_and(|p| p.watched),
+                    held: local(snap, key).is_some_and(|v| !v.deleted),
+                },
+            )
+        })
+        .collect();
+    let today = torrent::calendar::today();
+    let known: Vec<u64> = snap
+        .shows
+        .iter()
+        .filter(|s| s.title_id.as_deref() == Some(title.id.as_str()))
+        .flat_map(|s| s.episodes.iter().map(|e| e.size))
+        .collect();
+    let runtime = episodes.iter().find_map(|e| e.runtime);
+    let confirm_id = ui.scope_id().with(("download-confirm", &title.id));
+    let mut ask: Option<(GrabScope, usize)> = None;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        let season_count = planner::to_download(&airings, today, GrabScope::Season(season)).len();
+        let label = icons::with_label(Icon::Download, &format!("Download season {season}"));
+        if theme::Btn::new(&label, theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .enabled(season_count > 0)
+            .show(ui)
+            .on_hover_text(if season_count == 0 {
+                "Every aired episode of this season is here, watched or on its way.".to_owned()
+            } else {
+                format!("Fetch the {season_count} aired episodes you haven't got or watched.")
+            })
+            .clicked()
+        {
+            ask = Some((GrabScope::Season(season), season_count));
+        }
+        for n in DOWNLOAD_NEXT {
+            let count = planner::to_download(&airings, today, GrabScope::Next(n)).len();
+            let label = format!("Next {n}");
+            if theme::Btn::new(&label, theme::Kind::Quiet)
+                .size(theme::Size::Small)
+                .enabled(count > 0)
+                .show(ui)
+                .on_hover_text(format!(
+                    "Download the next {n} episodes after the last one you watched."
+                ))
+                .clicked()
+            {
+                ask = Some((GrabScope::Next(n), count));
+            }
+        }
+    });
+    if let Some((scope, count)) = ask {
+        let needed = planner::estimate_bytes(&known, runtime, count);
+        if planner::fits_on_disk(snap.free_space, needed) {
+            actions.push(Action::Send(Command::DownloadEpisodes {
+                title: title.id.clone(),
+                scope,
+            }));
+        } else {
+            ui.data_mut(|d| d.insert_temp(confirm_id, (scope_code(scope), needed)));
+        }
+    }
+    let pending: Option<(i64, u64)> = ui.data(|d| d.get_temp(confirm_id));
+    let Some((code, needed)) = pending else {
+        return;
+    };
+    let mut answer = None;
+    egui::Modal::new(confirm_id.with("modal")).show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.label(RichText::new("Not enough space?").size(17.0).strong());
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(format!(
+                "This needs about {}, and the drive has {} free. Downloads stop when it fills up.",
+                theme::format_bytes(needed),
+                theme::format_bytes(snap.free_space.unwrap_or(0)),
+            ))
+            .color(MUTED),
+        );
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if theme::Btn::new("Download anyway", theme::Kind::Primary)
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(true);
+            }
+            if theme::Btn::new("Cancel", theme::Kind::Secondary)
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(false);
+            }
+        });
+    });
+    if let Some(go) = answer {
+        ui.data_mut(|d| d.remove::<(i64, u64)>(confirm_id));
+        if go {
+            actions.push(Action::Send(Command::DownloadEpisodes {
+                title: title.id.clone(),
+                scope: scope_of(code),
+            }));
+        }
+    }
+}
+
+/// A scope kept in egui's memory as one number: a season as itself, the
+/// next N as -N.
+fn scope_code(scope: torrent::planner::GrabScope) -> i64 {
+    match scope {
+        torrent::planner::GrabScope::Season(s) => i64::from(s),
+        torrent::planner::GrabScope::Next(n) => -i64::try_from(n).unwrap_or(1),
+    }
+}
+
+fn scope_of(code: i64) -> torrent::planner::GrabScope {
+    if code < 0 {
+        torrent::planner::GrabScope::Next(usize::try_from(-code).unwrap_or(1))
+    } else {
+        torrent::planner::GrabScope::Season(u32::try_from(code).unwrap_or(1))
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use torrent::planner::GrabScope;
+
+    #[test]
+    fn scopes_survive_egui_memory() {
+        for scope in [GrabScope::Season(3), GrabScope::Next(5)] {
+            assert_eq!(scope_of(scope_code(scope)), scope);
+        }
     }
 }

@@ -120,6 +120,9 @@ pub struct Settings {
     /// Ask "Still watching?" after this many episodes start on their own with
     /// nobody touching anything; 0 never asks.
     pub still_there_after: u32,
+    /// How many downloads transfer at once, first in the Downloads queue
+    /// first; 0 for all of them.
+    pub downloads_at_once: usize,
 }
 
 /// Which screen video full screen fills.
@@ -192,6 +195,7 @@ impl Default for Settings {
             muted: false,
             fullscreen_screen: FullscreenScreen::Current,
             still_there_after: 3,
+            downloads_at_once: 0,
         }
     }
 }
@@ -434,6 +438,9 @@ pub struct Download {
     /// episodes in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binge: Option<crate::planner::Binge>,
+    /// The viewer paused it on the Downloads page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 impl Download {
@@ -932,6 +939,15 @@ impl Library {
         gone
     }
 
+    /// Moves a download to place `to` in the queue (clamped to its length).
+    pub fn move_download(&mut self, download_id: &str, to: usize) {
+        if let Some(from) = self.downloads.iter().position(|d| d.id == download_id) {
+            let download = self.downloads.remove(from);
+            let to = to.min(self.downloads.len());
+            self.downloads.insert(to, download);
+        }
+    }
+
     /// Removes a download; its title goes too when no other download is left.
     /// Returns the removed download.
     pub fn remove_download(&mut self, download_id: &str) -> Option<Download> {
@@ -970,6 +986,27 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_move_in_the_queue_and_old_files_load() {
+        let mut library = Library::default();
+        for id in ["a", "b", "c"] {
+            library.downloads.push(Download {
+                id: id.to_owned(),
+                ..Download::default()
+            });
+        }
+        library.move_download("c", 0);
+        library.move_download("a", 99);
+        let order: Vec<&str> = library.downloads.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(order, ["c", "b", "a"]);
+        // Files from before pausing and the queue existed.
+        let old: Download = serde_json::from_str(r#"{"id":"x","name":"","source":"","title_id":"t","added_at":0,"last_used_at":0,"episodes":{},"overrides":{},"deleted":[]}"#).unwrap_or_default();
+        assert_eq!(old.id, "x");
+        assert!(!old.paused);
+        let settings: Settings = serde_json::from_str("{}").unwrap_or_default();
+        assert_eq!(settings.downloads_at_once, 0);
+    }
 
     #[test]
     fn hiding_from_continue_lasts_until_played_again() {

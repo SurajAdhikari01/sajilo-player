@@ -9,6 +9,7 @@ mod addons;
 mod auto_subtitles;
 mod cast;
 mod catalog;
+mod downloads;
 mod failover;
 mod follow;
 mod iptv;
@@ -248,6 +249,10 @@ pub async fn run(
         grab_tried: HashMap::new(),
         refreshing: None,
         last_grab_check: Instant::now(),
+        planned: HashMap::new(),
+        free_space: None,
+        last_space_check: None,
+        expiry_warned: HashSet::new(),
         playing_direct: None,
         playing_live: None,
         iptv_cache_path,
@@ -361,6 +366,14 @@ struct Controller {
     refreshing: Option<String>,
     /// When followed series were last checked for episodes to fetch.
     last_grab_check: Instant,
+    /// Bytes fetched and wanted of what the planner picked, by download id.
+    planned: HashMap<String, (u64, u64)>,
+    /// Free bytes on the download drive, when known.
+    free_space: Option<u64>,
+    /// When free space was last looked up.
+    last_space_check: Option<Instant>,
+    /// Titles already warned that their offline time ends soon.
+    expiry_warned: HashSet<String>,
     /// Title id and video key of a direct stream playing now.
     playing_direct: Option<(String, String)>,
     playing_live: Option<iptv::LiveSession>,
@@ -597,6 +610,13 @@ impl Controller {
             Command::RetryLoad(show) => self.retry_load(&show),
             Command::RemoveShow { show, delete_files } => {
                 self.remove_show(&show, delete_files).await?;
+            }
+            Command::PauseDownload { id, paused } => self.pause_download(&id, paused).await?,
+            Command::MoveDownload { id, to } => self.move_download(&id, to).await?,
+            Command::DeleteDownload(id) => self.delete_download(&id).await?,
+            Command::DownloadEpisodes { title, scope } => {
+                self.download_episodes(&title, scope);
+                self.last_space_check = None;
             }
             Command::StopPlayback => {
                 self.cancel_race();
@@ -1133,8 +1153,10 @@ impl Controller {
         self.update_prefetch_yield();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
+        self.check_free_space();
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();
+            self.check_offline_expiry();
             self.clean_cache().await?;
         }
         if self

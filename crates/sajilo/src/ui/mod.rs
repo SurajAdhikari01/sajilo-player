@@ -4,6 +4,7 @@ mod carousel;
 mod charts;
 mod detail;
 mod discover;
+mod downloads;
 mod episode_tile;
 mod home;
 pub mod icons;
@@ -3139,7 +3140,7 @@ impl SajiloApp {
                                 torrent::library::TitleKind::Movie,
                                 &mut actions,
                             ),
-                            Screen::Downloads => library::show_downloads(ui, &snap, &mut actions),
+                            Screen::Downloads => downloads::show(ui, &snap, &mut actions),
                             Screen::Watchlist => {
                                 library::show_shelf(
                                     ui,

@@ -122,11 +122,6 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     show_with_default(ui, snap, None, None, actions);
 }
 
-/// Shows only titles stored on disk (`Downloads` sidebar item).
-pub fn show_downloads(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
-    show_with_default(ui, snap, Some(Sort::OnDisk), None, actions);
-}
-
 /// Shows a dedicated collection (`Watchlist`, `Favorites`, or `Following`).
 pub fn show_shelf(ui: &mut Ui, snap: &Snapshot, shelf: Shelf, actions: &mut Vec<Action>) {
     show_with_default(ui, snap, None, Some(shelf), actions);

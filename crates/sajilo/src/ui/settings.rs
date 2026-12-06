@@ -201,6 +201,10 @@ pub fn show(
                             ui.add_enabled_ui(!draft.prefetch_whole_show, |ui| stepper(ui, &mut draft.lookahead, 0, 10));
                         });
                         divider(ui);
+                        row(ui, "Downloads at once", "How many downloads run together, first on the Downloads page first. 0 runs them all.", |ui| {
+                            stepper(ui, &mut draft.downloads_at_once, 0, 10);
+                        });
+                        divider(ui);
                         row(ui, "Clean up watched episodes", "Delete an episode's file once you have watched it.", |ui| {
                             theme::switch(ui, &mut draft.delete_watched);
                         });
@@ -1825,7 +1829,7 @@ fn divider(ui: &Ui) {
 }
 
 /// − value + with the value in the middle.
-fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
+pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
     let enabled = ui.is_enabled();
     egui::Frame::new()
         .fill(Color32::from_white_alpha(8))

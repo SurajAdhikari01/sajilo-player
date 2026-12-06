@@ -357,6 +357,173 @@ pub fn to_grab(episodes: &[Airing<'_>], today: i64, followed_on: i64, ahead: usi
         .collect()
 }
 
+/// What the viewer asked to download from a series' episode list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrabScope {
+    /// Every aired, unwatched episode of this season.
+    Season(u32),
+    /// The next this many episodes after the last one watched.
+    Next(usize),
+}
+
+/// The episodes to fetch for a download the viewer asked for.
+///
+/// `episodes` are `(season, airing)` in air order. Episodes not aired yet are
+/// left out (those with no known air date are kept: many add-ons give none),
+/// and so are watched ones. [`GrabScope::Next`] counts episodes already held
+/// among the next `n`, so asking twice fetches nothing new.
+#[must_use]
+pub fn to_download(episodes: &[(u32, Airing<'_>)], today: i64, scope: GrabScope) -> Vec<String> {
+    let aired = |e: &Airing<'_>| e.aired.is_none_or(|d| d <= today);
+    let picked: Vec<&Airing<'_>> = match scope {
+        GrabScope::Season(season) => episodes
+            .iter()
+            .filter(|(s, e)| *s == season && !e.watched && aired(e))
+            .map(|(_, e)| e)
+            .collect(),
+        GrabScope::Next(n) => {
+            let start = episodes
+                .iter()
+                .rposition(|(_, e)| e.watched)
+                .map_or(0, |last| last + 1);
+            episodes
+                .iter()
+                .skip(start)
+                .map(|(_, e)| e)
+                .filter(|e| !e.watched && aired(e))
+                .take(n)
+                .collect()
+        }
+    };
+    picked
+        .into_iter()
+        .filter(|e| !e.held)
+        .map(|e| e.key.to_owned())
+        .collect()
+}
+
+/// Bytes per minute of video assumed when nothing of a title is on disk yet:
+/// about a 1080p web release.
+const BYTES_PER_MINUTE: u64 = 25_000_000;
+/// Episode length assumed when the metadata gives none.
+const DEFAULT_RUNTIME_MINS: u32 = 45;
+/// Space always left free on the drive.
+pub const DISK_RESERVE: u64 = 2_000_000_000;
+
+/// About how many bytes `count` more episodes take: the average of the title's
+/// episodes already known (`known`, their sizes), else from their running time.
+#[must_use]
+pub fn estimate_bytes(known: &[u64], runtime_mins: Option<u32>, count: usize) -> u64 {
+    let count = count as u64;
+    let sizes: Vec<u64> = known.iter().copied().filter(|b| *b > 0).collect();
+    let each = if sizes.is_empty() {
+        u64::from(
+            runtime_mins
+                .filter(|m| *m > 0)
+                .unwrap_or(DEFAULT_RUNTIME_MINS),
+        ) * BYTES_PER_MINUTE
+    } else {
+        sizes.iter().sum::<u64>() / sizes.len() as u64
+    };
+    each.saturating_mul(count)
+}
+
+/// Whether `needed` more bytes fit on a drive with `free` bytes, keeping
+/// [`DISK_RESERVE`] free. Unknown free space never warns.
+#[must_use]
+pub const fn fits_on_disk(free: Option<u64>, needed: u64) -> bool {
+    match free {
+        Some(free) => needed.saturating_add(DISK_RESERVE) <= free,
+        None => true,
+    }
+}
+
+/// One download in the queue, in the viewer's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queued<'a> {
+    /// Download id.
+    pub id: &'a str,
+    /// The viewer paused it.
+    pub paused: bool,
+    /// Playing or about to: it always runs, and takes no place in the queue.
+    pub busy: bool,
+    /// It still has bytes to fetch.
+    pub wants: bool,
+}
+
+/// The downloads allowed to transfer now.
+///
+/// They are the first `at_once` with bytes to fetch (0 for no limit), anything
+/// playing, and finished ones (they only serve what they have). Paused ones
+/// wait unless they are playing.
+#[must_use]
+pub fn downloads_to_run<'a>(queue: &[Queued<'a>], at_once: usize) -> BTreeSet<&'a str> {
+    let mut slots = if at_once == 0 { usize::MAX } else { at_once };
+    let mut run = BTreeSet::new();
+    for q in queue {
+        let runs = if q.busy {
+            true
+        } else if q.paused {
+            false
+        } else if !q.wants {
+            true
+        } else if slots > 0 {
+            slots -= 1;
+            true
+        } else {
+            false
+        };
+        if runs {
+            run.insert(q.id);
+        }
+    }
+    run
+}
+
+/// Where a title kept for offline viewing stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfflineState {
+    /// Kept, with no end or more than a day left.
+    Kept,
+    /// Expires within a day: this many seconds left.
+    ExpiresSoon(u64),
+    /// Its time ran out.
+    Expired,
+}
+
+/// How long until an offline title expires warns the viewer.
+pub const EXPIRY_WARNING_SECS: u64 = 86_400;
+
+/// Where offline protection ending at `until` stands at `now` (both Unix seconds).
+#[must_use]
+pub const fn offline_state(until: Option<u64>, now: u64) -> OfflineState {
+    match until {
+        Some(until) if until <= now => OfflineState::Expired,
+        Some(until) if until - now <= EXPIRY_WARNING_SECS => OfflineState::ExpiresSoon(until - now),
+        None | Some(_) => OfflineState::Kept,
+    }
+}
+
+/// "Expires in 3 days", "Expires in 5 h", "Expires in 20 min", or "Expired".
+#[must_use]
+pub fn expires_label(until: u64, now: u64) -> String {
+    let left = until.saturating_sub(now);
+    if left == 0 {
+        return "Expired".to_owned();
+    }
+    let days = left / 86_400;
+    let hours = left / 3600;
+    if days >= 2 {
+        format!("Expires in {days} days")
+    } else if hours >= 2 {
+        format!("Expires in {hours} h")
+    } else if left >= 3600 {
+        "Expires in 1 h".to_owned()
+    } else {
+        format!("Expires in {} min", left.div_ceil(60))
+    }
+}
+
 /// The id of the built-in profile, used when a title has none of its own.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -1385,5 +1552,104 @@ mod tests {
         let (head, tail) = head_tail_bytes(1_000_000_000);
         assert_eq!(head, 2 * 1024 * 1024);
         assert_eq!(tail, 1024 * 1024);
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    fn ep(key: &str, aired: Option<i64>, watched: bool, held: bool) -> Airing<'_> {
+        Airing {
+            key,
+            aired,
+            watched,
+            held,
+        }
+    }
+
+    #[test]
+    fn a_season_download_takes_its_aired_unwatched_episodes() {
+        let episodes = [
+            (1, ep("1:1", Some(10), true, false)),
+            (1, ep("1:2", Some(11), false, true)),
+            (1, ep("1:3", None, false, false)),
+            (2, ep("2:1", Some(20), false, false)),
+            (2, ep("2:2", Some(99), false, false)),
+        ];
+        assert_eq!(to_download(&episodes, 50, GrabScope::Season(1)), ["1:3"]);
+        // 2:2 has not aired.
+        assert_eq!(to_download(&episodes, 50, GrabScope::Season(2)), ["2:1"]);
+        assert_eq!(to_download(&episodes, 50, GrabScope::Season(3)).len(), 0);
+    }
+
+    #[test]
+    fn next_n_counts_from_the_last_watched_and_counts_held_ones() {
+        let episodes = [
+            (1, ep("1:1", Some(1), true, false)),
+            (1, ep("1:2", Some(2), false, true)),
+            (1, ep("1:3", Some(3), false, false)),
+            (1, ep("1:4", Some(4), false, false)),
+            (1, ep("1:5", Some(99), false, false)),
+        ];
+        assert_eq!(to_download(&episodes, 10, GrabScope::Next(2)), ["1:3"]);
+        assert_eq!(
+            to_download(&episodes, 10, GrabScope::Next(9)),
+            ["1:3", "1:4"]
+        );
+        // Nothing watched: from the first.
+        let fresh = [(1, ep("1:1", Some(1), false, false))];
+        assert_eq!(to_download(&fresh, 10, GrabScope::Next(1)), ["1:1"]);
+    }
+
+    #[test]
+    fn estimates_from_what_is_known_else_running_time() {
+        assert_eq!(estimate_bytes(&[1_000, 3_000, 0], None, 2), 4_000);
+        assert_eq!(estimate_bytes(&[], Some(20), 1), 20 * BYTES_PER_MINUTE);
+        assert_eq!(estimate_bytes(&[], None, 2), 90 * BYTES_PER_MINUTE);
+        assert!(fits_on_disk(None, u64::MAX));
+        assert!(fits_on_disk(Some(DISK_RESERVE + 10), 10));
+        assert!(!fits_on_disk(Some(DISK_RESERVE + 10), 11));
+    }
+
+    #[test]
+    fn the_queue_runs_the_first_ones_and_anything_playing() {
+        let q = |id, paused, busy, wants| Queued {
+            id,
+            paused,
+            busy,
+            wants,
+        };
+        let queue = [
+            q("done", false, false, false),
+            q("a", false, false, true),
+            q("paused", true, false, true),
+            q("b", false, false, true),
+            q("c", false, false, true),
+            q("playing", true, true, true),
+        ];
+        let run = downloads_to_run(&queue, 2);
+        assert_eq!(
+            run.into_iter().collect::<Vec<_>>(),
+            ["a", "b", "done", "playing"]
+        );
+        let all = downloads_to_run(&queue, 0);
+        assert!(all.contains("c") && !all.contains("paused"));
+    }
+
+    #[test]
+    fn offline_expiry_warns_a_day_ahead() {
+        assert_eq!(offline_state(None, 5), OfflineState::Kept);
+        assert_eq!(offline_state(Some(100_000), 0), OfflineState::Kept);
+        assert_eq!(
+            offline_state(Some(80_000), 0),
+            OfflineState::ExpiresSoon(80_000)
+        );
+        assert_eq!(offline_state(Some(10), 10), OfflineState::Expired);
+        assert_eq!(expires_label(3 * 86_400 + 5, 0), "Expires in 3 days");
+        assert_eq!(expires_label(30 * 3600, 0), "Expires in 30 h");
+        assert_eq!(expires_label(3700, 0), "Expires in 1 h");
+        assert_eq!(expires_label(61, 0), "Expires in 2 min");
+        assert_eq!(expires_label(5, 9), "Expired");
     }
 }
