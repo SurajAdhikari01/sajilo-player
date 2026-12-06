@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session, SessionOptions,
-    SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session,
+    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -70,6 +70,52 @@ pub struct Engine {
     primed: Arc<Mutex<HashMap<(usize, usize), Vec<tokio::task::AbortHandle>>>>,
     /// Where the session keeps its torrents and their piece maps.
     state_dir: PathBuf,
+    /// Torrents added only to try them (start-up races, pre-warms), which
+    /// [`Engine::discard`] may delete.
+    speculative: Arc<Mutex<Speculative>>,
+}
+
+/// Who owns the torrents that races and pre-warms add. librqbit hands back the
+/// existing torrent when one is added twice, so a race candidate can be the very
+/// torrent a library download uses: deleting the loser must not delete that.
+#[derive(Debug, Default)]
+struct Speculative {
+    /// Torrent id to how many races and pre-warms hold it.
+    holders: HashMap<usize, usize>,
+}
+
+impl Speculative {
+    /// A race or pre-warm got torrent `id`; `fresh` when the session didn't
+    /// have it before. One it already had belongs to someone else, unless
+    /// another race or pre-warm is the one holding it.
+    fn added(&mut self, id: usize, fresh: bool) {
+        if fresh {
+            self.holders.insert(id, 1);
+        } else if let Some(count) = self.holders.get_mut(&id) {
+            *count += 1;
+        }
+    }
+
+    /// The library took torrent `id` over: it is never deleted as speculative.
+    fn adopt(&mut self, id: usize) {
+        self.holders.remove(&id);
+    }
+
+    /// A race or pre-warm let go of torrent `id`: true when that was the last
+    /// holder and nothing adopted it, so its files can go.
+    fn release(&mut self, id: usize) -> bool {
+        match self.holders.get_mut(&id) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            }
+            Some(_) => {
+                self.holders.remove(&id);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 impl Engine {
@@ -121,6 +167,7 @@ impl Engine {
             read_heads: Arc::default(),
             primed: Arc::default(),
             state_dir,
+            speculative: Arc::default(),
         })
     }
 
@@ -158,6 +205,7 @@ impl Engine {
             .await?
             .into_handle()
             .context("torrent was not added")?;
+        self.adopt(&handle);
         handle.wait_until_initialized().await?;
         Ok(handle)
     }
@@ -186,11 +234,39 @@ impl Engine {
             only_files: Some(Vec::new()),
             ..Default::default()
         };
-        self.session
-            .add_torrent(add, Some(opts))
-            .await?
-            .into_handle()
-            .context("torrent was not added")
+        let (handle, fresh) = match self.session.add_torrent(add, Some(opts)).await? {
+            AddTorrentResponse::Added(_, handle) => (handle, true),
+            AddTorrentResponse::AlreadyManaged(_, handle) => (handle, false),
+            AddTorrentResponse::ListOnly(_) => anyhow::bail!("torrent was not added"),
+        };
+        self.speculative().added(handle.id(), fresh);
+        Ok(handle)
+    }
+
+    fn speculative(&self) -> std::sync::MutexGuard<'_, Speculative> {
+        self.speculative
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Marks a torrent a race or pre-warm added as kept (it won, or the library
+    /// uses it), so [`Self::discard`] never deletes it.
+    pub fn adopt(&self, handle: &TorrentHandle) {
+        self.speculative().adopt(handle.id());
+    }
+
+    /// Lets go of a torrent a race or pre-warm added: removes it with its files
+    /// once no other race or pre-warm holds it, and leaves it alone when the
+    /// library uses it.
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot remove it.
+    pub async fn discard(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        if self.speculative().release(handle.id()) {
+            self.remove(handle, true).await
+        } else {
+            Ok(())
+        }
     }
 
     /// How much of the torrent `info_hash` has been checked against the files on
@@ -724,6 +800,31 @@ async fn read_range(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn never_deletes_a_torrent_someone_else_uses() {
+        use super::Speculative;
+
+        let mut own = Speculative::default();
+        own.added(1, true);
+        assert!(own.release(1), "a torrent only the race added goes");
+        assert!(!own.release(1), "and only once");
+
+        let mut library = Speculative::default();
+        library.added(2, false);
+        assert!(!library.release(2), "the library's torrent stays");
+
+        let mut shared = Speculative::default();
+        shared.added(3, true);
+        shared.added(3, false);
+        assert!(!shared.release(3), "a pre-warm still holds it");
+        assert!(shared.release(3));
+
+        let mut adopted = Speculative::default();
+        adopted.added(4, true);
+        adopted.adopt(4);
+        assert!(!adopted.release(4), "the winner was kept");
+    }
+
     use super::*;
 
     #[test]

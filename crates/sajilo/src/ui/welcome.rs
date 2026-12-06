@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Skip setup").clicked() {
+                    if super::theme::Btn::new("Skip setup", super::theme::Kind::Quiet).size(super::theme::Size::Small).show(ui).clicked() {
                         state.completed = true;
                         let mut settings = (*snap.settings).clone();
                         settings.onboarding_done = true;
@@ -104,7 +104,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
 
             ui.add_space(18.0);
             ui.horizontal(|ui| {
-                if state.step > 0 && ui.button("Back").clicked() {
+                if state.step > 0 && super::theme::Btn::new("Back", super::theme::Kind::Secondary).size(super::theme::Size::Large).show(ui).clicked() {
                     state.step -= 1;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

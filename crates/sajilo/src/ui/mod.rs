@@ -193,6 +193,9 @@ impl Motion {
 
 /// Cubic ease-in-out: starts and lands gently, so big moves (into full screen) do
 /// not jump on their first frame.
+/// How long a page takes to fade in after switching to it.
+const PAGE_FADE_SECS: f32 = 0.18;
+
 fn ease(t: f32) -> f32 {
     if t < 0.5 {
         4.0 * t * t * t
@@ -248,6 +251,9 @@ pub struct SajiloApp {
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
     screen: Screen,
+    /// The screen drawn last and when it replaced the one before, for the
+    /// fade between pages.
+    shown_screen: (Screen, Option<Instant>),
     season: Option<u32>,
     /// Text in the Search page's field.
     title_search: search::State,
@@ -319,6 +325,7 @@ impl SajiloApp {
             commands,
             snapshot,
             screen: Screen::Home,
+            shown_screen: (Screen::Home, None),
             season: None,
             title_search: search::State::default(),
             awaiting_play: None,
@@ -1693,10 +1700,18 @@ impl SajiloApp {
                         })
                         .map(|f| f.file_id)
                         .collect();
-                    if ui.button("Select all").clicked() {
+                    if theme::Btn::new("Select all", theme::Kind::Quiet)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
                         picked.extend(visible.iter().copied());
                     }
-                    if ui.button("Select none").clicked() {
+                    if theme::Btn::new("Select none", theme::Kind::Quiet)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
                         for id in &visible {
                             picked.remove(id);
                         }
@@ -1941,13 +1956,22 @@ impl SajiloApp {
                 ui.label(format!("Remove “{title}”?"));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Remove and delete files").clicked() {
+                    if theme::Btn::new("Remove and delete files", theme::Kind::Danger)
+                        .show(ui)
+                        .clicked()
+                    {
                         choice = Some(Some(true));
                     }
-                    if ui.button("Remove, keep files").clicked() {
+                    if theme::Btn::new("Remove, keep files", theme::Kind::Secondary)
+                        .show(ui)
+                        .clicked()
+                    {
                         choice = Some(Some(false));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if theme::Btn::new("Cancel", theme::Kind::Quiet)
+                        .show(ui)
+                        .clicked()
+                    {
                         choice = Some(None);
                     }
                 });
@@ -2065,7 +2089,7 @@ impl SajiloApp {
                                         if let Some(url) = page_url {
                                             ui.hyperlink_to("Download it yourself", url);
                                         }
-                                        if ui.button("Close").clicked() {
+                                        if theme::Btn::new("Close", theme::Kind::Quiet).size(theme::Size::Small).show(ui).clicked() {
                                             self.updater.dismissed = true;
                                         }
                                     });
@@ -2598,6 +2622,17 @@ impl SajiloApp {
                     );
                     if startup_fade < 1.0 {
                         ui.multiply_opacity(ease(startup_fade));
+                    }
+                    if self.shown_screen.0 != self.screen {
+                        self.shown_screen = (self.screen.clone(), Some(Instant::now()));
+                    }
+                    // Pages fade in when switched to; the player has its own launch fades.
+                    let page_in = self.shown_screen.1.map_or(1.0, |since| {
+                        (since.elapsed().as_secs_f32() / PAGE_FADE_SECS).min(1.0)
+                    });
+                    if page_in < 1.0 && !player_page {
+                        ui.multiply_opacity(ease(page_in));
+                        ctx.request_repaint();
                     }
                     // First-run onboarding when no sources or library titles exist yet.
                     let no_sources = snap.settings.indexers.is_empty()

@@ -198,7 +198,7 @@ pub fn show(
                         });
                         divider(ui);
                         row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
-                            if ui.button(icons::with_label(Icon::FolderOpen, "Change…")).clicked()
+                            if theme::Btn::new(&icons::with_label(Icon::FolderOpen, "Change…"), theme::Kind::Secondary).size(theme::Size::Small).show(ui).clicked()
                                 && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
                             {
                                 draft.download_dir = dir;
@@ -304,12 +304,13 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
         format!("{used_text} used (no limit)")
     };
     row(ui, "Watch cache", &subtitle, |ui| {
-        if ui
-            .add_enabled(
-                used_bytes > 0,
-                egui::Button::new(icons::with_label(Icon::Trash2, "Clear watch cache")),
-            )
-            .clicked()
+        if theme::Btn::new(
+            &icons::with_label(Icon::Trash2, "Clear watch cache"),
+            theme::Kind::Secondary,
+        )
+        .enabled(used_bytes > 0)
+        .show(ui)
+        .clicked()
         {
             actions.push(Action::Send(Command::ClearWatchCache));
         }
@@ -368,12 +369,13 @@ fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .desired_width(200.0),
         );
         ui.checkbox(&mut kids, "Kids mode (hide NSFW Live TV)");
-        if ui
-            .add_enabled(
-                !name.trim().is_empty(),
-                egui::Button::new(icons::with_label(Icon::Plus, "Add profile")),
-            )
-            .clicked()
+        if theme::Btn::new(
+            &icons::with_label(Icon::Plus, "Add profile"),
+            theme::Kind::Secondary,
+        )
+        .enabled(!name.trim().is_empty())
+        .show(ui)
+        .clicked()
         {
             actions.push(Action::Send(Command::CreateProfile {
                 name: name.trim().to_owned(),
@@ -765,13 +767,14 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
             width,
         );
         let ready = !view.installing && !url.trim().is_empty();
-        if ui
-            .add_enabled(
-                ready,
-                egui::Button::new(icons::with_label(Icon::Download, "Install"))
-                    .min_size(vec2(110.0, 36.0)),
-            )
-            .clicked()
+        if theme::Btn::new(
+            &icons::with_label(Icon::Download, "Install"),
+            theme::Kind::Secondary,
+        )
+        .enabled(ready)
+        .min_width(110.0)
+        .show(ui)
+        .clicked()
         {
             actions.push(Action::Send(Command::InstallAddon {
                 url: url.clone(),
@@ -852,15 +855,11 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
                 }));
             }
             ui.add_space(8.0);
-            if ui
-                .add_enabled(!busy, egui::Button::new(icons::with_label(Icon::RefreshCw, "Update")))
-                .clicked()
+            if theme::Btn::new(&icons::with_label(Icon::RefreshCw, "Update"), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
             {
                 actions.push(Action::Send(Command::UpdateAddon(addon.id.clone())));
             }
-            if ui
-                .add_enabled(!busy, egui::Button::new(icons::with_label(Icon::PlugZap, "Test")))
-                .clicked()
+            if theme::Btn::new(&icons::with_label(Icon::PlugZap, "Test"), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
             {
                 actions.push(Action::Send(Command::TestAddon(addon.id.clone())));
             }
@@ -1005,12 +1004,13 @@ fn indexer_card(
             ui.label(RichText::new("Use in search").size(12.5).color(MUTED));
             ui.add_space(10.0);
             let testing = matches!(state, TestState::Testing);
-            if ui
-                .add_enabled(
-                    !testing,
-                    egui::Button::new(icons::with_label(Icon::PlugZap, "Test")),
-                )
-                .clicked()
+            if theme::Btn::new(
+                &icons::with_label(Icon::PlugZap, "Test"),
+                theme::Kind::Secondary,
+            )
+            .enabled(!testing)
+            .show(ui)
+            .clicked()
             {
                 start_test(ui.ctx(), &test, indexer.clone());
             }
@@ -1245,7 +1245,14 @@ fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &ServerStatus) {
 
 /// A value with a Copy button; secrets are shown masked.
 fn copy_value(ui: &mut Ui, value: &str, secret: bool) {
-    if ui.button(icons::with_label(Icon::Copy, "Copy")).clicked() {
+    if theme::Btn::new(
+        &icons::with_label(Icon::Copy, "Copy"),
+        theme::Kind::Secondary,
+    )
+    .size(theme::Size::Small)
+    .show(ui)
+    .clicked()
+    {
         ui.ctx().copy_text(value.to_owned());
     }
     let shown = if secret && !value.is_empty() {
@@ -1317,9 +1324,7 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 sized_field(ui, &mut import.key, "Prowlarr API key", true, 200.0);
                 let working = matches!(state, ImportState::Working);
                 let ready = !working && !import.url.trim().is_empty() && !import.key.trim().is_empty();
-                if ui
-                    .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Download, "Import")).min_size(vec2(110.0, 36.0)))
-                    .clicked()
+                if theme::Btn::new(&icons::with_label(Icon::Download, "Import"), theme::Kind::Secondary).enabled(ready).min_width(110.0).show(ui).clicked()
                 {
                     if let Ok(mut shared) = import.state.lock() {
                         *shared = ImportState::Working;
@@ -1666,7 +1671,10 @@ fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec
                     .hint_text("https://... or /path/to/list.m3u")
                     .desired_width(240.0),
             );
-            if ui.button("Browse…").clicked()
+            if theme::Btn::new("Browse…", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("Playlists", &["m3u", "m3u8"])
                     .pick_file()
@@ -1674,8 +1682,9 @@ fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec
                 loc = path.display().to_string();
             }
             let trimmed = loc.trim().to_owned();
-            if ui
-                .add_enabled(!trimmed.is_empty(), egui::Button::new("Add"))
+            if theme::Btn::new("Add", theme::Kind::Secondary)
+                .enabled(!trimmed.is_empty())
+                .show(ui)
                 .clicked()
             {
                 draft.iptv_sources.push(IptvSource::M3u {
@@ -1730,12 +1739,13 @@ fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec
             }
         ),
         |ui| {
-            if ui
-                .add_enabled(
-                    !snap.tv.loading && !draft.iptv_sources.is_empty(),
-                    egui::Button::new(icons::with_label(Icon::RefreshCw, "Refresh now")),
-                )
-                .clicked()
+            if theme::Btn::new(
+                &icons::with_label(Icon::RefreshCw, "Refresh now"),
+                theme::Kind::Secondary,
+            )
+            .enabled(!snap.tv.loading && !draft.iptv_sources.is_empty())
+            .show(ui)
+            .clicked()
             {
                 actions.push(Action::Send(torrent::controller::Command::LoadIptv {
                     refresh: true,

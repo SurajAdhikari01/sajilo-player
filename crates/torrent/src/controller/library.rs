@@ -152,6 +152,8 @@ impl Controller {
             }
             stream_target = None;
         }
+        // A race or pre-warm winner is the library's now, never a loser to delete.
+        self.engine.adopt(&handle);
         let mut videos = Engine::videos(&handle)?;
         let name = handle.name().unwrap_or_else(|| id.clone());
 

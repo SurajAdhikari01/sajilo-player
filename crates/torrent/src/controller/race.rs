@@ -130,7 +130,7 @@ impl Controller {
         if !handles.is_empty() {
             tokio::spawn(async move {
                 for handle in handles {
-                    let _ = engine.remove(&handle, true).await;
+                    let _ = engine.discard(&handle).await;
                 }
             });
         }
@@ -159,7 +159,7 @@ impl Controller {
             handles.extend(entry.take_all_handles());
         }
         for handle in handles {
-            if let Err(e) = self.engine.remove(&handle, true).await {
+            if let Err(e) = self.engine.discard(&handle).await {
                 tracing::debug!(error = %e, "removing a speculative torrent on exit");
             }
         }
@@ -294,7 +294,7 @@ impl Controller {
     pub(super) fn discard_handle(&self, handle: TorrentHandle) {
         let engine = self.engine.clone();
         tokio::spawn(async move {
-            if let Err(e) = engine.remove(&handle, true).await {
+            if let Err(e) = engine.discard(&handle).await {
                 tracing::debug!(error = %e, "removing a discarded torrent");
             }
         });
@@ -481,7 +481,7 @@ impl Controller {
             let engine = self.engine.clone();
             tokio::spawn(async move {
                 for h in losers {
-                    let _ = engine.remove(&h, true).await;
+                    let _ = engine.discard(&h).await;
                 }
             });
         }

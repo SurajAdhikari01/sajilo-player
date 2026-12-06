@@ -477,7 +477,7 @@ impl Controller {
         let engine = self.engine.clone();
         tokio::spawn(async move {
             for h in handles {
-                let _ = engine.remove(&h, true).await;
+                let _ = engine.discard(&h).await;
             }
         });
     }
