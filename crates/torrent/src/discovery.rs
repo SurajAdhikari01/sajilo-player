@@ -435,6 +435,31 @@ const TMDB_SHELVES: &[(&str, &str, &str)] = &[
     ("Top rated series · TMDB", "tv/top_rated", "tv"),
 ];
 
+/// Discover's TMDB rows for a Kids profile: rated for children, or kids' and
+/// family series.
+const KIDS_SHELVES: &[(&str, &str, &str)] = &[
+    (
+        "Family films · TMDB",
+        "discover/movie?certification_country=US&certification.lte=PG&sort_by=popularity.desc&include_adult=false",
+        "movie",
+    ),
+    (
+        "Animated films · TMDB",
+        "discover/movie?with_genres=16&certification_country=US&certification.lte=PG&sort_by=popularity.desc&include_adult=false",
+        "movie",
+    ),
+    (
+        "Kids series · TMDB",
+        "discover/tv?with_genres=10762&sort_by=popularity.desc",
+        "tv",
+    ),
+    (
+        "Family series · TMDB",
+        "discover/tv?with_genres=10751&sort_by=popularity.desc",
+        "tv",
+    ),
+];
+
 async fn tmdb_list(api_key: &str, path: &str, media: &str) -> anyhow::Result<Vec<TitleCard>> {
     let request = client()?.get(format!("{}/{path}", metadata::API));
     let body: MultiResponse = metadata::authorize(request, api_key)
@@ -448,14 +473,18 @@ async fn tmdb_list(api_key: &str, path: &str, media: &str) -> anyhow::Result<Vec
     Ok(cards_from_multi(body, Some(media)))
 }
 
-/// TMDB's trending, popular and top rated films and series, as rows. Rows that
-/// fail or come back empty are left out.
+/// TMDB's trending, popular and top rated films and series, as rows (for a
+/// Kids profile, family ones). Rows that fail or come back empty are left out.
 ///
 /// # Errors
 /// Fails only when every row fails, with the first error.
-pub async fn tmdb_shelves(api_key: String) -> anyhow::Result<Vec<(String, Vec<TitleCard>)>> {
+pub async fn tmdb_shelves(
+    api_key: String,
+    kids: bool,
+) -> anyhow::Result<Vec<(String, Vec<TitleCard>)>> {
     let mut jobs = tokio::task::JoinSet::new();
-    for (rank, (heading, path, media)) in TMDB_SHELVES.iter().enumerate() {
+    let shelves = if kids { KIDS_SHELVES } else { TMDB_SHELVES };
+    for (rank, (heading, path, media)) in shelves.iter().enumerate() {
         let key = api_key.clone();
         jobs.spawn(async move {
             let cards = tokio::time::timeout(TIMEOUT, tmdb_list(&key, path, media))
@@ -555,6 +584,64 @@ struct TmdbDetails {
     credits: Option<TmdbCredits>,
     recommendations: Option<MultiResponse>,
     videos: Option<TmdbVideos>,
+    #[serde(default)]
+    genres: Vec<TmdbGenre>,
+    /// Films' ratings, per country.
+    release_dates: Option<TmdbResults<TmdbReleases>>,
+    /// Series' ratings, per country.
+    content_ratings: Option<TmdbResults<TmdbRating>>,
+}
+
+#[derive(Deserialize)]
+struct TmdbGenre {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct TmdbResults<T> {
+    #[serde(default = "Vec::new")]
+    results: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct TmdbReleases {
+    #[serde(default)]
+    iso_3166_1: String,
+    #[serde(default)]
+    release_dates: Vec<TmdbRelease>,
+}
+
+#[derive(Deserialize)]
+struct TmdbRelease {
+    #[serde(default)]
+    certification: String,
+}
+
+#[derive(Deserialize)]
+struct TmdbRating {
+    #[serde(default)]
+    iso_3166_1: String,
+    #[serde(default)]
+    rating: String,
+}
+
+/// A title's age rating from TMDB's details.
+fn certification_of(details: &TmdbDetails) -> Option<String> {
+    let mut ratings: Vec<(&str, &str)> = Vec::new();
+    if let Some(films) = &details.release_dates {
+        for country in &films.results {
+            for release in &country.release_dates {
+                ratings.push((&country.iso_3166_1, &release.certification));
+            }
+        }
+    }
+    if let Some(series) = &details.content_ratings {
+        for country in &series.results {
+            ratings.push((&country.iso_3166_1, &country.rating));
+        }
+    }
+    metadata::pick_certification(ratings)
 }
 
 #[derive(Deserialize)]
@@ -670,7 +757,10 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         .get(format!("{}/{}/{tmdb_id}", metadata::API, title.kind.tmdb()))
         .query(&[(
             "append_to_response",
-            "external_ids,credits,recommendations,videos",
+            match title.kind {
+                TitleKind::Movie => "external_ids,credits,recommendations,videos,release_dates",
+                TitleKind::Series => "external_ids,credits,recommendations,videos,content_ratings",
+            },
         )]);
     let details: TmdbDetails = metadata::authorize(request, key)
         .send()
@@ -680,6 +770,13 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         .json()
         .await
         .context("reading TMDB's answer")?;
+    let certification = certification_of(&details);
+    let genres: Vec<String> = details
+        .genres
+        .iter()
+        .map(|g| g.name.clone())
+        .filter(|g| !g.is_empty())
+        .collect();
     let seasons: Vec<u32> = details
         .seasons
         .iter()
@@ -727,6 +824,8 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         cast,
         recommendations,
         trailer_key,
+        certification,
+        genres,
     });
     Ok(title)
 }
@@ -833,6 +932,11 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
             .and_then(crate::addon::rating_tenths)
             .map(|r| f32::from(r) / 10.0)
             .or(previous.rating),
+        genres: if meta.genres.is_empty() {
+            previous.genres.clone()
+        } else {
+            meta.genres.clone()
+        },
         episodes,
         ..previous
     });
@@ -842,6 +946,24 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_ratings_and_genres_from_tmdb_details() -> anyhow::Result<()> {
+        let film: TmdbDetails = serde_json::from_str(
+            r#"{"genres": [{"id": 16, "name": "Animation"}],
+                "release_dates": {"results": [
+                    {"iso_3166_1": "GB", "release_dates": [{"certification": "U"}]},
+                    {"iso_3166_1": "US", "release_dates": [{"certification": ""}, {"certification": "PG"}]}
+                ]}}"#,
+        )?;
+        assert_eq!(certification_of(&film), Some("PG".to_owned()));
+        assert_eq!(film.genres[0].name, "Animation");
+        let series: TmdbDetails = serde_json::from_str(
+            r#"{"content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-MA"}]}}"#,
+        )?;
+        assert_eq!(certification_of(&series), Some("TV-MA".to_owned()));
+        Ok(())
+    }
 
     #[test]
     fn reads_tmdb_multi_search() -> anyhow::Result<()> {

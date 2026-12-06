@@ -297,6 +297,9 @@ pub async fn run(
     Ok(())
 }
 
+/// Why a Kids profile can't play something.
+const KIDS_BLOCKED: &str = "This title isn't rated for kids, so a Kids profile can't play it.";
+
 /// Deletes the `.torrent` files a stream race, pre-warm or search saved for
 /// torrents that never joined the library (the app quit or crashed first).
 async fn prune_temp_torrents(dir: &std::path::Path, library: &Library) {
@@ -574,6 +577,14 @@ impl Controller {
             }
             Command::Play { show, file_id } => {
                 self.last_error = None;
+                if self
+                    .library
+                    .title_of(&show)
+                    .is_some_and(|t| self.kids_blocked(t))
+                {
+                    self.last_error = Some(KIDS_BLOCKED.to_owned());
+                    return Ok(());
+                }
                 self.play(&show, file_id).await?;
             }
             Command::SetWatched {
@@ -673,7 +684,18 @@ impl Controller {
                 self.apply_all_plans().await?;
                 self.publish();
             }
-            Command::FindStreams(request) => self.find_streams(*request).await?,
+            Command::FindStreams(request) => {
+                if self.kids_blocked(&request.title) {
+                    self.streams = StreamsView {
+                        title_id: request.title.id.clone(),
+                        video_key: request.video_key.clone(),
+                        message: Some(KIDS_BLOCKED.to_owned()),
+                        ..StreamsView::default()
+                    };
+                    return Ok(());
+                }
+                self.find_streams(*request).await?;
+            }
             Command::PrewarmTitle(card) => self.prewarm_title(&card),
             Command::ClearPrewarms => self.clear_prewarms(),
             Command::ChooseStream => {
@@ -731,8 +753,15 @@ impl Controller {
                 self.dirty = true;
             }
             Command::SwitchProfile(id) => {
+                let was_kids = self.library.is_kids_profile();
                 if self.library.switch_profile(&id) {
                     self.dirty = true;
+                    self.apply_subtitle_style();
+                    // Discover's rows differ for a Kids profile: load them again.
+                    if was_kids != self.library.is_kids_profile() && !self.discover.loading {
+                        self.discover = DiscoverView::default();
+                        self.load_tmdb_shelves();
+                    }
                     if !self.library.settings.iptv_sources.is_empty() {
                         self.load_iptv(false);
                     }
@@ -818,6 +847,10 @@ impl Controller {
             Command::OpenTitle(card) => self.open_title(&card),
             Command::PlayStream { request, candidate } => {
                 self.last_error = None;
+                if self.kids_blocked(&request.title) {
+                    self.last_error = Some(KIDS_BLOCKED.to_owned());
+                    return Ok(());
+                }
                 self.clear_prewarms();
                 self.play_stream(*request, *candidate).await?;
             }
@@ -1175,6 +1208,19 @@ impl Controller {
         }
         self.publish();
         Ok(())
+    }
+
+    /// A Kids profile is on and `title` isn't rated (or, unrated, a genre)
+    /// for children. The library's copy wins: it has the freshest details.
+    fn kids_blocked(&self, title: &crate::library::Title) -> bool {
+        if !self.library.is_kids_profile() {
+            return false;
+        }
+        let title = self.library.title(&title.id).unwrap_or(title);
+        !title
+            .metadata
+            .as_ref()
+            .is_some_and(|m| metadata::kids_allowed(m.certification.as_deref(), &m.genres))
     }
 
     fn record_save_result(&mut self, result: Result<anyhow::Result<()>, tokio::task::JoinError>) {

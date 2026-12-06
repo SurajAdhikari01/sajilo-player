@@ -301,6 +301,31 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
         },
     );
     divider(ui);
+    row(ui, "Colour", "The colour of the text.", |ui| {
+        if let Some(c) = theme::color_swatches(ui, style.color, &torrent::player::SUBTITLE_COLORS) {
+            style.color = c;
+        }
+    });
+    divider(ui);
+    row(
+        ui,
+        "Outline",
+        "The edge around each letter, and its colour. 0 draws none.",
+        |ui| {
+            if let Some(c) =
+                theme::color_swatches(ui, style.outline_color, &torrent::player::OUTLINE_COLORS)
+            {
+                style.outline_color = c;
+            }
+            ui.add_space(8.0);
+            ui.spacing_mut().slider_width = 140.0;
+            ui.add(
+                egui::Slider::new(&mut style.outline, 0..=60)
+                    .custom_formatter(|v, _| format!("{:.1} px", v / 10.0)),
+            );
+        },
+    );
+    divider(ui);
     row(
         ui,
         "Keep styled subtitles' look",
@@ -395,7 +420,10 @@ fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .hint_text("New profile name (e.g. Kids)")
                 .desired_width(200.0),
         );
-        ui.checkbox(&mut kids, "Kids mode (hide NSFW Live TV)");
+        ui.checkbox(
+            &mut kids,
+            "Kids mode (only titles rated for children; no NSFW Live TV)",
+        );
         if theme::Btn::new(
             &icons::with_label(Icon::Plus, "Add profile"),
             theme::Kind::Secondary,

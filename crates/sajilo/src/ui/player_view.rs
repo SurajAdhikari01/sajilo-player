@@ -107,6 +107,8 @@ pub struct VideoFrame<'a> {
     pub sleep: super::sleep::SleepTimer,
     /// The viewer's own intro marker for this title.
     pub intro_marker: Option<(f64, f64)>,
+    /// How the playing torrent is doing, for Stats for nerds.
+    pub transfer: Option<super::stats::Transfer>,
 }
 
 /// One episode in the player's episode list.
@@ -265,11 +267,12 @@ pub fn show(
             }
         });
     }
-    if video.stats_for_nerds
-        && !compact
-        && let Some(state) = video.loading_state
-    {
-        super::launch::paint_stats_for_nerds(ui, rect, state);
+    if video.stats_for_nerds && !compact {
+        if let Some(state) = video.loading_state {
+            super::launch::paint_stats_for_nerds(ui, rect, state);
+        } else {
+            super::stats::paint(ui, rect, video.mpv, video.transfer);
+        }
     }
 
     if response.double_clicked() {
@@ -2048,6 +2051,31 @@ fn subtitle_adjustments(
                 format!("{}%", style.background)
             },
         );
+        slider(
+            ui,
+            "Outline",
+            &mut changed.outline,
+            0..=60,
+            if style.outline == 0 {
+                "Off".to_owned()
+            } else {
+                format!("{:.1}", f64::from(style.outline) / 10.0)
+            },
+        );
+        adjust_row(ui, "Colour", |ui| {
+            if let Some(c) =
+                theme::color_swatches(ui, style.color, &torrent::player::SUBTITLE_COLORS)
+            {
+                changed.color = c;
+            }
+        });
+        adjust_row(ui, "Edge", |ui| {
+            if let Some(c) =
+                theme::color_swatches(ui, style.outline_color, &torrent::player::OUTLINE_COLORS)
+            {
+                changed.outline_color = c;
+            }
+        });
         menu_divider(ui);
         if switch_row(
             ui,

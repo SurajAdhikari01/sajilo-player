@@ -519,6 +519,12 @@ pub struct SubtitleStyle {
     pub background: u32,
     /// Keep the look styled (ASS) subtitles ship with, instead of restyling them.
     pub native_ass: bool,
+    /// Text colour, `0xRRGGBB`.
+    pub color: u32,
+    /// Outline thickness in tenths of a pixel (0–60); 0 draws none.
+    pub outline: u32,
+    /// Outline colour, `0xRRGGBB`.
+    pub outline_color: u32,
 }
 
 impl Default for SubtitleStyle {
@@ -528,9 +534,28 @@ impl Default for SubtitleStyle {
             position: 100,
             background: 0,
             native_ass: false,
+            color: 0x00FF_FFFF,
+            outline: 22,
+            outline_color: 0,
         }
     }
 }
+
+/// The text colours offered for subtitles, with their names.
+pub const SUBTITLE_COLORS: [(u32, &str); 5] = [
+    (0x00FF_FFFF, "White"),
+    (0x00FF_EB3B, "Yellow"),
+    (0x0080_E5FF, "Cyan"),
+    (0x0076_FF03, "Green"),
+    (0x00FF_C0CB, "Pink"),
+];
+
+/// The outline colours offered for subtitles, with their names.
+pub const OUTLINE_COLORS: [(u32, &str); 3] = [
+    (0x0000_0000, "Black"),
+    (0x0040_4040, "Grey"),
+    (0x0000_2B5C, "Navy"),
+];
 
 /// The mpv properties that give subtitles `style`.
 #[must_use]
@@ -554,6 +579,19 @@ pub fn subtitle_properties(style: &SubtitleStyle) -> Vec<(&'static str, String)>
             .to_owned(),
         ),
         ("sub-back-color", format!("#{alpha:02X}000000")),
+        ("sub-color", format!("#{:06X}", style.color & 0x00FF_FFFF)),
+        (
+            "sub-outline-size",
+            format!(
+                "{}.{}",
+                style.outline.min(60) / 10,
+                style.outline.min(60) % 10
+            ),
+        ),
+        (
+            "sub-outline-color",
+            format!("#E6{:06X}", style.outline_color & 0x00FF_FFFF),
+        ),
     ]
 }
 
@@ -1169,12 +1207,20 @@ mod tests {
         assert_eq!(plain["sub-pos"], "100");
         assert_eq!(plain["sub-ass-override"], "force");
         assert_eq!(plain["sub-border-style"], "outline-and-shadow");
+        assert_eq!(plain["sub-color"], "#FFFFFF");
+        assert_eq!(plain["sub-outline-size"], "2.2");
         let styled = props(SubtitleStyle {
             size: 135,
             position: 20,
             background: 60,
             native_ass: true,
+            color: 0x00FF_EB3B,
+            outline: 35,
+            outline_color: 0x0000_2B5C,
         });
+        assert_eq!(styled["sub-color"], "#FFEB3B");
+        assert_eq!(styled["sub-outline-size"], "3.5");
+        assert_eq!(styled["sub-outline-color"], "#E6002B5C");
         assert_eq!(styled["sub-scale"], "1.35");
         assert_eq!(styled["sub-pos"], "50", "never off the top half");
         assert_eq!(styled["sub-ass-override"], "scale");

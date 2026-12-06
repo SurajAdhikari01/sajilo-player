@@ -62,6 +62,56 @@ pub struct Metadata {
     /// Optional `YouTube` trailer video key, from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer_key: Option<String>,
+    /// Age rating (`PG-13`, `TV-Y7`), US first, from TMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certification: Option<String>,
+    /// Genre names (`Animation`, `Drama`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres: Vec<String>,
+}
+
+/// Ratings that suit children, across the US and a few other systems.
+const KIDS_RATINGS: &[&str] = &[
+    "G", "PG", "TV-Y", "TV-Y7", "TV-Y7-FV", "TV-G", "TV-PG", "U", "0", "6", "7", "AL", "L",
+];
+/// Genres that make an unrated title fine for a Kids profile.
+const KIDS_GENRES: &[&str] = &["Kids", "Family", "Animation", "Children"];
+
+/// Whether a Kids profile may see a title: its rating says so, or, with no
+/// rating, its genres do. Anything else is hidden.
+#[must_use]
+pub fn kids_allowed(certification: Option<&str>, genres: &[String]) -> bool {
+    certification
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map_or_else(
+            || {
+                genres
+                    .iter()
+                    .any(|g| KIDS_GENRES.iter().any(|k| g.eq_ignore_ascii_case(k)))
+            },
+            |rating| KIDS_RATINGS.iter().any(|k| k.eq_ignore_ascii_case(rating)),
+        )
+}
+
+/// The rating to show from TMDB's per-country list: the US one, else the
+/// first given.
+#[must_use]
+pub fn pick_certification<'a>(
+    ratings: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let mut first = None;
+    for (country, rating) in ratings {
+        let rating = rating.trim();
+        if rating.is_empty() {
+            continue;
+        }
+        if country == "US" {
+            return Some(rating.to_owned());
+        }
+        first.get_or_insert(rating);
+    }
+    first.map(str::to_owned)
 }
 
 /// One cast member on a title page.
@@ -214,6 +264,8 @@ pub async fn lookup(
         cast: Vec::new(),
         recommendations: Vec::new(),
         trailer_key: None,
+        certification: None,
+        genres: Vec::new(),
     }))
 }
 
@@ -419,6 +471,11 @@ fn parse_tvmaze(body: &serde_json::Value) -> Option<Metadata> {
             .pointer("/rating/average")
             .and_then(serde_json::Value::as_f64)
             .map(|r| r as f32),
+        genres: body
+            .get("genres")
+            .and_then(serde_json::Value::as_array)
+            .map(|g| g.iter().filter_map(text).collect())
+            .unwrap_or_default(),
         ..Metadata::default()
     })
 }
@@ -497,6 +554,37 @@ fn strip_tags(html: &str) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod kids_tests {
+    use super::*;
+
+    #[test]
+    fn kids_see_rated_for_children_or_family_genres_only() {
+        let none: [String; 0] = [];
+        assert!(kids_allowed(Some("PG"), &none));
+        assert!(kids_allowed(Some("tv-y7"), &none));
+        assert!(!kids_allowed(Some("PG-13"), &["Animation".to_owned()]));
+        assert!(!kids_allowed(Some("TV-MA"), &none));
+        assert!(kids_allowed(None, &["Family".to_owned()]));
+        assert!(kids_allowed(Some(" "), &["animation".to_owned()]));
+        assert!(!kids_allowed(None, &["Drama".to_owned()]));
+        assert!(!kids_allowed(None, &none));
+    }
+
+    #[test]
+    fn picks_the_us_rating_first() {
+        assert_eq!(
+            pick_certification([("GB", "12A"), ("US", "PG-13")]),
+            Some("PG-13".to_owned())
+        );
+        assert_eq!(
+            pick_certification([("DE", ""), ("GB", "12A")]),
+            Some("12A".to_owned())
+        );
+        assert_eq!(pick_certification([]), None);
+    }
 }
 
 #[cfg(test)]

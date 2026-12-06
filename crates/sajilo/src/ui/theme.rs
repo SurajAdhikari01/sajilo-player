@@ -760,6 +760,34 @@ pub fn anim_time(ui: &egui::Ui) -> f32 {
     (ui.input(|i| i.time) % 3600.0) as f32
 }
 
+/// A row of colour dots; returns the one clicked. `colors` are `0xRRGGBB`.
+pub fn color_swatches(ui: &mut Ui, current: u32, colors: &[(u32, &str)]) -> Option<u32> {
+    let mut picked = None;
+    for (color, name) in colors {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        let [_, r, g, b] = color.to_be_bytes();
+        let fill = Color32::from_rgb(r, g, b);
+        let selected = *color == current;
+        ui.painter()
+            .circle_filled(rect.center(), if selected { 9.0 } else { 8.0 }, fill);
+        let ring = if selected {
+            egui::Stroke::new(2.0, ACCENT)
+        } else if response.hovered() {
+            egui::Stroke::new(1.5, TEXT_SOFT)
+        } else {
+            egui::Stroke::new(1.0, BORDER)
+        };
+        ui.painter().circle_stroke(rect.center(), 10.5, ring);
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(*name);
+        if response.clicked() {
+            picked = Some(*color);
+        }
+    }
+    picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

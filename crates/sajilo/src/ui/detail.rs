@@ -29,6 +29,25 @@ pub fn show(
         return;
     };
     header(ui, title, detail, &snap.settings.profiles, actions);
+    let meta = title.metadata.as_ref();
+    if snap.active_profile.kids_safe
+        && !meta
+            .is_some_and(|m| torrent::metadata::kids_allowed(m.certification.as_deref(), &m.genres))
+    {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.label(
+                RichText::new(icons::with_label(
+                    Icon::ShieldAlert,
+                    "This title isn't rated for kids, so it can't be played on a Kids profile.",
+                ))
+                .size(14.0)
+                .color(theme::WARN),
+            );
+        });
+        return;
+    }
     if let Some(error) = &detail.error {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);

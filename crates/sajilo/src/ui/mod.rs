@@ -16,6 +16,7 @@ mod profiles;
 mod search;
 mod settings;
 mod sleep;
+mod stats;
 mod stream_picker;
 pub mod theme;
 mod title_page;
@@ -2666,7 +2667,12 @@ impl SajiloApp {
     fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(500));
-        let snap = self.snapshot.borrow().clone();
+        let mut snap = self.snapshot.borrow().clone();
+        // A Kids profile sees only titles rated (or, unrated, a genre) for children.
+        if snap.active_profile.kids_safe {
+            snap.titles.retain(|t| t.kids_ok);
+        }
+        let snap = snap;
         // The window comes back as it was left, but never in full screen: that is
         // tied to a video, and the app starts on Home.
         if ctx.cumulative_frame_nr() < 2
@@ -2819,6 +2825,15 @@ impl SajiloApp {
             })
             .map(|e| e.pieces.clone())
             .unwrap_or_default();
+        let playing_transfer = playing.as_ref().and_then(|(show, _)| {
+            let s = snap.shows.iter().find(|s| &s.id == show)?;
+            Some(stats::Transfer {
+                down_mibps: s.down_mibps,
+                up_mibps: s.up_mibps,
+                peers: s.peers,
+                seeders: s.seeders,
+            })
+        });
         let has_next = next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
         let fit = snap.settings.video_fit;
@@ -3075,6 +3090,7 @@ impl SajiloApp {
                                 wheel_volume: snap.settings.wheel_volume,
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
+                                transfer: playing_transfer,
                             });
                             watch_view::show(
                                 ui,
@@ -3117,6 +3133,7 @@ impl SajiloApp {
                             wheel_volume: snap.settings.wheel_volume,
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
+                            transfer: playing_transfer,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3212,6 +3229,7 @@ impl SajiloApp {
                                             wheel_volume: snap.settings.wheel_volume,
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
+                                            transfer: playing_transfer,
                                         });
                                     title_page::show(
                                         ui,
@@ -3273,6 +3291,7 @@ impl SajiloApp {
                 wheel_volume: snap.settings.wheel_volume,
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,
+                transfer: playing_transfer,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)

@@ -234,6 +234,8 @@ pub struct Meta {
     pub imdb_rating: Option<String>,
     /// Episodes (series) or parts.
     pub videos: Vec<Video>,
+    /// Genre names.
+    pub genres: Vec<String>,
 }
 
 /// One episode or part of a title.

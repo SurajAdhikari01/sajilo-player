@@ -29,6 +29,10 @@ pub struct HouseholdProfile {
     /// Per-title watch state saved when another profile is active.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<ProfileTitleState>,
+    /// How subtitles look for this profile, saved when another profile is
+    /// active; `None` takes whatever the last profile used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_style: Option<crate::player::SubtitleStyle>,
 }
 
 /// Per-profile watch history and lists for a single title.
@@ -184,12 +188,22 @@ impl Library {
                 continue_hidden_at: t.continue_hidden_at,
             })
             .collect();
+        let style = self.settings.subtitle_style;
         if let Some(cur) = self
             .profiles
             .iter_mut()
             .find(|p| p.id == self.active_profile)
         {
             cur.titles = current_snapshot;
+            cur.subtitle_style = Some(style);
+        }
+        if let Some(own) = self
+            .profiles
+            .iter()
+            .find(|p| p.id == target_id)
+            .and_then(|p| p.subtitle_style)
+        {
+            self.settings.subtitle_style = own;
         }
         let target_titles = self
             .profiles
@@ -327,5 +341,28 @@ mod tests {
         assert!(lib.title("tt1").is_some_and(|t| t.watchlist
             && t.last_watched_at == 500
             && t.tracks.subtitle == Some(crate::player::SubtitleChoice::Off)));
+    }
+
+    #[test]
+    fn each_profile_keeps_its_subtitle_look() {
+        let mut lib = Library::default();
+        lib.ensure_default_profile();
+        lib.settings.subtitle_style.color = 0x00FF_FF00;
+        let kids = lib.create_profile("Kids", true);
+        // A profile with no look of its own takes the last one.
+        assert!(lib.switch_profile(&kids));
+        assert_eq!(lib.settings.subtitle_style.color, 0x00FF_FF00);
+        lib.settings.subtitle_style.color = 0x00FF_FFFF;
+        lib.settings.subtitle_style.outline = 40;
+        assert!(lib.switch_profile(DEFAULT_PROFILE_ID));
+        assert_eq!(lib.settings.subtitle_style.color, 0x00FF_FF00);
+        assert!(lib.switch_profile(&kids));
+        assert_eq!(
+            (
+                lib.settings.subtitle_style.color,
+                lib.settings.subtitle_style.outline
+            ),
+            (0x00FF_FFFF, 40)
+        );
     }
 }

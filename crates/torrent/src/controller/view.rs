@@ -795,6 +795,8 @@ pub struct TitleView {
     pub total: usize,
     /// Taken off Continue watching.
     pub hidden_from_continue: bool,
+    /// Rated (or, unrated, a genre) for children: a Kids profile shows it.
+    pub kids_ok: bool,
 }
 
 /// Everything the window draws.
@@ -1053,6 +1055,10 @@ impl Controller {
                     watched: titles::watched_count(title, &order),
                     total: order.len(),
                     hidden_from_continue: title.hidden_from_continue(),
+                    kids_ok: crate::metadata::kids_allowed(
+                        meta.certification.as_deref(),
+                        &meta.genres,
+                    ),
                 }
             })
             .collect()
@@ -1140,7 +1146,12 @@ impl Controller {
             streams: self.streams.clone(),
             title_search: self.title_search.clone(),
             detail: self.detail_view(),
-            addon_shelves: self.addon_shelves.clone(),
+            // Add-on catalogs carry no age ratings: a Kids profile skips them.
+            addon_shelves: if self.library.is_kids_profile() {
+                Vec::new()
+            } else {
+                self.addon_shelves.clone()
+            },
             now_playing_direct: self.playing_direct.clone(),
             marks: crate::player::marks(&self.file.chapters, self.file.duration)
                 .with_marker(intro_marker, self.file.duration),

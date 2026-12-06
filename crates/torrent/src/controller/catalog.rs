@@ -175,15 +175,16 @@ impl Controller {
         self.discover.error = None;
         let tx = self.catalog_tx.clone();
         // What the viewer watched last, for a "Because you watched" row.
+        let kids = self.library.is_kids_profile();
         let seed = self
             .library
             .titles
             .iter()
-            .filter(|t| t.last_watched_at > 0)
+            .filter(|t| t.last_watched_at > 0 && !kids)
             .max_by_key(|t| t.last_watched_at)
             .cloned();
         tokio::spawn(async move {
-            let mut rows = crate::discovery::tmdb_shelves(key.clone()).await;
+            let mut rows = crate::discovery::tmdb_shelves(key.clone(), kids).await;
             if let (Ok(rows), Some(seed)) = (rows.as_mut(), seed) {
                 match crate::discovery::because_you_watched(&key, &seed).await {
                     Ok(Some(row)) if !row.1.is_empty() => rows.insert(0, row),
