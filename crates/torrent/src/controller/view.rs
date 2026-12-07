@@ -165,6 +165,16 @@ pub enum Command {
         /// Its year on TMDB.
         year: Option<u16>,
     },
+    /// Import add-ons, library, and progress from a Stremio account (one-shot;
+    /// credentials are never stored).
+    ImportStremio {
+        /// Stremio account email.
+        email: String,
+        /// Stremio account password.
+        password: String,
+    },
+    /// Import add-ons from an exported Stremio JSON list of `transportUrl`s.
+    ImportStremioAddonsJson(String),
     /// Play one of the viewer's own files.
     PlayFile {
         /// Title id.
@@ -880,6 +890,17 @@ pub struct FolderView {
     pub connected: bool,
 }
 
+/// Status of a one-click Stremio account or add-ons import.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StremioImportView {
+    /// True while fetching from Stremio.
+    pub busy: bool,
+    /// Summary of the last completed import.
+    pub summary: Option<String>,
+    /// Error from the last failed import.
+    pub error: Option<String>,
+}
+
 /// Everything the window draws.
 #[expect(
     clippy::struct_excessive_bools,
@@ -969,6 +990,8 @@ pub struct Snapshot {
     pub folders: Vec<FolderView>,
     /// The folders are being looked through.
     pub scanning: bool,
+    /// One-click Stremio migration status.
+    pub stremio_import: StremioImportView,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1337,6 +1360,7 @@ impl Controller {
             household_profiles,
             active_profile,
             loading_state: self.loading_snapshot(),
+            stremio_import: self.stremio_import.clone(),
         });
     }
 

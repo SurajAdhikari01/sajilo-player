@@ -917,7 +917,11 @@ pub(crate) fn tmdb_id_of(id: &str) -> Option<u64> {
     id.strip_prefix("tmdb:")?.split(':').nth(1)?.parse().ok()
 }
 
-async fn find_by_imdb(key: &str, imdb: &str, kind: TitleKind) -> anyhow::Result<Option<u64>> {
+pub(crate) async fn find_by_imdb(
+    key: &str,
+    imdb: &str,
+    kind: TitleKind,
+) -> anyhow::Result<Option<u64>> {
     let request = client()?
         .get(format!("{}/find/{imdb}", metadata::API))
         .query(&[("external_source", "imdb_id")]);

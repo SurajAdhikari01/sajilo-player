@@ -35,6 +35,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Fix match UI:** unmatched or local-folder titles now show a **Fix match**
   pill on their detail page to search TMDB and re-link progress, and Library
   includes a **Needs a match** filter chip and shelf.
+- **One-click Stremio migration:** import your Stremio add-ons, library, and
+  watch progress from the Welcome wizard or Settings → Sources (credentials are
+  used once and discarded immediately), or import an exported add-ons JSON list.
 
 ## [0.3.0] - 2026-12-07
 

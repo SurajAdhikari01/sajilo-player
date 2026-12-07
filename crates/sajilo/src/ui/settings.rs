@@ -96,6 +96,8 @@ pub fn show(
                         divider(ui);
                         addons(ui, &snap.addons, actions);
                         ui.add_space(12.0);
+                        stremio_import_block(ui, snap, actions);
+                        ui.add_space(12.0);
                         divider(ui);
                         live_tv(ui, draft, snap, actions);
                         ui.add_space(12.0);
@@ -950,6 +952,86 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
         ui.add_space(8.0);
     }
     ui.add_space(6.0);
+}
+
+/// One-click migration from Stremio (used in Settings and the welcome wizard).
+pub(super) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let email_id = egui::Id::NULL.with("stremio-import-email");
+    let pass_id = egui::Id::NULL.with("stremio-import-pass");
+    let file_err_id = egui::Id::NULL.with("stremio-import-file-err");
+    let mut email = ui.data_mut(|d| d.get_temp::<String>(email_id).unwrap_or_default());
+    let mut password = ui.data_mut(|d| d.get_temp::<String>(pass_id).unwrap_or_default());
+    let mut file_err = ui.data_mut(|d| d.get_temp::<Option<String>>(file_err_id).flatten());
+
+    ui.label(
+        RichText::new("Coming from Stremio? Bring your addons and library.")
+            .size(14.5)
+            .strong()
+            .color(theme::TEXT),
+    );
+    ui.add_space(2.0);
+    hint(
+        ui,
+        "Your email and password are used once to fetch your add-ons and watch history, then discarded immediately.",
+    );
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        sized_field(ui, &mut email, "Stremio email", false, 210.0);
+        sized_field(ui, &mut password, "Password", true, 180.0);
+        let ready = !snap.stremio_import.busy && !email.trim().is_empty() && !password.is_empty();
+        if theme::Btn::new("Import from Stremio", theme::Kind::Primary)
+            .size(theme::Size::Small)
+            .enabled(ready)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::ImportStremio {
+                email: email.trim().to_owned(),
+                password: std::mem::take(&mut password),
+            }));
+            file_err = None;
+        }
+        if theme::Btn::new(
+            &icons::with_label(Icon::Upload, "Import exported addons (.json)"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .enabled(!snap.stremio_import.busy)
+        .show(ui)
+        .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+        {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    actions.push(Action::Send(Command::ImportStremioAddonsJson(text)));
+                    file_err = None;
+                }
+                Err(err) => {
+                    file_err = Some(format!("Could not read file: {err}"));
+                }
+            }
+        }
+        if snap.stremio_import.busy {
+            ui.spinner();
+        }
+    });
+
+    if let Some(summary) = &snap.stremio_import.summary {
+        ui.add_space(6.0);
+        ui.label(RichText::new(summary).size(12.5).color(GOOD));
+    }
+    if let Some(err) = file_err.as_ref().or(snap.stremio_import.error.as_ref()) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).size(12.5).color(theme::ERROR));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(email_id, email);
+        d.insert_temp(pass_id, password);
+        d.insert_temp(file_err_id, file_err);
+    });
 }
 
 fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Action>) {

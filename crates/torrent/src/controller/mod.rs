@@ -48,8 +48,8 @@ pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
     DetailView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS, LabView,
     LoadingPhase, LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView,
-    Snapshot, StreamRequest, StreamsView, SubtitleSearchView, SwarmSample, TitleList,
-    TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
+    Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView, SwarmSample,
+    TitleList, TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -94,6 +94,7 @@ enum CatalogReply {
         result: Result<crate::addon::Manifest, String>,
     },
     AddonTested(String, Result<String, String>),
+    StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
     /// the search's number, and what it found.
     Streams(String, String, u64, crate::streams::Found),
@@ -308,6 +309,7 @@ pub async fn run(
         addon_busy: Vec::new(),
         addon_message: None,
         addon_tests: HashMap::new(),
+        stremio_import: StremioImportView::default(),
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
@@ -442,6 +444,7 @@ struct Controller {
     addon_busy: Vec<String>,
     addon_message: Option<(bool, String)>,
     addon_tests: HashMap<String, Result<String, String>>,
+    stremio_import: StremioImportView,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -894,6 +897,10 @@ impl Controller {
                 name,
                 year,
             } => self.fix_match(&title, &to, &name, year),
+            Command::ImportStremio { email, password } => {
+                self.start_stremio_import(email, password);
+            }
+            Command::ImportStremioAddonsJson(json) => self.start_stremio_addons_json(json),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
@@ -1215,8 +1222,16 @@ impl Controller {
                 self.addon_tests.insert(id, result);
                 return Ok(());
             }
+            CatalogReply::StremioImport(result) => {
+                self.finish_stremio_import(result);
+                return Ok(());
+            }
             _ => {}
         }
+        self.handle_catalog_rest(reply).await
+    }
+
+    async fn handle_catalog_rest(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
             CatalogReply::TmdbShelves(Ok(shelves)) => {
                 self.discover.loading = false;
@@ -1255,6 +1270,7 @@ impl Controller {
             // Handled above, or a search that is no longer current.
             CatalogReply::AddonManifest { .. }
             | CatalogReply::AddonTested(..)
+            | CatalogReply::StremioImport(..)
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)
@@ -1484,6 +1500,109 @@ fn deleted_files(library: &Library) -> HashMap<String, std::collections::BTreeSe
         .iter()
         .map(|d| (d.id.clone(), d.deleted.clone()))
         .collect()
+}
+
+impl Controller {
+    fn start_stremio_import(&mut self, email: String, password: String) {
+        if self.stremio_import.busy {
+            return;
+        }
+        self.stremio_import = StremioImportView {
+            busy: true,
+            summary: None,
+            error: None,
+        };
+        let tmdb_key =
+            crate::metadata::tmdb_key(&self.library.settings.tmdb_api_key).unwrap_or_default();
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let result = crate::stremio_import::import_account(&email, &password, &tmdb_key).await;
+            let _ = tx.send(CatalogReply::StremioImport(result)).await;
+        });
+    }
+
+    fn start_stremio_addons_json(&mut self, json: String) {
+        if self.stremio_import.busy {
+            return;
+        }
+        self.stremio_import = StremioImportView {
+            busy: true,
+            summary: None,
+            error: None,
+        };
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let result = crate::stremio_import::import_addon_urls(&json).await;
+            let _ = tx.send(CatalogReply::StremioImport(result)).await;
+        });
+    }
+
+    fn finish_stremio_import(
+        &mut self,
+        result: anyhow::Result<crate::stremio_import::StremioImportResult>,
+    ) {
+        self.stremio_import.busy = false;
+        match result {
+            Ok(imported) => {
+                let mut addons_added = 0usize;
+                for addon in imported.addons {
+                    let exists = self.addons.addons.iter().any(|a| {
+                        a.manifest.id == addon.manifest.id || a.manifest_url == addon.manifest_url
+                    });
+                    if !exists {
+                        self.addons.upsert(addon);
+                        addons_added += 1;
+                    }
+                }
+                if addons_added > 0 {
+                    self.addon_shelves.clear();
+                    self.save_addons();
+                }
+
+                let mut titles_added = 0usize;
+                let mut progress_updated = 0usize;
+                for item in imported.titles {
+                    let is_new = self.library.title(&item.id).is_none();
+                    if is_new {
+                        self.library.titles.push(crate::library::Title {
+                            id: item.id.clone(),
+                            kind: item.kind,
+                            name: item.name,
+                            imdb_id: item.imdb_id,
+                            watchlist: true,
+                            added_at: crate::library::now_secs(),
+                            ..crate::library::Title::default()
+                        });
+                        titles_added += 1;
+                    }
+                    if let Some((key, incoming)) = item.progress
+                        && let Some(title) = self.library.title_mut(&item.id)
+                    {
+                        let before = title.progress.get(&key).cloned();
+                        title
+                            .progress
+                            .entry(key)
+                            .and_modify(|p| p.merge(incoming.clone()))
+                            .or_insert_with(|| incoming.clone());
+                        if before.is_none_or(|b| b != incoming) {
+                            progress_updated += 1;
+                        }
+                    }
+                }
+                if titles_added > 0 || progress_updated > 0 {
+                    self.dirty = true;
+                }
+                self.stremio_import.error = None;
+                self.stremio_import.summary = Some(format!(
+                    "Imported {addons_added} addons, {titles_added} titles, progress for {progress_updated}"
+                ));
+            }
+            Err(err) => {
+                self.stremio_import.summary = None;
+                self.stremio_import.error = Some(format!("{err:#}"));
+            }
+        }
+    }
 }
 
 /// The installed add-ons, or none when the list can't be read.
