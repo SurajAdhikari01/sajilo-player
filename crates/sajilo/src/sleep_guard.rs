@@ -142,7 +142,7 @@ const fn external_display() -> bool {
 
 /// Counts the displays `system_profiler` lists that aren't the built-in one.
 #[cfg_attr(
-    not(target_os = "macos"),
+    all(not(test), not(target_os = "macos")),
     expect(dead_code, reason = "only macOS asks system_profiler")
 )]
 fn has_external_display(profile: &str) -> bool {
@@ -174,7 +174,7 @@ fn has_external_display(profile: &str) -> bool {
 
 /// Reads `"AppleClamshellState" = Yes` out of `ioreg`'s output.
 #[cfg_attr(
-    not(target_os = "macos"),
+    all(not(test), not(target_os = "macos")),
     expect(dead_code, reason = "only macOS asks ioreg")
 )]
 fn clamshell_closed(ioreg: &str) -> bool {

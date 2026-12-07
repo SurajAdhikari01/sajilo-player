@@ -26,6 +26,10 @@ pub fn register() {
 
 /// Starts receiving links the system sends while Sajilo runs (macOS only;
 /// elsewhere they come as arguments).
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(clippy::missing_const_for_fn, reason = "does work on macOS only")
+)]
 pub fn listen(mailbox: &Mailbox) {
     #[cfg(target_os = "macos")]
     macos::listen(mailbox.clone());
