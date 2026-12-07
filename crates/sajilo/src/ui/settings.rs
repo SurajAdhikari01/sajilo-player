@@ -120,6 +120,16 @@ pub fn show(
                         row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
                             theme::switch(ui, &mut draft.autoplay_next);
                         });
+                        if draft.autoplay_next {
+                            divider(ui);
+                            row(ui, "Next episode countdown", "Once the credits start, count down and play the next episode. Click anywhere else on the video to stay.", |ui| {
+                                for (secs, label) in [(0, "Off"), (5, "5 s"), (10, "10 s"), (15, "15 s")] {
+                                    if theme::pill(ui, label, draft.next_countdown == secs).clicked() {
+                                        draft.next_countdown = secs;
+                                    }
+                                }
+                            });
+                        }
                         divider(ui);
                         row(ui, "Look up intros online", "Find intro, recap and credits times on IntroDB, a free community database, for files that don't mark them. Sends the episode's IMDb id.", |ui| {
                             theme::switch(ui, &mut draft.skip_lookup);

@@ -111,6 +111,8 @@ pub struct VideoFrame<'a> {
     pub intro_marker: Option<(f64, f64)>,
     /// Skip intros and recaps without waiting for a click.
     pub auto_skip: bool,
+    /// Seconds the Next episode card counts down from; 0 for no countdown.
+    pub next_countdown: u32,
     /// How the playing torrent is doing, for Stats for nerds.
     pub transfer: Option<super::stats::Transfer>,
 }
@@ -310,7 +312,11 @@ pub fn show(
         wheel_volume(ui, mpv, &status);
     }
     if !compact && video.has_next && !video.moving {
-        next_episode_prompt(ui, rect, video.marks, &status, opacity, &mut actions);
+        let prompt = NextPrompt {
+            marks: video.marks,
+            countdown: video.next_countdown,
+        };
+        next_episode_prompt(ui, rect, prompt, &status, opacity, &mut actions);
     }
     if video.auto_skip
         && !video.moving
@@ -2066,28 +2072,68 @@ fn credits_start(marks: torrent::player::Marks, duration: f64) -> Option<f64> {
     Some(marks.credits.unwrap_or(duration - fallback))
 }
 
-/// A "Next episode" button in the bottom-right corner during the end credits, with
-/// a fill that tracks how much of the credits has passed. It rides above the control
-/// bar while that shows.
+/// What the Next episode card needs to know about the video.
+#[derive(Clone, Copy)]
+struct NextPrompt {
+    marks: torrent::player::Marks,
+    /// Seconds to count down from once the credits start; 0 for none.
+    countdown: u32,
+}
+
+/// Whole seconds left on a `secs`-second countdown that started with the
+/// credits at `start`; `Some(0)` means it has run out. `None` when there is no
+/// countdown or the credits haven't started. It follows the position, so
+/// pausing holds it.
+fn countdown_left(position: f64, start: f64, secs: u32) -> Option<u32> {
+    if secs == 0 || position < start {
+        return None;
+    }
+    let left = (f64::from(secs) - (position - start))
+        .ceil()
+        .clamp(0.0, f64::from(secs));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=secs"
+    )]
+    Some(left as u32)
+}
+
+/// A "Next episode" button in the bottom-right corner during the end credits. With
+/// a countdown it reads "Next episode in 8", fills as the seconds pass and plays
+/// the episode when they run out; a click anywhere else on the video stops it.
+/// Without one, the fill tracks how much of the credits has passed. It rides above
+/// the control bar while that shows.
 fn next_episode_prompt(
     ui: &Ui,
     rect: Rect,
-    marks: torrent::player::Marks,
+    prompt: NextPrompt,
     status: &Status,
     controls: f32,
     actions: &mut Vec<PlayerAction>,
 ) {
-    let Some(start) = credits_start(marks, status.duration) else {
+    let Some(start) = credits_start(prompt.marks, status.duration) else {
         return;
     };
     let showing = status.position >= start && status.position < status.duration - 0.5;
+    // Set once the countdown is stopped or has played the episode; cleared when
+    // the credits are left (seeking back, or the next video).
+    let stopped_id = ui.scope_id().with("next-countdown-stopped");
+    let mut stopped = showing && ui.ctx().data(|d| d.get_temp(stopped_id).unwrap_or(false));
     let t = ui
         .ctx()
         .animate_bool_with_time(ui.scope_id().with("next-prompt"), showing, 0.24);
     if t <= 0.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(stopped_id, false));
         return;
     }
-    let size = vec2(196.0, 48.0);
+    let seconds_left =
+        countdown_left(status.position, start, prompt.countdown).filter(|_| !stopped);
+    let label = seconds_left.map_or_else(
+        || "Next episode".to_owned(),
+        |n| format!("Next episode in {n}"),
+    );
+    let size = vec2(if seconds_left.is_some() { 236.0 } else { 196.0 }, 48.0);
     let lift = 96.0f32.mul_add(controls, 28.0);
     let min = pos2(
         rect.right() - size.x - 28.0,
@@ -2108,9 +2154,13 @@ fn next_episode_prompt(
         12,
         Color32::from_rgb(20, 20, 24).gamma_multiply(0.92 * t),
     );
+    let span = if seconds_left.is_some() {
+        f64::from(prompt.countdown)
+    } else {
+        status.duration - start
+    };
     #[expect(clippy::cast_possible_truncation, reason = "a 0..=1 fraction")]
-    let progress =
-        ((status.position - start) / (status.duration - start).max(1.0)).clamp(0.0, 1.0) as f32;
+    let progress = ((status.position - start) / span.max(1.0)).clamp(0.0, 1.0) as f32;
     let fill = Rect::from_min_max(
         button.min,
         pos2(
@@ -2139,13 +2189,20 @@ fn next_episode_prompt(
     painter.text(
         pos2(button.left() + 46.0, button.center().y),
         Align2::LEFT_CENTER,
-        "Next episode",
+        label,
         FontId::proportional(16.0),
         Color32::WHITE.gamma_multiply(t),
     );
-    if showing && response.clicked() {
+    let clicked_elsewhere = ui.input(|i| {
+        i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+    }) && !response.hovered();
+    if showing && (response.clicked() || seconds_left == Some(0)) {
         actions.push(PlayerAction::NextEpisode);
+        stopped = true;
+    } else if seconds_left.is_some() && clicked_elsewhere {
+        stopped = true;
     }
+    ui.ctx().data_mut(|d| d.insert_temp(stopped_id, stopped));
 }
 
 /// A "Skip intro" button in the bottom-right corner during the opening, which jumps
@@ -3155,6 +3212,18 @@ fn ends_at(remaining: f64, speed: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_down_from_the_credits_and_runs_out_once() {
+        assert_eq!(countdown_left(100.0, 120.0, 10), None);
+        assert_eq!(countdown_left(120.0, 120.0, 10), Some(10));
+        assert_eq!(countdown_left(120.2, 120.0, 10), Some(10));
+        assert_eq!(countdown_left(122.5, 120.0, 10), Some(8));
+        assert_eq!(countdown_left(129.9, 120.0, 10), Some(1));
+        assert_eq!(countdown_left(130.0, 120.0, 10), Some(0));
+        assert_eq!(countdown_left(500.0, 120.0, 10), Some(0));
+        assert_eq!(countdown_left(125.0, 120.0, 0), None);
+    }
 
     #[test]
     fn skips_by_itself_only_when_entering_an_intro_or_recap() {

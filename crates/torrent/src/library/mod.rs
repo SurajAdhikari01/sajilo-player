@@ -128,6 +128,9 @@ pub struct Settings {
     pub skip_lookup: bool,
     /// Skip intros and recaps without asking; otherwise a Skip button shows.
     pub auto_skip: bool,
+    /// Seconds the "Next episode" card counts down once the credits start
+    /// before playing it (with Autoplay on); 0 waits for the end.
+    pub next_countdown: u32,
 }
 
 /// Which screen video full screen fills.
@@ -203,6 +206,7 @@ impl Default for Settings {
             downloads_at_once: 0,
             skip_lookup: true,
             auto_skip: false,
+            next_countdown: 10,
         }
     }
 }

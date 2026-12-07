@@ -25,6 +25,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Settings → Playback → "Look up intros online".
 - "Skip intros automatically" (off by default) jumps past intros and recaps
   without a click.
+- **Next-episode countdown:** once the credits start, the Next episode card
+  counts down ("Next episode in 8") and plays it. Click anywhere else on the
+  video to keep watching the credits. Pausing holds the countdown. Choose Off,
+  5, 10 (default) or 15 seconds in Settings → Playback.
 
 ## [0.2.0] - 2026-12-06
 

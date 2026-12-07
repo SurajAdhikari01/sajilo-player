@@ -3268,6 +3268,11 @@ impl SajiloApp {
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
                                 auto_skip: snap.settings.auto_skip,
+                                next_countdown: if snap.settings.autoplay_next {
+                                    snap.settings.next_countdown
+                                } else {
+                                    0
+                                },
                                 transfer: playing_transfer,
                             });
                             watch_view::show(
@@ -3312,6 +3317,11 @@ impl SajiloApp {
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
                             auto_skip: snap.settings.auto_skip,
+                            next_countdown: if snap.settings.autoplay_next {
+                                snap.settings.next_countdown
+                            } else {
+                                0
+                            },
                             transfer: playing_transfer,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
@@ -3410,6 +3420,11 @@ impl SajiloApp {
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
                                             auto_skip: snap.settings.auto_skip,
+                                            next_countdown: if snap.settings.autoplay_next {
+                                                snap.settings.next_countdown
+                                            } else {
+                                                0
+                                            },
                                             transfer: playing_transfer,
                                         });
                                     title_page::show(
@@ -3473,6 +3488,11 @@ impl SajiloApp {
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,
                 auto_skip: snap.settings.auto_skip,
+                next_countdown: if snap.settings.autoplay_next {
+                    snap.settings.next_countdown
+                } else {
+                    0
+                },
                 transfer: playing_transfer,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
