@@ -217,7 +217,7 @@ pub fn subtitles_menu(
                 go(ui, id, Page::Main);
             }
             menu_card(ui, |ui| adjust_delay(ui, mpv, "sub-delay", "Subtitles"));
-            hint(ui, "Z shows them earlier, X later. Saved for this video.");
+            hint(ui, "Z shows them earlier, X later. Resets for each video.");
         }
         Page::SubtitleStyle => {
             if header(ui, "Subtitle style", true) {
