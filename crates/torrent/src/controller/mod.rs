@@ -168,6 +168,7 @@ enum CatalogReply {
     VpnStatus(bool),
     VpnInterfaces(Vec<crate::vpn::VpnInterface>),
     IpCheck(Result<crate::vpn::IpCheckResult, String>),
+    MeteredStatus(bool),
 }
 
 struct Loaded {
@@ -377,6 +378,10 @@ pub async fn run(
         last_vpn_poll: Instant::now(),
         vpn_interfaces: crate::vpn::list_interfaces(),
         ip_check: crate::vpn::IpCheckStatus::Idle,
+        metered_connection: false,
+        last_metered_check: Instant::now()
+            .checked_sub(Duration::from_secs(30))
+            .unwrap_or_else(Instant::now),
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
@@ -601,6 +606,8 @@ struct Controller {
     last_vpn_poll: Instant,
     vpn_interfaces: Vec<crate::vpn::VpnInterface>,
     ip_check: crate::vpn::IpCheckStatus,
+    metered_connection: bool,
+    last_metered_check: Instant,
 }
 
 /// What mpv told about the playing file.
@@ -1428,6 +1435,9 @@ impl Controller {
                     Err(err) => crate::vpn::IpCheckStatus::Error(err),
                 };
             }
+            CatalogReply::MeteredStatus(metered) => {
+                self.metered_connection = metered;
+            }
             CatalogReply::TmdbShelves(Ok(shelves)) => {
                 self.discover.loading = false;
                 self.discover.shelves = shelves;
@@ -1494,6 +1504,7 @@ impl Controller {
         self.check_follows();
         self.rescan_when_due();
         self.maybe_poll_vpn();
+        self.maybe_check_metered();
         self.update_prefetch_yield();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;

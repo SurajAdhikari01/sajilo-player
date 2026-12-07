@@ -87,6 +87,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Advanced → VPN Guard, automatically pause all torrent sessions when the chosen
   interface drops (with a persistent **"VPN is off: downloads paused"** banner),
   and run an opt-in IP leak check via `api.ipify.org`.
+- **Download scheduler & seeding policy:** set a local-hour background
+  download window (supporting overnight wraps like 23:00 → 06:00), pause
+  background downloads on OS-reported metered connections, and configure
+  automatic seeding limits (`Off`, `Until ratio`, or `For hours`) in Settings →
+  Storage → Schedule & Seeding.
 
 ## [0.3.0] - 2026-12-07
 

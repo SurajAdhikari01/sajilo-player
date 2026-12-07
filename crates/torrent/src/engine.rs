@@ -46,6 +46,12 @@ pub struct TransferStats {
     pub seen: u32,
     /// Error reported by librqbit, if the torrent stopped on one.
     pub error: Option<String>,
+    /// Total bytes uploaded by this torrent.
+    pub uploaded_bytes: u64,
+    /// Total bytes downloaded and verified by this torrent.
+    pub downloaded_bytes: u64,
+    /// True when librqbit reports all selected files finished.
+    pub finished: bool,
 }
 
 /// Which pieces of one file are on disk, squeezed into a fixed number of cells.
@@ -738,6 +744,9 @@ impl Engine {
         let mut out = TransferStats {
             file_progress: stats.file_progress,
             error: stats.error,
+            uploaded_bytes: stats.uploaded_bytes,
+            downloaded_bytes: stats.progress_bytes,
+            finished: stats.finished,
             ..TransferStats::default()
         };
         if let Some(live) = &stats.live {

@@ -36,6 +36,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 ring = "0.17"
 # Already in the tree via mdns-sd/librqbit; enumerates network interfaces for VPN Guard (C2).
 if-addrs = "0.15"
+# Already in the tree via sajilo; used for local-time download schedule windows (C3).
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tracing.workspace = true
 
 [dev-dependencies]

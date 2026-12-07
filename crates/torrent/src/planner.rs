@@ -1400,6 +1400,76 @@ pub const fn vpn_action(state: VpnState, guard_enabled: bool, iface_up: bool) ->
     }
 }
 
+/// Whether `local_hour` (`0..=23`) falls inside `schedule` (`C3`).
+///
+/// `None` or equal start/end hours allow downloads around the clock. When
+/// `start_hour > end_hour` (e.g. `22..6`), the window wraps past midnight.
+#[must_use]
+pub const fn in_schedule_window(
+    schedule: Option<crate::library::DownloadSchedule>,
+    local_hour: u8,
+) -> bool {
+    let Some(win) = schedule else {
+        return true;
+    };
+    let start = win.start_hour % 24;
+    let end = win.end_hour % 24;
+    let hour = local_hour % 24;
+    if start == end {
+        return true;
+    }
+    if start < end {
+        hour >= start && hour < end
+    } else {
+        hour >= start || hour < end
+    }
+}
+
+/// Whether background downloads are allowed right now given the schedule and metered state (`C3`).
+#[must_use]
+pub const fn can_background_download(
+    schedule: Option<crate::library::DownloadSchedule>,
+    local_hour: u8,
+    pause_on_metered: bool,
+    is_metered: bool,
+) -> bool {
+    if pause_on_metered && is_metered {
+        return false;
+    }
+    in_schedule_window(schedule, local_hour)
+}
+
+/// Whether a finished torrent has reached its seeding limit (`C3`).
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "upload/download byte ratio only needs f64 precision"
+)]
+pub fn should_stop_seeding(
+    policy: crate::library::SeedingPolicy,
+    finished: bool,
+    uploaded_bytes: u64,
+    downloaded_bytes: u64,
+    seeded_secs: u64,
+) -> bool {
+    if !finished {
+        return false;
+    }
+    match policy {
+        crate::library::SeedingPolicy::Off => false,
+        crate::library::SeedingPolicy::UntilRatio(target) => {
+            if target <= 0.0 {
+                return true;
+            }
+            downloaded_bytes > 0
+                && (uploaded_bytes as f64 / downloaded_bytes as f64) >= f64::from(target)
+        }
+        crate::library::SeedingPolicy::ForHours(hours) => {
+            seeded_secs >= u64::from(hours).saturating_mul(3600)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2235,5 +2305,92 @@ mod download_tests {
             VpnAction::Resume
         );
         assert_eq!(vpn_action(VpnState::Running, false, false), VpnAction::None);
+    }
+
+    #[test]
+    fn schedule_window_handles_daytime_and_overnight_wraps() {
+        use super::{can_background_download, in_schedule_window};
+        use crate::library::DownloadSchedule;
+
+        assert!(in_schedule_window(None, 14));
+
+        let day = Some(DownloadSchedule {
+            start_hour: 9,
+            end_hour: 17,
+        });
+        assert!(!in_schedule_window(day, 8));
+        assert!(in_schedule_window(day, 9));
+        assert!(in_schedule_window(day, 16));
+        assert!(!in_schedule_window(day, 17));
+
+        let night = Some(DownloadSchedule {
+            start_hour: 23,
+            end_hour: 6,
+        });
+        assert!(!in_schedule_window(night, 22));
+        assert!(in_schedule_window(night, 23));
+        assert!(in_schedule_window(night, 0));
+        assert!(in_schedule_window(night, 5));
+        assert!(!in_schedule_window(night, 6));
+
+        let all_day = Some(DownloadSchedule {
+            start_hour: 5,
+            end_hour: 5,
+        });
+        assert!(in_schedule_window(all_day, 12));
+
+        assert!(!can_background_download(None, 12, true, true));
+        assert!(can_background_download(None, 12, false, true));
+        assert!(can_background_download(day, 12, true, false));
+        assert!(!can_background_download(day, 20, true, false));
+    }
+
+    #[test]
+    fn seeding_policy_stops_only_when_finished_and_limit_reached() {
+        use super::should_stop_seeding;
+        use crate::library::SeedingPolicy;
+
+        assert!(!should_stop_seeding(
+            SeedingPolicy::Off,
+            true,
+            10_000,
+            1_000,
+            100_000
+        ));
+        assert!(!should_stop_seeding(
+            SeedingPolicy::UntilRatio(1.0),
+            false,
+            2_000,
+            1_000,
+            0
+        ));
+        assert!(!should_stop_seeding(
+            SeedingPolicy::UntilRatio(1.5),
+            true,
+            1_400,
+            1_000,
+            0
+        ));
+        assert!(should_stop_seeding(
+            SeedingPolicy::UntilRatio(1.5),
+            true,
+            1_500,
+            1_000,
+            0
+        ));
+        assert!(!should_stop_seeding(
+            SeedingPolicy::ForHours(2),
+            true,
+            0,
+            1_000,
+            7_199
+        ));
+        assert!(should_stop_seeding(
+            SeedingPolicy::ForHours(2),
+            true,
+            0,
+            1_000,
+            7_200
+        ));
     }
 }

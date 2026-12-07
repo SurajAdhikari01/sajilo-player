@@ -48,7 +48,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | B8 | Discord presence | 0.5 | todo |
 | C1 | Stream rules engine | 0.6 | done |
 | C2 | VPN guard | 0.6 | done |
-| C3 | Download scheduler + seeding policy | 0.6 | todo |
+| C3 | Download scheduler + seeding policy | 0.6 | done |
 | C4 | Usenet (Easynews, TorBox) + RAR streaming | 0.6 | todo |
 | D1–D4 | Anime: AniList/MAL, AniSkip, numbering, sources | 0.7 | todo |
 | E1–E6 | Picture, sound, subtitles | 0.8 | todo |
@@ -632,3 +632,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | B5: Added `crates/sajilo/src/ui/calendar.rs` (Week/Month Calendar page in sidebar), `crates/torrent/src/notify.rs` (zero-crate OS-native notifications for macOS/Windows/Linux), and opt-in notification toggles in `Settings` (`notify_new_episode`, `notify_ready_download`, `notify_reminders`). |
 | 2026-12-07 | Gemini | A3: Added `crates/torrent/src/mediaserver/plex.rs` (`plex.tv` PIN OAuth, resource discovery, library/episode sync, direct play URLs, `/:/timeline` + `/:/scrobble`), wired into `controller/servers.rs` and Settings -> Sources Media servers UI. |
 | 2026-12-07 | Gemini | C2: Added `crates/torrent/src/vpn.rs` (`if-addrs` interface discovery, `socks5h://` validation, opt-in `api.ipify.org` IP leak check), `planner::vpn_action` state machine, `librqbit` `bind_device_name` + `ConnectionOptions.proxy_url`, active 3s interface watcher + pause/resume in `controller/vpn.rs`, persistent "VPN is off: downloads paused" banner, and Settings -> Advanced -> VPN Guard UI. |
+| 2026-12-07 | Gemini | C3: Added `DownloadSchedule`, `SeedingPolicy` (`Off`/`UntilRatio`/`ForHours`), `Settings.pause_on_metered`, `Download.completed_at`, pure `planner::{in_schedule_window, can_background_download, should_stop_seeding}` (with overnight wrap tests), OS metered-link check in `controller/downloads.rs`, enforcement in `controller/library.rs`, and Settings -> Storage -> Schedule & Seeding UI. |

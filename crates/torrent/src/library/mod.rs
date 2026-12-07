@@ -175,6 +175,15 @@ pub struct Settings {
     /// Optional `socks5://` or `socks5h://` proxy URL for torrent peer & tracker traffic.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub socks5_proxy: String,
+    /// Optional time window (local hours `0..=23`) when background downloads are allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_schedule: Option<DownloadSchedule>,
+    /// Pause background downloads when the OS reports a metered network connection.
+    #[serde(default)]
+    pub pause_on_metered: bool,
+    /// When to stop seeding finished torrents.
+    #[serde(default)]
+    pub seeding_policy: SeedingPolicy,
     /// Size of everything on screen, 0.75–1.75.
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
@@ -298,6 +307,9 @@ impl Default for Settings {
             notify_reminders: false,
             vpn_interface: None,
             socks5_proxy: String::new(),
+            download_schedule: None,
+            pause_on_metered: false,
+            seeding_policy: SeedingPolicy::Off,
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,
@@ -625,6 +637,27 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// Local-time hour window (`0..=23`) for background downloads (`C3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadSchedule {
+    /// Hour of day (`0..=23`) when background downloads start.
+    pub start_hour: u8,
+    /// Hour of day (`0..=23`) when background downloads stop.
+    pub end_hour: u8,
+}
+
+/// When to stop seeding a finished torrent (`C3`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum SeedingPolicy {
+    /// Keep seeding (existing behavior).
+    #[default]
+    Off,
+    /// Stop seeding once `uploaded / downloaded >= ratio`.
+    UntilRatio(f32),
+    /// Stop seeding after `hours` hours following download completion.
+    ForHours(u32),
+}
+
 /// One torrent downloaded for a title.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -661,6 +694,9 @@ pub struct Download {
     /// The viewer paused it on the Downloads page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// Unix timestamp when all selected files finished downloading, for seeding duration limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
 }
 
 impl Download {

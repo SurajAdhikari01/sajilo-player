@@ -304,6 +304,9 @@ pub fn show(
                             ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
                         });
                     });
+                    section(ui, width, Icon::Clock, "Schedule & Seeding", |ui| {
+                        schedule_and_seeding(ui, draft);
+                    });
                 }
                 SettingsTab::Profiles => {
                     section(ui, width, Icon::SlidersHorizontal, "Profiles", |ui| {
@@ -2494,6 +2497,116 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
         d.insert_temp(wd_pass_id, wd_pass);
     });
     ui.add_space(10.0);
+}
+
+fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
+    use torrent::library::{DownloadSchedule, SeedingPolicy};
+
+    row(
+        ui,
+        "Download schedule",
+        "Only download ahead in the background during these local hours (supports overnight windows like 23:00 -> 06:00).",
+        |ui| {
+            let mut scheduled = draft.download_schedule.is_some();
+            if theme::switch(ui, &mut scheduled) {
+                draft.download_schedule = scheduled.then_some(DownloadSchedule {
+                    start_hour: 23,
+                    end_hour: 6,
+                });
+            }
+            if let Some(sched) = &mut draft.download_schedule {
+                ui.label(RichText::new("From").size(13.0).color(MUTED));
+                hour_combo(ui, "sched-start", &mut sched.start_hour);
+                ui.label(RichText::new("to").size(13.0).color(MUTED));
+                hour_combo(ui, "sched-end", &mut sched.end_hour);
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Pause on metered connections",
+        "Hold background downloads when the OS reports a metered Wi-Fi or cellular link.",
+        |ui| {
+            theme::switch(ui, &mut draft.pause_on_metered);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Seeding policy",
+        "Automatically pause seeding finished torrents after reaching a share ratio or time limit.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if theme::pill(
+                    ui,
+                    "Off",
+                    matches!(draft.seeding_policy, SeedingPolicy::Off),
+                )
+                .clicked()
+                {
+                    draft.seeding_policy = SeedingPolicy::Off;
+                }
+                if theme::pill(
+                    ui,
+                    "Until ratio",
+                    matches!(draft.seeding_policy, SeedingPolicy::UntilRatio(_)),
+                )
+                .clicked()
+                    && !matches!(draft.seeding_policy, SeedingPolicy::UntilRatio(_))
+                {
+                    draft.seeding_policy = SeedingPolicy::UntilRatio(1.0);
+                }
+                if theme::pill(
+                    ui,
+                    "For hours",
+                    matches!(draft.seeding_policy, SeedingPolicy::ForHours(_)),
+                )
+                .clicked()
+                    && !matches!(draft.seeding_policy, SeedingPolicy::ForHours(_))
+                {
+                    draft.seeding_policy = SeedingPolicy::ForHours(24);
+                }
+                match &mut draft.seeding_policy {
+                    SeedingPolicy::Off => {}
+                    SeedingPolicy::UntilRatio(ratio) => {
+                        ui.add(
+                            egui::DragValue::new(ratio)
+                                .range(0.1..=10.0)
+                                .speed(0.1)
+                                .max_decimals(1)
+                                .suffix("x"),
+                        );
+                    }
+                    SeedingPolicy::ForHours(hours) => {
+                        ui.add(
+                            egui::DragValue::new(hours)
+                                .range(1..=720)
+                                .speed(1.0)
+                                .suffix(" h"),
+                        );
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn hour_combo(ui: &mut Ui, id_salt: &str, hour: &mut u8) {
+    let label = format!("{:02}:00", *hour % 24);
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(label)
+        .width(78.0)
+        .show_ui(ui, |ui| {
+            for h in 0_u8..24 {
+                if ui
+                    .selectable_label(*hour == h, format!("{h:02}:00"))
+                    .clicked()
+                {
+                    *hour = h;
+                }
+            }
+        });
 }
 
 fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
