@@ -160,6 +160,15 @@ pub struct Settings {
     /// Also mask unwatched episode titles when spoiler shield is on.
     #[serde(default)]
     pub spoiler_hide_titles: bool,
+    /// Send an OS notification when a new episode of a followed series airs.
+    #[serde(default)]
+    pub notify_new_episode: bool,
+    /// Send an OS notification when a queued download finishes.
+    #[serde(default)]
+    pub notify_ready_download: bool,
+    /// Send an OS notification when an episode reminder comes due.
+    #[serde(default)]
+    pub notify_reminders: bool,
     /// Size of everything on screen, 0.75–1.75.
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
@@ -278,6 +287,9 @@ impl Default for Settings {
             min_free_gb: 0,
             spoiler_shield: true,
             spoiler_hide_titles: false,
+            notify_new_episode: false,
+            notify_ready_download: false,
+            notify_reminders: false,
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,

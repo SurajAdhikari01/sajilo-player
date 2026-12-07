@@ -141,6 +141,12 @@ impl Controller {
             .and_then(|d| d.binge.clone());
         for key in wanted {
             tracing::info!(title = %title.name, episode = %key, "looking for a followed episode");
+            if self.library.settings.notify_new_episode {
+                crate::notify::send(
+                    "New episode",
+                    &format!("{} {} is out", title.name, episode_label(&key)),
+                );
+            }
             self.grab_tried
                 .insert((title_id.to_owned(), key.clone()), Instant::now());
             self.fetch_ahead(&title, key, binge.clone(), true);

@@ -32,6 +32,7 @@ pub mod local;
 pub mod mdblist;
 pub mod mediaserver;
 pub mod metadata;
+pub mod notify;
 pub mod planner;
 pub mod player;
 pub mod skipdb;

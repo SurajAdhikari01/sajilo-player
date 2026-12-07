@@ -1,6 +1,7 @@
 //! The Sajilo window: a top bar, then either the home screen or a title page.
 
 mod access;
+mod calendar;
 mod carousel;
 mod charts;
 mod detail;
@@ -251,6 +252,7 @@ enum Screen {
     Watchlist,
     Favorites,
     Following,
+    Calendar,
     Title(String),
     /// A title found through search or an add-on, by id.
     Detail(String),
@@ -273,6 +275,7 @@ impl Screen {
             Self::Watchlist => "watchlist".to_owned(),
             Self::Favorites => "favorites".to_owned(),
             Self::Following => "following".to_owned(),
+            Self::Calendar => "calendar".to_owned(),
             Self::Title(id) => format!("title:{id}"),
             Self::Detail(id) => format!("detail:{id}"),
             Self::Tv => "tv".to_owned(),
@@ -1536,10 +1539,12 @@ impl SajiloApp {
             let watchlist_count = snap.titles.iter().filter(|t| t.watchlist).count();
             let fav_count = snap.titles.iter().filter(|t| t.favorite).count();
             let follow_count = snap.titles.iter().filter(|t| t.follow).count();
+            let upcoming_count = snap.upcoming.iter().filter(|u| !u.watched).count();
             for (icon, label, count, screen) in [
                 (Icon::Star, "Watchlist", watchlist_count, Screen::Watchlist),
                 (Icon::Heart, "Favorites", fav_count, Screen::Favorites),
                 (Icon::Bell, "Following", follow_count, Screen::Following),
+                (Icon::Calendar, "Calendar", upcoming_count, Screen::Calendar),
             ] {
                 let active = self.screen == screen;
                 if sidebar_nav_item(ui, icon, label, Some(count), active).clicked() {
@@ -1706,6 +1711,7 @@ impl SajiloApp {
                         Screen::Watchlist => "Watchlist",
                         Screen::Favorites => "Favorites",
                         Screen::Following => "Following",
+                        Screen::Calendar => "Calendar",
                         Screen::Tv => "Live TV",
                         Screen::Library => "Library",
                         Screen::Search => "Search",
@@ -3523,6 +3529,9 @@ impl SajiloApp {
                                     library::Shelf::Following,
                                     &mut actions,
                                 );
+                            }
+                            Screen::Calendar => {
+                                calendar::show(ui, &snap, &mut actions);
                             }
                             Screen::Search => {
                                 search::show(ui, &snap, title_search, &mut actions);

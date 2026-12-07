@@ -323,6 +323,34 @@ pub fn show(
                     section(ui, width, Icon::Radio, "Torznab server", |ui| {
                         server(ui, &mut draft.torznab_server, server_status);
                     });
+                    section(ui, width, Icon::Bell, "Notifications", |ui| {
+                        row(
+                            ui,
+                            "New episodes",
+                            "Send an OS notification when a followed series airs a new episode.",
+                            |ui| {
+                                theme::switch(ui, &mut draft.notify_new_episode);
+                            },
+                        );
+                        divider(ui);
+                        row(
+                            ui,
+                            "Ready downloads",
+                            "Send an OS notification when a queued download finishes.",
+                            |ui| {
+                                theme::switch(ui, &mut draft.notify_ready_download);
+                            },
+                        );
+                        divider(ui);
+                        row(
+                            ui,
+                            "Reminders",
+                            "Send an OS notification when an episode reminder comes due.",
+                            |ui| {
+                                theme::switch(ui, &mut draft.notify_reminders);
+                            },
+                        );
+                    });
                     section(ui, width, Icon::RefreshCw, "Updates", |ui| {
                         row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
                             theme::switch(ui, &mut draft.check_updates);

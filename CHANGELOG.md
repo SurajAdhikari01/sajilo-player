@@ -75,6 +75,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dimmed with click-to-reveal synopses (plus optional title masking in Settings
   → Playback & Subs), and resuming a series after more than 7 days shows a
   **Previously on** recap on the launch screen.
+- **Calendar page & OS notifications:** added a Week/Month **Calendar** page
+  in the sidebar for followed series air dates, plus opt-in OS-native
+  notifications for new episodes, ready downloads, and reminders in Settings
+  → Advanced → Notifications.
 
 ## [0.3.0] - 2026-12-07
 
