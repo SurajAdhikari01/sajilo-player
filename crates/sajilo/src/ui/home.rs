@@ -1,4 +1,4 @@
-//! Home screen: a banner, then your own rows (Continue watching, Next up,
+//! Home screen: a banner, then your own rows (Continue watching,
 //! Upcoming, Watchlist), then rows to browse from TMDB and your add-ons.
 
 use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Sense, Ui, pos2, vec2};
@@ -39,28 +39,17 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.add_space(20.0);
     }
 
-    let mut resume: Vec<&TitleView> = snap
+    // One row for what to watch next, part-way through or the next episode,
+    // the latest first, as streaming apps do.
+    let mut going: Vec<&TitleView> = snap
         .titles
         .iter()
         .filter(|t| {
-            t.up_next.as_ref().is_some_and(|n| n.resume)
-                && !t.hidden_from_continue
-                && (!offline || t.bytes_on_disk > 0)
+            t.up_next.is_some() && !t.hidden_from_continue && (!offline || t.bytes_on_disk > 0)
         })
         .collect();
-    resume.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    poster_row(ui, "Continue watching", &resume, true, actions);
-    let mut next: Vec<&TitleView> = snap
-        .titles
-        .iter()
-        .filter(|t| {
-            t.up_next.as_ref().is_some_and(|n| !n.resume)
-                && !t.hidden_from_continue
-                && (!offline || t.bytes_on_disk > 0)
-        })
-        .collect();
-    next.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    poster_row(ui, "Next up", &next, true, actions);
+    going.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
+    continue_row(ui, &going, actions);
     if !offline {
         upcoming(ui, &snap.upcoming, actions);
     }
@@ -74,7 +63,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         })
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
-    poster_row(ui, "Your watchlist", &watchlist, false, actions);
+    poster_row(ui, "Your watchlist", &watchlist, actions);
 
     for name in &snap.adding {
         indented(ui, |ui| {
@@ -151,7 +140,7 @@ pub fn show_kind(
         .filter(|t| t.kind == kind && (!offline || t.bytes_on_disk > 0))
         .collect();
     owned.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at.max(t.added_at)));
-    poster_row(ui, heading, &owned, false, actions);
+    poster_row(ui, heading, &owned, actions);
 
     if !offline {
         let width = super::posters::row_width(ui.available_width(), 20.0);
@@ -318,15 +307,263 @@ fn upcoming_day(ui: &mut Ui, when: &str, list: &[&UpcomingView], actions: &mut V
         });
 }
 
-/// A row of posters. `continuing` rows (Continue watching, Next up) let the
-/// viewer take a title off them from its right-click menu.
-fn poster_row(
-    ui: &mut Ui,
-    heading: &str,
-    titles: &[&TitleView],
-    continuing: bool,
-    actions: &mut Vec<Action>,
-) {
+/// Continue watching: wide cards with the episode's own still, how far in, and
+/// which episode, so the viewer knows what a click starts. A click plays it.
+fn continue_row(ui: &mut Ui, titles: &[&TitleView], actions: &mut Vec<Action>) {
+    const HEADING: &str = "Continue watching";
+    if titles.is_empty() {
+        return;
+    }
+    widgets::section_header(ui, HEADING, None);
+    let width = (super::posters::row_width(ui.available_width(), 20.0) * 1.7).clamp(240.0, 360.0);
+    super::carousel::show(ui, HEADING, 20.0, width * 9.0 / 32.0, |ui| {
+        for title in titles {
+            continue_card(ui, title, width, actions);
+        }
+    });
+    ui.add_space(28.0);
+}
+
+/// One Continue watching card `width` wide.
+fn continue_card(ui: &mut Ui, title: &TitleView, width: f32, actions: &mut Vec<Action>) {
+    const RADIUS: u8 = 10;
+    let Some(next) = &title.up_next else {
+        return;
+    };
+    let image_h = width * 9.0 / 16.0;
+    let (outer, response) = ui.allocate_exact_size(vec2(width, image_h + 52.0), Sense::click());
+    let response = super::access::button(response, &title.name)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let card = super::library::card_of(title);
+    if response.hovered() {
+        super::posters::note_hover(ui, &card);
+    }
+    let hover = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with(("continue", &title.id)),
+        response.hovered(),
+        theme::HOVER_SECS,
+    );
+    let painter = ui.painter();
+
+    // The episode's still, else the show's backdrop, else its colours.
+    let image = Rect::from_min_size(outer.min, vec2(width, image_h));
+    let (top, bottom) = theme::title_colors(&title.name);
+    painter.rect_filled(image, RADIUS, bottom);
+    match next.still_url.as_ref().or(title.backdrop_url.as_ref()) {
+        Some(url) => theme::paint_cover(ui, url, image, 16.0 / 9.0, RADIUS),
+        None => theme::vertical_gradient(ui, image.shrink(f32::from(RADIUS)), top, bottom),
+    }
+    // A shade along the bottom so the bar reads on any picture.
+    let shade = Rect::from_min_max(pos2(image.left(), image.bottom() - 44.0), image.max);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(shade.left_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(shade.right_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(shade.right_bottom(), Color32::from_black_alpha(150));
+    mesh.colored_vertex(shade.left_bottom(), Color32::from_black_alpha(150));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+    if hover > 0.0 {
+        painter.rect_filled(
+            image,
+            RADIUS,
+            Color32::from_black_alpha(90).gamma_multiply(hover),
+        );
+        let circle = image.center();
+        painter.circle_filled(
+            circle,
+            24.0,
+            Color32::from_black_alpha(150).gamma_multiply(hover),
+        );
+        painter.circle_stroke(
+            circle,
+            24.0,
+            egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(hover * 0.8)),
+        );
+        painter.text(
+            circle + vec2(1.5, 0.0),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(Icon::Play),
+            FontId::proportional(20.0),
+            Color32::WHITE.gamma_multiply(hover),
+        );
+        painter.rect_stroke(
+            image,
+            RADIUS,
+            egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(hover * 0.35)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    // How far in; the next episode, not started, says so instead.
+    let fraction = resume_fraction(next);
+    if next.resume && fraction > 0.0 {
+        let bar = Rect::from_min_max(
+            pos2(image.left() + 12.0, image.bottom() - 12.0),
+            pos2(image.right() - 12.0, image.bottom() - 8.0),
+        );
+        painter.rect_filled(bar, 2, Color32::from_white_alpha(70));
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+            2,
+            ACCENT,
+        );
+    } else if !next.resume {
+        let galley = painter.layout_no_wrap(
+            "Next episode".to_owned(),
+            FontId::proportional(11.5),
+            Color32::WHITE,
+        );
+        let pill = Rect::from_min_size(
+            pos2(
+                image.left() + 10.0,
+                image.bottom() - 10.0 - galley.size().y - 6.0,
+            ),
+            galley.size() + vec2(14.0, 6.0),
+        );
+        painter.rect_filled(pill, 6, Color32::from_black_alpha(170));
+        painter.galley(pill.min + vec2(7.0, 3.0), galley, Color32::WHITE);
+    }
+    // Remove it from the row, as on the right-click menu.
+    if hover > 0.5 {
+        let close = Rect::from_center_size(
+            pos2(image.right() - 20.0, image.top() + 20.0),
+            vec2(26.0, 26.0),
+        );
+        let x = ui
+            .interact(
+                close,
+                ui.scope_id().with(("continue-hide", &title.id)),
+                Sense::click(),
+            )
+            .on_hover_text("Remove from Continue watching");
+        let fill = if x.hovered() { 220 } else { 150 };
+        ui.painter()
+            .circle_filled(close.center(), 13.0, Color32::from_black_alpha(fill));
+        ui.painter().text(
+            close.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(Icon::X),
+            FontId::proportional(14.0),
+            Color32::WHITE,
+        );
+        if x.clicked() {
+            actions.push(hide_from_continue(title));
+        }
+    }
+
+    // The show, then which episode and how long is left.
+    let text = Rect::from_min_size(pos2(outer.left(), image.bottom() + 8.0), vec2(width, 44.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    child.add(Label::new(RichText::new(&title.name).size(14.0).color(theme::TEXT)).truncate());
+    let time = continue_time(next);
+    let time_w = if time.is_empty() {
+        0.0
+    } else {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(time, FontId::proportional(12.0), MUTED);
+        let w = galley.size().x;
+        ui.painter()
+            .galley(pos2(text.right() - w, text.top() + 24.0), galley, MUTED);
+        w + 12.0
+    };
+    let episode = continue_episode(next);
+    if !episode.is_empty() {
+        let mut job = egui::text::LayoutJob::single_section(
+            episode,
+            egui::TextFormat::simple(FontId::proportional(12.0), MUTED),
+        );
+        job.wrap.max_width = (width - time_w).max(40.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = ui.painter().layout_job(job);
+        ui.painter()
+            .galley(pos2(text.left(), text.top() + 24.0), galley, MUTED);
+    }
+
+    response.context_menu(|ui| {
+        if ui
+            .button(icons::with_label(
+                Icon::EyeOff,
+                "Remove from Continue watching",
+            ))
+            .on_hover_text("It comes back when you play it again")
+            .clicked()
+        {
+            actions.push(hide_from_continue(title));
+            ui.close();
+        }
+        if ui
+            .button(icons::with_label(Icon::Info, "Go to show"))
+            .clicked()
+        {
+            actions.push(Action::OpenLibraryTitle(title.id.clone()));
+            ui.close();
+        }
+    });
+    if response.clicked() {
+        actions.push(Action::ResumeTitle(title.id.clone()));
+    }
+}
+
+fn hide_from_continue(title: &TitleView) -> Action {
+    Action::Send(torrent::controller::Command::HideFromContinue(
+        title.id.clone(),
+    ))
+}
+
+/// How far into the video it stopped, 0–1.
+fn resume_fraction(next: &torrent::controller::VideoRef) -> f32 {
+    if next.duration_secs <= 0.0 {
+        return 0.0;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a 0–1 fraction for display"
+    )]
+    let f = (next.position_secs / next.duration_secs).clamp(0.0, 1.0) as f32;
+    f
+}
+
+/// "S6 E13 · Teeth, Nose, Teeth"; empty for a film.
+fn continue_episode(next: &torrent::controller::VideoRef) -> String {
+    let code = episode_code(&next.label);
+    match (code.is_empty(), next.name.as_deref()) {
+        (true, _) => String::new(),
+        (false, Some(name)) if !name.is_empty() => format!("{code}  ·  {name}"),
+        (false, _) => code,
+    }
+}
+
+/// "32 min left" part-way through; the length of a next episode; else empty.
+fn continue_time(next: &torrent::controller::VideoRef) -> String {
+    if next.duration_secs <= 0.0 {
+        return String::new();
+    }
+    if next.resume && next.position_secs > 0.0 {
+        format!(
+            "{} left",
+            super::player_view::format_minutes(next.duration_secs - next.position_secs)
+        )
+    } else {
+        super::player_view::format_minutes(next.duration_secs)
+    }
+}
+
+/// `S06E13` as "S6 E13"; anything else as it is.
+fn episode_code(label: &str) -> String {
+    let parse = || -> Option<String> {
+        let rest = label.strip_prefix('S')?;
+        let (season, episode) = rest.split_once('E')?;
+        let season: u32 = season.parse().ok()?;
+        let episode: u32 = episode.parse().ok()?;
+        Some(format!("S{season} E{episode}"))
+    };
+    parse().unwrap_or_else(|| label.to_owned())
+}
+
+/// A row of posters.
+fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut Vec<Action>) {
     if titles.is_empty() {
         return;
     }
@@ -337,23 +574,6 @@ fn poster_row(
             let card = super::library::card_of(title);
             let response = super::posters::sized(ui, heading, &card, width);
             progress_under(ui, title, response.rect);
-            if continuing {
-                response.context_menu(|ui| {
-                    if ui
-                        .button(icons::with_label(
-                            Icon::EyeOff,
-                            "Remove from Continue watching",
-                        ))
-                        .on_hover_text("It comes back when you play it again")
-                        .clicked()
-                    {
-                        actions.push(Action::Send(
-                            torrent::controller::Command::HideFromContinue(title.id.clone()),
-                        ));
-                        ui.close();
-                    }
-                });
-            }
             if response.clicked() {
                 // Resume where it left off; else open it.
                 actions.push(if title.up_next.is_some() {
@@ -395,4 +615,33 @@ fn progress_under(ui: &Ui, title: &TitleView, card: Rect) {
         pos2(card.right(), image_bottom + 6.0),
     );
     theme::progress_line(ui, line, fraction, ACCENT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use torrent::controller::VideoRef;
+
+    #[test]
+    fn says_which_episode_and_how_long() {
+        let mut next = VideoRef {
+            label: "S06E13".to_owned(),
+            name: Some("Teeth, Nose, Teeth".to_owned()),
+            position_secs: 600.0,
+            duration_secs: 2640.0,
+            resume: true,
+            ..VideoRef::default()
+        };
+        assert_eq!(continue_episode(&next), "S6 E13  ·  Teeth, Nose, Teeth");
+        assert_eq!(continue_time(&next), "34 min left");
+        next.resume = false;
+        next.position_secs = 0.0;
+        assert_eq!(continue_time(&next), "44 min");
+        next.name = None;
+        assert_eq!(continue_episode(&next), "S6 E13");
+        // A film has no episode line.
+        next.label = String::new();
+        assert_eq!(continue_episode(&next), "");
+        assert_eq!(episode_code("Special"), "Special");
+    }
 }

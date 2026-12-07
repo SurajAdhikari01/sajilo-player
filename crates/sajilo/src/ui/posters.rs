@@ -36,7 +36,7 @@ fn warm_id() -> egui::Id {
 
 /// Counts how long the pointer has rested on `card`; once long enough, leaves
 /// the card for [`take_warm`] (once per visit).
-fn note_hover(ui: &Ui, card: &TitleCard) {
+pub(super) fn note_hover(ui: &Ui, card: &TitleCard) {
     let now = ui.input(|i| i.time);
     let warm = ui.ctx().data_mut(|d| {
         let (id, since, seen, sent): (String, f64, f64, bool) =

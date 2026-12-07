@@ -1,0 +1,575 @@
+//! The player's two menus, built from one set of parts so they look and behave
+//! alike:
+//!
+//! - **Audio & subtitles**: pick tracks, then Timing and Style pages.
+//! - **Settings**: Speed, Picture, Audio sync, Sleep timer and Intro pages,
+//!   then window actions (mini-player, float on top, screenshot, shortcuts).
+//!
+//! Each menu is a stack of pages: the first lists rows that show their current
+//! value and open a page; a page has a back arrow to return. Every row has the
+//! same height, every group sits in the same card, every page has the same
+//! header, and both menus are the same width.
+
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+
+use super::access;
+use super::icons::{self, Icon};
+use super::player_view::{
+    PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
+    intro_marker_rows, menu_card, menu_divider, menu_heading, menu_row, screenshot, showing_track,
+    subtitle_look, toggle_shortcuts, track_menu,
+};
+use super::sleep::{CHOICES, SleepTimer};
+use super::theme;
+
+/// Width of every player menu but the episode list.
+pub const PANEL_WIDTH: f32 = 340.0;
+
+/// The speeds offered, slowest first.
+pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// Which page of a menu shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Main,
+    Speed,
+    Picture,
+    AudioSync,
+    Sleep,
+    Intro,
+    SubtitleTiming,
+    SubtitleStyle,
+    SecondSubtitle,
+}
+
+fn page(ui: &Ui, id: egui::Id) -> Page {
+    ui.data(|d| d.get_temp::<Page>(id).unwrap_or_default())
+}
+
+fn go(ui: &Ui, id: egui::Id, to: Page) {
+    ui.data_mut(|d| d.insert_temp(id, to));
+}
+
+/// Forgets which page a menu was on, so it opens on its first page next time.
+pub fn reset(ui: &Ui, id: egui::Id) {
+    ui.data_mut(|d| d.remove::<Page>(id));
+}
+
+// ---------------------------------------------------------------- the menus
+
+/// The Settings menu. `folded`: the bar is narrow, so the mini-player button
+/// lives here too.
+pub fn settings_menu(
+    ui: &mut Ui,
+    id: egui::Id,
+    video: &VideoFrame<'_>,
+    status: &Status,
+    folded: bool,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let mpv = video.mpv;
+    match page(ui, id) {
+        Page::Speed => {
+            if header(ui, "Playback speed", true) {
+                go(ui, id, Page::Main);
+            }
+            let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+            menu_card(ui, |ui| {
+                for &option in &SPEEDS {
+                    if menu_row(
+                        ui,
+                        (speed - option).abs() < 0.01,
+                        None,
+                        &speed_label(option),
+                        "",
+                    )
+                    .clicked()
+                    {
+                        let _ignored = mpv.set_property("speed", option);
+                        go(ui, id, Page::Main);
+                    }
+                }
+            });
+            hint(ui, "Fine steps with [ and ], larger with < and >.");
+        }
+        Page::Picture => {
+            if header(ui, "Picture", true) {
+                go(ui, id, Page::Main);
+            }
+            menu_card(ui, |ui| {
+                for (option, title, detail) in FITS {
+                    if menu_row(ui, option == video.fit, None, title, detail).clicked() {
+                        actions.push(PlayerAction::SetFit(option));
+                        go(ui, id, Page::Main);
+                    }
+                }
+            });
+        }
+        Page::AudioSync => {
+            if header(ui, "Audio sync", true) {
+                go(ui, id, Page::Main);
+            }
+            menu_card(ui, |ui| adjust_delay(ui, mpv, "audio-delay", "Sound"));
+            hint(
+                ui,
+                "Move the sound if voices and lips don't match. Kept for this video and the rest of its release.",
+            );
+        }
+        Page::Sleep => {
+            if header(ui, "Sleep timer", true) {
+                go(ui, id, Page::Main);
+            }
+            let chosen = sleep_choice_index(video.sleep);
+            menu_card(ui, |ui| {
+                for (index, (choice, title)) in sleep_choices().into_iter().enumerate() {
+                    if menu_row(ui, chosen == Some(index), None, &title, "").clicked() {
+                        actions.push(PlayerAction::SetSleepTimer(choice));
+                        go(ui, id, Page::Main);
+                    }
+                }
+            });
+            if let Some(note) = sleep_label(video.sleep, std::time::Instant::now()) {
+                hint(ui, &format!("Pauses {note}."));
+            }
+        }
+        Page::Intro => {
+            if header(ui, "Intro", true) {
+                go(ui, id, Page::Main);
+            }
+            intro_marker_rows(ui, video.intro_marker, status.position, actions);
+            hint(
+                ui,
+                "Mark where the opening starts and ends; Skip intro then shows in every episode.",
+            );
+        }
+        Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
+            header(ui, "Settings", false);
+            menu_card(ui, |ui| {
+                let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+                if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
+                    go(ui, id, Page::Speed);
+                }
+                let fit = FITS
+                    .iter()
+                    .find(|f| f.0 == video.fit)
+                    .map_or("Fit", |f| f.1);
+                if nav_row(ui, Icon::Scaling, "Picture", fit).clicked() {
+                    go(ui, id, Page::Picture);
+                }
+                let delay = mpv.get_property::<f64>("audio-delay").unwrap_or(0.0);
+                if nav_row(ui, Icon::AudioLines, "Audio sync", &delay_label(delay)).clicked() {
+                    go(ui, id, Page::AudioSync);
+                }
+                let sleep = sleep_label(video.sleep, std::time::Instant::now())
+                    .unwrap_or_else(|| "Off".to_owned());
+                if nav_row(ui, Icon::Moon, "Sleep timer", &sleep).clicked() {
+                    go(ui, id, Page::Sleep);
+                }
+                if video.live.is_none() {
+                    let intro = intro_label(video.marks.intro, video.intro_source);
+                    if nav_row(ui, Icon::SkipForward, "Intro", &intro).clicked() {
+                        go(ui, id, Page::Intro);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            menu_card(ui, |ui| {
+                if folded
+                    && action_row(ui, Icon::PictureInPicture2, "Mini-player", &["P"]).clicked()
+                {
+                    actions.push(PlayerAction::TogglePip);
+                    ui.close();
+                }
+                if action_row(ui, Icon::Pin, "Float on top", &["Shift", "P"]).clicked() {
+                    actions.push(PlayerAction::TogglePopOut);
+                    ui.close();
+                }
+                if action_row(ui, Icon::Camera, "Screenshot", &[]).clicked() {
+                    screenshot(mpv);
+                    ui.close();
+                }
+                if action_row(ui, Icon::Keyboard, "Keyboard shortcuts", &["?"]).clicked() {
+                    toggle_shortcuts(ui.ctx());
+                    ui.close();
+                }
+            });
+        }
+    }
+}
+
+/// The Audio & subtitles menu.
+pub fn subtitles_menu(
+    ui: &mut Ui,
+    id: egui::Id,
+    video: &VideoFrame<'_>,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let mpv = video.mpv;
+    let (style, own) = video.subtitles;
+    match page(ui, id) {
+        Page::SubtitleTiming => {
+            if header(ui, "Subtitle timing", true) {
+                go(ui, id, Page::Main);
+            }
+            menu_card(ui, |ui| adjust_delay(ui, mpv, "sub-delay", "Subtitles"));
+            hint(
+                ui,
+                "Z shows them earlier, X later. Kept for this video and the rest of its release.",
+            );
+        }
+        Page::SubtitleStyle => {
+            if header(ui, "Subtitle style", true) {
+                go(ui, id, Page::Main);
+            }
+            subtitle_look(ui, style, own, actions);
+        }
+        Page::SecondSubtitle => {
+            if header(ui, "Second subtitle", true) {
+                go(ui, id, Page::Main);
+            }
+            track_menu(ui, mpv, "sub", "secondary-sid");
+            hint(
+                ui,
+                "Shows at the top of the picture, with the first one at the bottom. Each title remembers it.",
+            );
+        }
+        _ => {
+            header(ui, "Audio & subtitles", false);
+            menu_heading(ui, "Audio");
+            track_menu(ui, mpv, "audio", "aid");
+            ui.add_space(6.0);
+            menu_heading(ui, "Subtitles");
+            track_menu(ui, mpv, "sub", "sid");
+            ui.add_space(8.0);
+            menu_card(ui, |ui| {
+                let second = showing_track(mpv, "sub", "secondary-sid");
+                if nav_row(
+                    ui,
+                    Icon::Captions,
+                    "Second subtitle",
+                    second.as_deref().unwrap_or("Off"),
+                )
+                .clicked()
+                {
+                    go(ui, id, Page::SecondSubtitle);
+                }
+                let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
+                if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
+                    go(ui, id, Page::SubtitleTiming);
+                }
+                let scope = if own { "This title" } else { "All titles" };
+                if nav_row(ui, Icon::Type, "Style", scope).clicked() {
+                    go(ui, id, Page::SubtitleStyle);
+                }
+                menu_divider(ui);
+                if action_row(ui, Icon::Search, "Search online", &[]).clicked() {
+                    actions.push(PlayerAction::SearchSubtitles);
+                    ui.close();
+                }
+                if action_row(ui, Icon::FolderOpen, "Load from file", &[]).clicked() {
+                    ui.close();
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
+                        .pick_file()
+                    {
+                        let _ignored = mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                    }
+                }
+            });
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the parts
+
+/// How the picture can fill the player.
+const FITS: [(torrent::library::VideoFit, &str, &str); 3] = [
+    (
+        torrent::library::VideoFit::Fit,
+        "Fit",
+        "Shows the whole picture",
+    ),
+    (
+        torrent::library::VideoFit::Fill,
+        "Fill",
+        "Fills the screen, cropping the edges",
+    ),
+    (
+        torrent::library::VideoFit::Stretch,
+        "Stretch",
+        "Fills the screen, stretching the picture",
+    ),
+];
+
+/// Height of a header, a link row and an action row.
+const ROW: f32 = 40.0;
+
+/// A page's title. Sub-pages get a back arrow, and the whole header goes back.
+/// Returns whether it was clicked.
+pub fn header(ui: &mut Ui, title: &str, back: bool) -> bool {
+    let sense = if back { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
+    let response = if back {
+        access::button(response, &format!("Back from {title}"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        access::name(response, egui::Role::Label, title)
+    };
+    let painter = ui.painter();
+    let mut left = rect.left() + 8.0;
+    if back {
+        if response.hovered() {
+            painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_white_alpha(12));
+        }
+        painter.text(
+            pos2(left + 8.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::ChevronLeft),
+            FontId::proportional(18.0),
+            Color32::WHITE,
+        );
+        left += 24.0;
+    }
+    painter.text(
+        pos2(left, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    ui.add_space(6.0);
+    response.clicked()
+}
+
+/// A row that opens a page: icon, name, its current value and a chevron.
+fn nav_row(ui: &mut Ui, icon: Icon, title: &str, value: &str) -> egui::Response {
+    let (rect, response) = row_frame(ui, icon, title, &format!("{title}: {value}"));
+    let painter = ui.painter();
+    let chevron = pos2(rect.right() - 16.0, rect.center().y);
+    painter.text(
+        chevron,
+        Align2::CENTER_CENTER,
+        icons::icon(Icon::ChevronRight),
+        FontId::proportional(15.0),
+        theme::MUTED,
+    );
+    painter.text(
+        pos2(chevron.x - 14.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        value,
+        FontId::proportional(13.0),
+        theme::MUTED,
+    );
+    response
+}
+
+/// A row that does something at once, with its keys on the right.
+fn action_row(ui: &mut Ui, icon: Icon, title: &str, keys: &[&str]) -> egui::Response {
+    let (rect, response) = row_frame(ui, icon, title, title);
+    keycaps(
+        ui.painter(),
+        rect.right() - 10.0,
+        rect.center().y,
+        keys,
+        Color32::from_white_alpha(10),
+    );
+    response
+}
+
+/// Allocates a link or action row and draws what they share: the hover wash,
+/// the icon and the name.
+fn row_frame(ui: &mut Ui, icon: Icon, title: &str, spoken: &str) -> (Rect, egui::Response) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let response = access::button(response, spoken).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let painter = ui.painter();
+    if hover > 0.0 {
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_SM,
+            Color32::from_white_alpha(alpha(14.0 * hover)),
+        );
+    }
+    painter.text(
+        pos2(rect.left() + 20.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(15.0),
+        Color32::from_white_alpha(210),
+    );
+    painter.text(
+        pos2(rect.left() + 42.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(14.0),
+        Color32::from_white_alpha(230),
+    );
+    (rect, response)
+}
+
+/// Draws keys as keycaps ending at `right`, centred on `mid`. Returns where the
+/// leftmost cap starts. The shortcuts sheet uses the same caps.
+pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fill: Color32) -> f32 {
+    let mut right = right;
+    for key in keys.iter().rev() {
+        let galley = painter.layout_no_wrap(
+            (*key).to_owned(),
+            FontId::proportional(12.0),
+            Color32::WHITE,
+        );
+        let cap = Rect::from_min_max(
+            pos2(right - (galley.size().x + 14.0).max(24.0), mid - 11.0),
+            pos2(right, mid + 11.0),
+        );
+        painter.rect_filled(cap, 6, fill);
+        painter.rect_stroke(
+            cap,
+            6,
+            Stroke::new(1.0, Color32::from_white_alpha(40)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(cap.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        right = cap.left() - 5.0;
+    }
+    right
+}
+
+/// A muted note under a page's controls.
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(text).size(12.0).color(theme::MUTED));
+    });
+}
+
+/// Every popup's frame, shared with the keyboard shortcuts sheet.
+pub fn panel_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL_FILL)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(theme::RADIUS_LG)
+        .inner_margin(egui::Margin::same(10))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 14],
+            blur: 36,
+            spread: 0,
+            color: Color32::from_black_alpha(150),
+        })
+}
+
+/// The fill of every player panel.
+pub const PANEL_FILL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246);
+
+// ---------------------------------------------------------------- labels (pure)
+
+/// "Normal" for 1×, else the speed such as "1.25×".
+fn speed_label(speed: f64) -> String {
+    if (speed - 1.0).abs() < 0.01 {
+        "Normal".to_owned()
+    } else {
+        format_speed(speed)
+    }
+}
+
+/// A timing offset as words: "In sync", "0.3 s earlier", "1.2 s later".
+pub fn delay_label(delay: f64) -> String {
+    if delay.abs() < 0.05 {
+        "In sync".to_owned()
+    } else if delay < 0.0 {
+        format!("{:.1} s earlier", -delay)
+    } else {
+        format!("{delay:.1} s later")
+    }
+}
+
+/// When the sleep timer will pause, as words, or `None` when it's off.
+fn sleep_label(sleep: SleepTimer, now: std::time::Instant) -> Option<String> {
+    match sleep {
+        SleepTimer::Off => None,
+        SleepTimer::EndOfVideo => Some("at the end of this video".to_owned()),
+        SleepTimer::At(_) => sleep.minutes_left(now).map(|m| format!("in {m} min")),
+    }
+}
+
+/// The sleep timer's choices, in menu order.
+fn sleep_choices() -> Vec<(SleepChoice, String)> {
+    let mut list = vec![(SleepChoice::Off, "Off".to_owned())];
+    list.extend(
+        CHOICES
+            .iter()
+            .map(|&m| (SleepChoice::Minutes(m), format!("{m} minutes"))),
+    );
+    list.push((SleepChoice::EndOfVideo, "End of this video".to_owned()));
+    list
+}
+
+/// Which choice is ticked: Off, End of video, or none for a running countdown
+/// (its time left shows under the list instead).
+const fn sleep_choice_index(sleep: SleepTimer) -> Option<usize> {
+    match sleep {
+        SleepTimer::Off => Some(0),
+        SleepTimer::EndOfVideo => Some(CHOICES.len() + 1),
+        SleepTimer::At(_) => None,
+    }
+}
+
+/// The Intro row's detail: where the opening's times came from.
+fn intro_label(intro: Option<(f64, f64)>, source: Option<torrent::player::IntroSource>) -> String {
+    use torrent::player::IntroSource;
+    match (intro, source) {
+        (Some((from, to)), Some(source)) => {
+            let by = match source {
+                IntroSource::Chapters => "Chapters",
+                IntroSource::IntroDb => "IntroDB",
+                IntroSource::Marker => "Yours",
+            };
+            format!(
+                "{by} · {} – {}",
+                theme::format_time(from),
+                theme::format_time(to)
+            )
+        }
+        _ => "Not found".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speeds_read_as_words() {
+        assert_eq!(speed_label(1.0), "Normal");
+        assert_eq!(speed_label(1.25), "1.25×");
+        assert_eq!(speed_label(0.5), "0.5×");
+        assert!(SPEEDS.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn delays_read_as_words() {
+        assert_eq!(delay_label(0.0), "In sync");
+        assert_eq!(delay_label(0.04), "In sync");
+        assert_eq!(delay_label(-0.3), "0.3 s earlier");
+        assert_eq!(delay_label(1.2), "1.2 s later");
+    }
+
+    #[test]
+    fn sleep_menu_ticks_the_right_choice() {
+        let now = std::time::Instant::now();
+        let choices = sleep_choices();
+        assert_eq!(choices.len(), CHOICES.len() + 2);
+        assert_eq!(sleep_choice_index(SleepTimer::Off), Some(0));
+        let end = sleep_choice_index(SleepTimer::EndOfVideo).unwrap_or_default();
+        assert_eq!(choices[end].0, SleepChoice::EndOfVideo);
+        assert_eq!(sleep_choice_index(SleepTimer::minutes(30, now)), None);
+        assert_eq!(sleep_label(SleepTimer::Off, now), None);
+        assert_eq!(
+            sleep_label(SleepTimer::minutes(30, now), now).as_deref(),
+            Some("in 30 min")
+        );
+    }
+}

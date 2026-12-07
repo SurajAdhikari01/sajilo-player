@@ -18,7 +18,9 @@ mod library;
 mod playback;
 mod prewarm;
 mod race;
+mod skip;
 mod streams;
+mod sync;
 mod view;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -115,6 +117,8 @@ enum CatalogReply {
     /// A subtitle found by itself for the video playing as the token says: a
     /// path or link and what it is, or nothing suitable.
     AutoSubtitle(String, anyhow::Result<Option<(String, SubtitleHit)>>),
+    /// Intro, recap and credits times for a title's video key.
+    SkipSegments(String, String, anyhow::Result<crate::skipdb::Segments>),
     IptvLoaded(crate::iptv::Catalog, Vec<(String, String)>),
     IptvProbed(Vec<(String, bool)>),
     Cast(cast::CastReply),
@@ -253,6 +257,7 @@ pub async fn run(
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
+        skip_asked: HashSet::new(),
         grab_tried: HashMap::new(),
         refreshing: None,
         last_grab_check: Instant::now(),
@@ -372,6 +377,8 @@ struct Controller {
     notice: Option<Notice>,
     /// Videos subtitles were already looked for this run, by playing token.
     auto_subtitled: HashSet<String>,
+    /// Videos whose skip times were asked for this run, by title id and key.
+    skip_asked: HashSet<(String, String)>,
     /// Episodes of followed series looked for lately, by title id and video key.
     grab_tried: HashMap<(String, String), Instant>,
     /// The followed series whose episode list is being refreshed.
@@ -642,6 +649,7 @@ impl Controller {
                 self.last_space_check = None;
             }
             Command::StopPlayback => {
+                self.leave_playing();
                 self.cancel_race();
                 self.pending_seek_after_start = None;
                 self.mid_stall_since = None;
@@ -1155,6 +1163,9 @@ impl Controller {
             }
             CatalogReply::SubtitleSearch(found) => self.on_subtitle_results(found),
             CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
+            CatalogReply::SkipSegments(title, key, found) => {
+                self.on_skip_segments(&title, key, found);
+            }
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
             CatalogReply::RaceHandle {
                 race_id,

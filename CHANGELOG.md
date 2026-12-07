@@ -5,6 +5,105 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+### Changed
+
+- Player menus rebuilt as two consistent menus. **Audio & subtitles** holds
+  the audio and subtitle tracks, with Timing and Style pages, Search online and
+  Load from file. **Settings** holds Speed, Picture, Audio sync, Sleep timer
+  and Intro, each showing its current value, plus Mini-player, Float on top,
+  Screenshot and Keyboard shortcuts. The control bar drops from ten buttons to
+  six, and every menu shares one width, header, row height and card style.
+- **Watched when you move on, not at 90%.** An episode is marked watched when
+  you leave it (switch episode, press Next or Skip credits, stop, close the
+  player, or reach the end) and only if you were in its end credits. The
+  credits come from the file's chapters or IntroDB, else the last 5%. Nothing
+  is marked while it plays, so "Watched" no longer appears early. The
+  "Counts as watched at" setting is gone.
+- **Continue watching** is one row instead of Continue watching plus Next up:
+  wide cards with the episode's own picture, progress inside the picture,
+  "S6 E13 · Name" and the time left. A click plays it, the ✕ on hover
+  removes it from the row, and right-click has "Go to show".
+- **Episodes:** in the player's menu, a blue ring means not downloaded (it
+  fills as it downloads), a green ring downloaded, and a tick watched,
+  instead of status text. Next to the player, the Episodes button opens the
+  side panel, whose rows, season header and season arrows were redrawn.
+- The Intro row in the player's Settings says where the intro came from
+  (chapters, IntroDB or yours). IntroDB now comes before your own marker, so
+  the marker only fills in for episodes IntroDB doesn't know.
+- A Home button in the player page's top bar, a tidier Cast menu, the same
+  header spacing in every player menu, and a thinner, quieter scroll bar.
+
+### Added
+
+- Audio sync (audio delay) in Settings, and 0.25× speed.
+- **Skip intro for most episodes:** when a file's chapters don't mark the
+  intro, recap or credits, Sajilo looks them up on
+  [IntroDB](https://introdb.app) by IMDb id and episode. The file's chapters
+  still come first and your own intro marker fills in after, and times that don't fit the
+  file are ignored. Answers are cached for 30 days. You can turn this off with
+  Settings → Playback → "Look up intros online".
+- "Skip intros automatically" (off by default) jumps past intros and recaps
+  without a click.
+- **Next-episode countdown:** once the credits start, the Next episode card
+  counts down ("Next episode in 8") and plays it. Click anywhere else on the
+  video to keep watching the credits. Pausing holds the countdown. Choose Off,
+  5, 10 (default) or 15 seconds in Settings → Playback.
+- **Second subtitle:** show two subtitle languages at once, one at the top and
+  one at the bottom (Audio & subtitles → Second subtitle). Each title remembers
+  it for its next episodes, like the first track.
+- **Remembered sync:** subtitle timing and audio sync are kept for each video,
+  and carry on to the other episodes of the same release. Other videos start
+  at zero instead of inheriting the last video's offsets.
+- **Jump length:** choose 5, 10 (default), 15 or 30 seconds for J, L and the
+  round jump buttons in Settings → Playback. The number on the buttons and the
+  shortcuts list follow it. The arrow keys still move 5 seconds.
+
+### Fixed
+
+Resume and seek audit. Each path was checked; these were wrong:
+
+- A film or episode played from an add-on link and left in its credits
+  resumed in the credits. All three ways of starting a video now share one
+  resume rule, and none resumes in the last 5%.
+- A video stopped in its last 5% without being marked watched (possible with
+  a high "watched at" setting) dropped the title from Continue watching. It
+  now offers the next episode.
+- Seeking into a part not downloaded yet froze the picture with no sign of
+  progress. A "Loading…" pill now shows once a seek takes longer than 0.4 s.
+- While casting, a TV reporting 0:00 (loading, or after it stops) wiped the
+  saved position.
+
+Already correct and left alone: progress is saved every 2 seconds while
+playing and once more on quit, so a crash or sleep loses at most 2 seconds.
+Switching source and failing over resume from the saved position, and the
+mini-player uses the same playback as the full player.
+
+Speed and window fixes:
+
+- Continuing a series could take 15 to 25 seconds to start. Deleting a
+  watched episode also threw away the torrent piece it shares with the next
+  one, so the next episode's first megabytes downloaded again, and on exFAT
+  drives (no sparse files) writing them first refilled the deleted episode
+  with 1.4 GB of zeros. A watched episode now stays on disk until the episode
+  sharing its piece is watched too.
+- Dragging along the seek bar sent a frame-exact seek every frame, and they
+  piled up. Dragging now makes quick keyframe seeks at most 10 times a second
+  and lands exactly where you let go.
+- Seek-bar previews come about 5 times faster, and the nearest ready frame
+  shows while the exact one loads.
+- Float on top from full screen left a black full-screen window with the video
+  in one corner. It now leaves full screen first, then floats.
+- The floating window has its own controls sized for it: back to the window,
+  close, jump back, play, jump forward, and the seek bar with times. Drag the
+  video to move the window; double-click to go back.
+- After a short page in a player menu, the menu stayed short and longer pages
+  spilled down over the control bar. Each menu now resizes to its page and
+  always opens above its button.
+- Continuing a video already on disk no longer covers the loading screen with
+  a huge spinning circle.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
@@ -179,5 +278,7 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SurajAdhikari01/sajilo-player/releases/tag/v0.1.0

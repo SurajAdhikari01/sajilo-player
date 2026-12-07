@@ -120,6 +120,32 @@ pub fn show(
                         row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
                             theme::switch(ui, &mut draft.autoplay_next);
                         });
+                        if draft.autoplay_next {
+                            divider(ui);
+                            row(ui, "Next episode countdown", "Once the credits start, count down and play the next episode. Click anywhere else on the video to stay.", |ui| {
+                                for (secs, label) in [(0, "Off"), (5, "5 s"), (10, "10 s"), (15, "15 s")] {
+                                    if theme::pill(ui, label, draft.next_countdown == secs).clicked() {
+                                        draft.next_countdown = secs;
+                                    }
+                                }
+                            });
+                        }
+                        divider(ui);
+                        row(ui, "Jump length", "How far J, L and the round arrow buttons move. The arrow keys always move 5 seconds.", |ui| {
+                            for (secs, label) in [(5, "5 s"), (10, "10 s"), (15, "15 s"), (30, "30 s")] {
+                                if theme::pill(ui, label, draft.jump_secs == secs).clicked() {
+                                    draft.jump_secs = secs;
+                                }
+                            }
+                        });
+                        divider(ui);
+                        row(ui, "Look up intros online", "Find intro, recap and credits times on IntroDB, a free community database, for files that don't mark them. Sends the episode's IMDb id.", |ui| {
+                            theme::switch(ui, &mut draft.skip_lookup);
+                        });
+                        divider(ui);
+                        row(ui, "Skip intros automatically", "Jump past intros and recaps without waiting for a click. Off shows a Skip button instead.", |ui| {
+                            theme::switch(ui, &mut draft.auto_skip);
+                        });
                         divider(ui);
                         row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
                             let mut episodes = draft.still_there_after as usize;
@@ -146,11 +172,6 @@ pub fn show(
                         divider(ui);
                         row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
                             theme::switch(ui, &mut draft.lan_streaming);
-                        });
-                        divider(ui);
-                        row(ui, "Counts as watched at", "After this much of an episode, it is marked watched.", |ui| {
-                            ui.label(RichText::new(format!("{:.0}%", draft.watched_threshold * 100.0)).size(14.0).strong());
-                            ui.add(egui::Slider::new(&mut draft.watched_threshold, 0.5..=1.0).show_value(false));
                         });
                         divider(ui);
                         row(

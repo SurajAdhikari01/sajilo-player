@@ -85,7 +85,7 @@ pub fn show(
             ui.add_space(left_pad);
             let stage_rect = Rect::from_min_size(ui.cursor().min, vec2(stage_w, stage_h));
             actions.extend(
-                player_view::show(ui, video, vec2(stage_w, stage_h), false, false)
+                player_view::show(ui, video, vec2(stage_w, stage_h), player_view::Place::Page)
                     .into_iter()
                     .map(Action::Video),
             );

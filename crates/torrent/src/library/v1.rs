@@ -193,6 +193,7 @@ pub fn migrate(
                 } else {
                     0
                 },
+                sync: None,
             };
             if progress == Progress::default() {
                 continue;

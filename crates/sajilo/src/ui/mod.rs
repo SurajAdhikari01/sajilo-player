@@ -12,6 +12,7 @@ mod home;
 pub mod icons;
 mod launch;
 mod library;
+mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
@@ -324,6 +325,8 @@ pub struct SajiloApp {
     window_made_fullscreen: bool,
     /// The window floats small on top of others, showing only the video.
     popped: Option<PopOut>,
+    /// Float on top was asked for in full screen: waiting for the window to leave it.
+    pop_out_pending: Option<Instant>,
     /// A `sajilo://watch` link waiting for its title to load, then to play.
     link_watch: Option<LinkWatch>,
     sleep: sleep::SleepTimer,
@@ -338,6 +341,8 @@ pub struct SajiloApp {
     back_stack: Vec<Screen>,
     forward_stack: Vec<Screen>,
     stats_for_nerds: bool,
+    /// Pending window close while macOS exits native full screen first.
+    closing: Option<Instant>,
 }
 
 impl SajiloApp {
@@ -394,6 +399,7 @@ impl SajiloApp {
             motion: Motion::default(),
             window_made_fullscreen: false,
             popped: None,
+            pop_out_pending: None,
             link_watch: None,
             sleep: sleep::SleepTimer::Off,
             still_there: sleep::StillThere::default(),
@@ -402,6 +408,7 @@ impl SajiloApp {
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
             stats_for_nerds: false,
+            closing: None,
         }
     }
 
@@ -475,11 +482,54 @@ impl SajiloApp {
     /// Floats the window small above other windows with just the video, or
     /// puts it back as it was.
     fn toggle_pop_out(&mut self, ctx: &egui::Context) {
-        if self.popped.is_some() {
+        if self.popped.is_some() || self.pop_out_pending.is_some() {
+            self.pop_out_pending = None;
             self.end_pop_out(ctx);
             return;
         }
+        let window_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         self.set_fullscreen(ctx, false);
+        if window_fullscreen {
+            // macOS animates out of full screen and ignores a resize meanwhile, which
+            // left a full-screen window with the video in one corner. Leave full
+            // screen first; the window floats once it has.
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.window_made_fullscreen = false;
+            self.pop_out_pending = Some(Instant::now());
+            return;
+        }
+        self.start_pop_out(ctx);
+    }
+
+    /// Floats the window once it has left full screen (or after a moment, if the
+    /// system never says so).
+    fn finish_pending_pop_out(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.pop_out_pending else {
+            return;
+        };
+        // The window says it left full screen as soon as it is asked to, while
+        // macOS still animates out; resizing then strands it in an empty black
+        // full-screen space. Wait until it no longer covers its screen.
+        let left = ctx.input(|i| {
+            let v = i.viewport();
+            let covers_monitor = match (v.outer_rect, v.monitor_size) {
+                (Some(rect), Some(monitor)) => {
+                    rect.width() >= monitor.x - 2.0 && rect.height() >= monitor.y - 2.0
+                }
+                _ => false,
+            };
+            v.fullscreen == Some(false) && !covers_monitor
+        });
+        let waited = since.elapsed();
+        if (left && waited >= Duration::from_millis(300)) || waited >= Duration::from_millis(2500) {
+            self.pop_out_pending = None;
+            self.start_pop_out(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    fn start_pop_out(&mut self, ctx: &egui::Context) {
         let (outer, inner, maximized) = ctx.input(|i| {
             let v = i.viewport();
             (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false))
@@ -978,6 +1028,8 @@ impl SajiloApp {
             Action::Video(PlayerAction::StopCast) => {
                 self.send(Command::StopCast);
             }
+            // The watch page opens its own episode panel; nothing reaches here.
+            Action::Video(PlayerAction::ToggleEpisodePanel) => {}
             Action::Video(PlayerAction::SwitchSource) => {
                 if let Screen::Title(id) = &self.screen {
                     let open_id = egui::Id::NULL.with(("watch-drawer-open", id));
@@ -1476,6 +1528,22 @@ impl SajiloApp {
                 .clicked()
             {
                 self.go_forward();
+            }
+            // The player page hides the sidebar: give it a way home.
+            if player_page
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new(icons::icon(Icon::House)).size(15.0))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(6)
+                            .min_size(vec2(26.0, 26.0)),
+                    )
+                    .on_hover_text("Home")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                self.go(Screen::Home);
             }
             ui.add_space(8.0);
             match &self.screen {
@@ -2804,11 +2872,40 @@ impl eframe::App for SajiloApp {
             );
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Stop playback and drop mpv GL render contexts while eframe's GL context is still alive.
+        self.launching = None;
+        let _ignored = self.commands.try_send(Command::ChooseStream);
+        let _ignored = self.commands.try_send(Command::StopPlayback);
+        self.video = None;
+        self.preview = None;
+    }
 }
 
 impl SajiloApp {
     fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // On macOS, closing an NSWindow while in native full screen can glitch the
+        // titlebar or fail to close the Space. Exit full screen first, then close.
+        if cfg!(target_os = "macos") {
+            let in_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if let Some(started) = self.closing {
+                if !in_fullscreen || started.elapsed() >= Duration::from_millis(900) {
+                    self.closing = None;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            } else if ctx.input(|i| i.viewport().close_requested()) && in_fullscreen {
+                self.closing = Some(Instant::now());
+                self.fullscreen = false;
+                self.window_made_fullscreen = false;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                ctx.request_repaint();
+            }
+        }
         ctx.request_repaint_after(Duration::from_millis(500));
         let mut snap = self.snapshot.borrow().clone();
         // A Kids profile sees only titles rated (or, unrated, a genre) for children.
@@ -3003,6 +3100,7 @@ impl SajiloApp {
             _ => None,
         };
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
+            player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
             let keys = player_view::handle_keys(&ctx, mpv);
             if keys.toggle_fullscreen {
                 self.set_fullscreen(&ctx, !self.fullscreen);
@@ -3042,6 +3140,7 @@ impl SajiloApp {
             self.end_pop_out(&ctx);
         }
         self.return_from_main_screen(&ctx);
+        self.finish_pending_pop_out(&ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open {
             if self.popped.is_some() {
                 self.end_pop_out(&ctx);
@@ -3232,8 +3331,16 @@ impl SajiloApp {
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
                                 wheel_volume: snap.settings.wheel_volume,
+                                episode_panel: false,
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
+                                intro_source: snap.intro_source,
+                                auto_skip: snap.settings.auto_skip,
+                                next_countdown: if snap.settings.autoplay_next {
+                                    snap.settings.next_countdown
+                                } else {
+                                    0
+                                },
                                 transfer: playing_transfer,
                             });
                             watch_view::show(
@@ -3275,8 +3382,16 @@ impl SajiloApp {
                             loading_state: snap.loading_state.as_ref(),
                             stats_for_nerds: self.stats_for_nerds,
                             wheel_volume: snap.settings.wheel_volume,
+                            episode_panel: false,
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
+                            intro_source: snap.intro_source,
+                            auto_skip: snap.settings.auto_skip,
+                            next_countdown: if snap.settings.autoplay_next {
+                                snap.settings.next_countdown
+                            } else {
+                                0
+                            },
                             transfer: playing_transfer,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
@@ -3372,8 +3487,16 @@ impl SajiloApp {
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
                                             wheel_volume: snap.settings.wheel_volume,
+                                            episode_panel: false,
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
+                                            intro_source: snap.intro_source,
+                                            auto_skip: snap.settings.auto_skip,
+                                            next_countdown: if snap.settings.autoplay_next {
+                                                snap.settings.next_countdown
+                                            } else {
+                                                0
+                                            },
                                             transfer: playing_transfer,
                                         });
                                     title_page::show(
@@ -3434,9 +3557,23 @@ impl SajiloApp {
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
                 wheel_volume: snap.settings.wheel_volume,
+                episode_panel: false,
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,
+                intro_source: snap.intro_source,
+                auto_skip: snap.settings.auto_skip,
+                next_countdown: if snap.settings.autoplay_next {
+                    snap.settings.next_countdown
+                } else {
+                    0
+                },
                 transfer: playing_transfer,
+            };
+            let place = match mode {
+                _ if self.popped.is_some() => player_view::Place::Floating,
+                VideoMode::Full => player_view::Place::Full,
+                VideoMode::Mini => player_view::Place::Mini,
+                VideoMode::Page => player_view::Place::Page,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)
@@ -3451,13 +3588,7 @@ impl SajiloApp {
                         );
                     }
                     ui.multiply_opacity(opacity);
-                    player_view::show(
-                        ui,
-                        &mut video,
-                        rect.size(),
-                        mode == VideoMode::Mini,
-                        mode == VideoMode::Full,
-                    )
+                    player_view::show(ui, &mut video, rect.size(), place)
                 });
             actions.extend(shown.inner.into_iter().map(Action::Video));
         }

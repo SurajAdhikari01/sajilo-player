@@ -589,6 +589,18 @@ impl Engine {
         }
     }
 
+    /// The pieces holding `file_id`, as a half-open range.
+    #[must_use]
+    pub fn piece_range(handle: &TorrentHandle, file_id: usize) -> Option<(u32, u32)> {
+        handle
+            .with_metadata(|meta| {
+                let range = meta.file_infos.get(file_id)?.piece_range.clone();
+                Some((range.start, range.end))
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Where the player last read in a file, in bytes from its start.
     #[must_use]
     pub fn read_head(&self, torrent_id: usize, file_id: usize) -> Option<u64> {
@@ -695,8 +707,20 @@ async fn forget_saved_pieces(
     ) else {
         return Ok(());
     };
-    let ranges = file_piece_ranges(&torrent, files)?;
-    if forget_pieces(&mut bits, ranges) {
+    let (spans, piece_len) = file_spans(&torrent)?;
+    let folder = output_folder(state_dir, info_hash).await;
+    let mut on_disk = Vec::with_capacity(spans.len());
+    for span in &spans {
+        let len = match &folder {
+            Some(folder) => tokio::fs::metadata(folder.join(&span.path))
+                .await
+                .map_or(0, |m| m.len()),
+            None => 0,
+        };
+        on_disk.push(len);
+    }
+    let forget = pieces_to_forget(&spans, piece_len, files, &on_disk);
+    if forget_pieces(&mut bits, forget.into_iter().map(|p| p..p + 1)) {
         tokio::fs::write(&map_path, &bits)
             .await
             .with_context(|| format!("writing {}", map_path.display()))?;
@@ -709,21 +733,86 @@ async fn forget_saved_pieces(
     Ok(())
 }
 
-/// The pieces each of `files` spans, from a `.torrent`'s bytes.
-fn file_piece_ranges(torrent: &[u8], files: &BTreeSet<usize>) -> anyhow::Result<Vec<Range<u32>>> {
+/// Where a torrent's files are, from librqbit's saved session.
+async fn output_folder(state_dir: &Path, info_hash: &str) -> Option<PathBuf> {
+    let json = tokio::fs::read(state_dir.join("session.json")).await.ok()?;
+    let session: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    session
+        .get("torrents")?
+        .as_object()?
+        .values()
+        .find(|t| t.get("info_hash").and_then(|h| h.as_str()) == Some(info_hash))?
+        .get("output_folder")?
+        .as_str()
+        .map(PathBuf::from)
+}
+
+/// One file of a torrent laid out in its pieces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSpan {
+    /// Relative to the torrent's folder.
+    path: PathBuf,
+    /// Byte offset in the torrent seen as one blob.
+    offset: u64,
+    len: u64,
+    pieces: Range<u32>,
+}
+
+/// Every file of a `.torrent` (from its bytes) and its piece length.
+fn file_spans(torrent: &[u8]) -> anyhow::Result<(Vec<FileSpan>, u64)> {
     let meta = librqbit::torrent_from_bytes(torrent)
         .map_err(|e| anyhow::anyhow!("reading the .torrent: {e}"))?;
+    let piece_len = u64::from(meta.info.data.piece_length);
     let info = meta
         .info
         .data
         .validate()
         .map_err(|e| anyhow::anyhow!("reading the .torrent's files: {e}"))?;
-    Ok(info
+    let spans = info
         .iter_file_details_ext()
-        .enumerate()
-        .filter(|(i, _)| files.contains(i))
-        .map(|(_, f)| f.pieces)
-        .collect())
+        .map(|f| FileSpan {
+            path: f.details.filename.to_pathbuf(),
+            offset: f.offset,
+            len: f.details.len,
+            pieces: f.pieces,
+        })
+        .collect();
+    Ok((spans, piece_len))
+}
+
+/// The pieces of the `deleted` files whose bytes are gone, given each file's
+/// length on disk (`on_disk`, by file index).
+///
+/// A piece a deleted file shares with a kept one stays when the deleted file
+/// still holds its part of it: that happens when the piece was downloaded
+/// again for the kept file after the deletion. Clearing it every start made
+/// the kept episode fetch its first megabytes from peers each launch, and
+/// stream instead of playing from disk.
+fn pieces_to_forget(
+    spans: &[FileSpan],
+    piece_len: u64,
+    deleted: &BTreeSet<usize>,
+    on_disk: &[u64],
+) -> BTreeSet<u32> {
+    let mut forget = BTreeSet::new();
+    for (index, span) in spans.iter().enumerate() {
+        if !deleted.contains(&index) {
+            continue;
+        }
+        let have = on_disk.get(index).copied().unwrap_or(0);
+        for piece in span.pieces.clone() {
+            let shared = spans.iter().enumerate().any(|(other, s)| {
+                other != index && !deleted.contains(&other) && s.pieces.contains(&piece)
+            });
+            // This file's part of the piece ends here, counted from its start.
+            let piece_end = (u64::from(piece) + 1) * piece_len;
+            let part_end = piece_end.min(span.offset + span.len) - span.offset;
+            if !(shared && have >= part_end) {
+                forget.insert(piece);
+            }
+        }
+    }
+    forget
 }
 
 /// Clears `ranges` of pieces in a most-significant-bit-first bitfield. Pieces a
@@ -843,6 +932,37 @@ mod tests {
         // Already clear: nothing changes.
         assert!(!forget_pieces(&mut bits, std::iter::once(4..8)));
         assert!(!forget_pieces(&mut bits, std::iter::empty()));
+    }
+
+    #[test]
+    fn keeps_a_shared_piece_downloaded_again_after_its_file_was_deleted() {
+        // Three 25-byte files in 10-byte pieces: 0 is 0..3, 1 is 2..5, 2 is 5..8.
+        let span = |offset: u64| FileSpan {
+            path: PathBuf::new(),
+            offset,
+            len: 25,
+            pieces: u32::try_from(offset / 10).unwrap_or(0)
+                ..u32::try_from((offset + 25).div_ceil(10)).unwrap_or(0),
+        };
+        let spans = [span(0), span(25), span(50)];
+        let deleted: BTreeSet<usize> = [0].into();
+        // File 0 emptied: all its pieces go, the one shared with 1 too.
+        assert_eq!(
+            pieces_to_forget(&spans, 10, &deleted, &[0, 25, 25]),
+            [0, 1, 2].into()
+        );
+        // File 0 refilled up to its end by downloading piece 2 again for file 1:
+        // piece 2 stays.
+        assert_eq!(
+            pieces_to_forget(&spans, 10, &deleted, &[25, 25, 25]),
+            [0, 1].into()
+        );
+        // Both neighbours deleted: nothing left to keep a piece for.
+        let both: BTreeSet<usize> = [0, 1].into();
+        assert_eq!(
+            pieces_to_forget(&spans, 10, &both, &[25, 25, 25]),
+            [0, 1, 2, 3, 4].into()
+        );
     }
 
     #[test]

@@ -84,7 +84,7 @@ pub fn up_next(title: &Title, order: &[String]) -> Option<UpNext> {
     if latest.in_progress() {
         return Some(UpNext::Resume(key.clone()));
     }
-    if !latest.watched {
+    if !latest.finished() {
         return None;
     }
     let at = order.iter().position(|k| k == key)?;
@@ -134,6 +134,7 @@ mod tests {
                             position_secs,
                             duration_secs: 1_000.0,
                             last_watched_at,
+                            sync: None,
                         },
                     )
                 })
@@ -193,6 +194,20 @@ mod tests {
             Some(UpNext::Next("1:4".to_owned()))
         );
         assert_eq!(watched_count(&title, &order), 3);
+    }
+
+    #[test]
+    fn stopped_in_the_credits_moves_to_the_next_episode() {
+        // 1:2 stopped at 97% (length 1000) without being marked watched.
+        let title = series(
+            &[("1:1", true, 0.0, 10), ("1:2", false, 970.0, 20)],
+            &[(1, 1), (1, 2), (1, 3)],
+        );
+        let order = watch_order(&title, []);
+        assert_eq!(
+            up_next(&title, &order),
+            Some(UpNext::Next("1:3".to_owned()))
+        );
     }
 
     #[test]

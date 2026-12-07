@@ -910,6 +910,8 @@ pub struct Snapshot {
     pub private_session: bool,
     /// The viewer's own intro marker for the title playing.
     pub intro_marker: Option<(f64, f64)>,
+    /// Where the opening in `marks` came from.
+    pub intro_source: Option<crate::player::IntroSource>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1137,6 +1139,12 @@ impl Controller {
             .as_deref()
             .and_then(|id| self.library.title(id))
             .and_then(|t| t.intro_marker);
+        let (marks, intro_source) = crate::skipdb::combine(
+            crate::player::marks(&self.file.chapters, self.file.duration),
+            self.playing_segments().as_ref(),
+            intro_marker,
+            self.file.duration,
+        );
         let addons = self.addons_view();
         let tv = self.tv_view();
         let (settings_arc, discover_arc, addons_arc, tv_arc) = {
@@ -1187,8 +1195,8 @@ impl Controller {
                 self.addon_shelves.clone()
             },
             now_playing_direct: self.playing_direct.clone(),
-            marks: crate::player::marks(&self.file.chapters, self.file.duration)
-                .with_marker(intro_marker, self.file.duration),
+            marks,
+            intro_source,
             intro_marker,
             private_session: self.private.is_some(),
             lab,

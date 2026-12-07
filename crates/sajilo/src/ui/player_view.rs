@@ -8,6 +8,7 @@ use libmpv2::Mpv;
 
 use super::access;
 use super::icons::{self, Icon};
+use super::player_menu;
 use super::theme::{self, ACCENT};
 
 /// What the viewer asked the player to do that the app must handle.
@@ -52,6 +53,8 @@ pub enum PlayerAction {
     StopCast,
     /// Open the Streams drawer to switch to another source.
     SwitchSource,
+    /// Show or hide the episode panel beside the player.
+    ToggleEpisodePanel,
 }
 
 /// A sleep timer picked in the More menu.
@@ -104,10 +107,19 @@ pub struct VideoFrame<'a> {
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// The page beside the player has an episode panel: the Episodes button
+    /// toggles it instead of opening its own menu.
+    pub episode_panel: bool,
     /// The sleep timer as set.
     pub sleep: super::sleep::SleepTimer,
     /// The viewer's own intro marker for this title.
     pub intro_marker: Option<(f64, f64)>,
+    /// Where the opening being skipped came from.
+    pub intro_source: Option<torrent::player::IntroSource>,
+    /// Skip intros and recaps without waiting for a click.
+    pub auto_skip: bool,
+    /// Seconds the Next episode card counts down from; 0 for no countdown.
+    pub next_countdown: u32,
     /// How the playing torrent is doing, for Stats for nerds.
     pub transfer: Option<super::stats::Transfer>,
 }
@@ -140,9 +152,13 @@ pub struct DrawerEpisode {
 }
 
 /// Playback state read from mpv each frame.
-struct Status {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent mpv flags read each frame"
+)]
+pub(super) struct Status {
     paused: bool,
-    position: f64,
+    pub(super) position: f64,
     duration: f64,
     cached_until: f64,
     volume: f64,
@@ -151,6 +167,8 @@ struct Status {
     buffering_pct: i64,
     /// Playback speed, 1.0 normally.
     speed: f64,
+    /// A seek is still finding its spot (fetching it, for a torrent).
+    seeking: bool,
 }
 
 impl Status {
@@ -172,20 +190,106 @@ impl Status {
             buffering_pct: mpv
                 .get_property::<i64>("cache-buffering-state")
                 .unwrap_or(0),
+            seeking: mpv.get_property("seeking").unwrap_or(false),
         }
     }
 }
 
-/// Draws the video in `size` and its controls. `compact` is the corner mini player.
+/// How long a seek runs before "Loading…" shows, in seconds: quick seeks
+/// within what is downloaded don't flash it.
+const SLOW_SEEK_SECS: f64 = 0.4;
+
+/// Whether a seek that started at `since` (if one is running) has taken long
+/// enough to say so.
+fn seek_is_slow(since: Option<f64>, now: f64) -> bool {
+    since.is_some_and(|started| now - started >= SLOW_SEEK_SECS)
+}
+
+/// Tracks when the running seek began; true once it is slow.
+fn slow_seek(ui: &Ui, seeking: bool) -> bool {
+    let id = egui::Id::NULL.with("player-seek-started");
+    let now = ui.input(|i| i.time);
+    let since = ui.ctx().data_mut(|d| {
+        if seeking {
+            Some(*d.get_temp_mut_or_insert_with(id, || now))
+        } else {
+            d.remove::<f64>(id);
+            None
+        }
+    });
+    if since.is_some() {
+        // No new frames arrive while seeking: keep checking.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    seek_is_slow(since, now)
+}
+
+/// "Loading…" over the last frame while a seek fetches its spot.
+fn loading_pill(ui: &mut Ui, rect: Rect, compact: bool) {
+    ui.painter()
+        .rect_filled(rect, 0, Color32::from_black_alpha(51));
+    if compact {
+        let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
+        ui.place(
+            spinner,
+            egui::Spinner::new().size(44.0).color(Color32::WHITE),
+        );
+        return;
+    }
+    let pill = Rect::from_center_size(rect.center(), vec2(132.0, 36.0));
+    ui.painter()
+        .rect_filled(pill, 18, Color32::from_black_alpha(200));
+    let spinner =
+        Rect::from_center_size(pos2(pill.left() + 24.0, pill.center().y), vec2(16.0, 16.0));
+    ui.place(
+        spinner,
+        egui::Spinner::new().size(16.0).color(Color32::WHITE),
+    );
+    ui.painter().text(
+        pos2(pill.left() + 42.0, pill.center().y),
+        Align2::LEFT_CENTER,
+        "Loading…",
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+}
+
+/// Where the video is drawn, which decides its controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// On the title or TV page.
+    Page,
+    /// The corner mini player.
+    Mini,
+    /// Full screen.
+    Full,
+    /// The small window floating on top of other windows.
+    Floating,
+}
+
+/// Draws the video in `size` and its controls.
 pub fn show(
     ui: &mut Ui,
     video: &mut VideoFrame<'_>,
     size: Vec2,
-    compact: bool,
-    fullscreen: bool,
+    place: Place,
 ) -> Vec<PlayerAction> {
+    let compact = place == Place::Mini;
+    let fullscreen = place == Place::Full;
+    // The floating window is small: it gets its own controls and no prompts.
+    let small = compact || place == Place::Floating;
     let mut actions = Vec::new();
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let sense = if place == Place::Floating {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if place == Place::Floating && response.drag_started() {
+        // The floating window has no room for a title bar: drag the video to move it.
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
     video.slot.set(Some(rect));
     if video.floating {
         return actions;
@@ -268,6 +372,9 @@ pub fn show(
             }
         });
     }
+    if !status.waiting && slow_seek(ui, status.seeking) && video.texture.is_some() {
+        loading_pill(ui, rect, compact);
+    }
     if video.stats_for_nerds && !compact {
         if let Some(state) = video.loading_state {
             super::launch::paint_stats_for_nerds(ui, rect, state);
@@ -277,10 +384,10 @@ pub fn show(
     }
 
     if response.double_clicked() {
-        actions.push(if compact {
-            PlayerAction::Expand
-        } else {
-            PlayerAction::ToggleFullscreen
+        actions.push(match place {
+            Place::Mini => PlayerAction::Expand,
+            Place::Floating => PlayerAction::TogglePopOut,
+            Place::Page | Place::Full => PlayerAction::ToggleFullscreen,
         });
     } else if response.clicked() && !compact {
         toggle_pause(mpv, status.paused);
@@ -297,7 +404,12 @@ pub fn show(
     let opacity =
         ui.ctx()
             .animate_bool_with_time(ui.scope_id().with("controls"), show_controls, 0.2);
-    lift_subtitles(ui, mpv, rect, if compact { 0.0 } else { opacity });
+    let lift = match place {
+        Place::Mini => 0.0,
+        Place::Floating => FLOAT_BAR,
+        Place::Page | Place::Full => 110.0,
+    };
+    lift_subtitles(ui, mpv, rect, lift * opacity);
     // What N and S may do this frame; the prompts below fill in the intro.
     ui.ctx().data_mut(|d| {
         d.insert_temp(next_available_id(), video.has_next && !compact);
@@ -306,10 +418,20 @@ pub fn show(
     if !compact && video.wheel_volume && response.hovered() && !egui::Popup::is_any_open(ui.ctx()) {
         wheel_volume(ui, mpv, &status);
     }
-    if !compact && video.has_next && !video.moving {
-        next_episode_prompt(ui, rect, video.marks, &status, opacity, &mut actions);
+    if !small && video.has_next && !video.moving {
+        let prompt = NextPrompt {
+            marks: video.marks,
+            countdown: video.next_countdown,
+        };
+        next_episode_prompt(ui, rect, prompt, &status, opacity, &mut actions);
     }
-    if !compact && !video.moving {
+    if video.auto_skip
+        && !video.moving
+        && let Some(end) = auto_skip_target(video.marks, status.position)
+    {
+        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
+    }
+    if !small && !video.moving {
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 intro_available_id(),
@@ -348,6 +470,8 @@ pub fn show(
     controls.multiply_opacity(opacity);
     if compact {
         compact_controls(&controls, rect, mpv, &status, &mut actions);
+    } else if place == Place::Floating {
+        float_controls(&controls, rect, video, &status, &mut actions);
     } else {
         full_controls(
             &mut controls,
@@ -517,8 +641,8 @@ fn full_controls(
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        10.0 + list_slots,
         5.0 + list_slots,
+        4.0 + list_slots,
         &time_widths,
     );
 
@@ -529,11 +653,22 @@ fn full_controls(
     let play = Rect::from_center_size(transport.center(), vec2(row, row));
     let forward = Rect::from_center_size(pos2(transport.right() - 26.0, y), vec2(40.0, 40.0));
     let now = ui.input(|i| i.time);
+    let jump = jump_secs(ui.ctx());
     for (rect, icon, tip, secs) in [
-        (back, Icon::RotateCcw, "Back 10 seconds (J)", -JUMP_SECS),
-        (forward, Icon::RotateCw, "Forward 10 seconds (L)", JUMP_SECS),
+        (
+            back,
+            Icon::RotateCcw,
+            format!("Back {jump} seconds (J)"),
+            -jump,
+        ),
+        (
+            forward,
+            Icon::RotateCw,
+            format!("Forward {jump} seconds (L)"),
+            jump,
+        ),
     ] {
-        if jump_button(ui, rect, icon, tip).clicked() {
+        if jump_button(ui, rect, icon, &tip, jump).clicked() {
             seek_relative(mpv, secs);
             note_skip(ui.ctx(), secs > 0.0, secs.abs(), now);
         }
@@ -629,10 +764,10 @@ fn full_controls(
         }
     }
 
-    // Right group, laid out from the right edge: full screen, then (or folded into
-    // More) mini-player, subtitles, audio, picture fit, speed, screenshot and
-    // shortcuts, then cast and the episodes or channels.
-    let slots = if fit.fold { 5.0 } else { 10.0 } + list_slots;
+    // Right group, laid out from the right edge: full screen, Settings, the
+    // mini-player (folded into Settings when narrow), Audio & subtitles, cast,
+    // then the episodes or channels.
+    let slots = if fit.fold { 4.0 } else { 5.0 } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -658,22 +793,28 @@ fn full_controls(
     }
 
     let menu_height = (rect.height() - 160.0).max(160.0);
-    // More holds the sleep timer and intro marker always, and on a narrow
-    // window the buttons that folded away too.
-    let more = icon_button(ui, next_slot(), Icon::Ellipsis, "More");
-    popup(&more, 320.0)
+    // Settings: speed, picture, audio sync, sleep timer, intro, and the window
+    // actions (with the mini-player too when the bar is narrow).
+    let settings = icon_button(ui, next_slot(), Icon::Settings, "Settings");
+    let settings_page = settings.id.with("page");
+    let shown = popup(&settings, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| more_menu(ui, video, status, fit.fold, actions));
+            menu_scroll(ui, menu_height).show(ui, |ui| {
+                player_menu::settings_menu(ui, settings_page, video, status, fit.fold, actions);
+            });
         });
+    menu_settled(ui.ctx(), shown.as_ref());
+    if shown.is_none() {
+        player_menu::reset(ui, settings_page);
+    }
+
     if !fit.fold {
         let pip = icon_button(
             ui,
             next_slot(),
             Icon::PictureInPicture2,
-            "Mini-Player (P)\nShift-click to float on top (Shift P)",
+            "Mini-player (P)\nShift-click to float on top (Shift P)",
         );
         if pip.clicked() {
             if ui.input(|i| i.modifiers.shift) {
@@ -684,73 +825,24 @@ fn full_controls(
         }
     }
 
-    let subs = icon_button(ui, next_slot(), Icon::Captions, "Subtitles");
-    // Stays open while adjusting timing or sliders; closes on a click outside or Esc.
-    popup(&subs, MENU_WIDTH)
+    // Audio & subtitles: tracks, then timing and style pages.
+    let subs = icon_button(ui, next_slot(), Icon::Captions, "Audio & subtitles");
+    let subs_page = subs.id.with("page");
+    let shown = popup(&subs, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| subtitle_menu(ui, video, actions));
-        });
-
-    let audio = icon_button(ui, next_slot(), Icon::AudioLines, "Audio track");
-    popup(&audio, MENU_WIDTH).show(|ui| {
-        egui::ScrollArea::vertical()
-            .max_height(menu_height)
-            .show(ui, |ui| {
-                menu_title(ui, "Audio", None);
-                track_menu(ui, mpv, "audio");
+            menu_scroll(ui, menu_height).show(ui, |ui| {
+                player_menu::subtitles_menu(ui, subs_page, video, actions);
             });
-    });
-
-    if !fit.fold {
-        let picture = icon_button(ui, next_slot(), Icon::Scaling, "Picture size");
-        popup(&picture, 280.0).show(|ui| {
-            menu_title(ui, "Picture", None);
-            fit_choice(ui, video.fit, actions);
         });
-
-        let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-        let speed_rect = next_slot();
-        let speed_button = ui
-            .interact(speed_rect, ui.scope_id().with("speed"), Sense::click())
-            .on_hover_text("Playback speed ([ and ])")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if speed_button.hovered() {
-            ui.painter()
-                .circle_filled(speed_rect.center(), 18.0, Color32::from_white_alpha(28));
-        }
-        ui.painter().text(
-            speed_rect.center(),
-            Align2::CENTER_CENTER,
-            format_speed(speed),
-            FontId::proportional(14.0),
-            Color32::WHITE,
-        );
-        popup(&speed_button, 320.0).show(|ui| {
-            menu_title(ui, "Speed", None);
-            speed_choice(ui, mpv);
-        });
-
-        if icon_button(
-            ui,
-            next_slot(),
-            Icon::Camera,
-            "Screenshot to Pictures/Sajilo",
-        )
-        .clicked()
-        {
-            screenshot(mpv);
-        }
-        if icon_button(ui, next_slot(), Icon::CircleHelp, "Keyboard shortcuts (?)").clicked() {
-            toggle_shortcuts(ui.ctx());
-        }
+    menu_settled(ui.ctx(), shown.as_ref());
+    if shown.is_none() {
+        player_menu::reset(ui, subs_page);
     }
 
     let cast_btn = icon_button(ui, next_slot(), Icon::Cast, "Cast to TV or phone");
     let cast_open_id = cast_btn.id.with("cast-open");
-    let cast_shown = popup(&cast_btn, 300.0)
+    let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
@@ -760,6 +852,7 @@ fn full_controls(
             }
             cast_menu(ui, video.cast, actions);
         });
+    menu_settled(ui.ctx(), cast_shown.as_ref());
     if cast_shown.is_none() {
         ui.data_mut(|d| d.remove::<bool>(cast_open_id));
     }
@@ -768,52 +861,83 @@ fn full_controls(
         let list_rect = next_slot();
         let list = icon_button(ui, list_rect, Icon::ListVideo, "Episodes");
         next_download_ring(ui, list_rect, up_next(video.episodes));
-        let scrolled = list.id.with("scrolled");
-        let shown = popup(&list, EPISODE_MENU_WIDTH).show(|ui| {
-            episode_heading(ui, video.episodes);
-            let first = !ui.data(|d| d.get_temp::<bool>(scrolled).unwrap_or(false));
-            ui.data_mut(|d| d.insert_temp(scrolled, true));
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| episode_list(ui, video.episodes, first, actions));
-        });
-        if shown.is_none() {
-            ui.data_mut(|d| d.remove::<bool>(scrolled));
+        if video.episode_panel {
+            if list.clicked() {
+                actions.push(PlayerAction::ToggleEpisodePanel);
+            }
+        } else {
+            let scrolled = list.id.with("scrolled");
+            let season_id = scrolled.with("season");
+            let shown = popup(&list, EPISODE_MENU_WIDTH).show(|ui| {
+                let mut season = ui
+                    .data(|d| d.get_temp::<Option<u32>>(season_id))
+                    .unwrap_or_else(|| default_season(video.episodes));
+                let first = !ui.data(|d| d.get_temp::<bool>(scrolled).unwrap_or(false));
+                ui.data_mut(|d| d.insert_temp(scrolled, true));
+                let changed = episode_heading(ui, video.episodes, &mut season);
+                ui.data_mut(|d| d.insert_temp(season_id, season));
+                // The list gets its own area under the heading, so rows never scroll
+                // beneath it.
+                let list_height = (menu_height - EPISODE_HEADING).max(120.0);
+                let width = ui.available_width();
+                ui.allocate_ui(vec2(width, list_height), |ui| {
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt(("episodes", season))
+                        .max_height(list_height);
+                    // Open on the episode playing, or the first one not watched, in the
+                    // middle of the list.
+                    if (first || changed)
+                        && let Some(index) = episode_scroll_index(video.episodes, season)
+                    {
+                        #[expect(clippy::cast_precision_loss, reason = "a season is short")]
+                        let top = index as f32 * (EPISODE_ROW + 2.0);
+                        let offset = top - (list_height - EPISODE_ROW) / 2.0;
+                        scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+                    }
+                    menu_card(ui, |ui| {
+                        scroll.show(ui, |ui| episode_list(ui, video.episodes, season, actions));
+                    });
+                });
+            });
+            menu_settled(ui.ctx(), shown.as_ref());
+            if shown.is_none() {
+                ui.data_mut(|d| {
+                    d.remove::<bool>(scrolled);
+                    d.remove::<Option<u32>>(season_id);
+                });
+            }
         }
     } else if let Some((current_ch, channels)) = video.live
         && !channels.is_empty()
     {
         let ch_btn = icon_button(ui, next_slot(), Icon::Tv, "Switch channel");
-        popup(&ch_btn, 340.0).show(|ui| {
-            menu_title(ui, "Channels", None);
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| {
-                    menu_card(ui, |ui| {
-                        for ch in channels.iter().filter(|c| !c.offline).take(100) {
-                            let detail = if ch.country_code.is_empty() {
-                                ch.categories.first().cloned().unwrap_or_default()
-                            } else {
-                                ch.country_code.clone()
-                            };
-                            if menu_row(ui, ch.id == current_ch.id, None, &ch.name, &detail)
-                                .clicked()
-                            {
-                                actions.push(PlayerAction::PlayChannel(ch.id.clone()));
-                                ui.close();
-                            }
+        popup(&ch_btn, player_menu::PANEL_WIDTH).show(|ui| {
+            player_menu::header(ui, "Channels", false);
+            menu_scroll(ui, menu_height).show(ui, |ui| {
+                menu_card(ui, |ui| {
+                    for ch in channels.iter().filter(|c| !c.offline).take(100) {
+                        let detail = if ch.country_code.is_empty() {
+                            ch.categories.first().cloned().unwrap_or_default()
+                        } else {
+                            ch.country_code.clone()
+                        };
+                        if menu_row(ui, ch.id == current_ch.id, None, &ch.name, &detail).clicked() {
+                            actions.push(PlayerAction::PlayChannel(ch.id.clone()));
+                            ui.close();
                         }
-                    });
+                    }
                 });
+            });
         });
     }
 }
 
-/// Width of the capsule holding back 10 s, play and forward 10 s.
+/// Width of the capsule holding jump back, play and jump forward.
 const PLAY_GROUP: f32 = 136.0;
 
-/// A circular-arrow button with "10" inside it, for jumping back or forward.
-fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
+/// A circular-arrow button with the jump length inside it, for jumping back or
+/// forward.
+fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(tip), Sense::click())
         .on_hover_text(tip)
@@ -839,7 +963,7 @@ fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
     ui.painter().text(
         rect.center() + vec2(0.0, 0.5),
         Align2::CENTER_CENTER,
-        "10",
+        format!("{secs}"),
         FontId::proportional(8.5),
         Color32::WHITE,
     );
@@ -918,7 +1042,7 @@ fn time_texts(video: &VideoFrame<'_>, status: &Status) -> Vec<String> {
 }
 
 /// Opens or closes the keyboard shortcuts sheet.
-fn toggle_shortcuts(ctx: &egui::Context) {
+pub(super) fn toggle_shortcuts(ctx: &egui::Context) {
     let help_id = egui::Id::NULL.with("player-shortcuts-open");
     ctx.data_mut(|d| {
         let open = d.get_temp::<bool>(help_id).unwrap_or(false);
@@ -926,108 +1050,9 @@ fn toggle_shortcuts(ctx: &egui::Context) {
     });
 }
 
-/// The sleep timer, the intro marker and floating on top; on a narrow window
-/// also the buttons that folded away: speed, picture, mini-player, screenshot
-/// and shortcuts.
-fn more_menu(
-    ui: &mut Ui,
-    video: &VideoFrame<'_>,
-    status: &Status,
-    folded: bool,
-    actions: &mut Vec<PlayerAction>,
-) {
-    if folded {
-        menu_section(ui, Icon::Gauge, "Speed");
-        speed_choice(ui, video.mpv);
-        menu_section(ui, Icon::Scaling, "Picture");
-        fit_choice(ui, video.fit, actions);
-    }
-    menu_section(ui, Icon::Moon, "Sleep timer");
-    sleep_choice(ui, video.sleep, actions);
-    if video.live.is_none() {
-        menu_section(ui, Icon::SkipForward, "Intro");
-        intro_marker_rows(ui, video.intro_marker, status.position, actions);
-    }
-    ui.add_space(10.0);
-    menu_card(ui, |ui| {
-        if folded
-            && menu_row(ui, false, Some(Icon::PictureInPicture2), "Mini-Player", "P").clicked()
-        {
-            actions.push(PlayerAction::TogglePip);
-            ui.close();
-        }
-        if menu_row(ui, false, Some(Icon::Pin), "Float on top", "Shift P").clicked() {
-            actions.push(PlayerAction::TogglePopOut);
-            ui.close();
-        }
-        if folded
-            && menu_row(
-                ui,
-                false,
-                Some(Icon::Camera),
-                "Screenshot",
-                "Saved to Pictures/Sajilo",
-            )
-            .clicked()
-        {
-            screenshot(video.mpv);
-            ui.close();
-        }
-        if folded && menu_row(ui, false, Some(Icon::Keyboard), "Keyboard shortcuts", "?").clicked()
-        {
-            toggle_shortcuts(ui.ctx());
-            ui.close();
-        }
-    });
-}
-
-/// Off, a length in minutes, or the end of this video, as one segmented control.
-fn sleep_choice(ui: &mut Ui, sleep: super::sleep::SleepTimer, actions: &mut Vec<PlayerAction>) {
-    use super::sleep::{CHOICES, SleepTimer};
-    let mut labels = vec!["Off".to_owned()];
-    labels.extend(CHOICES.iter().map(|m| format!("{m}m")));
-    labels.push("End".to_owned());
-    let selected = match sleep {
-        SleepTimer::Off => 0,
-        SleepTimer::At(_) => usize::MAX,
-        SleepTimer::EndOfVideo => labels.len() - 1,
-    };
-    let width = ((ui.available_width() - 18.0) / 7.0).max(30.0);
-    if let Some(index) = theme::segmented_tabs(
-        ui,
-        ui.scope_id().with("sleep-choice"),
-        &labels,
-        selected,
-        true,
-        false,
-        width,
-        30.0,
-    ) {
-        let choice = match index {
-            0 => SleepChoice::Off,
-            i if i == labels.len() - 1 => SleepChoice::EndOfVideo,
-            i => CHOICES
-                .get(i - 1)
-                .map_or(SleepChoice::Off, |&m| SleepChoice::Minutes(m)),
-        };
-        actions.push(PlayerAction::SetSleepTimer(choice));
-    }
-    let note = match sleep {
-        SleepTimer::Off => None,
-        SleepTimer::At(_) => sleep
-            .minutes_left(std::time::Instant::now())
-            .map(|m| format!("Pauses in {m} min")),
-        SleepTimer::EndOfVideo => Some("Pauses when this video ends".to_owned()),
-    };
-    if let Some(note) = note {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(note).size(12.5).color(theme::MUTED));
-    }
-}
-
 /// Mark where the opening runs, for titles whose files don't say: "starts
 /// here", then "ends here". Every episode of the title gets the button.
-fn intro_marker_rows(
+pub(super) fn intro_marker_rows(
     ui: &mut Ui,
     marker: Option<(f64, f64)>,
     position: f64,
@@ -1068,135 +1093,41 @@ fn intro_marker_rows(
     });
 }
 
-/// The playback speeds as one segmented control.
-fn speed_choice(ui: &mut Ui, mpv: &Mpv) {
-    let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-    let labels: Vec<String> = SPEEDS.iter().map(|&s| format_speed(s)).collect();
-    let selected = SPEEDS
-        .iter()
-        .position(|s| (speed - s).abs() < 0.01)
-        .unwrap_or(usize::MAX);
-    let width = ((ui.available_width() - 18.0) / 7.0).max(30.0);
-    if let Some(index) = theme::segmented_tabs(
-        ui,
-        ui.scope_id().with("speed-choice"),
-        &labels,
-        selected,
-        true,
-        false,
-        width,
-        30.0,
-    ) && let Some(&option) = SPEEDS.get(index)
-    {
-        let _ignored = mpv.set_property("speed", option);
+/// A menu's scrolling body, up to `height` tall.
+///
+/// The popup lends its content only last frame's size, so after a short page
+/// the menu stayed short, and a longer page then spilled down over the control
+/// bar. The body claims its full height every frame instead, and when the menu
+/// changes size the frame is drawn again, placed for the new size.
+fn menu_scroll(ui: &mut Ui, height: f32) -> egui::ScrollArea {
+    ui.set_max_height(height);
+    egui::ScrollArea::vertical().max_height(height)
+}
+
+/// Draws a frame again when a menu `shown` changed size, so it is placed above
+/// its button at its new size instead of last frame's.
+fn menu_settled<T>(ctx: &egui::Context, shown: Option<&egui::InnerResponse<T>>) {
+    let Some(shown) = shown else {
+        return;
+    };
+    let id = shown.response.id.with("menu-size");
+    let size = shown.response.rect.size();
+    let last = ctx.data(|d| d.get_temp::<Vec2>(id));
+    ctx.data_mut(|d| d.insert_temp(id, size));
+    if last.is_some_and(|last| (last - size).length() > 0.5) {
+        ctx.request_discard("player menu changed size");
     }
 }
 
-/// Fit, fill or stretch as one segmented control, with what the choice does.
-fn fit_choice(ui: &mut Ui, fit: torrent::library::VideoFit, actions: &mut Vec<PlayerAction>) {
-    use torrent::library::VideoFit;
-    const FITS: [(VideoFit, &str, &str); 3] = [
-        (VideoFit::Fit, "Fit", "Shows the whole picture"),
-        (
-            VideoFit::Fill,
-            "Fill",
-            "Fills the screen, cropping the edges",
-        ),
-        (
-            VideoFit::Stretch,
-            "Stretch",
-            "Fills the screen, stretching the picture",
-        ),
-    ];
-    let labels: Vec<String> = FITS.iter().map(|f| f.1.to_owned()).collect();
-    let selected = FITS.iter().position(|f| f.0 == fit).unwrap_or(0);
-    let width = ((ui.available_width() - 10.0) / 3.0).max(60.0);
-    if let Some(index) = theme::segmented_tabs(
-        ui,
-        ui.scope_id().with("fit-choice"),
-        &labels,
-        selected,
-        true,
-        false,
-        width,
-        30.0,
-    ) && let Some(&(option, _, _)) = FITS.get(index)
-    {
-        actions.push(PlayerAction::SetFit(option));
-    }
-    if let Some((_, _, detail)) = FITS.get(selected) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(*detail).size(12.0).color(theme::MUTED));
-        });
-    }
-}
-
-/// The subtitle menu: tracks, timing, look, then finding more.
-fn subtitle_menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>) {
-    let mpv = video.mpv;
-    menu_title(ui, "Subtitles", None);
-    track_menu(ui, mpv, "sub");
-    subtitle_adjustments(ui, mpv, video.subtitles.0, video.subtitles.1, actions);
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let half = (ui.available_width() - 8.0) / 2.0;
-        if theme::Btn::new(
-            &icons::with_label(Icon::Search, "Search online"),
-            theme::Kind::Secondary,
-        )
-        .size(theme::Size::Small)
-        .min_width(half)
-        .show(ui)
-        .on_hover_text("Find subtitles on OpenSubtitles")
-        .clicked()
-        {
-            actions.push(PlayerAction::SearchSubtitles);
-            ui.close();
-        }
-        if theme::Btn::new(
-            &icons::with_label(Icon::FolderOpen, "Load file"),
-            theme::Kind::Secondary,
-        )
-        .size(theme::Size::Small)
-        .min_width(half)
-        .show(ui)
-        .on_hover_text(".srt, .ass, .vtt or .sub")
-        .clicked()
-        {
-            ui.close();
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
-                .pick_file()
-            {
-                let _ignored = mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
-            }
-        }
-    });
-    ui.add_space(2.0);
-}
-
-/// Every player menu opens above its button in the app's card style.
+/// Every player menu opens above its button in the same panel, and stays above
+/// it (it never flips down over the control bar).
 fn popup(button: &egui::Response, width: f32) -> egui::Popup<'static> {
     egui::Popup::menu(button)
         .align(egui::RectAlign::TOP_END)
+        .align_alternatives(&[])
         .gap(10.0)
         .width(width)
-        .frame(
-            egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(20, 23, 30, 246))
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(theme::RADIUS_LG)
-                .inner_margin(egui::Margin::same(12))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 14],
-                    blur: 36,
-                    spread: 0,
-                    color: Color32::from_black_alpha(150),
-                }),
-        )
+        .frame(player_menu::panel_frame())
 }
 
 /// The ring on the Episodes button: how much of the next episode is on disk, so
@@ -1223,23 +1154,13 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
                 radius,
                 Stroke::new(2.0, Color32::from_white_alpha(28)),
             );
-            let steps = 40;
-            let points: Vec<egui::Pos2> = (0..=steps)
-                .map(|i| {
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "a few dozen points along an arc"
-                    )]
-                    let t = i as f32 / steps as f32;
-                    let angle =
-                        done.mul_add(t * std::f32::consts::TAU, -std::f32::consts::FRAC_PI_2);
-                    center + radius * vec2(angle.cos(), angle.sin())
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(
-                points,
+            progress_arc(
+                ui.painter(),
+                center,
+                radius,
+                done,
                 Stroke::new(2.0, theme::INFO.gamma_multiply(0.9)),
-            ));
+            );
         }
         Readiness::Streams => {}
     }
@@ -1249,30 +1170,11 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
 const EPISODE_MENU_WIDTH: f32 = 400.0;
 
 fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Vec<PlayerAction>) {
-    menu_style(ui);
-    ui.horizontal(|ui| {
-        menu_heading(ui, "Cast to TV");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if cast.discovering {
-                ui.spinner();
-            } else if ui
-                .small_button(icons::with_label(Icon::RefreshCw, "Scan"))
-                .clicked()
-            {
-                actions.push(PlayerAction::DiscoverCastDevices);
-            }
-        });
-    });
-    if let Some(err) = &cast.error {
-        ui.colored_label(super::theme::ERROR, err);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    if cast_header(ui, cast.discovering) {
+        actions.push(PlayerAction::DiscoverCastDevices);
     }
-    if cast.devices.is_empty() && !cast.discovering {
-        ui.label(
-            egui::RichText::new("No Chromecasts or DLNA TVs found on your network.")
-                .size(12.5)
-                .color(super::theme::MUTED),
-        );
-    } else {
+    menu_card(ui, |ui| {
         for dev in &cast.devices {
             let active = cast
                 .active_device
@@ -1288,29 +1190,120 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
                 ui.close();
             }
         }
+        if cast.devices.is_empty() {
+            let (title, detail) = if cast.discovering {
+                (
+                    "Looking for TVs…",
+                    "Chromecast and DLNA TVs on this network",
+                )
+            } else {
+                ("No TVs found", "Check the TV is on and on the same network")
+            };
+            cast_status_row(ui, cast.discovering, title, detail);
+        }
+    });
+    if let Some(err) = &cast.error {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(err).size(12.0).color(theme::ERROR));
+        });
     }
     if let Some(url) = &cast.watch_url {
-        menu_divider(ui);
+        ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
-        ui.label(
-            egui::RichText::new("Scan to open the web player on your phone:")
-                .size(12.0)
-                .color(super::theme::MUTED),
+        menu_card(ui, |ui| phone_card(ui, url));
+    }
+}
+
+/// The Cast title with a search-again button on the right, which turns into a
+/// spinner while it looks. Returns whether the button was clicked.
+fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Cast",
+        FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    let button =
+        Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
+    let clicked = if discovering {
+        // Painted, not placed: placing it moved everything below it down.
+        egui::Spinner::new().color(theme::MUTED).paint_at(
+            ui,
+            Rect::from_center_size(button.center(), vec2(18.0, 18.0)),
         );
+        false
+    } else {
+        season_button(ui, button, Icon::RefreshCw, "Search for TVs again", true).clicked()
+    };
+    ui.add_space(6.0);
+    clicked
+}
+
+/// A row in the TV card while there is no TV to pick: a spinner while looking,
+/// else a faint TV.
+fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+    let icon_box =
+        Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(32.0, 32.0));
+    ui.painter()
+        .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
+    if looking {
+        egui::Spinner::new().color(theme::MUTED).paint_at(
+            ui,
+            Rect::from_center_size(icon_box.center(), vec2(20.0, 20.0)),
+        );
+    } else {
+        ui.painter().text(
+            icon_box.center(),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Tv),
+            FontId::proportional(16.0),
+            theme::MUTED,
+        );
+    }
+    let left = icon_box.right() + 12.0;
+    ui.painter().text(
+        pos2(left, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(14.0),
+        theme::TEXT_SOFT,
+    );
+    ui.painter().text(
+        pos2(left, rect.center().y + 10.0),
+        Align2::LEFT_CENTER,
+        detail,
+        FontId::proportional(12.0),
+        theme::MUTED,
+    );
+}
+
+/// The phone card: a QR code beside how to use it, and a button to copy the link.
+fn phone_card(ui: &mut Ui, url: &str) {
+    let copied_id = egui::Id::NULL.with("cast-link-copied");
+    ui.horizontal(|ui| {
         ui.add_space(6.0);
         if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
             let side = code.width();
-            let cell = 4.0f32;
+            let cell = 3.0f32;
             #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
             let px = (side as f32).mul_add(cell, 12.0);
-            ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - px) / 2.0).max(0.0));
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
                 let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
                 ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
                 let origin = qr_rect.min + vec2(6.0, 6.0);
                 for y in 0..side {
                     for x in 0..side {
                         if code[(x, y)] == qrcode::Color::Dark {
+                            #[expect(
+                                clippy::cast_precision_loss,
+                                reason = "QR matrix side is small"
+                            )]
                             let r = Rect::from_min_size(
                                 origin + vec2((x as f32) * cell, (y as f32) * cell),
                                 vec2(cell, cell),
@@ -1319,26 +1312,46 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
                         }
                     }
                 }
+                ui.add_space(6.0);
             });
-            ui.add_space(6.0);
         }
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(url)
-                        .size(11.5)
-                        .color(super::theme::MUTED),
-                )
-                .truncate(),
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Watch on your phone")
+                    .size(14.0)
+                    .color(Color32::WHITE),
             );
-            if ui
-                .small_button(icons::with_label(Icon::Copy, "Copy"))
-                .clicked()
-            {
-                ui.ctx().copy_text(url.clone());
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("Scan with the camera. Your phone must be on the same Wi-Fi.")
+                    .size(12.0)
+                    .color(theme::MUTED),
+            );
+            ui.add_space(8.0);
+            let now = ui.input(|i| i.time);
+            let copied = ui
+                .data(|d| d.get_temp::<f64>(copied_id))
+                .is_some_and(|at| now - at < 1.5);
+            let label = if copied {
+                icons::with_label(Icon::Check, "Copied")
+            } else {
+                icons::with_label(Icon::Copy, "Copy link")
+            };
+            let button = egui::Button::new(egui::RichText::new(label).size(12.5))
+                .fill(Color32::from_white_alpha(14))
+                .corner_radius(theme::RADIUS_SM);
+            if ui.add(button).on_hover_text(url).clicked() {
+                ui.ctx().copy_text(url.to_owned());
+                ui.data_mut(|d| d.insert_temp(copied_id, now));
+            }
+            if copied {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(300));
             }
         });
-    }
+    });
 }
 
 fn cast_remote_controls(
@@ -1450,55 +1463,121 @@ fn cast_remote_controls(
 }
 
 /// "Episodes" with how many of them are watched.
-fn episode_heading(ui: &mut Ui, episodes: &[DrawerEpisode]) {
-    let watched = episodes.iter().filter(|e| e.watched).count();
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(
-            egui::RichText::new("Episodes")
-                .size(17.0)
-                .strong()
-                .color(Color32::WHITE),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.0);
-            ui.label(
-                egui::RichText::new(format!("{watched} of {} watched", episodes.len()))
-                    .size(12.0)
-                    .color(theme::MUTED),
-            );
-        });
-    });
+fn episode_heading(ui: &mut Ui, episodes: &[DrawerEpisode], season: &mut Option<u32>) -> bool {
+    let seasons = episode_seasons(episodes);
+    let shown: Vec<&DrawerEpisode> = episodes.iter().filter(|e| e.season == *season).collect();
+    let watched = shown.iter().filter(|e| e.watched).count();
+    let summary = match season {
+        Some(number) if seasons.len() > 1 => {
+            format!("Season {number}  ·  {watched} of {} watched", shown.len())
+        }
+        _ => format!("{watched} of {} watched", shown.len()),
+    };
+    // The same title row as every other player menu, buttons where Cast has its own.
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Episodes",
+        FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    let mut changed = false;
+    if seasons.len() > 1 {
+        let at = seasons.iter().position(|s| s == season).unwrap_or(0);
+        let next =
+            Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
+        let previous = next.translate(vec2(-34.0, 0.0));
+        for (button, icon, tip, to) in [
+            (
+                previous,
+                Icon::ChevronLeft,
+                "Previous season",
+                at.checked_sub(1),
+            ),
+            (
+                next,
+                Icon::ChevronRight,
+                "Next season",
+                Some(at + 1).filter(|&i| i < seasons.len()),
+            ),
+        ] {
+            if season_button(ui, button, icon, tip, to.is_some()).clicked()
+                && let Some(to) = to
+            {
+                *season = seasons[to];
+                changed = true;
+            }
+        }
+    }
     ui.add_space(6.0);
+    menu_heading(ui, &summary);
+    changed
 }
 
-/// The series' episodes, under a heading per season. The one playing stands out,
-/// watched ones fade back, and clicking another plays it. When `scroll` is set the
-/// list scrolls to the episode playing.
+/// A round chevron button in the episode heading; faint and inert when there is
+/// no season that way.
+fn season_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui
+        .interact(rect, ui.scope_id().with(tip), sense)
+        .on_hover_text(tip);
+    let response = access::button(response, tip);
+    let fill = if enabled && response.hovered() {
+        Color32::from_white_alpha(34)
+    } else {
+        Color32::from_white_alpha(14)
+    };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() / 2.0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(16.0),
+        Color32::from_white_alpha(if enabled { 235 } else { 60 }),
+    );
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// The seasons of a series in order; one `None` when episodes have no season.
+fn episode_seasons(episodes: &[DrawerEpisode]) -> Vec<Option<u32>> {
+    let mut seasons: Vec<Option<u32>> = episodes.iter().map(|e| e.season).collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+    seasons
+}
+
+/// The season the list opens on: the one playing, else the first.
+fn default_season(episodes: &[DrawerEpisode]) -> Option<u32> {
+    episodes
+        .iter()
+        .find(|e| e.playing)
+        .or_else(|| episodes.first())
+        .and_then(|e| e.season)
+}
+
+/// One season's episodes. The one playing stands out, watched ones fade back,
+/// and clicking another plays it. When `scroll` is set the list scrolls to the
+/// episode playing, or to the first unwatched one.
 fn episode_list(
     ui: &mut Ui,
     episodes: &[DrawerEpisode],
-    scroll: bool,
+    season: Option<u32>,
     actions: &mut Vec<PlayerAction>,
 ) {
-    let seasons = episodes
-        .iter()
-        .filter_map(|e| e.season)
-        .collect::<std::collections::BTreeSet<_>>();
     let next = up_next(episodes).map(|e| e.file_id);
-    let mut season = None;
-    for episode in episodes {
-        if seasons.len() > 1 && episode.season != season {
-            season = episode.season;
-            if let Some(number) = season {
-                menu_heading(ui, &format!("Season {number}"));
-            }
-        }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for episode in episodes.iter().filter(|e| e.season == season) {
         let row = episode_row(ui, episode, next == Some(episode.file_id));
-        if episode.playing && scroll {
-            row.scroll_to_me(Some(egui::Align::Center));
-        }
         if !episode.playing && row.clicked() {
             actions.push(PlayerAction::PlayEpisode(episode.file_id));
             ui.close();
@@ -1506,10 +1585,26 @@ fn episode_list(
     }
 }
 
-/// One episode: a number tile, the name, a status line, and a bar for how far it
-/// was watched (or, while it downloads, how much is on disk).
+/// Height of the episode menu above its list: the title row and the season line,
+/// with the card's margins.
+const EPISODE_HEADING: f32 = 84.0;
+
+/// Height of one row in the episode menu.
+const EPISODE_ROW: f32 = 54.0;
+
+/// Which row of `season` the episode menu opens on: the one playing, else the
+/// first not watched.
+fn episode_scroll_index(episodes: &[DrawerEpisode], season: Option<u32>) -> Option<usize> {
+    let mut shown = episodes.iter().filter(|e| e.season == season);
+    let playing = shown.clone().position(|e| e.playing);
+    playing.or_else(|| shown.position(|e| !e.watched))
+}
+
+/// One episode: its number, the name, a status line, and a thin bar for how far
+/// it was watched (or, while it downloads, how much is on disk).
 fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), EPISODE_ROW), Sense::click());
     let response = if episode.playing {
         response
     } else {
@@ -1520,109 +1615,164 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Res
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if episode.playing {
-        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.16));
+        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
+        let bar = Rect::from_min_size(
+            pos2(rect.left() + 2.0, rect.top() + 12.0),
+            vec2(3.0, rect.height() - 24.0),
+        );
+        painter.rect_filled(bar, 2, ACCENT);
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(16.0 * hover)));
+        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(14.0 * hover)));
     }
+    let state = readiness(episode);
     let faded = episode.watched && !episode.playing;
-    let strength = if faded { 0.55 } else { 1.0 };
+    let strength = if faded { 0.5 } else { 1.0 };
 
-    // Number tile.
-    let tile = Rect::from_center_size(pos2(rect.left() + 32.0, rect.center().y), vec2(40.0, 40.0));
-    let (tile_fill, tile_text, tile_color) = if episode.playing {
-        (ACCENT, icons::icon(Icon::AudioLines), Color32::WHITE)
+    // The number, or what a click does.
+    let number_at = pos2(rect.left() + 26.0, rect.center().y);
+    let (mark, size, color) = if episode.playing {
+        (icons::icon(Icon::AudioLines), 17.0, ACCENT)
     } else if hover > 0.5 {
-        (
-            Color32::from_white_alpha(30),
-            icons::icon(Icon::Play),
-            Color32::WHITE,
-        )
+        (icons::icon(Icon::Play), 15.0, Color32::WHITE)
     } else {
         let number = episode
             .episode
             .map_or_else(|| episode.label.clone(), |n| n.to_string());
         (
-            Color32::from_white_alpha(14),
             number,
-            Color32::from_white_alpha(alpha(225.0 * strength)),
+            15.0,
+            Color32::from_white_alpha(alpha(150.0 * strength)),
         )
     };
-    painter.rect_filled(tile, 8, tile_fill);
     painter.text(
-        tile.center(),
+        number_at,
         Align2::CENTER_CENTER,
-        tile_text,
-        FontId::proportional(if episode.episode.is_some() {
-            16.0
-        } else {
-            11.0
-        }),
-        tile_color,
+        mark,
+        FontId::proportional(size),
+        color,
     );
 
     // Name and status.
-    let left = tile.right() + 14.0;
-    let max_width = rect.right() - left - 40.0;
-    let name = episode.title.as_deref().map_or_else(
-        || episode.label.clone(),
-        |t| format!("{}  ·  {t}", episode.label),
-    );
+    let left = rect.left() + 50.0;
+    let right = rect.right() - 36.0;
+    let name = episode
+        .title
+        .clone()
+        .unwrap_or_else(|| episode.label.clone());
     let name_color = Color32::from_white_alpha(alpha(if episode.playing {
         255.0
     } else {
-        230.0 * strength
+        235.0 * strength
     }));
     let mut job =
         egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.5), name_color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
     let galley = painter.layout_job(job);
-    painter.galley(pos2(left, rect.top() + 11.0), galley, name_color);
-    let (status, status_color) = episode_status(episode, is_next);
-    painter.text(
-        pos2(left, rect.bottom() - 12.0),
-        Align2::LEFT_BOTTOM,
-        status,
+    painter.galley(pos2(left, rect.top() + 9.0), galley, name_color);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        episode_subline(episode),
         FontId::proportional(12.0),
-        status_color.gamma_multiply(strength),
+        theme::MUTED.gamma_multiply(strength.max(0.8)),
     );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
+    let galley = painter.layout_job(job);
+    painter.galley(pos2(left, rect.top() + 29.0), galley, Color32::WHITE);
 
-    // Right-hand mark.
-    if episode.watched && !episode.playing {
+    // Right-hand mark: watched, on disk, or how much is downloaded.
+    let mark = pos2(rect.right() - 18.0, rect.center().y);
+    if faded {
         painter.text(
-            pos2(rect.right() - 20.0, rect.center().y),
+            mark,
             Align2::CENTER_CENTER,
-            icons::icon(Icon::CircleCheck),
-            FontId::proportional(16.0),
-            theme::GOOD.gamma_multiply(0.8),
+            icons::icon(Icon::Check),
+            FontId::proportional(15.0),
+            theme::GOOD.gamma_multiply(0.7),
         );
+    } else if !episode.playing {
+        match state {
+            // A blue ring fills as it downloads and turns green once it is all there.
+            Readiness::Ready => {
+                painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::GOOD));
+            }
+            Readiness::Downloading(done) => {
+                painter.circle_stroke(
+                    mark,
+                    7.0,
+                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                );
+                progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::INFO));
+            }
+            Readiness::Streams => {
+                painter.circle_stroke(
+                    mark,
+                    7.0,
+                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                );
+            }
+        }
     }
 
-    // Progress bar along the bottom of the text.
-    // The next episode shows its download first: that decides whether it starts at once.
-    let downloading = matches!(readiness(episode), Readiness::Downloading(_));
-    let fraction = if episode.progress > 0.0 && !(is_next && downloading) {
-        Some((episode.progress, ACCENT))
-    } else if downloading {
-        Some((episode.downloaded, theme::INFO))
-    } else {
-        None
-    };
-    if let Some((fraction, color)) = fraction {
+    // How far it was watched, along the bottom of the text.
+    if episode.progress > 0.0 {
         let track = Rect::from_min_max(
-            pos2(left, rect.bottom() - 7.0),
-            pos2(rect.right() - 40.0, rect.bottom() - 4.0),
+            pos2(left, rect.bottom() - 6.0),
+            pos2(right, rect.bottom() - 4.0),
         );
-        painter.rect_filled(track, 2, Color32::from_white_alpha(20));
+        painter.rect_filled(track, 1, Color32::from_white_alpha(18));
         let mut done = track;
-        done.set_width(track.width() * fraction.clamp(0.0, 1.0));
-        painter.rect_filled(done, 2, color);
+        done.set_width(track.width() * episode.progress.clamp(0.0, 1.0));
+        painter.rect_filled(done, 1, ACCENT);
     }
-    response
+    if episode.playing {
+        response
+    } else {
+        response.on_hover_text(episode_status(episode, is_next))
+    }
 }
 
-/// The muted line under an episode's name, and its colour. The next episode
+/// The line under an episode's name: its code and length, or the time left.
+fn episode_subline(episode: &DrawerEpisode) -> String {
+    let code = episode.title.is_some().then_some(episode.label.as_str());
+    let length = if episode.progress > 0.0 && !episode.watched && episode.duration > 0.0 {
+        let left = episode.duration * (1.0 - f64::from(episode.progress));
+        Some(format!("{} left", format_minutes(left)))
+    } else {
+        (episode.duration > 0.0).then(|| format_minutes(episode.duration))
+    };
+    code.into_iter()
+        .chain(length.as_deref())
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+}
+
+/// A clockwise arc from the top, `done` (0 to 1) of the way round.
+pub(super) fn progress_arc(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    done: f32,
+    stroke: Stroke,
+) {
+    let steps = 40;
+    let points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a few dozen points along an arc"
+            )]
+            let t = i as f32 / steps as f32;
+            let angle = done
+                .clamp(0.0, 1.0)
+                .mul_add(t * std::f32::consts::TAU, -std::f32::consts::FRAC_PI_2);
+            center + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+/// What an episode's marks mean, in words, for its tooltip. The next episode
 /// says whether it is ready to start at once.
-fn episode_status(episode: &DrawerEpisode, is_next: bool) -> (String, Color32) {
+fn episode_status(episode: &DrawerEpisode, is_next: bool) -> String {
     let length = (episode.duration > 0.0).then(|| format_minutes(episode.duration));
     let with_length = |text: &str| {
         length
@@ -1630,30 +1780,24 @@ fn episode_status(episode: &DrawerEpisode, is_next: bool) -> (String, Color32) {
             .map_or_else(|| text.to_owned(), |l| format!("{text}  ·  {l}"))
     };
     if episode.playing {
-        return ("Now playing".to_owned(), ACCENT);
+        return "Now playing".to_owned();
     }
     if is_next {
         return match readiness(episode) {
-            Readiness::Ready => (with_length("Up next  ·  Ready"), theme::GOOD),
-            Readiness::Downloading(done) => (
-                format!("Up next  ·  {:.0}% downloaded", done * 100.0),
-                theme::INFO,
-            ),
-            Readiness::Streams => (with_length("Up next"), theme::TEXT_SOFT),
+            Readiness::Ready => "Up next  ·  Downloaded, starts at once".to_owned(),
+            Readiness::Downloading(done) => {
+                format!("Up next  ·  {:.0}% downloaded", done * 100.0)
+            }
+            Readiness::Streams => "Up next  ·  Streams when played".to_owned(),
         };
     }
-    if episode.progress > 0.0 {
-        let left = episode.duration * (1.0 - f64::from(episode.progress));
-        (format!("{} left", format_minutes(left)), theme::TEXT_SOFT)
-    } else if episode.watched {
-        (with_length("Watched"), theme::MUTED)
+    if episode.watched {
+        with_length("Watched")
     } else {
         match readiness(episode) {
-            Readiness::Ready => (with_length("Downloaded"), theme::GOOD),
-            Readiness::Downloading(done) => {
-                (format!("Downloading  {:.0}%", done * 100.0), theme::INFO)
-            }
-            Readiness::Streams => (with_length("Streams when played"), theme::MUTED),
+            Readiness::Ready => "Downloaded".to_owned(),
+            Readiness::Downloading(done) => format!("Downloading  {:.0}%", done * 100.0),
+            Readiness::Streams => "Streams when played".to_owned(),
         }
     }
 }
@@ -1684,7 +1828,7 @@ fn up_next(episodes: &[DrawerEpisode]) -> Option<&DrawerEpisode> {
 }
 
 /// `42 min`, or `1 h 5 min`.
-fn format_minutes(secs: f64) -> String {
+pub(super) fn format_minutes(secs: f64) -> String {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -1707,48 +1851,8 @@ fn capsule(ui: &Ui, rect: Rect) {
     );
 }
 
-/// Width of the track menus.
-const MENU_WIDTH: f32 = 320.0;
-
-/// A menu's title, with an optional muted note on the right.
-fn menu_title(ui: &mut Ui, title: &str, note: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(title)
-                .size(16.0)
-                .strong()
-                .color(Color32::WHITE),
-        );
-        if let Some(note) = note {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(note).size(12.0).color(theme::MUTED));
-            });
-        }
-    });
-    ui.add_space(8.0);
-}
-
-/// A section label inside a menu: an accent icon and a short title, as in Settings.
-fn menu_section(ui: &mut Ui, icon: Icon, title: &str) {
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
-        ui.label(icons::sized(icon, 13.0).color(ACCENT));
-        ui.label(
-            egui::RichText::new(title)
-                .size(13.0)
-                .strong()
-                .color(theme::TEXT),
-        );
-    });
-    ui.add_space(6.0);
-}
-
 /// A rounded card that groups a menu's rows, as Settings groups its own.
-fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(super) fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::SIDEBAR_BG)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -1761,14 +1865,8 @@ fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Roomier, quieter spacing for the player's menus.
-fn menu_style(ui: &mut Ui) {
-    ui.spacing_mut().item_spacing.y = 2.0;
-    ui.add_space(4.0);
-}
-
 /// A small uppercase section title.
-fn menu_heading(ui: &mut Ui, text: &str) {
+pub(super) fn menu_heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
@@ -1784,7 +1882,7 @@ fn menu_heading(ui: &mut Ui, text: &str) {
 }
 
 /// A faint line between groups of rows.
-fn menu_divider(ui: &mut Ui) {
+pub(super) fn menu_divider(ui: &mut Ui) {
     ui.add_space(4.0);
     let rect = ui.available_rect_before_wrap();
     ui.painter().hline(
@@ -1797,7 +1895,7 @@ fn menu_divider(ui: &mut Ui) {
 
 /// One row in a menu. A choice (no icon) gets a radio mark on the left, filled
 /// with the accent when chosen; an action gets its icon in a small tile.
-fn menu_row(
+pub(super) fn menu_row(
     ui: &mut Ui,
     selected: bool,
     icon: Option<Icon>,
@@ -1970,54 +2068,50 @@ fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Timing offset (for this file), then the title's subtitle look: position,
-/// size, background and ASS styling, saved for every title or this one only.
-fn subtitle_adjustments(
+/// A timing stepper for an mpv delay property (`sub-delay`, `audio-delay`):
+/// earlier, the offset in words, later, and back in sync.
+pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, what: &str) {
+    let delay = mpv.get_property::<f64>(property).unwrap_or(0.0);
+    ui.horizontal(|ui| {
+        ui.set_min_height(44.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(8.0);
+        if mini_button(ui, Icon::Minus, &format!("{what} earlier by 0.1 s")).clicked() {
+            let _ignored = mpv.set_property(property, delay - 0.1);
+        }
+        let (value, _) = ui.allocate_exact_size(vec2(110.0, 30.0), Sense::hover());
+        let color = if delay.abs() < 0.05 {
+            theme::TEXT_SOFT
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().text(
+            value.center(),
+            Align2::CENTER_CENTER,
+            player_menu::delay_label(delay),
+            FontId::proportional(13.5),
+            color,
+        );
+        if mini_button(ui, Icon::Plus, &format!("{what} later by 0.1 s")).clicked() {
+            let _ignored = mpv.set_property(property, delay + 0.1);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked() {
+                let _ignored = mpv.set_property(property, 0.0);
+            }
+        });
+    });
+}
+
+/// The title's subtitle look: position, size, backdrop, outline, colours and
+/// ASS styling, saved for every title or this one only.
+pub(super) fn subtitle_look(
     ui: &mut Ui,
-    mpv: &Mpv,
     style: torrent::player::SubtitleStyle,
     own: bool,
     actions: &mut Vec<PlayerAction>,
 ) {
-    menu_section(ui, Icon::Timer, "Timing");
-    let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
-    menu_card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.set_min_height(42.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(8.0);
-            if mini_button(ui, Icon::Minus, "Earlier by 0.1 s (Z)").clicked() {
-                let _ignored = mpv.set_property("sub-delay", delay - 0.1);
-            }
-            let (value, _) = ui.allocate_exact_size(vec2(84.0, 30.0), Sense::hover());
-            let (text, color) = if delay.abs() < 0.05 {
-                ("In sync".to_owned(), theme::TEXT_SOFT)
-            } else if delay < 0.0 {
-                (format!("{:.1} s earlier", -delay), Color32::WHITE)
-            } else {
-                (format!("{delay:.1} s later"), Color32::WHITE)
-            };
-            ui.painter().text(
-                value.center(),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(13.5),
-                color,
-            );
-            if mini_button(ui, Icon::Plus, "Later by 0.1 s (X)").clicked() {
-                let _ignored = mpv.set_property("sub-delay", delay + 0.1);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked()
-                {
-                    let _ignored = mpv.set_property("sub-delay", 0.0);
-                }
-            });
-        });
-    });
-
-    menu_section(ui, Icon::Type, "Look");
     let mut changed = style;
     menu_card(ui, |ui| {
         let width = |ui: &Ui| (ui.available_width() - 56.0).max(80.0);
@@ -2126,7 +2220,10 @@ struct Track {
     selected: bool,
 }
 
-fn tracks(mpv: &Mpv, kind: &str) -> Vec<Track> {
+/// The tracks of one `kind`, marked selected when `property` (`aid`, `sid` or
+/// `secondary-sid`) shows them.
+fn tracks(mpv: &Mpv, kind: &str, property: &str) -> Vec<Track> {
+    let showing = mpv.get_property::<i64>(property).ok();
     let count = mpv.get_property::<i64>("track-list/count").unwrap_or(0);
     (0..count)
         .filter_map(|i| {
@@ -2134,27 +2231,34 @@ fn tracks(mpv: &Mpv, kind: &str) -> Vec<Track> {
                 mpv.get_property::<String>(&format!("track-list/{i}/{name}"))
                     .unwrap_or_default()
             };
+            let id = mpv.get_property(&format!("track-list/{i}/id")).unwrap_or(0);
             (prop("type") == kind).then(|| Track {
-                id: mpv.get_property(&format!("track-list/{i}/id")).unwrap_or(0),
+                id,
                 title: prop("title"),
                 lang: prop("lang"),
                 codec: prop("codec"),
                 external: mpv
                     .get_property(&format!("track-list/{i}/external"))
                     .unwrap_or(false),
-                selected: mpv
-                    .get_property(&format!("track-list/{i}/selected"))
-                    .unwrap_or(false),
+                selected: showing == Some(id),
             })
         })
         .collect()
 }
 
-/// The tracks of one kind (`sub` or `audio`), with Off for subtitles.
-fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str) {
+/// The name of the track `property` shows, if any.
+pub(super) fn showing_track(mpv: &Mpv, kind: &str, property: &str) -> Option<String> {
+    tracks(mpv, kind, property)
+        .iter()
+        .find(|t| t.selected)
+        .map(|t| track_text(t).0)
+}
+
+/// The tracks of one kind (`sub` or `audio`) that `property` (`aid`, `sid` or
+/// `secondary-sid`) picks from, with Off for subtitles.
+pub(super) fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str, property: &str) {
     menu_card(ui, |ui| {
-        let list = tracks(mpv, kind);
-        let property = if kind == "sub" { "sid" } else { "aid" };
+        let list = tracks(mpv, kind, property);
         if kind == "sub"
             && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked()
         {
@@ -2317,8 +2421,116 @@ fn compact_controls(
     theme::progress_line(ui, line, fraction(status.position, status.duration), ACCENT);
 }
 
+/// Height of the floating window's bottom controls.
+const FLOAT_BAR: f32 = 64.0;
+
+/// The floating window's controls: back to the window and close at the top,
+/// jump back, play and jump forward in the middle, the seek bar and times at the
+/// bottom. Everything else is a click away in the full window.
+fn float_controls(
+    ui: &Ui,
+    rect: Rect,
+    video: &VideoFrame<'_>,
+    status: &Status,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let mpv = video.mpv;
+    ui.painter()
+        .rect_filled(rect, 0, Color32::from_black_alpha(70));
+    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 56.0));
+    theme::vertical_gradient(
+        ui,
+        top,
+        Color32::from_black_alpha(150),
+        Color32::TRANSPARENT,
+    );
+    let bottom = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - FLOAT_BAR - 16.0),
+        rect.max,
+    );
+    theme::vertical_gradient(
+        ui,
+        bottom,
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(200),
+    );
+
+    let back = Rect::from_min_size(rect.left_top() + vec2(10.0, 10.0), vec2(32.0, 32.0));
+    if round_button(ui, back, Icon::Maximize2, "Back to the window (Shift P)").clicked() {
+        actions.push(PlayerAction::TogglePopOut);
+    }
+    let close = Rect::from_min_size(rect.right_top() + vec2(-42.0, 10.0), vec2(32.0, 32.0));
+    if round_button(ui, close, Icon::X, "Close video").clicked() {
+        actions.push(PlayerAction::Close);
+    }
+
+    // Jump back, play and jump forward across the middle.
+    let middle = rect.center() - vec2(0.0, 8.0);
+    let jump = jump_secs(ui.ctx());
+    let now = ui.input(|i| i.time);
+    for (offset, icon, tip, secs) in [
+        (
+            -64.0,
+            Icon::RotateCcw,
+            format!("Back {jump} seconds (J)"),
+            -jump,
+        ),
+        (
+            64.0,
+            Icon::RotateCw,
+            format!("Forward {jump} seconds (L)"),
+            jump,
+        ),
+    ] {
+        let at = Rect::from_center_size(middle + vec2(offset, 0.0), vec2(40.0, 40.0));
+        if jump_button(ui, at, icon, &tip, jump).clicked() {
+            seek_relative(mpv, secs);
+            note_skip(ui.ctx(), secs > 0.0, secs.abs(), now);
+        }
+    }
+    let play_icon = if status.paused {
+        Icon::Play
+    } else {
+        Icon::Pause
+    };
+    let play = Rect::from_center_size(middle, vec2(52.0, 52.0));
+    if round_button(ui, play, play_icon, "Play / pause (Space)").clicked() {
+        toggle_pause(mpv, status.paused);
+    }
+
+    // Seek bar with the time on either side above it.
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 14.0, rect.bottom() - 18.0),
+        pos2(rect.right() - 14.0, rect.bottom() - 14.0),
+    );
+    if video.live.is_none() {
+        seek_bar(ui, track, video, status);
+        let font = FontId::proportional(12.5);
+        let y = track.top() - 14.0;
+        ui.painter().text(
+            pos2(track.left(), y),
+            Align2::LEFT_CENTER,
+            theme::format_time(status.position),
+            font.clone(),
+            Color32::WHITE,
+        );
+        if status.duration > 0.0 {
+            ui.painter().text(
+                pos2(track.right(), y),
+                Align2::RIGHT_CENTER,
+                format!(
+                    "-{}",
+                    theme::format_time((status.duration - status.position).max(0.0))
+                ),
+                font,
+                Color32::from_white_alpha(200),
+            );
+        }
+    }
+}
+
 /// Saves the current frame (without subtitles) to `~/Pictures/Sajilo`.
-fn screenshot(mpv: &Mpv) {
+pub(super) fn screenshot(mpv: &Mpv) {
     let dir = torrent::library::home_dir().join("Pictures").join("Sajilo");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -2330,7 +2542,7 @@ fn screenshot(mpv: &Mpv) {
     let _ignored = mpv.command("screenshot-to-file", &[&path.to_string_lossy(), "video"]);
 }
 
-fn format_speed(speed: f64) -> String {
+pub(super) fn format_speed(speed: f64) -> String {
     let text = format!("{speed:.2}");
     format!("{}×", text.trim_end_matches('0').trim_end_matches('.'))
 }
@@ -2369,28 +2581,68 @@ fn credits_start(marks: torrent::player::Marks, duration: f64) -> Option<f64> {
     Some(marks.credits.unwrap_or(duration - fallback))
 }
 
-/// A "Next episode" button in the bottom-right corner during the end credits, with
-/// a fill that tracks how much of the credits has passed. It rides above the control
-/// bar while that shows.
+/// What the Next episode card needs to know about the video.
+#[derive(Clone, Copy)]
+struct NextPrompt {
+    marks: torrent::player::Marks,
+    /// Seconds to count down from once the credits start; 0 for none.
+    countdown: u32,
+}
+
+/// Whole seconds left on a `secs`-second countdown that started with the
+/// credits at `start`; `Some(0)` means it has run out. `None` when there is no
+/// countdown or the credits haven't started. It follows the position, so
+/// pausing holds it.
+fn countdown_left(position: f64, start: f64, secs: u32) -> Option<u32> {
+    if secs == 0 || position < start {
+        return None;
+    }
+    let left = (f64::from(secs) - (position - start))
+        .ceil()
+        .clamp(0.0, f64::from(secs));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=secs"
+    )]
+    Some(left as u32)
+}
+
+/// A "Next episode" button in the bottom-right corner during the end credits. With
+/// a countdown it reads "Next episode in 8", fills as the seconds pass and plays
+/// the episode when they run out; a click anywhere else on the video stops it.
+/// Without one, the fill tracks how much of the credits has passed. It rides above
+/// the control bar while that shows.
 fn next_episode_prompt(
     ui: &Ui,
     rect: Rect,
-    marks: torrent::player::Marks,
+    prompt: NextPrompt,
     status: &Status,
     controls: f32,
     actions: &mut Vec<PlayerAction>,
 ) {
-    let Some(start) = credits_start(marks, status.duration) else {
+    let Some(start) = credits_start(prompt.marks, status.duration) else {
         return;
     };
     let showing = status.position >= start && status.position < status.duration - 0.5;
+    // Set once the countdown is stopped or has played the episode; cleared when
+    // the credits are left (seeking back, or the next video).
+    let stopped_id = ui.scope_id().with("next-countdown-stopped");
+    let mut stopped = showing && ui.ctx().data(|d| d.get_temp(stopped_id).unwrap_or(false));
     let t = ui
         .ctx()
         .animate_bool_with_time(ui.scope_id().with("next-prompt"), showing, 0.24);
     if t <= 0.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(stopped_id, false));
         return;
     }
-    let size = vec2(196.0, 48.0);
+    let seconds_left =
+        countdown_left(status.position, start, prompt.countdown).filter(|_| !stopped);
+    let label = seconds_left.map_or_else(
+        || "Next episode".to_owned(),
+        |n| format!("Next episode in {n}"),
+    );
+    let size = vec2(if seconds_left.is_some() { 236.0 } else { 196.0 }, 48.0);
     let lift = 96.0f32.mul_add(controls, 28.0);
     let min = pos2(
         rect.right() - size.x - 28.0,
@@ -2411,9 +2663,13 @@ fn next_episode_prompt(
         12,
         Color32::from_rgb(20, 20, 24).gamma_multiply(0.92 * t),
     );
+    let span = if seconds_left.is_some() {
+        f64::from(prompt.countdown)
+    } else {
+        status.duration - start
+    };
     #[expect(clippy::cast_possible_truncation, reason = "a 0..=1 fraction")]
-    let progress =
-        ((status.position - start) / (status.duration - start).max(1.0)).clamp(0.0, 1.0) as f32;
+    let progress = ((status.position - start) / span.max(1.0)).clamp(0.0, 1.0) as f32;
     let fill = Rect::from_min_max(
         button.min,
         pos2(
@@ -2442,13 +2698,20 @@ fn next_episode_prompt(
     painter.text(
         pos2(button.left() + 46.0, button.center().y),
         Align2::LEFT_CENTER,
-        "Next episode",
+        label,
         FontId::proportional(16.0),
         Color32::WHITE.gamma_multiply(t),
     );
-    if showing && response.clicked() {
+    let clicked_elsewhere = ui.input(|i| {
+        i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+    }) && !response.hovered();
+    if showing && (response.clicked() || seconds_left == Some(0)) {
         actions.push(PlayerAction::NextEpisode);
+        stopped = true;
+    } else if seconds_left.is_some() && clicked_elsewhere {
+        stopped = true;
     }
+    ui.ctx().data_mut(|d| d.insert_temp(stopped_id, stopped));
 }
 
 /// A "Skip intro" button in the bottom-right corner during the opening, which jumps
@@ -2463,6 +2726,23 @@ fn skip_target(marks: torrent::player::Marks, position: f64) -> Option<f64> {
 }
 
 /// A "Skip intro" or "Skip recap" button while that part plays.
+/// How far into a recap or intro playback may be for it to be skipped by
+/// itself: starting in the middle of one (resuming, seeking back) leaves the
+/// Skip button instead.
+const AUTO_SKIP_WINDOW: f64 = 2.0;
+
+/// Where to jump when skipping automatically: the end of the recap or intro
+/// that playback has just entered.
+fn auto_skip_target(marks: torrent::player::Marks, position: f64) -> Option<f64> {
+    [marks.recap, marks.intro]
+        .into_iter()
+        .flatten()
+        .find(|(start, end)| {
+            position >= *start && position < start + AUTO_SKIP_WINDOW && position < end - 1.0
+        })
+        .map(|(_, end)| end)
+}
+
 fn skip_prompt(
     ui: &Ui,
     rect: Rect,
@@ -2550,6 +2830,28 @@ fn is_loaded(fraction: f32, at: f64, status: &Status, pieces: &[u8]) -> bool {
     cached || on_disk
 }
 
+/// How a seek-bar seek is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrubSeek {
+    /// To the nearest keyframe: cheap, for following a drag.
+    Fast,
+    /// To the exact spot: for a click or letting go.
+    Exact,
+}
+
+/// Fewest seconds between seeks while dragging.
+const SCRUB_EVERY_SECS: f64 = 0.1;
+
+/// Whether to seek this frame: exactly on a click or when a drag ends; while
+/// dragging, a fast seek at most every [`SCRUB_EVERY_SECS`] and only once the
+/// previous one has landed, so seeks never pile up behind the pointer.
+fn scrub_seek(settle: bool, dragging: bool, seeking: bool, since_last: f64) -> Option<ScrubSeek> {
+    if settle {
+        return Some(ScrubSeek::Exact);
+    }
+    (dragging && !seeking && since_last >= SCRUB_EVERY_SECS).then_some(ScrubSeek::Fast)
+}
+
 fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     let mpv = video.mpv;
     let hit = track.expand2(vec2(0.0, 10.0));
@@ -2611,14 +2913,31 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
         2.0f32.mul_add(active, 6.0),
         ACCENT,
     );
+    let last_id = response.id.with("last-scrub-seek");
+    let now = ui.input(|i| i.time);
+    let since_last = now
+        - ui.ctx()
+            .data(|d| d.get_temp::<f64>(last_id))
+            .unwrap_or(f64::MIN);
     if let Some(pointer) = response
         .interact_pointer_pos()
-        .filter(|_| response.clicked() || response.dragged())
+        .or_else(|| response.hover_pos())
         && status.duration > 0.0
+        && let Some(kind) = scrub_seek(
+            response.clicked() || response.drag_stopped(),
+            response.dragged(),
+            status.seeking,
+            since_last,
+        )
     {
         let target = f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
             * status.duration;
-        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), "absolute"]);
+        let flags = match kind {
+            ScrubSeek::Fast => "absolute+keyframes",
+            ScrubSeek::Exact => "absolute+exact",
+        };
+        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), flags]);
+        ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
     }
 
     let chapters = if status.duration > 0.0 {
@@ -2947,7 +3266,7 @@ fn seek_flash(ui: &Ui, rect: Rect) {
     clippy::cast_sign_loss,
     reason = "clamped to 0..=255"
 )]
-const fn alpha(value: f32) -> u8 {
+pub(super) const fn alpha(value: f32) -> u8 {
     value.clamp(0.0, 255.0) as u8
 }
 
@@ -3001,8 +3320,8 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     for (key, secs) in [
         (egui::Key::ArrowLeft, -SKIP_SECS),
         (egui::Key::ArrowRight, SKIP_SECS),
-        (egui::Key::J, -JUMP_SECS),
-        (egui::Key::L, JUMP_SECS),
+        (egui::Key::J, -jump_secs(ctx)),
+        (egui::Key::L, jump_secs(ctx)),
     ] {
         if pressed(key) {
             seek_relative(mpv, secs);
@@ -3090,8 +3409,36 @@ const DIGITS: [egui::Key; 10] = [
     egui::Key::Num9,
 ];
 
-/// Seconds J and L (and the on-screen buttons) jump.
-const JUMP_SECS: f64 = 10.0;
+/// The jump lengths offered in Settings.
+const JUMP_CHOICES: [u32; 4] = [5, 10, 15, 30];
+
+/// Seconds J, L and the on-screen buttons jump for the `jump_secs` setting;
+/// anything not offered means the default 10.
+fn jump_length(setting: u32) -> f64 {
+    f64::from(if JUMP_CHOICES.contains(&setting) {
+        setting
+    } else {
+        10
+    })
+}
+
+fn jump_secs_id() -> egui::Id {
+    egui::Id::NULL.with("player-jump-secs")
+}
+
+/// Keeps the jump length setting where the keys and buttons find it; set
+/// each frame before the player draws.
+pub fn set_jump_secs(ctx: &egui::Context, setting: u32) {
+    ctx.data_mut(|d| d.insert_temp(jump_secs_id(), jump_length(setting)));
+}
+
+/// Seconds J, L and the on-screen buttons jump.
+fn jump_secs(ctx: &egui::Context) -> f64 {
+    ctx.data(|d| d.get_temp(jump_secs_id())).unwrap_or(10.0)
+}
+
+/// The shortcut list's row for J and L, which follows the setting.
+const JUMP_ROW: &str = "Back or forward 10 seconds";
 
 /// The playback speeds offered, slowest first.
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -3153,7 +3500,7 @@ const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
         &[
             ("Play or pause", &["Space", "K"]),
             ("Back or forward 5 seconds", &["←", "→"]),
-            ("Back or forward 10 seconds", &["J", "L"]),
+            (JUMP_ROW, &["J", "L"]),
             ("Jump to 0%–90%", &["0–9"]),
             ("Slower or faster", &["<", ">"]),
             ("Fine speed steps", &["[", "]"]),
@@ -3223,15 +3570,11 @@ fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     ui.painter()
         .rect_filled(rect, 0, Color32::from_black_alpha(110));
     let painter = ui.painter().with_clip_rect(box_rect);
-    painter.rect_filled(
-        box_rect,
-        16,
-        Color32::from_rgba_unmultiplied(18, 18, 20, 245),
-    );
+    painter.rect_filled(box_rect, theme::RADIUS_LG, player_menu::PANEL_FILL);
     painter.rect_stroke(
         box_rect,
-        16,
-        Stroke::new(1.0, Color32::from_white_alpha(28)),
+        theme::RADIUS_LG,
+        Stroke::new(1.0, theme::BORDER),
         egui::StrokeKind::Inside,
     );
     let inner = box_rect.shrink(PAD);
@@ -3286,34 +3629,25 @@ fn shortcut_column(
         y += group_height / 2.0 - 4.0;
         for (what, keys) in rows {
             let mid = y + row / 2.0;
+            let what = if *what == JUMP_ROW {
+                format!("Back or forward {} seconds", jump_secs(painter.ctx()))
+            } else {
+                (*what).to_owned()
+            };
             painter.text(
                 pos2(column.left(), mid),
                 Align2::LEFT_CENTER,
-                *what,
+                what,
                 FontId::proportional(13.5),
                 Color32::from_gray(225),
             );
-            let mut right = column.right();
-            for key in keys.iter().rev() {
-                let galley = painter.layout_no_wrap(
-                    (*key).to_owned(),
-                    FontId::proportional(12.5),
-                    Color32::WHITE,
-                );
-                let cap = Rect::from_min_max(
-                    pos2(right - (galley.size().x + 16.0).max(26.0), mid - 11.0),
-                    pos2(right, mid + 11.0),
-                );
-                painter.rect_filled(cap, 6, Color32::from_white_alpha(16));
-                painter.rect_stroke(
-                    cap,
-                    6,
-                    Stroke::new(1.0, Color32::from_white_alpha(40)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(cap.center() - galley.size() / 2.0, galley, Color32::WHITE);
-                right = cap.left() - 6.0;
-            }
+            player_menu::keycaps(
+                painter,
+                column.right(),
+                mid,
+                keys,
+                Color32::from_white_alpha(16),
+            );
             y += row;
         }
     }
@@ -3427,10 +3761,10 @@ fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
 /// script units (mpv's own default of 22 left a visible gap).
 const SUB_MARGIN: f32 = 12.0;
 
-/// Raises subtitles above the control bar while it shows (`amount` 0–1), so they
-/// never sit under the seek bar.
-fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, amount: f32) {
-    let lift = amount * 110.0 / rect.height().max(1.0) * 720.0;
+/// Raises subtitles by `lift` points above the bottom while the control bar
+/// shows, so they never sit under the seek bar.
+fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, lift: f32) {
+    let lift = lift / rect.height().max(1.0) * 720.0;
     let margin = (SUB_MARGIN + lift).round();
     let id = egui::Id::NULL.with("sajilo-sub-margin");
     let last = ui.ctx().data(|d| d.get_temp::<f32>(id));
@@ -3459,6 +3793,58 @@ fn ends_at(remaining: f64, speed: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_episode_list_opens_on_the_season_playing() {
+        let in_season = |file_id, season, playing| DrawerEpisode {
+            season,
+            ..episode(file_id, playing, false, 0.0)
+        };
+        let eps = [
+            in_season(0, Some(1), false),
+            in_season(1, Some(2), false),
+            in_season(2, Some(2), true),
+            in_season(3, Some(3), false),
+        ];
+        assert_eq!(episode_seasons(&eps), [Some(1), Some(2), Some(3)]);
+        assert_eq!(default_season(&eps), Some(2));
+        // Nothing playing: the first season.
+        assert_eq!(default_season(&eps[3..]), Some(3));
+        // No seasons at all: one unnamed group.
+        let loose = [in_season(0, None, false), in_season(1, None, true)];
+        assert_eq!(episode_seasons(&loose), [None]);
+        assert_eq!(default_season(&loose), None);
+    }
+
+    #[test]
+    fn counts_down_from_the_credits_and_runs_out_once() {
+        assert_eq!(countdown_left(100.0, 120.0, 10), None);
+        assert_eq!(countdown_left(120.0, 120.0, 10), Some(10));
+        assert_eq!(countdown_left(120.2, 120.0, 10), Some(10));
+        assert_eq!(countdown_left(122.5, 120.0, 10), Some(8));
+        assert_eq!(countdown_left(129.9, 120.0, 10), Some(1));
+        assert_eq!(countdown_left(130.0, 120.0, 10), Some(0));
+        assert_eq!(countdown_left(500.0, 120.0, 10), Some(0));
+        assert_eq!(countdown_left(125.0, 120.0, 0), None);
+    }
+
+    #[test]
+    fn skips_by_itself_only_when_entering_an_intro_or_recap() {
+        let marks = torrent::player::Marks {
+            intro: Some((60.0, 120.0)),
+            recap: Some((0.0, 30.0)),
+            credits: None,
+        };
+        assert_eq!(auto_skip_target(marks, 0.2), Some(30.0));
+        assert_eq!(auto_skip_target(marks, 60.5), Some(120.0));
+        // Resumed or sought into the middle: the button is left to the viewer.
+        assert_eq!(auto_skip_target(marks, 90.0), None);
+        assert_eq!(auto_skip_target(marks, 45.0), None);
+        assert_eq!(
+            auto_skip_target(torrent::player::Marks::default(), 1.0),
+            None
+        );
+    }
 
     fn track(lang: &str, title: &str, external: bool) -> Track {
         Track {
@@ -3535,10 +3921,7 @@ mod tests {
         let next = up_next(&list).map(|e| e.file_id);
         assert_eq!(next, Some(3));
         assert_eq!(readiness(&list[2]), Readiness::Downloading(0.62));
-        assert_eq!(
-            episode_status(&list[2], true).0,
-            "Up next  ·  62% downloaded"
-        );
+        assert_eq!(episode_status(&list[2], true), "Up next  ·  62% downloaded");
         assert_eq!(readiness(&list[0]), Readiness::Ready);
         assert_eq!(readiness(&list[3]), Readiness::Streams);
         // The last episode has nothing after it.
@@ -3574,6 +3957,32 @@ mod tests {
         assert!((step_speed(2.0, true) - 2.0).abs() < 1e-9);
         assert!((step_speed(0.5, false) - 0.5).abs() < 1e-9);
         assert!((step_speed(3.0, false) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scrubbing_follows_with_cheap_seeks_and_lands_exactly() {
+        assert_eq!(scrub_seek(true, false, true, 0.0), Some(ScrubSeek::Exact));
+        assert_eq!(scrub_seek(false, true, false, 0.2), Some(ScrubSeek::Fast));
+        // Too soon, or the last one hasn't landed: wait.
+        assert_eq!(scrub_seek(false, true, false, 0.05), None);
+        assert_eq!(scrub_seek(false, true, true, 1.0), None);
+        // Just hovering never seeks.
+        assert_eq!(scrub_seek(false, false, false, 9.0), None);
+    }
+
+    #[test]
+    fn says_loading_only_for_slow_seeks() {
+        assert!(!seek_is_slow(None, 10.0));
+        assert!(!seek_is_slow(Some(10.0), 10.2));
+        assert!(seek_is_slow(Some(10.0), 10.5));
+    }
+
+    #[test]
+    fn jump_length_follows_the_setting() {
+        assert!((jump_length(30) - 30.0).abs() < f64::EPSILON);
+        assert!((jump_length(5) - 5.0).abs() < f64::EPSILON);
+        assert!((jump_length(0) - 10.0).abs() < f64::EPSILON);
+        assert!((jump_length(7) - 10.0).abs() < f64::EPSILON);
     }
 
     #[test]

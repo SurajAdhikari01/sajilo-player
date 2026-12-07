@@ -17,6 +17,17 @@ pub struct EpisodeState {
     pub watched: bool,
     /// Its file was already removed from disk.
     pub deleted: bool,
+    /// The torrent pieces holding it, as a half-open range; empty when unknown.
+    /// Neighbouring files usually share the piece where one ends and the next
+    /// begins.
+    pub pieces: (u32, u32),
+}
+
+impl EpisodeState {
+    /// Whether the two files have a torrent piece in common.
+    const fn shares_a_piece(&self, other: &Self) -> bool {
+        self.pieces.0 < other.pieces.1 && other.pieces.0 < self.pieces.1
+    }
 }
 
 /// How far ahead to download and whether to clean up.
@@ -43,7 +54,12 @@ pub struct Plan {
 /// first unwatched one when nothing is playing, so the next episode is always ready.
 /// The anchor plus the next `lookahead` unwatched episodes are downloaded. With
 /// `delete_watched`, every watched episode that is not playing and still on disk is
-/// deleted.
+/// deleted, except one that shares a torrent piece with an episode still needed:
+/// playing, downloading, or not watched yet (even if it finished downloading).
+/// Deleting it would make that piece fail its check, so the next episode's first
+/// (or last) megabytes would be fetched again just as it starts, and on a disk
+/// without sparse files writing them refills the deleted file with zeros first.
+/// It goes once its neighbour is watched too.
 #[must_use]
 pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -> Plan {
     let anchor = playing
@@ -70,6 +86,12 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
                     && !e.deleted
                     && Some(e.file_id) != playing
                     && !download.contains(&e.file_id)
+                    && !episodes.iter().any(|n| {
+                        let needed = download.contains(&n.file_id)
+                            || Some(n.file_id) == playing
+                            || (!n.watched && !n.deleted);
+                        n.file_id != e.file_id && needed && e.shares_a_piece(n)
+                    })
             })
             .map(|e| e.file_id)
             .collect()
@@ -885,6 +907,27 @@ pub fn pick_video<'a>(
 
 /// Seconds into a video below which playback starts from the beginning.
 pub const RESUME_MIN_SECS: f64 = 15.0;
+
+/// Share of a video after which, with no credits mark, what is left counts as
+/// the end credits.
+pub const CREDITS_SHARE: f64 = 0.95;
+
+/// Whether leaving a video at `position` means it was watched.
+///
+/// It was left in its end credits, from the marks when known, else its last
+/// 5%. Like the streaming services, a video is only marked watched as the viewer moves on
+/// (the next episode, Stop, closing the player) or when it runs to its end,
+/// never while it is still playing.
+#[must_use]
+pub fn watched_on_leaving(position: f64, duration: f64, credits: Option<f64>) -> bool {
+    if duration <= 0.0 || position <= 0.0 {
+        return false;
+    }
+    let credits = credits
+        .filter(|&c| c > duration * 0.5 && c < duration)
+        .unwrap_or(duration * CREDITS_SHARE);
+    position >= credits
+}
 /// Bytes fetched before a resume point: mpv starts at the keyframe before it.
 const RESUME_BEFORE: u64 = 4 * 1024 * 1024;
 /// Bytes fetched after a resume point: the first seconds of playback.
@@ -990,6 +1033,29 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_in_the_credits_counts_as_watched() {
+        use super::watched_on_leaving;
+        // A 43 minute episode whose credits start at 41:30.
+        let length = 2580.0;
+        assert!(watched_on_leaving(2500.0, length, Some(2490.0)));
+        assert!(
+            !watched_on_leaving(2400.0, length, Some(2490.0)),
+            "before the credits"
+        );
+        // Without a mark, the last 5%.
+        assert!(watched_on_leaving(2460.0, length, None));
+        assert!(
+            !watched_on_leaving(2300.0, length, None),
+            "90% is not enough"
+        );
+        // A mark in the first half is no credits mark.
+        assert!(!watched_on_leaving(1000.0, length, Some(900.0)));
+        // Nothing known, or never started.
+        assert!(!watched_on_leaving(2500.0, 0.0, None));
+        assert!(!watched_on_leaving(0.0, length, None));
+    }
+
     fn release(name: &str) -> Release<'_> {
         Release {
             name,
@@ -1309,8 +1375,55 @@ mod tests {
                 file_id,
                 watched: watched.contains(&file_id),
                 deleted: false,
+                pieces: aligned(file_id),
             })
             .collect()
+    }
+
+    /// Ten pieces per file, none shared.
+    fn aligned(file_id: usize) -> (u32, u32) {
+        let start = u32::try_from(file_id).unwrap_or(0) * 10;
+        (start, start + 10)
+    }
+
+    /// Like `show`, but each file's last piece is the next one's first.
+    fn show_sharing(watched: &[usize], count: usize) -> Vec<EpisodeState> {
+        let mut eps = show(watched, count);
+        for e in &mut eps {
+            e.pieces.1 += 1;
+        }
+        eps
+    }
+
+    #[test]
+    fn keeps_a_watched_file_while_the_next_one_needs_their_shared_piece() {
+        // Watching 2; 0 and 1 are watched. 1 shares a piece with 2, 0 with 1 only.
+        let p = plan(&show_sharing(&[0, 1], 10), Some(2), POLICY);
+        assert_eq!(p.download, set(&[2, 3, 4]));
+        assert_eq!(p.delete, set(&[0]));
+        // Once 2 is watched and 3 plays, 1 goes and 2 stays for 3.
+        let p = plan(&show_sharing(&[0, 1, 2], 10), Some(3), POLICY);
+        assert_eq!(p.delete, set(&[0, 1]));
+        // Unknown pieces share nothing.
+        let mut eps = show_sharing(&[0, 1], 10);
+        eps[1].pieces = (0, 0);
+        assert_eq!(plan(&eps, Some(2), POLICY).delete, set(&[0, 1]));
+    }
+
+    #[test]
+    fn keeps_a_watched_file_while_a_downloaded_next_one_is_unwatched() {
+        // Nothing plays; 0 and 1 are watched and 2, unwatched, is already on disk
+        // but nothing is downloading ahead of it: 1 still stays for 2.
+        let policy = Policy {
+            lookahead: 0,
+            delete_watched: true,
+        };
+        let p = plan(&show_sharing(&[0, 1], 10), None, policy);
+        assert_eq!(p.download, set(&[2]));
+        assert_eq!(p.delete, set(&[0]));
+        // Watched out of order: 5 is watched but 4 and 6 are not, so 5 stays.
+        let p = plan(&show_sharing(&[5], 10), Some(1), POLICY);
+        assert!(!p.delete.contains(&5));
     }
 
     fn set(ids: &[usize]) -> BTreeSet<usize> {
@@ -1395,10 +1508,21 @@ mod tests {
             let eps: Vec<EpisodeState> = watched
                 .iter()
                 .enumerate()
-                .map(|(file_id, &watched)| EpisodeState { file_id, watched, deleted: false })
+                .map(|(file_id, &watched)| {
+                    let start = u32::try_from(file_id).unwrap_or(0) * 10;
+                    EpisodeState { file_id, watched, deleted: false, pieces: (start, start + 11) }
+                })
                 .collect();
             let p = plan(&eps, playing, Policy { lookahead, delete_watched: true });
             proptest::prop_assert!(p.download.is_disjoint(&p.delete));
+            // Nothing deleted shares a piece with something downloading or unwatched.
+            for d in &p.delete {
+                for n in &eps {
+                    if p.download.contains(&n.file_id) || !n.watched {
+                        proptest::prop_assert!(!eps[*d].shares_a_piece(n));
+                    }
+                }
+            }
             if let Some(id) = playing {
                 proptest::prop_assert!(!p.delete.contains(&id));
             }

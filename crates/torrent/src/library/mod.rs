@@ -123,6 +123,16 @@ pub struct Settings {
     /// How many downloads transfer at once, first in the Downloads queue
     /// first; 0 for all of them.
     pub downloads_at_once: usize,
+    /// Look up intro, recap and credits times online (`IntroDB`) for files
+    /// whose chapters don't mark them.
+    pub skip_lookup: bool,
+    /// Skip intros and recaps without asking; otherwise a Skip button shows.
+    pub auto_skip: bool,
+    /// Seconds the "Next episode" card counts down once the credits start
+    /// before playing it (with Autoplay on); 0 waits for the end.
+    pub next_countdown: u32,
+    /// Seconds J, L and the on-screen jump buttons move: 5, 10, 15 or 30.
+    pub jump_secs: u32,
 }
 
 /// Which screen video full screen fills.
@@ -196,6 +206,10 @@ impl Default for Settings {
             fullscreen_screen: FullscreenScreen::Current,
             still_there_after: 3,
             downloads_at_once: 0,
+            skip_lookup: true,
+            auto_skip: false,
+            next_countdown: 10,
+            jump_secs: 10,
         }
     }
 }
@@ -254,26 +268,83 @@ pub struct Progress {
     pub duration_secs: f64,
     /// When it was last played, in seconds since the Unix epoch; 0 if never.
     pub last_watched_at: u64,
+    /// Subtitle timing and audio sync set while watching it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncOffsets>,
+}
+
+/// Subtitle timing and audio sync, in seconds (mpv's `sub-delay` and
+/// `audio-delay`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncOffsets {
+    /// Positive shows subtitles later.
+    pub subtitle: f64,
+    /// Positive plays the sound later.
+    pub audio: f64,
+}
+
+/// The offsets last set for a title, and the release (download) they were set
+/// in: other episodes of the same release usually need the same.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReleaseSync {
+    /// The download's id.
+    pub source: String,
+    /// The offsets.
+    pub offsets: SyncOffsets,
+}
+
+/// The offsets to start a video with: its own if it has any, else the title's
+/// last ones when they were set in the same release (`source`), else none.
+#[must_use]
+pub fn sync_for(
+    progress: Option<&Progress>,
+    release: Option<&ReleaseSync>,
+    source: Option<&str>,
+) -> SyncOffsets {
+    progress
+        .and_then(|p| p.sync)
+        .or_else(|| {
+            release
+                .filter(|r| source.is_some_and(|s| s == r.source))
+                .map(|r| r.offsets)
+        })
+        .unwrap_or_default()
 }
 
 impl Progress {
-    /// Records a playback position, marking it watched once it passes `threshold`
-    /// (a fraction such as 0.9) of the length; returns true when that just happened.
-    pub fn record_position(&mut self, secs: f64, threshold: f64, now: u64) -> bool {
+    /// Records a playback position. It never marks the video watched: that
+    /// happens as the viewer leaves it (see [`crate::planner::watched_on_leaving`]).
+    pub const fn record_position(&mut self, secs: f64, now: u64) {
         self.position_secs = secs;
         self.last_watched_at = now;
-        let crossed =
-            !self.watched && self.duration_secs > 0.0 && secs >= self.duration_secs * threshold;
-        if crossed {
-            self.watched = true;
-        }
-        crossed
+    }
+
+    /// Where playback picks up again: 5 seconds before where the viewer left
+    /// off, or `None` (the start) when it was finished, barely begun, or left
+    /// in its last stretch: past `threshold` of the length, and always within
+    /// the last 5%, so a video is never resumed in its credits.
+    #[must_use]
+    pub fn resume_from(&self, threshold: f64) -> Option<f64> {
+        let near_end = self.duration_secs > 0.0
+            && self.position_secs >= self.duration_secs * threshold.min(0.95);
+        (!self.watched && !near_end && self.position_secs >= crate::planner::RESUME_MIN_SECS)
+            .then_some(self.position_secs - 5.0)
+    }
+
+    /// Watched, or stopped in the last 5% (the credits): either way, what
+    /// comes next is the next video.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.watched
+            || (self.duration_secs > 0.0 && self.position_secs >= self.duration_secs * 0.95)
     }
 
     /// Started but not finished: what "Continue watching" shows.
     #[must_use]
     pub fn in_progress(&self) -> bool {
-        !self.watched && self.position_secs >= 15.0
+        !self.finished() && self.position_secs >= 15.0
     }
 
     /// Keeps whichever of the two was played more recently.
@@ -358,6 +429,12 @@ pub struct Title {
     /// whose chapters don't say. Used for each episode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intro_marker: Option<(f64, f64)>,
+    /// Intro, recap and credits times looked up online, by video key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skip_segments: BTreeMap<String, crate::skipdb::Segments>,
+    /// The subtitle timing and audio sync last set, for the rest of its release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_sync: Option<ReleaseSync>,
 }
 
 impl Title {
@@ -991,6 +1068,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resumes_a_little_before_the_stop_but_never_in_the_credits() {
+        let at = |position_secs: f64, watched: bool| Progress {
+            watched,
+            position_secs,
+            duration_secs: 1_000.0,
+            ..Progress::default()
+        };
+        assert_eq!(at(400.0, false).resume_from(0.9), Some(395.0));
+        assert_eq!(at(10.0, false).resume_from(0.9), None);
+        assert_eq!(at(400.0, true).resume_from(0.9), None);
+        assert_eq!(at(905.0, false).resume_from(0.9), None);
+        // A high threshold still never resumes in the last 5%.
+        assert_eq!(at(960.0, false).resume_from(0.99), None);
+        assert_eq!(at(940.0, false).resume_from(0.99), Some(935.0));
+        // Length unknown: trust the position.
+        let unknown = Progress {
+            position_secs: 400.0,
+            ..Progress::default()
+        };
+        assert_eq!(unknown.resume_from(0.9), Some(395.0));
+    }
+
+    #[test]
+    fn sync_offsets_come_from_the_video_then_the_same_release() {
+        let own = Progress {
+            sync: Some(SyncOffsets {
+                subtitle: 1.5,
+                audio: 0.0,
+            }),
+            ..Progress::default()
+        };
+        let release = ReleaseSync {
+            source: "abc".to_owned(),
+            offsets: SyncOffsets {
+                subtitle: -0.4,
+                audio: 0.2,
+            },
+        };
+        assert_eq!(
+            sync_for(Some(&own), Some(&release), Some("abc")).subtitle,
+            1.5
+        );
+        let fresh = Progress::default();
+        assert_eq!(
+            sync_for(Some(&fresh), Some(&release), Some("abc")),
+            release.offsets
+        );
+        assert_eq!(sync_for(None, Some(&release), Some("abc")), release.offsets);
+        // Another release, or a direct stream, starts at zero.
+        assert_eq!(
+            sync_for(None, Some(&release), Some("xyz")),
+            SyncOffsets::default()
+        );
+        assert_eq!(sync_for(None, Some(&release), None), SyncOffsets::default());
+        assert_eq!(sync_for(None, None, Some("abc")), SyncOffsets::default());
+    }
+
+    #[test]
     fn downloads_move_in_the_queue_and_old_files_load() {
         let mut library = Library::default();
         for id in ["a", "b", "c"] {
@@ -1181,17 +1316,17 @@ mod tests {
     }
 
     #[test]
-    fn marks_watched_near_the_end_and_tracks_time() {
+    fn tracks_time_without_marking_watched() {
         let mut progress = Progress {
             duration_secs: 100.0,
             ..Progress::default()
         };
-        assert!(!progress.record_position(50.0, 0.9, 7));
+        progress.record_position(50.0, 7);
         assert!(progress.in_progress());
         assert_eq!(progress.last_watched_at, 7);
-        assert!(progress.record_position(91.0, 0.9, 8));
-        assert!(progress.watched && !progress.in_progress());
-        assert!(!progress.record_position(95.0, 0.9, 9), "only once");
+        // Playing on never marks it watched: leaving it in the credits does.
+        progress.record_position(97.0, 8);
+        assert!(!progress.watched && !progress.in_progress());
     }
 
     #[test]

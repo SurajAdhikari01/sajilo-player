@@ -38,8 +38,10 @@ impl Thumbnailer {
         }
     }
 
-    /// The preview for `secs` into `url`, if it is ready. Otherwise starts grabbing
-    /// it (when idle) and asks egui to repaint once it exists.
+    /// The preview for `secs` into `url`. When that one isn't ready, starts
+    /// grabbing it (when idle), asks egui to repaint once it exists, and
+    /// meanwhile gives the nearest one already grabbed, so the preview never
+    /// goes blank while the pointer moves.
     pub fn request(&self, url: &str, secs: f64, ctx: &eframe::egui::Context) -> Option<PathBuf> {
         let ffmpeg = self.ffmpeg.clone()?;
         let key = key(url, secs);
@@ -47,8 +49,10 @@ impl Thumbnailer {
         if let Some(path) = state.ready.get(&key) {
             return Some(path.clone());
         }
+        let nearest =
+            nearest(state.ready.keys().copied(), key).and_then(|k| state.ready.get(&k).cloned());
         if state.busy || state.failed.contains(&key) {
-            return None;
+            return nearest;
         }
         state.busy = true;
         drop(state);
@@ -71,8 +75,18 @@ impl Thumbnailer {
             }
             ctx.request_repaint();
         });
-        None
+        nearest
     }
+}
+
+/// Buckets within this many of the wanted one stand in for it while it loads.
+const NEAREST_BUCKETS: u32 = 6;
+
+/// The ready bucket of the same video closest to `want`, if one is near.
+fn nearest(ready: impl Iterator<Item = Key>, want: Key) -> Option<Key> {
+    ready
+        .filter(|k| k.0 == want.0 && k.1.abs_diff(want.1) <= NEAREST_BUCKETS)
+        .min_by_key(|k| k.1.abs_diff(want.1))
 }
 
 impl Drop for Thumbnailer {
@@ -95,15 +109,27 @@ fn key(url: &str, secs: f64) -> Key {
     )
 }
 
-/// Seeks to the nearest keyframe before `at` (fast) and writes one small JPEG.
+/// Seeks to the keyframe before `at` and writes it as one small JPEG. Only
+/// keyframes are decoded, never the frames between one and `at`, and only a
+/// little of the file is probed, which keeps a grab to a fraction of a second.
 fn grab(ffmpeg: &Path, url: &str, at: f64, out: &Path) -> bool {
     Command::new(ffmpeg)
         .args([
             "-nostdin",
             "-loglevel",
             "error",
+            "-probesize",
+            "2M",
+            "-analyzeduration",
+            "0",
+            "-skip_frame",
+            "nokey",
+            "-noaccurate_seek",
             "-ss",
             &format!("{at:.1}"),
+            "-an",
+            "-sn",
+            "-dn",
             "-i",
             url,
         ])
@@ -138,6 +164,15 @@ fn find_ffmpeg() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stands_in_with_the_nearest_ready_frame_of_the_same_video() {
+        let ready = [(1, 10), (1, 14), (2, 12), (1, 40)];
+        assert_eq!(nearest(ready.into_iter(), (1, 12)), Some((1, 10)));
+        assert_eq!(nearest(ready.into_iter(), (1, 13)), Some((1, 14)));
+        assert_eq!(nearest(ready.into_iter(), (1, 25)), None);
+        assert_eq!(nearest(ready.into_iter(), (3, 12)), None);
+    }
 
     #[test]
     fn buckets_group_nearby_times() {

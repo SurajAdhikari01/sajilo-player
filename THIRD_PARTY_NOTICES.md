@@ -45,6 +45,9 @@ available from the project's GitHub issues.
   <https://www.tvmaze.com/api>
 - **Wikipedia**: summaries when no TMDB key is set (CC BY-SA).
 - **OpenSubtitles**: subtitle search, only with the viewer's own API key.
+- **IntroDB**: community-timed intro, recap and credits segments, looked up
+  by IMDb id (can be turned off in Settings). Thanks to its contributors.
+  <https://introdb.app>
 - **iptv-org**: the public directory of free-to-air TV channels used by Live TV.
   Sajilo does not host or vouch for any stream. <https://github.com/iptv-org/iptv>
 - **GitHub Releases**: update checks.
