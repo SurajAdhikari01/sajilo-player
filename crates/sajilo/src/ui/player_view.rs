@@ -3026,7 +3026,7 @@ fn preview(
         if let Some(path) = thumbnail {
             // Paint on the preview's own layer: the controls' layer sits below it, so
             // an image drawn there was hidden behind the dark frame.
-            let texture = egui::Image::new(format!("file://{}", path.display()))
+            let texture = egui::Image::new(crate::artwork::file_uri(path))
                 .load_for_size(ui.ctx(), frame.size())
                 .ok()
                 .and_then(|poll| poll.texture_id());

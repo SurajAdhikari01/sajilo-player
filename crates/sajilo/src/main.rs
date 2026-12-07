@@ -155,12 +155,13 @@ fn main() -> anyhow::Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    let runtime_handle = runtime.handle().clone();
     eframe::run_native(
         "Sajilo",
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            artwork::install(&cc.egui_ctx, artwork_dir);
+            artwork::install(&cc.egui_ctx, artwork_dir, runtime_handle);
             ui::icons::install(&cc.egui_ctx);
             ui::theme::apply(&cc.egui_ctx, false);
             inbox.attach(&cc.egui_ctx);

@@ -32,10 +32,10 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 libmpv2 = "7"
 lucide-icons = "1.83"
 egui_extras = { version = "0.37", features = ["file", "http", "image"] }
-# Already used by egui_extras for images; Sajilo uses it to keep artwork on disk.
-ehttp = "0.7.3"
+# Already in the workspace through `torrent`; used to cache artwork on disk with OS TLS/proxy support.
+reqwest = "0.13"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 qrcode = { version = "0.14", default-features = false }
 rfd = "0.18"
 tokio = { workspace = true }

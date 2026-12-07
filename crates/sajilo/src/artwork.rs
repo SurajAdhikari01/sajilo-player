@@ -1,54 +1,78 @@
 //! Artwork kept on disk. Posters, backdrops and stills are downloaded once into
-//! the data folder, by a few background threads, and loaded from there on every
+//! the data folder, on a bounded Tokio semaphore, and loaded from there on every
 //! later start instead of being fetched again each time the app opens.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use eframe::egui;
+use tokio::sync::Semaphore;
 
 /// Downloads at once.
 const WORKERS: usize = 4;
 
 struct Cache {
     dir: PathBuf,
+    ctx: egui::Context,
+    runtime: tokio::runtime::Handle,
+    client: reqwest::Client,
+    permits: Arc<Semaphore>,
     /// Images on disk, by URL.
     ready: Mutex<HashSet<String>>,
     /// Images already looked for on disk or queued to download, by URL.
     seen: Mutex<HashSet<String>>,
-    jobs: Mutex<mpsc::Sender<String>>,
+    /// Images that failed to cache on disk; fall back to loading the remote URL directly.
+    failed: Mutex<HashSet<String>>,
 }
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
 
+/// Formats a local filesystem path as a `file://` URI that `egui_extras`'s
+/// file loader can read on both Unix (`file:///...`) and Windows (`file://C:/...`).
+#[must_use]
+pub fn file_uri(path: &Path) -> String {
+    file_uri_from_str(&path.to_string_lossy())
+}
+
+fn file_uri_from_str(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    format!("file://{normalized}")
+}
+
 /// Starts the cache in `dir`. Without it, images load straight from the web.
-pub fn install(ctx: &egui::Context, dir: PathBuf) {
+pub fn install(ctx: &egui::Context, dir: PathBuf, runtime: tokio::runtime::Handle) {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         tracing::warn!(error = %e, dir = %dir.display(), "artwork cache off");
         return;
     }
-    let (tx, rx) = mpsc::channel::<String>();
-    let rx = Arc::new(Mutex::new(rx));
-    for _ in 0..WORKERS {
-        let (rx, ctx) = (Arc::clone(&rx), ctx.clone());
-        let spawned = std::thread::Builder::new()
-            .name("artwork".to_owned())
-            .spawn(move || work(&rx, &ctx));
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "starting an artwork download thread");
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("Sajilo/", env!("CARGO_PKG_VERSION")))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::warn!(error = %e, "artwork HTTP client unavailable; caching off");
+            return;
         }
-    }
+    };
     let _already_installed_is_fine = CACHE.set(Cache {
         dir,
+        ctx: ctx.clone(),
+        runtime,
+        client,
+        permits: Arc::new(Semaphore::new(WORKERS)),
         ready: Mutex::default(),
         seen: Mutex::default(),
-        jobs: Mutex::new(tx),
+        failed: Mutex::default(),
     });
 }
 
 /// Where to load the image at `url` from: its copy on disk once there is one.
-/// Until then `None`, while it downloads in the background.
+/// Until then `None`, while it downloads in the background. If caching fails,
+/// falls back to returning `url` so `egui_extras` can load it directly.
 pub fn uri(url: &str) -> Option<String> {
     let Some(cache) = CACHE.get() else {
         return Some(url.to_owned());
@@ -57,9 +81,11 @@ pub fn uri(url: &str) -> Option<String> {
         return Some(url.to_owned());
     }
     let path = path_for(&cache.dir, url);
-    let file = || format!("file://{}", path.display());
     if cache.ready.lock().is_ok_and(|r| r.contains(url)) {
-        return Some(file());
+        return Some(file_uri(&path));
+    }
+    if cache.failed.lock().is_ok_and(|f| f.contains(url)) {
+        return Some(url.to_owned());
     }
     let first_time = cache
         .seen
@@ -72,48 +98,68 @@ pub fn uri(url: &str) -> Option<String> {
         if let Ok(mut ready) = cache.ready.lock() {
             ready.insert(url.to_owned());
         }
-        return Some(file());
+        return Some(file_uri(&path));
     }
-    if let Ok(jobs) = cache.jobs.lock() {
-        let _stopped_workers_are_fine = jobs.send(url.to_owned());
-    }
+    let url_owned = url.to_owned();
+    cache.runtime.spawn(async move {
+        download_and_store(url_owned, path).await;
+    });
     None
 }
 
-fn work(jobs: &Mutex<mpsc::Receiver<String>>, ctx: &egui::Context) {
-    loop {
-        let next = match jobs.lock() {
-            Ok(rx) => rx.recv(),
-            Err(_) => return,
-        };
-        let Ok(url) = next else {
-            return;
-        };
-        let Some(cache) = CACHE.get() else {
-            return;
-        };
-        match download(&url, &path_for(&cache.dir, &url)) {
-            Ok(()) => {
-                if let Ok(mut ready) = cache.ready.lock() {
-                    ready.insert(url);
-                }
-                ctx.request_repaint();
+async fn download_and_store(url: String, path: PathBuf) {
+    let Some(cache) = CACHE.get() else {
+        return;
+    };
+    let Ok(_permit) = cache.permits.acquire().await else {
+        return;
+    };
+    match download(&cache.client, &url, &path).await {
+        Ok(()) => {
+            if let Ok(mut ready) = cache.ready.lock() {
+                ready.insert(url);
             }
-            Err(e) => tracing::debug!(%url, error = %e, "downloading artwork"),
+        }
+        Err(e) => {
+            tracing::warn!(%url, error = %e, "downloading artwork");
+            if let Ok(mut seen) = cache.seen.lock() {
+                seen.remove(&url);
+            }
+            if let Ok(mut failed) = cache.failed.lock() {
+                failed.insert(url);
+            }
         }
     }
+    cache.ctx.request_repaint();
 }
 
-fn download(url: &str, path: &Path) -> anyhow::Result<()> {
-    let response =
-        ehttp::fetch_blocking(&ehttp::Request::get(url)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    anyhow::ensure!(response.ok, "HTTP {}", response.status);
-    anyhow::ensure!(!response.bytes.is_empty(), "empty image");
-    // Write beside it, then rename, so a half-written file is never loaded.
-    let partial = path.with_extension("part");
-    std::fs::write(&partial, &response.bytes)?;
-    std::fs::rename(&partial, path)?;
+async fn download(client: &reqwest::Client, url: &str, path: &Path) -> anyhow::Result<()> {
+    let response = client.get(url).send().await?;
+    let status = response.status();
+    anyhow::ensure!(status.is_success(), "HTTP {status}");
+    let bytes = response.bytes().await?;
+    anyhow::ensure!(!bytes.is_empty(), "empty image");
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_atomic(&path, &bytes)).await??;
     Ok(())
+}
+
+/// Writes `bytes` to a `.part` file beside `path` and renames it into place,
+/// removing any pre-existing target so `rename` succeeds on Windows.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_extension("part");
+    std::fs::write(&partial, bytes)?;
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    match std::fs::rename(&partial, path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(path)?;
+            std::fs::rename(&partial, path)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// The cache file for `url`: a hash of it, keeping the image's extension.
@@ -134,8 +180,10 @@ fn fnv1a(text: &str) -> u64 {
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, reason = "test setup and file I/O assertions")]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn cache_files_are_stable_and_keep_the_extension() {
@@ -157,5 +205,35 @@ mod tests {
             Some("img")
         );
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
+    }
+
+    #[test]
+    fn file_uri_handles_unix_and_windows_paths() {
+        assert_eq!(
+            file_uri_from_str("/Users/alice/Library/Application Support/Sajilo/artwork/abc.webp"),
+            "file:///Users/alice/Library/Application Support/Sajilo/artwork/abc.webp"
+        );
+        // Must have two slashes before drive letter (`file://C:/...`), not three (`file:///C:/...`),
+        // because egui_extras strips `file://` verbatim before calling `std::fs::read`.
+        assert_eq!(
+            file_uri_from_str(r"C:\Users\alice\AppData\Roaming\Sajilo\artwork\abc.webp"),
+            "file://C:/Users/alice/AppData/Roaming/Sajilo/artwork/abc.webp"
+        );
+    }
+
+    #[test]
+    fn write_atomic_overwrites_existing_target() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("sajilo-artwork-test-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("poster.webp");
+
+        write_atomic(&target, b"first").expect("write first");
+        write_atomic(&target, b"second").expect("overwrite second");
+        assert_eq!(std::fs::read(&target).expect("read target"), b"second");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

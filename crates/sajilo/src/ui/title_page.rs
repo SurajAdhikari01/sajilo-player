@@ -616,7 +616,7 @@ fn tile_for<'a>(
         start_downloaded(&ep.pieces)
             .then(|| thumbs.request(&ep.stream_url, STILL_AT_SECS, ui.ctx()))
             .flatten()
-            .map(|path| format!("file://{}", path.display()))
+            .map(|path| crate::artwork::file_uri(&path))
     });
     let mut details = Vec::new();
     if ep.playing || (ep.position_secs > 15.0 && !ep.watched && ep.duration_secs > 0.0) {

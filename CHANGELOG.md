@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows artwork & thumbnails:** enabled `webp` image decoding, switched
+  artwork caching to `reqwest` on the Tokio runtime with remote-URL fallback on
+  failure, made `.part` file replacement Windows-safe, and normalized local
+  `file://` URIs so Windows drive paths load properly.
+
 ### Added
 
 - **Crash & rolling file logging:** panics now write a sanitized report with
@@ -167,8 +174,6 @@ Speed and window fixes:
 - Slow display checks incorrectly triggering a sleep pause.
 
 
-
-### Added
 
 - Streamlined zero-jargon UX (`streamlined-ux`):
   - **First-run Welcome Wizard**: skippable 3-step setup on fresh installs (Sources, Quality preset, Disk cache limit).
