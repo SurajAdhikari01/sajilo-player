@@ -29,6 +29,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   backtrace to `crash.log`, runtime logs rotate at ~5 MB in `sajilo.log`, and
   Settings → Advanced → About includes **Open log folder** and **Report crash on
   GitHub** buttons.
+- **Windows CI & `--self-test`:** added a `windows-latest` CI job running
+  `clippy`, `cargo test`, and `sajilo --self-test` (headless artwork URI and
+  secret-redaction check).
 
 ## [0.3.0] - 2026-12-07
 

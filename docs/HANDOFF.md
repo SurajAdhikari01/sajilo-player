@@ -27,7 +27,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | W1 | Windows: posters and thumbnails never load | 0.4.1 | done |
 | W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | done |
 | W3 | Windows: hovering ✕ at top of Home/Library crashes | 0.4.1 | done |
-| W4 | Windows CI job | 0.4.1 | todo |
+| W4 | Windows CI job | 0.4.1 | done |
 | A1 | Fix match UI + "Needs a match" list | 0.4 | todo (backend done) |
 | A2 | Jellyfin / Emby servers | 0.4 | todo |
 | A3 | Plex server | 0.4 | todo |
@@ -612,3 +612,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | W2: Wrapped `mpv` OpenGL rendering and FBO clears in `GlStateGuard` (FBO, viewport, scissor test/box, blend, active texture), disabled `GL_SCISSOR_TEST` before opaque alpha clear, and called `render.report_swap()`. Verified `player_view::show` early-returns on `video.floating` so controls never draw twice. |
 | 2026-12-07 | Gemini | W3: Replaced hardcoded `⌘K` / `⌘V` with platform-aware shortcut helpers (`Ctrl K` / `Ctrl+V` on Windows/Linux), gave the search field room for `Ctrl K`, and added an explicit `access::Named` (`WidgetInfo`) label to the frameless clear-search `Icon::X` button. |
 | 2026-12-07 | Gemini | A9: Published live `PlayerState` via `watch::Sender` from `mpv-events`, removed all synchronous `mpv.get_property` calls from `ui/mod.rs`, `ui/player_view.rs`, and `ui/player_menu.rs`, and moved hover `preview.rs` property observation & `loadfile`/`stop` off the UI thread. |
+| 2026-12-07 | Gemini | W4: Added `windows-latest` CI job (libmpv + clippy + test + `--self-test`) to `.github/workflows/ci.yml` and implemented `--self-test` in `main.rs`. |
