@@ -234,6 +234,7 @@ pub async fn run(
         player: player.ok(),
         playing: None,
         pending_play: None,
+        play_started_at: None,
         private: None,
         shuffling: None,
         debrid_status: None,
@@ -470,6 +471,7 @@ struct Controller {
     adding: Vec<String>,
     player: Option<Player>,
     playing: Option<(String, usize)>,
+    play_started_at: Option<Instant>,
     /// A private session's starting watch history, put back when it ends and
     /// in every save meanwhile.
     private: Option<crate::library::WatchHistory>,

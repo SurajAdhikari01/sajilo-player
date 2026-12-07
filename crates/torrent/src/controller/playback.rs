@@ -85,6 +85,7 @@ impl Controller {
         self.playing_live = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.playing_direct_url = Some(url.to_owned());
+        self.play_started_at = Some(Instant::now());
         self.refresh_lan_watch();
         self.apply_subtitle_style();
         self.position_trusted = false;
@@ -112,10 +113,11 @@ impl Controller {
             return;
         }
         let trusted = self.position_trusted;
+        let is_private = self.private.is_some();
         let Some(title) = self.library.title_mut(&title_id) else {
             return;
         };
-        let progress = title.progress.entry(key).or_default();
+        let progress = title.progress.entry(key.clone()).or_default();
         match *event {
             PlayerEvent::Position { secs } if trusted => {
                 progress.record_position(secs, now_secs());
@@ -130,7 +132,37 @@ impl Controller {
                 progress.position_secs = 0.0;
                 progress.last_watched_at = now_secs();
                 self.playing_direct = None;
+                let secs_watched = self
+                    .play_started_at
+                    .take()
+                    .map_or(0, |s| s.elapsed().as_secs());
+                self.library.record_watch_event(
+                    crate::library::WatchEvent {
+                        title: title_id,
+                        key,
+                        at: now_secs(),
+                        secs_watched,
+                        finished: true,
+                    },
+                    is_private,
+                );
                 self.dirty = true;
+            }
+            PlayerEvent::Closed => {
+                self.playing_direct = None;
+                if let Some(started) = self.play_started_at.take() {
+                    self.library.record_watch_event(
+                        crate::library::WatchEvent {
+                            title: title_id,
+                            key,
+                            at: now_secs(),
+                            secs_watched: started.elapsed().as_secs(),
+                            finished: false,
+                        },
+                        is_private,
+                    );
+                    self.dirty = true;
+                }
             }
             _ => {}
         }
@@ -180,21 +212,14 @@ impl Controller {
             }
             return Ok(());
         };
-        if let Some((m_show, m_file, m)) = self.measurement.as_mut()
-            && *m_show == show
-            && *m_file == file_id
-        {
-            match event {
-                PlayerEvent::Started => m.on_started(Instant::now()),
-                PlayerEvent::Position { secs } => m.on_position(secs),
-                PlayerEvent::Buffering { stalled } => m.on_buffering(stalled, Instant::now()),
-                _ => {}
-            }
-        }
+        self.update_measurement(&show, file_id, &event);
         match event {
             PlayerEvent::Started => {
                 self.position_trusted = true;
                 self.mid_stall_since = None;
+                if self.play_started_at.is_none() {
+                    self.play_started_at = Some(Instant::now());
+                }
                 self.mark_loading_ready();
                 if let Some(seek_to) = self.pending_seek_after_start.take()
                     && let Some(player) = &self.player
@@ -227,8 +252,12 @@ impl Controller {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;
                 self.dirty = true;
             }
-            PlayerEvent::Finished => self.on_finished(&show, file_id).await?,
+            PlayerEvent::Finished => {
+                self.record_torrent_history(&show, file_id, true);
+                self.on_finished(&show, file_id).await?;
+            }
             PlayerEvent::Closed => {
+                self.record_torrent_history(&show, file_id, false);
                 self.finish_measurement();
                 self.playing = None;
                 self.save();
@@ -265,6 +294,45 @@ impl Controller {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn update_measurement(&mut self, show: &str, file_id: usize, event: &PlayerEvent) {
+        if let Some((m_show, m_file, m)) = self.measurement.as_mut()
+            && m_show == show
+            && *m_file == file_id
+        {
+            match event {
+                PlayerEvent::Started => m.on_started(Instant::now()),
+                PlayerEvent::Position { secs } => m.on_position(*secs),
+                PlayerEvent::Buffering { stalled } => m.on_buffering(*stalled, Instant::now()),
+                _ => {}
+            }
+        }
+    }
+
+    fn record_torrent_history(&mut self, show: &str, file_id: usize, finished: bool) {
+        let Some(started) = self.play_started_at.take() else {
+            return;
+        };
+        let Some((title, key)) = self
+            .library
+            .download(show)
+            .map(|d| (d.title_id.clone(), d.video_key(file_id)))
+        else {
+            return;
+        };
+        let is_private = self.private.is_some();
+        self.library.record_watch_event(
+            crate::library::WatchEvent {
+                title,
+                key,
+                at: now_secs(),
+                secs_watched: started.elapsed().as_secs(),
+                finished,
+            },
+            is_private,
+        );
+        self.dirty = true;
     }
 
     /// Leaving what is playing (another video, Stop, or the player closing): it

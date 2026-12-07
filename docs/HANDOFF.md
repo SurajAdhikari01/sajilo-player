@@ -38,7 +38,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A8 | Backup and move (export/import) | 0.4 | todo |
 | A9 | Remove the ~2 s freeze at playback start | 0.4 | done |
 | A10 | Release 0.4.0 | 0.4 | todo |
-| B1 | Watch-history log (start recording now) | 0.5 | todo |
+| B1 | Watch-history log (start recording now) | 0.5 | done |
 | B2 | Trakt | 0.5 | todo |
 | B3 | Simkl | 0.5 | todo |
 | B4 | MDBList ratings and lists | 0.5 | todo |
@@ -621,3 +621,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | A4: Added `crates/torrent/src/webdav.rs` (`PROPFIND` XML parser via `quick-xml`, authenticated direct-play URLs), `Settings.webdav_shares`, `controller/servers.rs` sync, and WebDAV UI in `settings.rs`. |
 | 2026-12-07 | Gemini | A5: Added `planner::CopyKind` and `planner::best_copy`, `TitleView.has_local_file` / `has_server`, and Library source filter (`All / Your files / Servers / Downloaded / Streaming`) + card badges (`File`, `Server`) in `ui/library.rs`. |
 | 2026-12-07 | Gemini | Security hygiene: Hardened `logging.rs` to scrub `X-Emby-Token`, `Authorization`, and `http(s)://user:pass@` URL credentials in both `crash.log` and rolling `sajilo.log`. |
+| 2026-12-07 | Gemini | B1: Added `Library.history: Vec<WatchEvent>` (capped at 50,000 entries, excluded in private sessions) and recorded stop/finish events for both torrent and direct/server playback in `controller/playback.rs`. |

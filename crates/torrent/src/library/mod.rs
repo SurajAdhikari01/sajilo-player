@@ -30,6 +30,25 @@ use serde::{Deserialize, Serialize};
 use crate::episode::VideoFile;
 use crate::metadata::Metadata;
 
+/// Maximum number of [`WatchEvent`]s kept in `Library.history`.
+pub const MAX_HISTORY_ENTRIES: usize = 50_000;
+
+/// One completed or stopped playback session recorded in `Library.history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatchEvent {
+    /// Title id (`tmdb:movie:123`, `tmdb:tv:456`, etc.).
+    pub title: String,
+    /// Video key (`1:2`, `movie`).
+    pub key: String,
+    /// Unix timestamp (seconds) when playback stopped or finished.
+    pub at: u64,
+    /// Seconds watched during this playback session.
+    pub secs_watched: u64,
+    /// Whether the video reached its end / was marked finished.
+    pub finished: bool,
+}
+
 /// The format version this build writes.
 pub const VERSION: u32 = 2;
 
@@ -736,6 +755,9 @@ pub struct Library {
     /// Total bytes freed by automatic cleanup and watched-episode deletion.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bytes_freed: u64,
+    /// Chronological watch-history log (capped at [`MAX_HISTORY_ENTRIES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<WatchEvent>,
     /// Active household profile id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_profile: String,
@@ -814,6 +836,7 @@ impl Default for Library {
             iptv_recent: Vec::new(),
             profiles: Vec::new(),
             bytes_freed: 0,
+            history: Vec::new(),
             active_profile: String::new(),
             debrid_added: Vec::new(),
             files: Vec::new(),
@@ -850,6 +873,19 @@ pub struct Loaded {
 }
 
 impl Library {
+    /// Appends a watch event to `history`, capping at [`MAX_HISTORY_ENTRIES`]
+    /// and ignoring events during a private session.
+    pub fn record_watch_event(&mut self, event: WatchEvent, is_private: bool) {
+        if is_private {
+            return;
+        }
+        self.history.push(event);
+        if self.history.len() > MAX_HISTORY_ENTRIES {
+            let excess = self.history.len() - MAX_HISTORY_ENTRIES;
+            self.history.drain(..excess);
+        }
+    }
+
     /// Reads the library from `path`, migrating an older file. An empty library
     /// when the file does not exist.
     ///
@@ -1390,6 +1426,41 @@ mod tests {
         assert!(loaded.migrated.is_none());
         assert_eq!(loaded.library.settings.lookahead, 2);
         Ok(())
+    }
+
+    #[test]
+    fn watch_history_caps_at_limit_and_skips_private_sessions() {
+        let mut lib = Library::default();
+        lib.record_watch_event(
+            WatchEvent {
+                title: "tmdb:movie:1".to_owned(),
+                key: MOVIE_KEY.to_owned(),
+                at: 100,
+                secs_watched: 60,
+                finished: false,
+            },
+            true,
+        );
+        assert!(lib.history.is_empty(), "private session must not record");
+
+        for idx in 0..=MAX_HISTORY_ENTRIES {
+            lib.record_watch_event(
+                WatchEvent {
+                    title: format!("tmdb:movie:{idx}"),
+                    key: MOVIE_KEY.to_owned(),
+                    at: idx as u64,
+                    secs_watched: 10,
+                    finished: true,
+                },
+                false,
+            );
+        }
+        assert_eq!(lib.history.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(lib.history[0].title, "tmdb:movie:1");
+        assert_eq!(
+            lib.history[MAX_HISTORY_ENTRIES - 1].title,
+            format!("tmdb:movie:{MAX_HISTORY_ENTRIES}")
+        );
     }
 
     #[test]
