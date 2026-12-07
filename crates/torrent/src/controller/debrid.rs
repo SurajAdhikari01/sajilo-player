@@ -19,6 +19,46 @@ impl Controller {
             .collect()
     }
 
+    /// The `TorBox` token, when a `TorBox` account is set up (for Usenet).
+    pub(super) fn torbox_token(&self) -> Option<String> {
+        self.debrid_accounts()
+            .into_iter()
+            .find(|(service, _)| *service == Service::TorBox)
+            .map(|(_, token)| token)
+    }
+
+    /// Asks `TorBox` for a Usenet release while the torrents race; the answer
+    /// comes back as [`CatalogReply::Debrid`] like any debrid answer.
+    pub(super) fn spawn_usenet(
+        &self,
+        race_id: u64,
+        candidate: &Candidate,
+        video_key: &str,
+    ) -> Option<tokio::task::AbortHandle> {
+        let token = self.torbox_token()?;
+        let Source::Usenet { nzb, .. } = &candidate.source else {
+            return None;
+        };
+        let nzb = nzb.clone();
+        let video_key = video_key.to_owned();
+        let candidate = Box::new(candidate.clone());
+        let tx = self.catalog_tx.clone();
+        Some(
+            tokio::spawn(async move {
+                let result =
+                    crate::usenet::resolve(&token, &nzb, &candidate.title, None, &video_key).await;
+                let _closed_receiver_is_fine = tx
+                    .send(CatalogReply::Debrid {
+                        race_id,
+                        candidate,
+                        result,
+                    })
+                    .await;
+            })
+            .abort_handle(),
+        )
+    }
+
     /// The primary service and token, when at least one account is configured.
     fn debrid(&self) -> Option<(Service, String)> {
         self.debrid_accounts().into_iter().next()
@@ -97,7 +137,16 @@ impl Controller {
         candidate: Candidate,
         result: anyhow::Result<Option<debrid::Ready>>,
     ) -> anyhow::Result<()> {
-        let Some((service, token)) = self.debrid() else {
+        let usenet = matches!(candidate.source, Source::Usenet { .. });
+        let account = if usenet {
+            if let Some(race) = self.loading_race.as_mut().filter(|r| r.id == race_id) {
+                race.service_pending = false;
+            }
+            self.torbox_token().map(|token| (Service::TorBox, token))
+        } else {
+            self.debrid()
+        };
+        let Some((service, token)) = account else {
             return Ok(());
         };
         let ready = match result {

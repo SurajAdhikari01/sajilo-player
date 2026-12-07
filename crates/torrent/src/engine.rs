@@ -561,6 +561,7 @@ impl Engine {
         handle: &TorrentHandle,
         files: &HashSet<usize>,
     ) -> anyhow::Result<()> {
+        let files = &with_rar_volumes(files, &Self::files(handle).unwrap_or_default());
         let current: HashSet<usize> = handle
             .only_files()
             .unwrap_or_default()
@@ -929,6 +930,23 @@ fn bucketize(bits: &[u8], range: Range<u32>, cells: usize) -> Vec<u8> {
         .collect()
 }
 
+/// `files` plus the other volumes of any RAR set whose first volume is in it,
+/// so a stored set streams as one video.
+fn with_rar_volumes(files: &HashSet<usize>, all: &[(usize, String, u64)]) -> HashSet<usize> {
+    let paths: Vec<&str> = all.iter().map(|(_, p, _)| p.as_str()).collect();
+    let mut out = files.clone();
+    for (id, path, _) in all {
+        if files.contains(id) && crate::rar::is_first_volume(path) {
+            out.extend(
+                crate::rar::volume_set(&paths, path)
+                    .into_iter()
+                    .filter_map(|i| all.get(i).map(|(v, _, _)| *v)),
+            );
+        }
+    }
+    out
+}
+
 /// The byte ranges [`Engine::prime`] fetches from a file of `len` bytes: its first
 /// [`PRIME_HEAD`] and last [`PRIME_TAIL`] bytes, as one range when they meet.
 #[must_use]
@@ -992,6 +1010,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn selecting_a_rar_first_volume_selects_its_set() {
+        let all: Vec<(usize, String, u64)> = [
+            "Rel/rel.r00",
+            "Rel/rel.rar",
+            "Rel/rel.nfo",
+            "Rel/rel.r01",
+            "Other/x.mkv",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, (*p).to_owned(), 1))
+        .collect();
+        let picked = with_rar_volumes(&HashSet::from([1, 4]), &all);
+        assert_eq!(picked, HashSet::from([0, 1, 3, 4]));
+    }
 
     #[test]
     fn forgets_the_pieces_of_deleted_files() {

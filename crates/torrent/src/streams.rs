@@ -93,6 +93,13 @@ pub enum Source {
         /// The URL (http or https).
         url: String,
     },
+    /// A Usenet release (an NZB link), played through `TorBox`.
+    Usenet {
+        /// The NZB link.
+        nzb: String,
+        /// A whole season rather than one episode.
+        season_pack: bool,
+    },
     /// A torrent.
     Torrent {
         /// Info hash, when known.
@@ -148,7 +155,7 @@ impl Candidate {
     fn infohash(&self) -> Option<&str> {
         match &self.source {
             Source::Torrent { infohash, .. } => infohash.as_deref(),
-            Source::Http { .. } => None,
+            Source::Http { .. } | Source::Usenet { .. } => None,
         }
     }
 
@@ -161,7 +168,7 @@ impl Candidate {
                 ..
             } => hash.to_ascii_lowercase(),
             Source::Torrent { link, .. } => link.clone(),
-            Source::Http { url } => url.clone(),
+            Source::Http { url } | Source::Usenet { nzb: url, .. } => url.clone(),
         }
     }
 
@@ -171,6 +178,9 @@ impl Candidate {
         matches!(
             self.source,
             Source::Torrent {
+                season_pack: true,
+                ..
+            } | Source::Usenet {
                 season_pack: true,
                 ..
             }
@@ -628,18 +638,26 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
             } else {
                 r.origins.iter().map(|o| o.indexer.clone()).collect()
             };
-            Some(Candidate {
-                quality: quality_of(&r.title),
-                title: r.title,
-                detail: String::new(),
-                sources,
-                source: Source::Torrent {
+            let source = if r.usenet {
+                Source::Usenet {
+                    nzb: r.link,
+                    season_pack,
+                }
+            } else {
+                Source::Torrent {
                     infohash,
                     link: r.link,
                     file_idx: None,
                     trackers: Vec::new(),
                     season_pack,
-                },
+                }
+            };
+            Some(Candidate {
+                quality: quality_of(&r.title),
+                title: r.title,
+                detail: String::new(),
+                sources,
+                source,
                 size: r.size,
                 seeders: r.seeders,
                 local: false,
@@ -798,7 +816,9 @@ pub fn rank(candidates: &mut [Candidate], profile: &QualityProfile) {
     candidates.sort_by_cached_key(|c| {
         let (seeders, pack) = match &c.source {
             Source::Http { .. } => (u32::MAX, false),
-            Source::Torrent { season_pack, .. } => (c.seeders.unwrap_or(0), *season_pack),
+            Source::Torrent { season_pack, .. } | Source::Usenet { season_pack, .. } => {
+                (c.seeders.unwrap_or(0), *season_pack)
+            }
         };
         let score = verdict(c, profile).ok();
         let pref = prefer_key(c, profile, score);
@@ -860,7 +880,7 @@ fn prefer_key(c: &Candidate, profile: &QualityProfile, score: Option<Score>) -> 
             SortKey::Size => u64::MAX - c.size.unwrap_or(u64::MAX),
             SortKey::Seeders => match &c.source {
                 Source::Http { .. } => u64::from(u32::MAX),
-                Source::Torrent { .. } => u64::from(c.seeders.unwrap_or(0)),
+                Source::Torrent { .. } | Source::Usenet { .. } => u64::from(c.seeders.unwrap_or(0)),
             },
             SortKey::Codec => score.map_or(0, |s| s.preferred as u64),
             SortKey::Language => u64::from(!release_languages(&c.title, "").is_empty()),

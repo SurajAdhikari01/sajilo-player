@@ -542,6 +542,7 @@ fn read_item(
             .map(|c| api.torznab_categories(&c))
             .unwrap_or_default(),
         infohash,
+        usenet: false,
         link,
         title,
         origins: Vec::new(),

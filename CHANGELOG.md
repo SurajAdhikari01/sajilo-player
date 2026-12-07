@@ -25,6 +25,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Usenet through TorBox (C4):**
+  - Newznab indexers (added like Torznab ones) now give NZB results.
+  - With a TorBox account, the best Usenet release races alongside the
+    torrents and plays from TorBox's direct link when TorBox already has it
+    cached. Nothing is left in the account when it doesn't.
+- **Stored RAR releases stream (C4):** scene releases packed as uncompressed
+  multi-volume RARs play directly, with seeking, without unpacking. RAR 4 and
+  RAR 5 are read by our own parser; compressed or password-protected sets are
+  refused.
 - **Anime mode (D1–D4):**
   - Anime titles (Japanese animation on TMDB, or `kitsu:` / `anilist:` / `mal:`
     ids) are linked to their `AniList` chain (main run plus sequels, side

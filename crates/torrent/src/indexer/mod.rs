@@ -276,6 +276,9 @@ pub struct SearchResult {
     /// Every indexer that returned it, with its own link; filled by
     /// [`aggregate::combine`].
     pub origins: Vec<Origin>,
+    /// An NZB from a Newznab indexer rather than a torrent: played through
+    /// `TorBox` ([`crate::usenet`]).
+    pub usenet: bool,
 }
 
 /// One page of a source's results.

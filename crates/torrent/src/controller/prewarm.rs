@@ -183,7 +183,7 @@ impl Controller {
         for (index, candidate) in candidates.into_iter().enumerate() {
             let link = match &candidate.source {
                 Source::Torrent { link, .. } => link.clone(),
-                Source::Http { .. } => continue,
+                Source::Http { .. } | Source::Usenet { .. } => continue,
             };
             entry.candidates.push(PrewarmCandidate {
                 candidate,
@@ -312,7 +312,7 @@ impl Controller {
                 {
                     let file_idx = match &cand.candidate.source {
                         Source::Torrent { file_idx, .. } => *file_idx,
-                        Source::Http { .. } => None,
+                        Source::Http { .. } | Source::Usenet { .. } => None,
                     };
                     let picked = planner::pick_video(&videos, file_idx, &video_key);
                     if picked.is_none() && !videos.is_empty() {

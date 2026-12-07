@@ -105,12 +105,14 @@ pub fn parse_episode_number(path: &str) -> Option<EpisodeNumber> {
     Some(EpisodeNumber { season, episode })
 }
 
-/// Whether a path names a video file worth playing (not a sample clip).
+/// Whether a path names a video file worth playing (not a sample clip). The
+/// first volume of a RAR set counts: the stream server joins stored sets.
 #[must_use]
 pub fn is_playable_video(path: &str) -> bool {
     let has_video_extension = path
         .rsplit_once('.')
-        .is_some_and(|(_, ext)| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ext)));
+        .is_some_and(|(_, ext)| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+        || crate::rar::is_first_volume(path);
     let file_name = path.rsplit('/').next().unwrap_or(path);
     has_video_extension && !SAMPLE.iter().any(|re| re.is_match(file_name))
 }
@@ -368,6 +370,8 @@ mod tests {
         assert!(!is_playable_video("Show/Sample/show.sample.mkv"));
         assert!(!is_playable_video("Show/Show.S01E01.srt"));
         assert!(!is_playable_video("Show/info.nfo"));
+        assert!(is_playable_video("Show.S01E01-GRP/show.s01e01-grp.rar"));
+        assert!(!is_playable_video("Show.S01E01-GRP/show.s01e01-grp.r00"));
     }
 
     #[test]

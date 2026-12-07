@@ -371,6 +371,7 @@ fn row(
     let size = candidate.size.map_or_else(String::new, theme::format_bytes);
     let (swarm, swarm_color) = match (&candidate.source, candidate.seeders) {
         (Source::Http { .. }, _) => (icons::with_label(Icon::Zap, "Direct"), GOOD),
+        (Source::Usenet { .. }, _) => (icons::with_label(Icon::Zap, "Usenet"), TEXT),
         (_, Some(0)) => (format!("{} 0", icons::icon(Icon::ArrowUp)), theme::ERROR),
         (_, Some(n)) => (
             format!("{} {n}", icons::icon(Icon::ArrowUp)),

@@ -138,7 +138,7 @@ pub fn magnet_of(link: &str, infohash: Option<&str>) -> Option<(String, String)>
     Some((magnet, hash))
 }
 
-fn client() -> anyhow::Result<reqwest::Client> {
+pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(15))
@@ -198,6 +198,11 @@ pub async fn resolve(
 /// # Errors
 /// Fails on network errors.
 pub async fn remove(service: Service, token: &str, id: &str) -> anyhow::Result<()> {
+    if service == Service::TorBox
+        && let Some(id) = id.strip_prefix(crate::usenet::ADDED_PREFIX)
+    {
+        return crate::usenet::remove(token, id).await;
+    }
     let client = client()?;
     let request = match service {
         Service::RealDebrid => client.delete(format!(
@@ -222,7 +227,7 @@ pub async fn remove(service: Service, token: &str, id: &str) -> anyhow::Result<(
     Ok(())
 }
 
-async fn get(client: &reqwest::Client, url: &str, token: &str) -> anyhow::Result<Value> {
+pub(crate) async fn get(client: &reqwest::Client, url: &str, token: &str) -> anyhow::Result<Value> {
     let response = client.get(url).bearer_auth(token).send().await?;
     read(response).await
 }
@@ -243,7 +248,7 @@ async fn post_form(
 }
 
 /// The JSON body, or an error naming the status and the service's message.
-async fn read(response: reqwest::Response) -> anyhow::Result<Value> {
+pub(crate) async fn read(response: reqwest::Response) -> anyhow::Result<Value> {
     let status = response.status();
     let text = response.text().await?;
     let body: Value = if text.trim().is_empty() {
@@ -626,7 +631,7 @@ async fn premiumize(
 // TorBox: ask whether it is cached, then add it only if it is.
 
 /// Whether `TorBox`'s `checkcached` answer lists the release.
-fn tb_cached(body: &Value) -> bool {
+pub(crate) fn tb_cached(body: &Value) -> bool {
     match body.get("data") {
         Some(Value::Array(items)) => !items.is_empty(),
         Some(Value::Object(items)) => !items.is_empty(),
@@ -635,7 +640,7 @@ fn tb_cached(body: &Value) -> bool {
 }
 
 /// The files of a `TorBox` torrent, from its `mylist` entry.
-fn tb_files(body: &Value) -> Vec<File> {
+pub(crate) fn tb_files(body: &Value) -> Vec<File> {
     body.pointer("/data/files")
         .and_then(Value::as_array)
         .map(|items| {

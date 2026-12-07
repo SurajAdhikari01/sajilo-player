@@ -437,6 +437,7 @@ mod tests {
                 indexer: "Mine".to_owned(),
                 ..Origin::default()
             }],
+            usenet: false,
         };
         let plain = SearchResult {
             title: "Sintel".to_owned(),

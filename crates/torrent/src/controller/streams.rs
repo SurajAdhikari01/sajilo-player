@@ -320,6 +320,12 @@ impl Controller {
                 self.streams.message = Some("Loading the torrent…".to_owned());
                 self.fetch_torrent(infohash, link, target).await
             }
+            // Played through TorBox in the race; never fetched directly.
+            crate::streams::Source::Usenet { .. } => {
+                self.streams.message =
+                    Some("Usenet releases play through a TorBox account.".to_owned());
+                Ok(())
+            }
         }
     }
 
@@ -630,7 +636,14 @@ impl Controller {
         let done = self.streams_pending == 0;
         let mut candidates = std::mem::take(&mut self.streams.candidates);
         candidates.extend(self.local_candidates(title_id, video_key));
-        candidates.extend(found.candidates);
+        // Usenet releases play only through TorBox.
+        let torbox = self.torbox_token().is_some();
+        candidates.extend(
+            found
+                .candidates
+                .into_iter()
+                .filter(|c| torbox || !matches!(c.source, crate::streams::Source::Usenet { .. })),
+        );
         let mut candidates = crate::streams::merge(candidates);
         self.rank_streams(title_id, video_key, &mut candidates);
         self.streams.candidates = candidates;
