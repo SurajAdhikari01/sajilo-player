@@ -225,6 +225,44 @@ pub enum Command {
     DisconnectSimkl,
     /// Sync connected Trakt / Simkl trackers now.
     SyncTrackers,
+    /// Export library, add-ons, and settings into a `.sajilo-backup` file.
+    ExportBackup {
+        /// Destination file path.
+        path: std::path::PathBuf,
+        /// Whether to include API keys and tokens.
+        include_secrets: bool,
+    },
+    /// Import and merge a `.sajilo-backup` file.
+    ImportBackup(std::path::PathBuf),
+    /// Encrypt and push a backup bundle to a `GitHub` Gist.
+    CloudSyncPush {
+        /// Client-side encryption passphrase.
+        passphrase: String,
+        /// `GitHub` personal access token (`gist` scope).
+        gist_token: String,
+        /// Existing Gist ID to update, or `None` to create a new secret Gist.
+        gist_id: Option<String>,
+    },
+    /// Pull and decrypt a backup bundle from a `GitHub` Gist.
+    CloudSyncPull {
+        /// Client-side decryption passphrase.
+        passphrase: String,
+        /// `GitHub` personal access token (`gist` scope).
+        gist_token: String,
+        /// Gist ID to fetch.
+        gist_id: String,
+    },
+    /// Start advertising this device on LAN Wi-Fi with a 6-digit PIN.
+    StartLanSync,
+    /// Stop the LAN Wi-Fi sync server.
+    StopLanSync,
+    /// Pair with another Sajilo device on LAN Wi-Fi and merge its library.
+    PairLanSync {
+        /// Host and port (`192.168.1.10:12345`).
+        addr: String,
+        /// 6-digit pairing PIN shown on the other device.
+        pin: String,
+    },
     /// Play one of the viewer's own files.
     PlayFile {
         /// Title id.
@@ -1073,6 +1111,10 @@ pub struct Snapshot {
     pub servers_message: Option<String>,
     /// Trakt & Simkl tracker sync status.
     pub trackers: TrackersView,
+    /// Status message from the last backup / cloud sync / LAN sync operation.
+    pub sync_status: Option<String>,
+    /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
+    pub lan_sync: Option<(String, u16)>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1354,6 +1396,40 @@ impl Controller {
         (marks, source, intro_marker)
     }
 
+    fn shared_snapshot_arcs(
+        &self,
+    ) -> (
+        std::sync::Arc<Settings>,
+        std::sync::Arc<DiscoverView>,
+        std::sync::Arc<AddonsView>,
+        std::sync::Arc<TvView>,
+    ) {
+        let addons = self.addons_view();
+        let tv = self.tv_view();
+        let prev = self.snapshot.borrow();
+        let settings_arc = if *prev.settings == self.library.settings {
+            std::sync::Arc::clone(&prev.settings)
+        } else {
+            std::sync::Arc::new(self.library.settings.clone())
+        };
+        let discover_arc = if *prev.discover == self.discover {
+            std::sync::Arc::clone(&prev.discover)
+        } else {
+            std::sync::Arc::new(self.discover.clone())
+        };
+        let addons_arc = if *prev.addons == addons {
+            std::sync::Arc::clone(&prev.addons)
+        } else {
+            std::sync::Arc::new(addons)
+        };
+        let tv_arc = if *prev.tv == tv {
+            std::sync::Arc::clone(&prev.tv)
+        } else {
+            std::sync::Arc::new(tv)
+        };
+        (settings_arc, discover_arc, addons_arc, tv_arc)
+    }
+
     pub(super) fn publish(&mut self) {
         self.last_publish = Instant::now();
         let shows = self
@@ -1372,32 +1448,7 @@ impl Controller {
         let titles = self.title_views();
         let playing_title = self.playing_title_id();
         let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
-        let addons = self.addons_view();
-        let tv = self.tv_view();
-        let (settings_arc, discover_arc, addons_arc, tv_arc) = {
-            let prev = self.snapshot.borrow();
-            let settings_arc = if *prev.settings == self.library.settings {
-                std::sync::Arc::clone(&prev.settings)
-            } else {
-                std::sync::Arc::new(self.library.settings.clone())
-            };
-            let discover_arc = if *prev.discover == self.discover {
-                std::sync::Arc::clone(&prev.discover)
-            } else {
-                std::sync::Arc::new(self.discover.clone())
-            };
-            let addons_arc = if *prev.addons == addons {
-                std::sync::Arc::clone(&prev.addons)
-            } else {
-                std::sync::Arc::new(addons)
-            };
-            let tv_arc = if *prev.tv == tv {
-                std::sync::Arc::clone(&prev.tv)
-            } else {
-                std::sync::Arc::new(tv)
-            };
-            (settings_arc, discover_arc, addons_arc, tv_arc)
-        };
+        let (settings_arc, discover_arc, addons_arc, tv_arc) = self.shared_snapshot_arcs();
         let (active_profile, household_profiles) = self.profile_views();
         self.snapshot.send_replace(Snapshot {
             titles,
@@ -1454,6 +1505,8 @@ impl Controller {
             servers_busy: self.servers_busy,
             servers_message: self.servers_message.clone(),
             trackers: self.trackers_view(),
+            sync_status: self.sync_status.clone(),
+            lan_sync: self.lan_sync.clone(),
         });
     }
 

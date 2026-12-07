@@ -32,6 +32,8 @@ tokio = { workspace = true, features = ["net", "io-util"] }
 tokio-util = { version = "0.7", features = ["io"] }
 # TLS to Chromecasts; already in the tree through reqwest.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Already in the tree through tokio-rustls; used for client-side encrypted backup/sync.
+ring = "0.17"
 tracing.workspace = true
 
 [dev-dependencies]

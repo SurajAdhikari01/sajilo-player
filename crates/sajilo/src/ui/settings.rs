@@ -320,6 +320,9 @@ pub fn show(
                         divider(ui);
                         update_row(ui, updater);
                     });
+                    section(ui, width, Icon::HardDrive, "Backup & Sync", |ui| {
+                        backup_and_sync_ui(ui, snap, actions);
+                    });
                     section(ui, width, Icon::Info, "About", |ui| {
                         row(
                             ui,
@@ -2843,6 +2846,184 @@ fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &
         ui.hyperlink_to(RichText::new("Get a free one").size(12.0), url);
     });
     ui.add_space(12.0);
+}
+
+fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let secrets_id = ui.make_persistent_id("backup_include_secrets");
+    let mut include_secrets = ui.data_mut(|d| d.get_temp::<bool>(secrets_id).unwrap_or(false));
+
+    row(
+        ui,
+        "Backup & Restore",
+        "Export library, add-ons, and settings to a .sajilo-backup file, or merge one in.",
+        |ui| {
+            ui.checkbox(&mut include_secrets, "Include tokens & API keys");
+            if theme::Btn::new("Export…", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("library.sajilo-backup")
+                    .add_filter("Sajilo Backup", &["sajilo-backup", "json"])
+                    .save_file()
+            {
+                actions.push(Action::Send(Command::ExportBackup {
+                    path,
+                    include_secrets,
+                }));
+            }
+            if theme::Btn::new("Import…", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Sajilo Backup", &["sajilo-backup", "json"])
+                    .pick_file()
+            {
+                actions.push(Action::Send(Command::ImportBackup(path)));
+            }
+        },
+    );
+    ui.data_mut(|d| d.insert_temp(secrets_id, include_secrets));
+
+    divider(ui);
+    cloud_sync_row(ui, actions);
+    divider(ui);
+    lan_sync_row(ui, snap, actions);
+
+    if let Some(status) = &snap.sync_status {
+        ui.add_space(6.0);
+        ui.label(RichText::new(status).size(12.5).color(MUTED));
+    }
+}
+
+fn cloud_sync_row(ui: &mut Ui, actions: &mut Vec<Action>) {
+    let pass_id = ui.make_persistent_id("cloud_sync_passphrase");
+    let tok_id = ui.make_persistent_id("cloud_sync_gist_token");
+    let gid_id = ui.make_persistent_id("cloud_sync_gist_id");
+    let (mut passphrase, mut gist_token, mut gist_id) = ui.data_mut(|d| {
+        (
+            d.get_temp::<String>(pass_id).unwrap_or_default(),
+            d.get_temp::<String>(tok_id).unwrap_or_default(),
+            d.get_temp::<String>(gid_id).unwrap_or_default(),
+        )
+    });
+
+    row(
+        ui,
+        "Encrypted Cloud Sync (GitHub Gist)",
+        "Encrypts your backup client-side with ChaCha20-Poly1305 and stores it in your own secret GitHub Gist.",
+        |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    sized_field(ui, &mut passphrase, "Encryption passphrase", true, 160.0);
+                    sized_field(
+                        ui,
+                        &mut gist_token,
+                        "GitHub token (gist scope)",
+                        true,
+                        175.0,
+                    );
+                    sized_field(ui, &mut gist_id, "Gist ID (blank to create)", false, 165.0);
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::Btn::new("Push", theme::Kind::Primary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::CloudSyncPush {
+                            passphrase: passphrase.clone(),
+                            gist_token: gist_token.clone(),
+                            gist_id: (!gist_id.trim().is_empty()).then(|| gist_id.clone()),
+                        }));
+                    }
+                    if theme::Btn::new("Pull", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::CloudSyncPull {
+                            passphrase: passphrase.clone(),
+                            gist_token: gist_token.clone(),
+                            gist_id: gist_id.clone(),
+                        }));
+                    }
+                });
+            });
+        },
+    );
+
+    ui.data_mut(|d| {
+        d.insert_temp(pass_id, passphrase);
+        d.insert_temp(tok_id, gist_token);
+        d.insert_temp(gid_id, gist_id);
+    });
+}
+
+fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let addr_id = ui.make_persistent_id("lan_sync_addr");
+    let pin_id = ui.make_persistent_id("lan_sync_pin");
+    let (mut addr, mut pin) = ui.data_mut(|d| {
+        (
+            d.get_temp::<String>(addr_id).unwrap_or_default(),
+            d.get_temp::<String>(pin_id).unwrap_or_default(),
+        )
+    });
+
+    row(
+        ui,
+        "LAN Device Sync (Wi-Fi)",
+        "Share progress, watchlist, and follows directly with another Sajilo device on your local network.",
+        |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some((active_pin, port)) = &snap.lan_sync {
+                        ui.label(
+                            RichText::new(format!("Port {port}  ·  PIN {active_pin}"))
+                                .size(13.0)
+                                .strong()
+                                .color(ACCENT),
+                        );
+                        if theme::Btn::new("Stop sharing", theme::Kind::Secondary)
+                            .size(theme::Size::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            actions.push(Action::Send(Command::StopLanSync));
+                        }
+                    } else if theme::Btn::new("Share on Wi-Fi", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::StartLanSync));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    sized_field(ui, &mut addr, "Device host:port", false, 150.0);
+                    sized_field(ui, &mut pin, "6-digit PIN", false, 95.0);
+                    if theme::Btn::new("Receive", theme::Kind::Primary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::PairLanSync {
+                            addr: addr.clone(),
+                            pin: pin.clone(),
+                        }));
+                    }
+                });
+            });
+        },
+    );
+
+    ui.data_mut(|d| {
+        d.insert_temp(addr_id, addr);
+        d.insert_temp(pin_id, pin);
+    });
 }
 
 fn chip(ui: &mut Ui, text: &str, color: Color32) {

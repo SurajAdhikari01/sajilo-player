@@ -64,6 +64,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **MDBList ratings & custom lists:** add a free MDBList API key in Settings →
   Sources to show IMDb, Rotten Tomatoes, Metacritic, Letterboxd, and Trakt
   rating pills (cached 7 days) and custom Home rows.
+- **Backup, encrypted Gist sync & LAN sync:** export/merge `.sajilo-backup`
+  bundles (secrets stripped by default), sync client-side
+  `ChaCha20-Poly1305`-encrypted backups to your own secret GitHub Gist, or pair
+  devices on Wi-Fi with a 6-digit PIN in Settings → Advanced → Backup & Sync.
 
 ## [0.3.0] - 2026-12-07
 

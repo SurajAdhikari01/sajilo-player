@@ -39,6 +39,7 @@ pub mod stream_server;
 pub mod streams;
 pub mod stremio_import;
 pub mod subtitles;
+pub mod sync_bundle;
 pub mod title;
 pub mod torznab_server;
 pub mod trackers;

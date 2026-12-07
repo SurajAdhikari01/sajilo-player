@@ -35,7 +35,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A5 | One library: source badges, filter, best copy | 0.4 | done |
 | A6 | Switch from Stremio (import addons, library, progress) | 0.4 | done |
 | A7 | Storage meter on Home + "keep X GB free" | 0.4 | done |
-| A8 | Backup and move (export/import) | 0.4 | todo |
+| A8 | Backup and move (export/import) | 0.4 | done |
 | A9 | Remove the ~2 s freeze at playback start | 0.4 | done |
 | A10 | Release 0.4.0 | 0.4 | todo |
 | B1 | Watch-history log (start recording now) | 0.5 | done |
@@ -53,7 +53,9 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | D1–D4 | Anime: AniList/MAL, AniSkip, numbering, sources | 0.7 | todo |
 | E1–E6 | Picture, sound, subtitles | 0.8 | todo |
 | F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.9 | todo |
-| G1–G4 | Phone handoff, device sync, clips, 10-foot mode | 0.10 | todo |
+| G1 | Phone handoff | 0.10 | todo |
+| G2 | Device sync | 0.10 | done |
+| G3–G4 | Clips, 10-foot mode | 0.10 | todo |
 
 ---
 
@@ -624,3 +626,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | B1: Added `Library.history: Vec<WatchEvent>` (capped at 50,000 entries, excluded in private sessions) and recorded stop/finish events for both torrent and direct/server playback in `controller/playback.rs`. |
 | 2026-12-07 | Gemini | B2 & B3: Added `crates/torrent/src/trackers/{mod,trakt,simkl}.rs` (pure `merge_progress`, Trakt device OAuth + `/users/settings` limits + 420/429 handling + scrobble, Simkl PIN OAuth + mandatory `/sync/activities`-gated sync), `controller/trackers.rs`, and Settings -> Sources UI with QR code. |
 | 2026-12-07 | Gemini | B4: Added `crates/torrent/src/mdblist.rs` (aggregated ratings cached 7 days + custom Home lists), controller wiring in `catalog.rs`/`view.rs`, rating pills in `detail.rs`, and MDBList key + list manager in `settings.rs`. |
+| 2026-12-07 | Gemini | A8 & G2: Added `crates/torrent/src/sync_bundle.rs` (`.sajilo-backup` export/merge stripping secrets by default, client-side `ChaCha20-Poly1305` + `PBKDF2` encrypted GitHub Gist sync, and `mDNS` + `axum` 6-digit PIN LAN sync), `controller/backup.rs`, and Settings -> Advanced -> Backup & Sync UI. |

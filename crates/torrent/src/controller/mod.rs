@@ -7,6 +7,7 @@
 
 mod addons;
 mod auto_subtitles;
+mod backup;
 mod browse;
 mod cast;
 mod catalog;
@@ -160,6 +161,7 @@ enum CatalogReply {
         index: usize,
         result: anyhow::Result<(String, TorrentHandle)>,
     },
+    BackupSync(Box<backup::BackupReply>),
 }
 
 struct Loaded {
@@ -278,6 +280,9 @@ pub async fn run(
         genre: GenreView::default(),
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
+        sync_status: None,
+        lan_sync: None,
+        lan_sync_task: None,
         stream_targets: HashMap::new(),
         binge_pending: HashSet::new(),
         auto_play: None,
@@ -467,6 +472,9 @@ struct Controller {
     tracker_status: Option<String>,
     tracker_busy: bool,
     mdblist_cache: HashMap<String, crate::mdblist::MdblistCacheEntry>,
+    sync_status: Option<String>,
+    lan_sync: Option<(String, u16)>,
+    lan_sync_task: Option<tokio::task::JoinHandle<()>>,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -959,6 +967,24 @@ impl Controller {
                 self.tracker_status = None;
                 self.dirty = true;
             }
+            Command::ExportBackup {
+                path,
+                include_secrets,
+            } => self.export_backup(path, include_secrets),
+            Command::ImportBackup(path) => self.import_backup(path),
+            Command::CloudSyncPush {
+                passphrase,
+                gist_token,
+                gist_id,
+            } => self.cloud_sync_push(passphrase, gist_token, gist_id),
+            Command::CloudSyncPull {
+                passphrase,
+                gist_token,
+                gist_id,
+            } => self.cloud_sync_pull(passphrase, gist_token, gist_id),
+            Command::StartLanSync => self.start_lan_sync(),
+            Command::StopLanSync => self.stop_lan_sync(),
+            Command::PairLanSync { addr, pin } => self.pair_lan_sync(addr, pin),
             Command::SyncTrackers => self.sync_trackers(),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
@@ -1307,6 +1333,10 @@ impl Controller {
                 self.addon_shelves.extend(rows);
                 return Ok(());
             }
+            CatalogReply::BackupSync(reply) => {
+                self.handle_backup_reply(*reply);
+                return Ok(());
+            }
             _ => {}
         }
         self.handle_catalog_rest(reply).await
@@ -1356,6 +1386,7 @@ impl Controller {
             | CatalogReply::Tracker(..)
             | CatalogReply::MdblistRatings(..)
             | CatalogReply::MdblistLists(..)
+            | CatalogReply::BackupSync(..)
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)
