@@ -38,6 +38,12 @@ ring = "0.17"
 if-addrs = "0.15"
 # Already in the tree via sajilo; used for local-time download schedule windows (C3).
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# MIT OR Apache-2.0; pure-Rust minGRU voice-activity detector for subtitle auto-sync (E4).
+earshot = "1.2"
+# MIT OR Apache-2.0; pure-Rust FFT for audio-to-subtitle cross-correlation (E4).
+rustfft = "6.4"
+# Already in the tree; used to extract zipped SubDL subtitle downloads (E4).
+flate2 = "1.1"
 tracing.workspace = true
 
 [dev-dependencies]

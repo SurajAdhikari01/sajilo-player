@@ -115,6 +115,9 @@ pub struct Settings {
     pub audio_languages: String,
     /// Optional OpenSubtitles API key for subtitle search. Empty means off.
     pub opensubtitles_api_key: String,
+    /// Optional `SubDL` API key (2,000 req/day free) for subtitle search. Empty means off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subdl_api_key: String,
     /// The debrid service asked for each release started, if any.
     pub debrid_service: Option<crate::debrid::Service>,
     /// The viewer's API token for [`Self::debrid_service`].
@@ -285,6 +288,7 @@ impl Default for Settings {
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),
             opensubtitles_api_key: String::new(),
+            subdl_api_key: String::new(),
             debrid_service: None,
             debrid_token: String::new(),
             debrid_accounts: Vec::new(),

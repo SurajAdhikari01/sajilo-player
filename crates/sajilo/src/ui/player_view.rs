@@ -27,6 +27,8 @@ pub enum PlayerAction {
     Expand,
     /// Open the online subtitle search.
     SearchSubtitles,
+    /// Align the active subtitle track to the video's speech.
+    SyncSubtitles,
     /// Play the next episode of the series.
     NextEpisode,
     /// Play another episode of the series, by file id.
@@ -124,6 +126,10 @@ pub struct VideoFrame<'a> {
     pub next_countdown: u32,
     /// How the playing torrent is doing, for Stats for nerds.
     pub transfer: Option<super::stats::Transfer>,
+    /// True while speech-to-subtitle alignment is running.
+    pub subsync_busy: bool,
+    /// Status message from the last speech-to-subtitle alignment.
+    pub subsync_status: Option<&'a str>,
 }
 
 /// One episode in the player's episode list.

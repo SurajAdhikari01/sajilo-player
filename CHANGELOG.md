@@ -92,6 +92,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   background downloads on OS-reported metered connections, and configure
   automatic seeding limits (`Off`, `Until ratio`, or `For hours`) in Settings →
   Storage → Schedule & Seeding.
+- **MIT Subtitle Auto-Sync & SubDL:** added **"Sync to speech"** in the
+  player's Audio & subtitles menu (`earshot` minGRU VAD + `rustfft`
+  cross-correlation + RANSAC drift fitting for both constant offsets and
+  23.976/25 fps framerate drift), plus optional BYOK **SubDL** search & ZIP
+  extraction in Settings → Sources.
 
 ## [0.3.0] - 2026-12-07
 

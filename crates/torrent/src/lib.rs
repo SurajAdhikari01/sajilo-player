@@ -39,6 +39,7 @@ pub mod skipdb;
 pub mod stream_server;
 pub mod streams;
 pub mod stremio_import;
+pub mod subsync;
 pub mod subtitles;
 pub mod sync_bundle;
 pub mod title;

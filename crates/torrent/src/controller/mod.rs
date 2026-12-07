@@ -25,6 +25,7 @@ mod servers;
 mod shuffle;
 mod skip;
 mod streams;
+mod subsync;
 mod sync;
 mod trackers;
 mod view;
@@ -169,6 +170,7 @@ enum CatalogReply {
     VpnInterfaces(Vec<crate::vpn::VpnInterface>),
     IpCheck(Result<crate::vpn::IpCheckResult, String>),
     MeteredStatus(bool),
+    SubSync(anyhow::Result<subsync::SubSyncOutcome>),
 }
 
 struct Loaded {
@@ -382,6 +384,8 @@ pub async fn run(
         last_metered_check: Instant::now()
             .checked_sub(Duration::from_secs(30))
             .unwrap_or_else(Instant::now),
+        subsync_busy: false,
+        subsync_status: None,
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
@@ -608,6 +612,8 @@ struct Controller {
     ip_check: crate::vpn::IpCheckStatus,
     metered_connection: bool,
     last_metered_check: Instant,
+    subsync_busy: bool,
+    subsync_status: Option<String>,
 }
 
 /// What mpv told about the playing file.
@@ -1154,6 +1160,7 @@ impl Controller {
             Command::StopCast => self.stop_cast_and_resume_local(),
             Command::RefreshNetworkInterfaces => self.refresh_network_interfaces(),
             Command::CheckIpLeak => self.start_ip_leak_check(),
+            Command::SyncSubtitles => self.start_subsync(),
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
@@ -1179,6 +1186,7 @@ impl Controller {
                     .opensubtitles_api_key
                     .trim()
                     .to_owned();
+                let subdl_key = self.library.settings.subdl_api_key.trim().to_owned();
                 self.subtitle_search = SubtitleSearchView::default();
                 // Add-ons that serve subtitles for what is playing are asked too.
                 let addon_ask = self.playing_video().map(|(kind, video_id)| {
@@ -1194,9 +1202,9 @@ impl Controller {
                     (kind, video_id, addons)
                 });
                 let has_addons = addon_ask.as_ref().is_some_and(|(_, _, a)| !a.is_empty());
-                if key.is_empty() && !has_addons {
+                if key.is_empty() && subdl_key.is_empty() && !has_addons {
                     self.subtitle_search.error = Some(
-                        "Add a free OpenSubtitles API key in Settings, or install a subtitles add-on, to search subtitles."
+                        "Add a free OpenSubtitles or SubDL API key in Settings, or install a subtitles add-on, to search subtitles."
                             .to_owned(),
                     );
                     return Ok(());
@@ -1209,6 +1217,13 @@ impl Controller {
                             Ok(Vec::new())
                         } else {
                             subtitles::search(&key, &query).await
+                        }
+                    };
+                    let subdl = async {
+                        if subdl_key.is_empty() {
+                            Ok(Vec::new())
+                        } else {
+                            subtitles::search_subdl(&subdl_key, &query).await
                         }
                     };
                     let from_addons = async {
@@ -1225,19 +1240,28 @@ impl Controller {
                             _ => Vec::new(),
                         }
                     };
-                    let (online, from_addons) = tokio::join!(online, from_addons);
-                    // OpenSubtitles first (sorted by downloads), then add-ons; an
-                    // OpenSubtitles failure only matters when add-ons found nothing.
-                    let found = match online {
-                        Ok(mut hits) => {
-                            hits.extend(from_addons);
-                            Ok(hits)
+                    let (online, subdl, from_addons) = tokio::join!(online, subdl, from_addons);
+                    let mut combined = Vec::new();
+                    let mut err = None;
+                    match online {
+                        Ok(hits) => combined.extend(hits),
+                        Err(e) => err = Some(e),
+                    }
+                    match subdl {
+                        Ok(hits) => combined.extend(hits),
+                        Err(e) => {
+                            if err.is_none() {
+                                err = Some(e);
+                            }
                         }
-                        Err(e) if !from_addons.is_empty() => {
-                            tracing::debug!(error = %e, "OpenSubtitles failed; showing add-on subtitles");
-                            Ok(from_addons)
-                        }
-                        Err(e) => Err(e),
+                    }
+                    combined.extend(from_addons);
+                    let found = if combined.is_empty()
+                        && let Some(e) = err
+                    {
+                        Err(e)
+                    } else {
+                        Ok(combined)
                     };
                     let _closed_receiver_is_fine =
                         tx.send(CatalogReply::SubtitleSearch(found)).await;
@@ -1261,6 +1285,9 @@ impl Controller {
                 let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
                 tokio::spawn(async move {
                     let saved = match &hit.url {
+                        Some(_) if hit.source == "SubDL" => subtitles::download_url(&hit, &dir)
+                            .await
+                            .map(|path| path.to_string_lossy().into_owned()),
                         // An add-on's subtitle: mpv fetches the link itself, once it is
                         // known to point somewhere allowed.
                         Some(url) => match reqwest::Url::parse(url) {
@@ -1438,6 +1465,7 @@ impl Controller {
             CatalogReply::MeteredStatus(metered) => {
                 self.metered_connection = metered;
             }
+            CatalogReply::SubSync(result) => self.on_subsync_reply(result),
             CatalogReply::TmdbShelves(Ok(shelves)) => {
                 self.discover.loading = false;
                 self.discover.shelves = shelves;

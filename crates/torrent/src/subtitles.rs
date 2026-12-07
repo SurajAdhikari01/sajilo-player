@@ -286,6 +286,210 @@ pub async fn download(api_key: &str, hit: &SubtitleHit, dir: &Path) -> anyhow::R
     Ok(path)
 }
 
+const SUBDL_API: &str = "https://api.subdl.com/api/v1/subtitles";
+const SUBDL_DL: &str = "https://dl.subdl.com";
+
+/// Searches `SubDL` (`api.subdl.com`, 2,000 req/day free) using the viewer's API key.
+///
+/// # Errors
+/// Fails when the network request fails or `SubDL` rejects the key.
+pub async fn search_subdl(
+    api_key: &str,
+    query: &SubtitleQuery,
+) -> anyhow::Result<Vec<SubtitleHit>> {
+    let mut params: Vec<(&str, String)> = vec![
+        ("api_key", api_key.trim().to_owned()),
+        ("subs_per_page", "30".to_owned()),
+    ];
+    let kind = if query.season.is_some() || query.episode.is_some() {
+        "tv"
+    } else {
+        "movie"
+    };
+    params.push(("type", kind.to_owned()));
+    if let Some(imdb) = &query.imdb_id {
+        params.push(("imdb_id", imdb.clone()));
+    } else if !query.text.is_empty() {
+        params.push(("film_name", query.text.clone()));
+    }
+    if let Some(season) = query.season {
+        params.push(("season_number", season.to_string()));
+    }
+    if let Some(episode) = query.episode {
+        params.push(("episode_number", episode.to_string()));
+    }
+    let langs = normalize_languages(&query.languages).to_ascii_uppercase();
+    if !langs.is_empty() {
+        params.push(("languages", langs));
+    }
+    let response = client()?
+        .get(SUBDL_API)
+        .query(&params)
+        .send()
+        .await
+        .context("contacting SubDL")?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        anyhow::bail!("SubDL rejected the API key; check it in Settings");
+    }
+    let body: Value = response
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading SubDL results")?;
+    Ok(parse_subdl_results(&body))
+}
+
+/// Parses a `SubDL` JSON response into [`SubtitleHit`] entries.
+#[must_use]
+pub fn parse_subdl_results(body: &Value) -> Vec<SubtitleHit> {
+    if body.get("status").and_then(Value::as_bool) == Some(false) {
+        return Vec::new();
+    }
+    let Some(items) = body.get("subtitles").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let raw_url = item.get("url").and_then(Value::as_str)?.trim();
+            if raw_url.is_empty() {
+                return None;
+            }
+            let full_url = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+                raw_url.to_owned()
+            } else if raw_url.starts_with('/') {
+                format!("{SUBDL_DL}{raw_url}")
+            } else {
+                format!("{SUBDL_DL}/{raw_url}")
+            };
+            let release = item
+                .get("release_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let file_name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("subtitle.srt")
+                .to_owned();
+            let lang = item
+                .get("lang")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("language").and_then(Value::as_str))
+                .unwrap_or("en")
+                .to_owned();
+            let hi = item.get("hi").and_then(Value::as_bool).unwrap_or(false);
+            let id = -1_000_000 - i64::try_from(idx).unwrap_or(0);
+            Some(SubtitleHit {
+                file_id: id,
+                file_name,
+                release,
+                language: lang,
+                downloads: 0,
+                hearing_impaired: hi,
+                source: "SubDL".to_owned(),
+                url: Some(full_url),
+            })
+        })
+        .collect()
+}
+
+/// Downloads a subtitle from `hit.url` (extracting the first `.srt`/`.ass`/`.vtt` if zipped).
+///
+/// # Errors
+/// Fails on network errors, invalid ZIP payload, or disk write errors.
+pub async fn download_url(hit: &SubtitleHit, dir: &Path) -> anyhow::Result<PathBuf> {
+    let url = hit.url.as_deref().context("subtitle has no download URL")?;
+    let bytes = client()?
+        .get(url)
+        .send()
+        .await
+        .context("downloading subtitle")?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let (ext, payload) = if bytes.starts_with(b"PK\x03\x04") {
+        extract_first_subtitle_from_zip(&bytes)
+            .context("SubDL archive did not contain an .srt, .ass, or .vtt file")?
+    } else {
+        let ext = Path::new(&hit.file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "srt" | "ass" | "ssa" | "vtt"
+                )
+            })
+            .unwrap_or("srt")
+            .to_owned();
+        (ext, bytes.to_vec())
+    };
+    tokio::fs::create_dir_all(dir).await?;
+    let mut name_with_ext = hit.file_name.clone();
+    if !name_with_ext.ends_with(&format!(".{ext}")) {
+        name_with_ext.push('.');
+        name_with_ext.push_str(&ext);
+    }
+    let path = dir.join(safe_file_name(&name_with_ext, &hit.language, hit.file_id));
+    tokio::fs::write(&path, &payload)
+        .await
+        .with_context(|| format!("saving {}", path.display()))?;
+    Ok(path)
+}
+
+/// Extracts the first `.srt`, `.ass`, `.ssa`, or `.vtt` file from a ZIP buffer.
+#[must_use]
+pub fn extract_first_subtitle_from_zip(zip: &[u8]) -> Option<(String, Vec<u8>)> {
+    use std::io::Read as _;
+    let mut pos = 0_usize;
+    while pos + 30 <= zip.len() {
+        if &zip[pos..pos + 4] != b"PK\x03\x04" {
+            break;
+        }
+        let method = u16::from_le_bytes([zip[pos + 8], zip[pos + 9]]);
+        let comp_size =
+            u32::from_le_bytes([zip[pos + 18], zip[pos + 19], zip[pos + 20], zip[pos + 21]])
+                as usize;
+        let name_len = u16::from_le_bytes([zip[pos + 26], zip[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
+        let name_start = pos + 30;
+        let data_start = name_start.checked_add(name_len)?.checked_add(extra_len)?;
+        let data_end = data_start.checked_add(comp_size)?;
+        if data_end > zip.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&zip[name_start..name_start + name_len]);
+        let ext = Path::new(name.as_ref())
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        if let Some(ext) = ext
+            && matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt")
+        {
+            let slice = &zip[data_start..data_end];
+            let decoded = match method {
+                0 => Some(slice.to_vec()),
+                8 => {
+                    let mut out = Vec::new();
+                    let mut dec = flate2::read::DeflateDecoder::new(slice);
+                    dec.read_to_end(&mut out).ok().map(|_| out)
+                }
+                _ => None,
+            };
+            if let Some(data) = decoded {
+                return Some((ext, data));
+            }
+        }
+        pos = data_end;
+    }
+    None
+}
+
 fn parse_results(body: &Value) -> Vec<SubtitleHit> {
     let Some(items) = body.get("data").and_then(Value::as_array) else {
         return Vec::new();
@@ -415,9 +619,55 @@ mod tests {
             codec: "subrip".to_owned(),
             forced,
             external: false,
+            external_filename: None,
             selected: false,
             secondary: false,
         }
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::expect_used,
+        reason = "small test payload fits in u16/u32"
+    )]
+    fn parses_subdl_json_and_extracts_stored_zip() {
+        let body = json!({
+            "status": true,
+            "subtitles": [
+                {
+                    "release_name": "Show.S01E01.1080p.WEB",
+                    "name": "Show.S01E01.srt",
+                    "lang": "EN",
+                    "url": "/subtitle/12345.zip",
+                    "hi": true
+                }
+            ]
+        });
+        let hits = parse_subdl_results(&body);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source, "SubDL");
+        assert_eq!(
+            hits[0].url.as_deref(),
+            Some("https://dl.subdl.com/subtitle/12345.zip")
+        );
+        assert!(hits[0].hearing_impaired);
+
+        // Minimal stored ZIP (method 0) containing `ep1.srt`.
+        let name = b"ep1.srt";
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+        let mut zip = Vec::new();
+        zip.extend_from_slice(b"PK\x03\x04");
+        zip.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(name);
+        zip.extend_from_slice(payload);
+        let (ext, extracted) = extract_first_subtitle_from_zip(&zip).expect("zip extracts");
+        assert_eq!(ext, "srt");
+        assert_eq!(extracted, payload);
     }
 
     #[test]

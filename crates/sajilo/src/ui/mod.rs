@@ -1020,6 +1020,9 @@ impl SajiloApp {
                 self.send(Command::SearchSubtitles(query.clone()));
                 self.subtitle_query = Some(query);
             }
+            Action::Video(PlayerAction::SyncSubtitles) => {
+                self.send(Command::SyncSubtitles);
+            }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {
                 if let Some((show, _)) = &snap.now_playing {
                     self.send(Command::Play {
@@ -3464,6 +3467,8 @@ impl SajiloApp {
                                     0
                                 },
                                 transfer: playing_transfer,
+                                subsync_busy: snap.subsync_busy,
+                                subsync_status: snap.subsync_status.as_deref(),
                             });
                             watch_view::show(
                                 ui,
@@ -3516,6 +3521,8 @@ impl SajiloApp {
                                 0
                             },
                             transfer: playing_transfer,
+                            subsync_busy: snap.subsync_busy,
+                            subsync_status: snap.subsync_status.as_deref(),
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3625,6 +3632,8 @@ impl SajiloApp {
                                                 0
                                             },
                                             transfer: playing_transfer,
+                                            subsync_busy: snap.subsync_busy,
+                                            subsync_status: snap.subsync_status.as_deref(),
                                         });
                                     title_page::show(
                                         ui,
@@ -3696,6 +3705,8 @@ impl SajiloApp {
                     0
                 },
                 transfer: playing_transfer,
+                subsync_busy: snap.subsync_busy,
+                subsync_status: snap.subsync_status.as_deref(),
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,

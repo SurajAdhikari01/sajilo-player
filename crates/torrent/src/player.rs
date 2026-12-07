@@ -278,6 +278,8 @@ pub struct Track {
     pub forced: bool,
     /// Loaded from a separate file rather than the video.
     pub external: bool,
+    /// Local path or URL of an external subtitle track, when `external` is true.
+    pub external_filename: Option<String>,
     /// Playing now (as the main track of its kind).
     pub selected: bool,
     /// Showing now as the second subtitle track, at the top of the picture.
@@ -601,6 +603,8 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
         codec: String,
         forced: bool,
         external: bool,
+        #[serde(rename = "external-filename")]
+        external_filename: Option<String>,
         selected: bool,
         /// 0 for the main selection, 1 for the second subtitle (mpv 0.37+).
         #[serde(rename = "main-selection")]
@@ -620,6 +624,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
             codec: r.codec,
             forced: r.forced,
             external: r.external,
+            external_filename: r.external_filename,
             selected: r.selected && r.main_selection != Some(1),
             secondary: r.selected && r.main_selection == Some(1),
         })
@@ -983,6 +988,16 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("setting audio sync: {e}"))
     }
 
+    /// Sets subtitle delay (`sub-delay`) in seconds without touching audio delay.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects `sub-delay`.
+    pub fn set_sub_delay(&self, secs: f64) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("sub-delay", secs)
+            .map_err(|e| anyhow::anyhow!("setting subtitle timing: {e}"))
+    }
+
     /// Sets the volume (0–130) and mute.
     ///
     /// # Errors
@@ -1260,6 +1275,7 @@ mod tests {
             .to_owned(),
             forced: false,
             external: false,
+            external_filename: None,
             selected,
             secondary: false,
         }

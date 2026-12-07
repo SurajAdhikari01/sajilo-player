@@ -216,6 +216,24 @@ pub fn subtitles_menu(
             }
             menu_card(ui, |ui| {
                 adjust_delay(ui, mpv, "sub-delay", video.state.sub_delay, "Subtitles");
+                menu_divider(ui);
+                let sync_label = if video.subsync_busy {
+                    "Syncing to speech..."
+                } else {
+                    "Sync to speech"
+                };
+                if ui
+                    .add_enabled_ui(!video.subsync_busy, |ui| {
+                        action_row(ui, Icon::AudioLines, sync_label, &[])
+                    })
+                    .inner
+                    .clicked()
+                {
+                    actions.push(PlayerAction::SyncSubtitles);
+                }
+                if let Some(status) = video.subsync_status {
+                    hint(ui, status);
+                }
             });
             hint(
                 ui,
@@ -261,6 +279,20 @@ pub fn subtitles_menu(
                 let delay = video.state.sub_delay;
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);
+                }
+                let sync_label = if video.subsync_busy {
+                    "Syncing to speech..."
+                } else {
+                    "Sync to speech"
+                };
+                if ui
+                    .add_enabled_ui(!video.subsync_busy, |ui| {
+                        action_row(ui, Icon::AudioLines, sync_label, &[])
+                    })
+                    .inner
+                    .clicked()
+                {
+                    actions.push(PlayerAction::SyncSubtitles);
                 }
                 let scope = if own { "This title" } else { "All titles" };
                 if nav_row(ui, Icon::Type, "Style", scope).clicked() {

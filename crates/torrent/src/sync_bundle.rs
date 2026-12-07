@@ -74,6 +74,7 @@ pub fn export_bundle(
         let s = &mut lib.settings;
         s.tmdb_api_key.clear();
         s.opensubtitles_api_key.clear();
+        s.subdl_api_key.clear();
         s.mdblist_api_key.clear();
         s.debrid_token.clear();
         s.debrid_accounts.clear();

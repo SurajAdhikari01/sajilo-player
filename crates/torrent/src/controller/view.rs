@@ -438,6 +438,8 @@ pub enum Command {
     RefreshNetworkInterfaces,
     /// Run an opt-in IP leak check against `api.ipify.org`.
     CheckIpLeak,
+    /// Align the active subtitle track to the video's speech (`earshot` + `rustfft`).
+    SyncSubtitles,
 }
 
 /// Transport action sent to an active DLNA renderer.
@@ -1131,6 +1133,10 @@ pub struct Snapshot {
     pub vpn_interfaces: Vec<crate::vpn::VpnInterface>,
     /// Status of the opt-in IP leak check.
     pub ip_check: crate::vpn::IpCheckStatus,
+    /// True while speech-to-subtitle alignment is running.
+    pub subsync_busy: bool,
+    /// Calm status from the last speech-to-subtitle alignment.
+    pub subsync_status: Option<String>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1530,6 +1536,8 @@ impl Controller {
             vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,
             vpn_interfaces: self.vpn_interfaces.clone(),
             ip_check: self.ip_check.clone(),
+            subsync_busy: self.subsync_busy,
+            subsync_status: self.subsync_status.clone(),
         });
     }
 

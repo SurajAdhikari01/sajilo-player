@@ -118,6 +118,14 @@ pub fn show(
                         divider(ui);
                         key_row(
                             ui,
+                            "SubDL",
+                            "Optional free SubDL API key (2,000 requests/day) searched alongside OpenSubtitles.",
+                            &mut draft.subdl_api_key,
+                            "https://subdl.com/panel/api",
+                        );
+                        divider(ui);
+                        key_row(
+                            ui,
                             "MDBList",
                             "Aggregated IMDb, Rotten Tomatoes, Metacritic, Letterboxd and Trakt ratings (cached 7 days) plus custom Home lists.",
                             &mut draft.mdblist_api_key,
