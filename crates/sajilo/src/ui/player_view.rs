@@ -8,6 +8,7 @@ use libmpv2::Mpv;
 
 use super::access;
 use super::icons::{self, Icon};
+use super::player_menu;
 use super::theme::{self, ACCENT};
 
 /// What the viewer asked the player to do that the app must handle.
@@ -140,9 +141,9 @@ pub struct DrawerEpisode {
 }
 
 /// Playback state read from mpv each frame.
-struct Status {
+pub(super) struct Status {
     paused: bool,
-    position: f64,
+    pub(super) position: f64,
     duration: f64,
     cached_until: f64,
     volume: f64,
@@ -517,8 +518,8 @@ fn full_controls(
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        10.0 + list_slots,
         5.0 + list_slots,
+        4.0 + list_slots,
         &time_widths,
     );
 
@@ -629,10 +630,10 @@ fn full_controls(
         }
     }
 
-    // Right group, laid out from the right edge: full screen, then (or folded into
-    // More) mini-player, subtitles, audio, picture fit, speed, screenshot and
-    // shortcuts, then cast and the episodes or channels.
-    let slots = if fit.fold { 5.0 } else { 10.0 } + list_slots;
+    // Right group, laid out from the right edge: full screen, Settings, the
+    // mini-player (folded into Settings when narrow), Audio & subtitles, cast,
+    // then the episodes or channels.
+    let slots = if fit.fold { 4.0 } else { 5.0 } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -658,22 +659,29 @@ fn full_controls(
     }
 
     let menu_height = (rect.height() - 160.0).max(160.0);
-    // More holds the sleep timer and intro marker always, and on a narrow
-    // window the buttons that folded away too.
-    let more = icon_button(ui, next_slot(), Icon::Ellipsis, "More");
-    popup(&more, 320.0)
+    // Settings: speed, picture, audio sync, sleep timer, intro, and the window
+    // actions (with the mini-player too when the bar is narrow).
+    let settings = icon_button(ui, next_slot(), Icon::Settings, "Settings");
+    let settings_page = settings.id.with("page");
+    let shown = popup(&settings, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             egui::ScrollArea::vertical()
                 .max_height(menu_height)
-                .show(ui, |ui| more_menu(ui, video, status, fit.fold, actions));
+                .show(ui, |ui| {
+                    player_menu::settings_menu(ui, settings_page, video, status, fit.fold, actions);
+                });
         });
+    if shown.is_none() {
+        player_menu::reset(ui, settings_page);
+    }
+
     if !fit.fold {
         let pip = icon_button(
             ui,
             next_slot(),
             Icon::PictureInPicture2,
-            "Mini-Player (P)\nShift-click to float on top (Shift P)",
+            "Mini-player (P)\nShift-click to float on top (Shift P)",
         );
         if pip.clicked() {
             if ui.input(|i| i.modifiers.shift) {
@@ -684,73 +692,25 @@ fn full_controls(
         }
     }
 
-    let subs = icon_button(ui, next_slot(), Icon::Captions, "Subtitles");
-    // Stays open while adjusting timing or sliders; closes on a click outside or Esc.
-    popup(&subs, MENU_WIDTH)
+    // Audio & subtitles: tracks, then timing and style pages.
+    let subs = icon_button(ui, next_slot(), Icon::Captions, "Audio & subtitles");
+    let subs_page = subs.id.with("page");
+    let shown = popup(&subs, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             egui::ScrollArea::vertical()
                 .max_height(menu_height)
-                .show(ui, |ui| subtitle_menu(ui, video, actions));
+                .show(ui, |ui| {
+                    player_menu::subtitles_menu(ui, subs_page, video, actions);
+                });
         });
-
-    let audio = icon_button(ui, next_slot(), Icon::AudioLines, "Audio track");
-    popup(&audio, MENU_WIDTH).show(|ui| {
-        egui::ScrollArea::vertical()
-            .max_height(menu_height)
-            .show(ui, |ui| {
-                menu_title(ui, "Audio", None);
-                track_menu(ui, mpv, "audio");
-            });
-    });
-
-    if !fit.fold {
-        let picture = icon_button(ui, next_slot(), Icon::Scaling, "Picture size");
-        popup(&picture, 280.0).show(|ui| {
-            menu_title(ui, "Picture", None);
-            fit_choice(ui, video.fit, actions);
-        });
-
-        let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-        let speed_rect = next_slot();
-        let speed_button = ui
-            .interact(speed_rect, ui.scope_id().with("speed"), Sense::click())
-            .on_hover_text("Playback speed ([ and ])")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if speed_button.hovered() {
-            ui.painter()
-                .circle_filled(speed_rect.center(), 18.0, Color32::from_white_alpha(28));
-        }
-        ui.painter().text(
-            speed_rect.center(),
-            Align2::CENTER_CENTER,
-            format_speed(speed),
-            FontId::proportional(14.0),
-            Color32::WHITE,
-        );
-        popup(&speed_button, 320.0).show(|ui| {
-            menu_title(ui, "Speed", None);
-            speed_choice(ui, mpv);
-        });
-
-        if icon_button(
-            ui,
-            next_slot(),
-            Icon::Camera,
-            "Screenshot to Pictures/Sajilo",
-        )
-        .clicked()
-        {
-            screenshot(mpv);
-        }
-        if icon_button(ui, next_slot(), Icon::CircleHelp, "Keyboard shortcuts (?)").clicked() {
-            toggle_shortcuts(ui.ctx());
-        }
+    if shown.is_none() {
+        player_menu::reset(ui, subs_page);
     }
 
     let cast_btn = icon_button(ui, next_slot(), Icon::Cast, "Cast to TV or phone");
     let cast_open_id = cast_btn.id.with("cast-open");
-    let cast_shown = popup(&cast_btn, 300.0)
+    let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
@@ -784,8 +744,8 @@ fn full_controls(
         && !channels.is_empty()
     {
         let ch_btn = icon_button(ui, next_slot(), Icon::Tv, "Switch channel");
-        popup(&ch_btn, 340.0).show(|ui| {
-            menu_title(ui, "Channels", None);
+        popup(&ch_btn, player_menu::PANEL_WIDTH).show(|ui| {
+            player_menu::header(ui, "Channels", false);
             egui::ScrollArea::vertical()
                 .max_height(menu_height)
                 .show(ui, |ui| {
@@ -918,7 +878,7 @@ fn time_texts(video: &VideoFrame<'_>, status: &Status) -> Vec<String> {
 }
 
 /// Opens or closes the keyboard shortcuts sheet.
-fn toggle_shortcuts(ctx: &egui::Context) {
+pub(super) fn toggle_shortcuts(ctx: &egui::Context) {
     let help_id = egui::Id::NULL.with("player-shortcuts-open");
     ctx.data_mut(|d| {
         let open = d.get_temp::<bool>(help_id).unwrap_or(false);
@@ -926,108 +886,9 @@ fn toggle_shortcuts(ctx: &egui::Context) {
     });
 }
 
-/// The sleep timer, the intro marker and floating on top; on a narrow window
-/// also the buttons that folded away: speed, picture, mini-player, screenshot
-/// and shortcuts.
-fn more_menu(
-    ui: &mut Ui,
-    video: &VideoFrame<'_>,
-    status: &Status,
-    folded: bool,
-    actions: &mut Vec<PlayerAction>,
-) {
-    if folded {
-        menu_section(ui, Icon::Gauge, "Speed");
-        speed_choice(ui, video.mpv);
-        menu_section(ui, Icon::Scaling, "Picture");
-        fit_choice(ui, video.fit, actions);
-    }
-    menu_section(ui, Icon::Moon, "Sleep timer");
-    sleep_choice(ui, video.sleep, actions);
-    if video.live.is_none() {
-        menu_section(ui, Icon::SkipForward, "Intro");
-        intro_marker_rows(ui, video.intro_marker, status.position, actions);
-    }
-    ui.add_space(10.0);
-    menu_card(ui, |ui| {
-        if folded
-            && menu_row(ui, false, Some(Icon::PictureInPicture2), "Mini-Player", "P").clicked()
-        {
-            actions.push(PlayerAction::TogglePip);
-            ui.close();
-        }
-        if menu_row(ui, false, Some(Icon::Pin), "Float on top", "Shift P").clicked() {
-            actions.push(PlayerAction::TogglePopOut);
-            ui.close();
-        }
-        if folded
-            && menu_row(
-                ui,
-                false,
-                Some(Icon::Camera),
-                "Screenshot",
-                "Saved to Pictures/Sajilo",
-            )
-            .clicked()
-        {
-            screenshot(video.mpv);
-            ui.close();
-        }
-        if folded && menu_row(ui, false, Some(Icon::Keyboard), "Keyboard shortcuts", "?").clicked()
-        {
-            toggle_shortcuts(ui.ctx());
-            ui.close();
-        }
-    });
-}
-
-/// Off, a length in minutes, or the end of this video, as one segmented control.
-fn sleep_choice(ui: &mut Ui, sleep: super::sleep::SleepTimer, actions: &mut Vec<PlayerAction>) {
-    use super::sleep::{CHOICES, SleepTimer};
-    let mut labels = vec!["Off".to_owned()];
-    labels.extend(CHOICES.iter().map(|m| format!("{m}m")));
-    labels.push("End".to_owned());
-    let selected = match sleep {
-        SleepTimer::Off => 0,
-        SleepTimer::At(_) => usize::MAX,
-        SleepTimer::EndOfVideo => labels.len() - 1,
-    };
-    let width = ((ui.available_width() - 18.0) / 7.0).max(30.0);
-    if let Some(index) = theme::segmented_tabs(
-        ui,
-        ui.scope_id().with("sleep-choice"),
-        &labels,
-        selected,
-        true,
-        false,
-        width,
-        30.0,
-    ) {
-        let choice = match index {
-            0 => SleepChoice::Off,
-            i if i == labels.len() - 1 => SleepChoice::EndOfVideo,
-            i => CHOICES
-                .get(i - 1)
-                .map_or(SleepChoice::Off, |&m| SleepChoice::Minutes(m)),
-        };
-        actions.push(PlayerAction::SetSleepTimer(choice));
-    }
-    let note = match sleep {
-        SleepTimer::Off => None,
-        SleepTimer::At(_) => sleep
-            .minutes_left(std::time::Instant::now())
-            .map(|m| format!("Pauses in {m} min")),
-        SleepTimer::EndOfVideo => Some("Pauses when this video ends".to_owned()),
-    };
-    if let Some(note) = note {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(note).size(12.5).color(theme::MUTED));
-    }
-}
-
 /// Mark where the opening runs, for titles whose files don't say: "starts
 /// here", then "ends here". Every episode of the title gets the button.
-fn intro_marker_rows(
+pub(super) fn intro_marker_rows(
     ui: &mut Ui,
     marker: Option<(f64, f64)>,
     position: f64,
@@ -1068,135 +929,13 @@ fn intro_marker_rows(
     });
 }
 
-/// The playback speeds as one segmented control.
-fn speed_choice(ui: &mut Ui, mpv: &Mpv) {
-    let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
-    let labels: Vec<String> = SPEEDS.iter().map(|&s| format_speed(s)).collect();
-    let selected = SPEEDS
-        .iter()
-        .position(|s| (speed - s).abs() < 0.01)
-        .unwrap_or(usize::MAX);
-    let width = ((ui.available_width() - 18.0) / 7.0).max(30.0);
-    if let Some(index) = theme::segmented_tabs(
-        ui,
-        ui.scope_id().with("speed-choice"),
-        &labels,
-        selected,
-        true,
-        false,
-        width,
-        30.0,
-    ) && let Some(&option) = SPEEDS.get(index)
-    {
-        let _ignored = mpv.set_property("speed", option);
-    }
-}
-
-/// Fit, fill or stretch as one segmented control, with what the choice does.
-fn fit_choice(ui: &mut Ui, fit: torrent::library::VideoFit, actions: &mut Vec<PlayerAction>) {
-    use torrent::library::VideoFit;
-    const FITS: [(VideoFit, &str, &str); 3] = [
-        (VideoFit::Fit, "Fit", "Shows the whole picture"),
-        (
-            VideoFit::Fill,
-            "Fill",
-            "Fills the screen, cropping the edges",
-        ),
-        (
-            VideoFit::Stretch,
-            "Stretch",
-            "Fills the screen, stretching the picture",
-        ),
-    ];
-    let labels: Vec<String> = FITS.iter().map(|f| f.1.to_owned()).collect();
-    let selected = FITS.iter().position(|f| f.0 == fit).unwrap_or(0);
-    let width = ((ui.available_width() - 10.0) / 3.0).max(60.0);
-    if let Some(index) = theme::segmented_tabs(
-        ui,
-        ui.scope_id().with("fit-choice"),
-        &labels,
-        selected,
-        true,
-        false,
-        width,
-        30.0,
-    ) && let Some(&(option, _, _)) = FITS.get(index)
-    {
-        actions.push(PlayerAction::SetFit(option));
-    }
-    if let Some((_, _, detail)) = FITS.get(selected) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(*detail).size(12.0).color(theme::MUTED));
-        });
-    }
-}
-
-/// The subtitle menu: tracks, timing, look, then finding more.
-fn subtitle_menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>) {
-    let mpv = video.mpv;
-    menu_title(ui, "Subtitles", None);
-    track_menu(ui, mpv, "sub");
-    subtitle_adjustments(ui, mpv, video.subtitles.0, video.subtitles.1, actions);
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let half = (ui.available_width() - 8.0) / 2.0;
-        if theme::Btn::new(
-            &icons::with_label(Icon::Search, "Search online"),
-            theme::Kind::Secondary,
-        )
-        .size(theme::Size::Small)
-        .min_width(half)
-        .show(ui)
-        .on_hover_text("Find subtitles on OpenSubtitles")
-        .clicked()
-        {
-            actions.push(PlayerAction::SearchSubtitles);
-            ui.close();
-        }
-        if theme::Btn::new(
-            &icons::with_label(Icon::FolderOpen, "Load file"),
-            theme::Kind::Secondary,
-        )
-        .size(theme::Size::Small)
-        .min_width(half)
-        .show(ui)
-        .on_hover_text(".srt, .ass, .vtt or .sub")
-        .clicked()
-        {
-            ui.close();
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
-                .pick_file()
-            {
-                let _ignored = mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
-            }
-        }
-    });
-    ui.add_space(2.0);
-}
-
-/// Every player menu opens above its button in the app's card style.
+/// Every player menu opens above its button in the same panel.
 fn popup(button: &egui::Response, width: f32) -> egui::Popup<'static> {
     egui::Popup::menu(button)
         .align(egui::RectAlign::TOP_END)
         .gap(10.0)
         .width(width)
-        .frame(
-            egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(20, 23, 30, 246))
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(theme::RADIUS_LG)
-                .inner_margin(egui::Margin::same(12))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 14],
-                    blur: 36,
-                    spread: 0,
-                    color: Color32::from_black_alpha(150),
-                }),
-        )
+        .frame(player_menu::panel_frame())
 }
 
 /// The ring on the Episodes button: how much of the next episode is on disk, so
@@ -1249,7 +988,7 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
 const EPISODE_MENU_WIDTH: f32 = 400.0;
 
 fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Vec<PlayerAction>) {
-    menu_style(ui);
+    ui.spacing_mut().item_spacing.y = 2.0;
     ui.horizontal(|ui| {
         menu_heading(ui, "Cast to TV");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1707,48 +1446,8 @@ fn capsule(ui: &Ui, rect: Rect) {
     );
 }
 
-/// Width of the track menus.
-const MENU_WIDTH: f32 = 320.0;
-
-/// A menu's title, with an optional muted note on the right.
-fn menu_title(ui: &mut Ui, title: &str, note: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(title)
-                .size(16.0)
-                .strong()
-                .color(Color32::WHITE),
-        );
-        if let Some(note) = note {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(note).size(12.0).color(theme::MUTED));
-            });
-        }
-    });
-    ui.add_space(8.0);
-}
-
-/// A section label inside a menu: an accent icon and a short title, as in Settings.
-fn menu_section(ui: &mut Ui, icon: Icon, title: &str) {
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
-        ui.label(icons::sized(icon, 13.0).color(ACCENT));
-        ui.label(
-            egui::RichText::new(title)
-                .size(13.0)
-                .strong()
-                .color(theme::TEXT),
-        );
-    });
-    ui.add_space(6.0);
-}
-
 /// A rounded card that groups a menu's rows, as Settings groups its own.
-fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(super) fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::SIDEBAR_BG)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -1761,14 +1460,8 @@ fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Roomier, quieter spacing for the player's menus.
-fn menu_style(ui: &mut Ui) {
-    ui.spacing_mut().item_spacing.y = 2.0;
-    ui.add_space(4.0);
-}
-
 /// A small uppercase section title.
-fn menu_heading(ui: &mut Ui, text: &str) {
+pub(super) fn menu_heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
@@ -1784,7 +1477,7 @@ fn menu_heading(ui: &mut Ui, text: &str) {
 }
 
 /// A faint line between groups of rows.
-fn menu_divider(ui: &mut Ui) {
+pub(super) fn menu_divider(ui: &mut Ui) {
     ui.add_space(4.0);
     let rect = ui.available_rect_before_wrap();
     ui.painter().hline(
@@ -1797,7 +1490,7 @@ fn menu_divider(ui: &mut Ui) {
 
 /// One row in a menu. A choice (no icon) gets a radio mark on the left, filled
 /// with the accent when chosen; an action gets its icon in a small tile.
-fn menu_row(
+pub(super) fn menu_row(
     ui: &mut Ui,
     selected: bool,
     icon: Option<Icon>,
@@ -1970,54 +1663,50 @@ fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Timing offset (for this file), then the title's subtitle look: position,
-/// size, background and ASS styling, saved for every title or this one only.
-fn subtitle_adjustments(
+/// A timing stepper for an mpv delay property (`sub-delay`, `audio-delay`):
+/// earlier, the offset in words, later, and back in sync.
+pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, what: &str) {
+    let delay = mpv.get_property::<f64>(property).unwrap_or(0.0);
+    ui.horizontal(|ui| {
+        ui.set_min_height(44.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(8.0);
+        if mini_button(ui, Icon::Minus, &format!("{what} earlier by 0.1 s")).clicked() {
+            let _ignored = mpv.set_property(property, delay - 0.1);
+        }
+        let (value, _) = ui.allocate_exact_size(vec2(110.0, 30.0), Sense::hover());
+        let color = if delay.abs() < 0.05 {
+            theme::TEXT_SOFT
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().text(
+            value.center(),
+            Align2::CENTER_CENTER,
+            player_menu::delay_label(delay),
+            FontId::proportional(13.5),
+            color,
+        );
+        if mini_button(ui, Icon::Plus, &format!("{what} later by 0.1 s")).clicked() {
+            let _ignored = mpv.set_property(property, delay + 0.1);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked() {
+                let _ignored = mpv.set_property(property, 0.0);
+            }
+        });
+    });
+}
+
+/// The title's subtitle look: position, size, backdrop, outline, colours and
+/// ASS styling, saved for every title or this one only.
+pub(super) fn subtitle_look(
     ui: &mut Ui,
-    mpv: &Mpv,
     style: torrent::player::SubtitleStyle,
     own: bool,
     actions: &mut Vec<PlayerAction>,
 ) {
-    menu_section(ui, Icon::Timer, "Timing");
-    let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
-    menu_card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.set_min_height(42.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(8.0);
-            if mini_button(ui, Icon::Minus, "Earlier by 0.1 s (Z)").clicked() {
-                let _ignored = mpv.set_property("sub-delay", delay - 0.1);
-            }
-            let (value, _) = ui.allocate_exact_size(vec2(84.0, 30.0), Sense::hover());
-            let (text, color) = if delay.abs() < 0.05 {
-                ("In sync".to_owned(), theme::TEXT_SOFT)
-            } else if delay < 0.0 {
-                (format!("{:.1} s earlier", -delay), Color32::WHITE)
-            } else {
-                (format!("{delay:.1} s later"), Color32::WHITE)
-            };
-            ui.painter().text(
-                value.center(),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(13.5),
-                color,
-            );
-            if mini_button(ui, Icon::Plus, "Later by 0.1 s (X)").clicked() {
-                let _ignored = mpv.set_property("sub-delay", delay + 0.1);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked()
-                {
-                    let _ignored = mpv.set_property("sub-delay", 0.0);
-                }
-            });
-        });
-    });
-
-    menu_section(ui, Icon::Type, "Look");
     let mut changed = style;
     menu_card(ui, |ui| {
         let width = |ui: &Ui| (ui.available_width() - 56.0).max(80.0);
@@ -2151,7 +1840,7 @@ fn tracks(mpv: &Mpv, kind: &str) -> Vec<Track> {
 }
 
 /// The tracks of one kind (`sub` or `audio`), with Off for subtitles.
-fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str) {
+pub(super) fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str) {
     menu_card(ui, |ui| {
         let list = tracks(mpv, kind);
         let property = if kind == "sub" { "sid" } else { "aid" };
@@ -2318,7 +2007,7 @@ fn compact_controls(
 }
 
 /// Saves the current frame (without subtitles) to `~/Pictures/Sajilo`.
-fn screenshot(mpv: &Mpv) {
+pub(super) fn screenshot(mpv: &Mpv) {
     let dir = torrent::library::home_dir().join("Pictures").join("Sajilo");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -2330,7 +2019,7 @@ fn screenshot(mpv: &Mpv) {
     let _ignored = mpv.command("screenshot-to-file", &[&path.to_string_lossy(), "video"]);
 }
 
-fn format_speed(speed: f64) -> String {
+pub(super) fn format_speed(speed: f64) -> String {
     let text = format!("{speed:.2}");
     format!("{}×", text.trim_end_matches('0').trim_end_matches('.'))
 }
@@ -2947,7 +2636,7 @@ fn seek_flash(ui: &Ui, rect: Rect) {
     clippy::cast_sign_loss,
     reason = "clamped to 0..=255"
 )]
-const fn alpha(value: f32) -> u8 {
+pub(super) const fn alpha(value: f32) -> u8 {
     value.clamp(0.0, 255.0) as u8
 }
 
@@ -3223,15 +2912,11 @@ fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     ui.painter()
         .rect_filled(rect, 0, Color32::from_black_alpha(110));
     let painter = ui.painter().with_clip_rect(box_rect);
-    painter.rect_filled(
-        box_rect,
-        16,
-        Color32::from_rgba_unmultiplied(18, 18, 20, 245),
-    );
+    painter.rect_filled(box_rect, theme::RADIUS_LG, player_menu::PANEL_FILL);
     painter.rect_stroke(
         box_rect,
-        16,
-        Stroke::new(1.0, Color32::from_white_alpha(28)),
+        theme::RADIUS_LG,
+        Stroke::new(1.0, theme::BORDER),
         egui::StrokeKind::Inside,
     );
     let inner = box_rect.shrink(PAD);
@@ -3293,27 +2978,13 @@ fn shortcut_column(
                 FontId::proportional(13.5),
                 Color32::from_gray(225),
             );
-            let mut right = column.right();
-            for key in keys.iter().rev() {
-                let galley = painter.layout_no_wrap(
-                    (*key).to_owned(),
-                    FontId::proportional(12.5),
-                    Color32::WHITE,
-                );
-                let cap = Rect::from_min_max(
-                    pos2(right - (galley.size().x + 16.0).max(26.0), mid - 11.0),
-                    pos2(right, mid + 11.0),
-                );
-                painter.rect_filled(cap, 6, Color32::from_white_alpha(16));
-                painter.rect_stroke(
-                    cap,
-                    6,
-                    Stroke::new(1.0, Color32::from_white_alpha(40)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(cap.center() - galley.size() / 2.0, galley, Color32::WHITE);
-                right = cap.left() - 6.0;
-            }
+            player_menu::keycaps(
+                painter,
+                column.right(),
+                mid,
+                keys,
+                Color32::from_white_alpha(16),
+            );
             y += row;
         }
     }

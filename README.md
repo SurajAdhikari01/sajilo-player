@@ -67,6 +67,10 @@ release page instead.
 **Accessibility**: screen-reader names for every icon control and a visible
 focus ring for keyboard navigation.
 
+## Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan to 0.9.
+
 ## Build from source
 
 Requires Rust (see `rust-toolchain.toml`) and mpv development files.

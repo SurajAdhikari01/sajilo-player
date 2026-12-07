@@ -5,6 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Player menus rebuilt as two consistent menus. **Audio & subtitles** holds
+  the audio and subtitle tracks, with Timing and Style pages, Search online and
+  Load from file. **Settings** holds Speed, Picture, Audio sync, Sleep timer
+  and Intro, each showing its current value, plus Mini-player, Float on top,
+  Screenshot and Keyboard shortcuts. The control bar drops from ten buttons to
+  six, and every menu shares one width, header, row height and card style.
+
+### Added
+
+- Audio sync (audio delay) in Settings, and 0.25× speed.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

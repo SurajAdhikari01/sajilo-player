@@ -12,6 +12,7 @@ mod home;
 pub mod icons;
 mod launch;
 mod library;
+mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
@@ -338,6 +339,8 @@ pub struct SajiloApp {
     back_stack: Vec<Screen>,
     forward_stack: Vec<Screen>,
     stats_for_nerds: bool,
+    /// Pending window close while macOS exits native full screen first.
+    closing: Option<Instant>,
 }
 
 impl SajiloApp {
@@ -402,6 +405,7 @@ impl SajiloApp {
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
             stats_for_nerds: false,
+            closing: None,
         }
     }
 
@@ -2804,11 +2808,40 @@ impl eframe::App for SajiloApp {
             );
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Stop playback and drop mpv GL render contexts while eframe's GL context is still alive.
+        self.launching = None;
+        let _ignored = self.commands.try_send(Command::ChooseStream);
+        let _ignored = self.commands.try_send(Command::StopPlayback);
+        self.video = None;
+        self.preview = None;
+    }
 }
 
 impl SajiloApp {
     fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // On macOS, closing an NSWindow while in native full screen can glitch the
+        // titlebar or fail to close the Space. Exit full screen first, then close.
+        if cfg!(target_os = "macos") {
+            let in_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if let Some(started) = self.closing {
+                if !in_fullscreen || started.elapsed() >= Duration::from_millis(900) {
+                    self.closing = None;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            } else if ctx.input(|i| i.viewport().close_requested()) && in_fullscreen {
+                self.closing = Some(Instant::now());
+                self.fullscreen = false;
+                self.window_made_fullscreen = false;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                ctx.request_repaint();
+            }
+        }
         ctx.request_repaint_after(Duration::from_millis(500));
         let mut snap = self.snapshot.borrow().clone();
         // A Kids profile sees only titles rated (or, unrated, a genre) for children.
