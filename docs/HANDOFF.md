@@ -36,7 +36,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A6 | Switch from Stremio (import addons, library, progress) | 0.4 | todo |
 | A7 | Storage meter on Home + "keep X GB free" | 0.4 | todo |
 | A8 | Backup and move (export/import) | 0.4 | todo |
-| A9 | Remove the ~2 s freeze at playback start | 0.4 | todo |
+| A9 | Remove the ~2 s freeze at playback start | 0.4 | done |
 | A10 | Release 0.4.0 | 0.4 | todo |
 | B1 | Watch-history log (start recording now) | 0.5 | todo |
 | B2 | Trakt | 0.5 | todo |
@@ -611,3 +611,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | W1: Fixed Windows artwork/thumbnail loading (added `webp` feature to `image`, switched `artwork.rs` to shared `reqwest::Client` on Tokio with `warn!` logging and remote-URL fallback on failure, Windows-safe `.part` rename, shared `artwork::file_uri` normalizing `file://C:/...` across `artwork.rs`, `player_view.rs`, and `title_page.rs`). |
 | 2026-12-07 | Gemini | W2: Wrapped `mpv` OpenGL rendering and FBO clears in `GlStateGuard` (FBO, viewport, scissor test/box, blend, active texture), disabled `GL_SCISSOR_TEST` before opaque alpha clear, and called `render.report_swap()`. Verified `player_view::show` early-returns on `video.floating` so controls never draw twice. |
 | 2026-12-07 | Gemini | W3: Replaced hardcoded `⌘K` / `⌘V` with platform-aware shortcut helpers (`Ctrl K` / `Ctrl+V` on Windows/Linux), gave the search field room for `Ctrl K`, and added an explicit `access::Named` (`WidgetInfo`) label to the frameless clear-search `Icon::X` button. |
+| 2026-12-07 | Gemini | A9: Published live `PlayerState` via `watch::Sender` from `mpv-events`, removed all synchronous `mpv.get_property` calls from `ui/mod.rs`, `ui/player_view.rs`, and `ui/player_menu.rs`, and moved hover `preview.rs` property observation & `loadfile`/`stop` off the UI thread. |

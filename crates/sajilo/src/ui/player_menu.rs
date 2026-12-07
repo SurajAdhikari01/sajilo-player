@@ -74,7 +74,7 @@ pub fn settings_menu(
             if header(ui, "Playback speed", true) {
                 go(ui, id, Page::Main);
             }
-            let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+            let speed = status.speed;
             menu_card(ui, |ui| {
                 for &option in &SPEEDS {
                     if menu_row(
@@ -110,7 +110,9 @@ pub fn settings_menu(
             if header(ui, "Audio sync", true) {
                 go(ui, id, Page::Main);
             }
-            menu_card(ui, |ui| adjust_delay(ui, mpv, "audio-delay", "Sound"));
+            menu_card(ui, |ui| {
+                adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, "Sound");
+            });
             hint(
                 ui,
                 "Move the sound if voices and lips don't match. Kept for this video and the rest of its release.",
@@ -146,7 +148,7 @@ pub fn settings_menu(
         Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
             header(ui, "Settings", false);
             menu_card(ui, |ui| {
-                let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+                let speed = status.speed;
                 if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
                     go(ui, id, Page::Speed);
                 }
@@ -157,7 +159,7 @@ pub fn settings_menu(
                 if nav_row(ui, Icon::Scaling, "Picture", fit).clicked() {
                     go(ui, id, Page::Picture);
                 }
-                let delay = mpv.get_property::<f64>("audio-delay").unwrap_or(0.0);
+                let delay = video.state.audio_delay;
                 if nav_row(ui, Icon::AudioLines, "Audio sync", &delay_label(delay)).clicked() {
                     go(ui, id, Page::AudioSync);
                 }
@@ -212,7 +214,9 @@ pub fn subtitles_menu(
             if header(ui, "Subtitle timing", true) {
                 go(ui, id, Page::Main);
             }
-            menu_card(ui, |ui| adjust_delay(ui, mpv, "sub-delay", "Subtitles"));
+            menu_card(ui, |ui| {
+                adjust_delay(ui, mpv, "sub-delay", video.state.sub_delay, "Subtitles");
+            });
             hint(
                 ui,
                 "Z shows them earlier, X later. Kept for this video and the rest of its release.",
@@ -228,7 +232,7 @@ pub fn subtitles_menu(
             if header(ui, "Second subtitle", true) {
                 go(ui, id, Page::Main);
             }
-            track_menu(ui, mpv, "sub", "secondary-sid");
+            track_menu(ui, mpv, video.state, "sub", "secondary-sid");
             hint(
                 ui,
                 "Shows at the top of the picture, with the first one at the bottom. Each title remembers it.",
@@ -237,13 +241,13 @@ pub fn subtitles_menu(
         _ => {
             header(ui, "Audio & subtitles", false);
             menu_heading(ui, "Audio");
-            track_menu(ui, mpv, "audio", "aid");
+            track_menu(ui, mpv, video.state, "audio", "aid");
             ui.add_space(6.0);
             menu_heading(ui, "Subtitles");
-            track_menu(ui, mpv, "sub", "sid");
+            track_menu(ui, mpv, video.state, "sub", "sid");
             ui.add_space(8.0);
             menu_card(ui, |ui| {
-                let second = showing_track(mpv, "sub", "secondary-sid");
+                let second = showing_track(video.state, "sub", "secondary-sid");
                 if nav_row(
                     ui,
                     Icon::Captions,
@@ -254,7 +258,7 @@ pub fn subtitles_menu(
                 {
                     go(ui, id, Page::SecondSubtitle);
                 }
-                let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
+                let delay = video.state.sub_delay;
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);
                 }

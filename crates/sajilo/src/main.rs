@@ -121,6 +121,7 @@ fn main() -> anyhow::Result<()> {
         tracing::error!(error = e, "video player unavailable");
     }
     let mpv = player.as_ref().ok().map(Player::mpv);
+    let player_state = player.as_ref().ok().map(Player::state);
     if let Some(mpv) = mpv {
         sleep_guard::start(mpv);
     }
@@ -180,6 +181,7 @@ fn main() -> anyhow::Result<()> {
                 commands,
                 snapshot_rx,
                 mpv,
+                player_state,
                 video,
                 preview,
                 Some(inbox),

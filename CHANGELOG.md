@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Playback start UI freeze:** `mpv-events` now publishes live `PlayerState`
+  over a `watch` channel so the UI never blocks on synchronous
+  `mpv.get_property` calls per frame, and hover previews run property updates
+  and `loadfile` off the UI thread.
 - **Windows top-bar hover & shortcut chips:** show `Ctrl K` / `Ctrl+V` on
   Windows and Linux instead of `⌘K` / `⌘V`, and give the clear-search `✕`
   button an explicit accessibility label so hovering it doesn't expose a raw

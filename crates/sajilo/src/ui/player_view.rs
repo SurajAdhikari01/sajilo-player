@@ -72,6 +72,8 @@ pub enum SleepChoice {
 )]
 pub struct VideoFrame<'a> {
     pub mpv: &'static Mpv,
+    /// Live playback properties from `mpv-events` (never blocks on `mpv`).
+    pub state: &'a torrent::player::PlayerState,
     pub texture: Option<egui::TextureId>,
     pub render_px: &'a mut [i32; 2],
     /// Seek-bar preview frames.
@@ -166,31 +168,24 @@ pub(super) struct Status {
     waiting: bool,
     buffering_pct: i64,
     /// Playback speed, 1.0 normally.
-    speed: f64,
+    pub(super) speed: f64,
     /// A seek is still finding its spot (fetching it, for a torrent).
     seeking: bool,
 }
 
 impl Status {
-    fn read(mpv: &Mpv) -> Self {
-        let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
+    fn from_state(state: &torrent::player::PlayerState) -> Self {
         Self {
-            paused: mpv.get_property("pause").unwrap_or(false),
-            position,
-            duration: mpv.get_property("duration").unwrap_or(0.0),
-            cached_until: position
-                + mpv
-                    .get_property::<f64>("demuxer-cache-duration")
-                    .unwrap_or(0.0),
-            volume: mpv.get_property("volume").unwrap_or(100.0),
-            muted: mpv.get_property("mute").unwrap_or(false),
-            speed: mpv.get_property("speed").unwrap_or(1.0),
-            waiting: mpv.get_property("paused-for-cache").unwrap_or(false)
-                || mpv.get_property::<f64>("time-pos").is_err(),
-            buffering_pct: mpv
-                .get_property::<i64>("cache-buffering-state")
-                .unwrap_or(0),
-            seeking: mpv.get_property("seeking").unwrap_or(false),
+            paused: state.paused,
+            position: state.position,
+            duration: state.duration,
+            cached_until: state.position + state.cached_secs,
+            volume: state.volume,
+            muted: state.muted,
+            speed: state.speed,
+            waiting: state.paused_for_cache || !state.position_known,
+            buffering_pct: state.buffering_pct,
+            seeking: state.seeking,
         }
     }
 }
@@ -314,7 +309,7 @@ pub fn show(
         seek_flash(ui, rect);
     }
     let mpv = video.mpv;
-    let status = Status::read(mpv);
+    let status = Status::from_state(video.state);
     if status.waiting && (compact || video.texture.is_some()) {
         if compact {
             let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
@@ -2070,8 +2065,7 @@ fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 
 /// A timing stepper for an mpv delay property (`sub-delay`, `audio-delay`):
 /// earlier, the offset in words, later, and back in sync.
-pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, what: &str) {
-    let delay = mpv.get_property::<f64>(property).unwrap_or(0.0);
+pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, delay: f64, what: &str) {
     ui.horizontal(|ui| {
         ui.set_min_height(44.0);
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -2222,33 +2216,40 @@ struct Track {
 
 /// The tracks of one `kind`, marked selected when `property` (`aid`, `sid` or
 /// `secondary-sid`) shows them.
-fn tracks(mpv: &Mpv, kind: &str, property: &str) -> Vec<Track> {
-    let showing = mpv.get_property::<i64>(property).ok();
-    let count = mpv.get_property::<i64>("track-list/count").unwrap_or(0);
-    (0..count)
-        .filter_map(|i| {
-            let prop = |name: &str| {
-                mpv.get_property::<String>(&format!("track-list/{i}/{name}"))
-                    .unwrap_or_default()
-            };
-            let id = mpv.get_property(&format!("track-list/{i}/id")).unwrap_or(0);
-            (prop("type") == kind).then(|| Track {
-                id,
-                title: prop("title"),
-                lang: prop("lang"),
-                codec: prop("codec"),
-                external: mpv
-                    .get_property(&format!("track-list/{i}/external"))
-                    .unwrap_or(false),
-                selected: showing == Some(id),
-            })
+fn tracks(state: &torrent::player::PlayerState, kind: &str, property: &str) -> Vec<Track> {
+    let want = match kind {
+        "audio" => torrent::player::TrackKind::Audio,
+        "sub" => torrent::player::TrackKind::Subtitle,
+        _ => return Vec::new(),
+    };
+    let showing = match property {
+        "aid" => state.aid,
+        "sid" => state.sid,
+        "secondary-sid" => state.secondary_sid,
+        _ => None,
+    };
+    state
+        .tracks
+        .iter()
+        .filter(|t| t.kind == want)
+        .map(|t| Track {
+            id: t.id,
+            title: t.title.clone(),
+            lang: t.lang.clone(),
+            codec: t.codec.clone(),
+            external: t.external,
+            selected: showing == Some(t.id),
         })
         .collect()
 }
 
 /// The name of the track `property` shows, if any.
-pub(super) fn showing_track(mpv: &Mpv, kind: &str, property: &str) -> Option<String> {
-    tracks(mpv, kind, property)
+pub(super) fn showing_track(
+    state: &torrent::player::PlayerState,
+    kind: &str,
+    property: &str,
+) -> Option<String> {
+    tracks(state, kind, property)
         .iter()
         .find(|t| t.selected)
         .map(|t| track_text(t).0)
@@ -2256,9 +2257,15 @@ pub(super) fn showing_track(mpv: &Mpv, kind: &str, property: &str) -> Option<Str
 
 /// The tracks of one kind (`sub` or `audio`) that `property` (`aid`, `sid` or
 /// `secondary-sid`) picks from, with Off for subtitles.
-pub(super) fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str, property: &str) {
+pub(super) fn track_menu(
+    ui: &mut Ui,
+    mpv: &Mpv,
+    state: &torrent::player::PlayerState,
+    kind: &str,
+    property: &str,
+) {
     menu_card(ui, |ui| {
-        let list = tracks(mpv, kind, property);
+        let list = tracks(state, kind, property);
         if kind == "sub"
             && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked()
         {
@@ -2548,18 +2555,11 @@ pub(super) fn format_speed(speed: f64) -> String {
 }
 
 /// Chapter start times and titles, if the file has chapters.
-fn chapters(mpv: &Mpv) -> Vec<(f64, String)> {
-    let count = mpv.get_property::<i64>("chapter-list/count").unwrap_or(0);
-    (0..count)
-        .filter_map(|i| {
-            let time = mpv
-                .get_property::<f64>(&format!("chapter-list/{i}/time"))
-                .ok()?;
-            let title = mpv
-                .get_property::<String>(&format!("chapter-list/{i}/title"))
-                .unwrap_or_default();
-            Some((time, title))
-        })
+fn chapters(state: &torrent::player::PlayerState) -> Vec<(f64, String)> {
+    state
+        .chapters
+        .iter()
+        .map(|c| (c.start, c.title.clone()))
         .collect()
 }
 
@@ -2941,7 +2941,7 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     }
 
     let chapters = if status.duration > 0.0 {
-        chapters(mpv)
+        chapters(video.state)
     } else {
         Vec::new()
     };
@@ -2970,9 +2970,11 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
             .filter(|t| meaningful_chapter(t));
         let loaded = is_loaded(along, at, status, video.pieces);
         let thumbnail = if loaded {
-            mpv.get_property::<String>("path")
-                .ok()
-                .and_then(|url| video.thumbnails.request(&url, at, ui.ctx()))
+            video
+                .state
+                .path
+                .as_deref()
+                .and_then(|url| video.thumbnails.request(url, at, ui.ctx()))
         } else {
             None
         };
@@ -3287,7 +3289,11 @@ pub struct KeyResult {
     pub next_episode: bool,
 }
 
-pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
+pub fn handle_keys(
+    ctx: &egui::Context,
+    mpv: &Mpv,
+    state: &torrent::player::PlayerState,
+) -> KeyResult {
     if ctx.egui_wants_keyboard_input() {
         return KeyResult::default();
     }
@@ -3315,7 +3321,7 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
         toggle_shortcuts(ctx);
     }
     if pressed(egui::Key::Space) || pressed(egui::Key::K) {
-        toggle_pause(mpv, mpv.get_property("pause").unwrap_or(false));
+        toggle_pause(mpv, state.paused);
     }
     for (key, secs) in [
         (egui::Key::ArrowLeft, -SKIP_SECS),
@@ -3338,7 +3344,7 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     let slower = typed("<") || (shift && pressed(egui::Key::Comma));
     let faster = typed(">") || (shift && pressed(egui::Key::Period));
     if slower || faster {
-        let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+        let speed = state.speed;
         let _ignored = mpv.set_property("speed", step_speed(speed, faster));
     } else {
         if pressed(egui::Key::Comma) {
@@ -3364,14 +3370,14 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
         let _ignored = mpv.command("cycle", &["mute"]);
     }
     if pressed(egui::Key::C) {
-        toggle_subtitles(ctx, mpv);
+        toggle_subtitles(ctx, mpv, state.sid);
     }
     let digit = DIGITS
         .iter()
         .zip(0u8..)
         .find_map(|(&key, n)| pressed(key).then_some(n));
     if let Some(digit) = digit
-        && let Some(at) = percent_target(digit, mpv.get_property("duration").unwrap_or(0.0))
+        && let Some(at) = percent_target(digit, state.duration)
     {
         let _ignored = mpv.command("seek", &[&format!("{at:.3}"), "absolute"]);
     }
@@ -3465,10 +3471,9 @@ fn percent_target(digit: u8, duration: f64) -> Option<f64> {
 }
 
 /// Turns subtitles off, or back on with the track that was showing before.
-fn toggle_subtitles(ctx: &egui::Context, mpv: &Mpv) {
+fn toggle_subtitles(ctx: &egui::Context, mpv: &Mpv, current: Option<i64>) {
     let last_id = egui::Id::NULL.with("player-last-subtitle");
-    let current = mpv.get_property::<String>("sid").unwrap_or_default();
-    if let Ok(id) = current.parse::<i64>() {
+    if let Some(id) = current {
         ctx.data_mut(|d| d.insert_temp(last_id, id));
         let _ignored = mpv.set_property("sid", "no");
     } else {

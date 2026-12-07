@@ -336,6 +336,7 @@ pub struct SajiloApp {
     mpv_warning_dismissed: bool,
     last_error_seen: Option<String>,
     mpv: Option<&'static Mpv>,
+    player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
     video: Option<VideoSurface>,
     /// Pixel size the video was drawn at last frame; mpv renders at this size.
     render_px: [i32; 2],
@@ -377,6 +378,7 @@ impl SajiloApp {
         commands: mpsc::Sender<Command>,
         snapshot: watch::Receiver<Snapshot>,
         mpv: Option<&'static Mpv>,
+        player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
         video: Option<VideoSurface>,
         preview: Option<crate::preview::Preview>,
         inbox: Option<crate::single_instance::Inbox>,
@@ -416,6 +418,7 @@ impl SajiloApp {
             mpv_warning_dismissed: false,
             last_error_seen: None,
             mpv,
+            player_state,
             video,
             render_px: [1280, 720],
             fullscreen: false,
@@ -619,7 +622,13 @@ impl SajiloApp {
 
     /// Links from later launches, media keys, and what the system's
     /// now-playing controls show.
-    fn desktop_hooks(&mut self, ctx: &egui::Context, snap: &Snapshot, active: bool) -> Vec<Action> {
+    fn desktop_hooks(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &Snapshot,
+        active: bool,
+        player_state: &torrent::player::PlayerState,
+    ) -> Vec<Action> {
         use crate::media_controls::{PlayState, Remote};
         let launches = self
             .inbox
@@ -632,7 +641,7 @@ impl SajiloApp {
                 self.open_argument(arg);
             }
         }
-        self.follow_link_watch(snap);
+        self.follow_link_watch(snap, player_state);
         let mut actions = Vec::new();
         let Some(mpv) = self.mpv else {
             return actions;
@@ -675,9 +684,9 @@ impl SajiloApp {
             }
         }
         if let Some(media) = &mut self.media {
-            let paused = mpv.get_property::<bool>("pause").unwrap_or(true);
-            let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
-            let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+            let paused = player_state.paused;
+            let position = player_state.position;
+            let duration = player_state.duration;
             let playing = active.then(|| now_playing_info(snap, duration)).flatten();
             let state = match (&playing, paused) {
                 (None, _) => PlayState::Stopped,
@@ -696,6 +705,7 @@ impl SajiloApp {
         ctx: &egui::Context,
         snap: &Snapshot,
         active: bool,
+        player_state: &torrent::player::PlayerState,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some(mpv) = self.mpv.filter(|_| active) else {
@@ -721,8 +731,8 @@ impl SajiloApp {
         ) {
             let _ignored = mpv.set_property("pause", true);
         }
-        let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
-        let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+        let position = player_state.position;
+        let duration = player_state.duration;
         let end = snap.marks.credits.unwrap_or(duration);
         match self.sleep.tick(now, position, end) {
             sleep::SleepTick::Nothing => {}
@@ -818,7 +828,7 @@ impl SajiloApp {
 
     /// Moves a `sajilo://watch` link along: plays its video once the title
     /// has loaded, then jumps to its moment once the video runs.
-    fn follow_link_watch(&mut self, snap: &Snapshot) {
+    fn follow_link_watch(&mut self, snap: &Snapshot, player_state: &torrent::player::PlayerState) {
         let Some(watch) = self.link_watch.as_mut() else {
             return;
         };
@@ -876,7 +886,7 @@ impl SajiloApp {
         let Some(mpv) = self.mpv.filter(|_| playing) else {
             return;
         };
-        if mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0 {
+        if player_state.duration > 0.0 {
             if let Some(at) = watch.at {
                 let _ignored = mpv.set_property("time-pos", at);
             }
@@ -3165,9 +3175,14 @@ impl SajiloApp {
             (Some(video), true) => video.texture(frame, self.render_px),
             _ => None,
         };
+        let player_state = self
+            .player_state
+            .as_ref()
+            .map(|rx| rx.borrow().clone())
+            .unwrap_or_default();
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
             player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
-            let keys = player_view::handle_keys(&ctx, mpv);
+            let keys = player_view::handle_keys(&ctx, mpv, &player_state);
             if keys.toggle_fullscreen {
                 self.set_fullscreen(&ctx, !self.fullscreen);
             }
@@ -3186,8 +3201,8 @@ impl SajiloApp {
             {
                 self.send(Command::Play { show, file_id });
             }
-            let volume = mpv.get_property::<f64>("volume").unwrap_or(100.0);
-            let muted = mpv.get_property::<bool>("mute").unwrap_or(false);
+            let volume = player_state.volume;
+            let muted = player_state.muted;
             if let Some((volume, muted)) = self.volume.observe(
                 Instant::now(),
                 (volume, muted),
@@ -3249,9 +3264,9 @@ impl SajiloApp {
         let slot = std::cell::Cell::new(None);
 
         let mut mini_dock: Option<Rect> = None;
-        let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some());
+        let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some(), &player_state);
         access::paint_focus_ring(&ctx);
-        actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some()));
+        actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some(), &player_state));
         if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
@@ -3377,6 +3392,7 @@ impl SajiloApp {
                         if let Some(show) = show_view.as_ref() {
                             let mut video = mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                                 mpv,
+                                state: &player_state,
                                 texture,
                                 render_px: &mut *render_px,
                                 thumbnails,
@@ -3428,6 +3444,7 @@ impl SajiloApp {
                     if matches!(self.screen, Screen::Tv) {
                         let mut video = mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                             mpv,
+                            state: &player_state,
                             texture,
                             render_px: &mut *render_px,
                             thumbnails,
@@ -3530,6 +3547,7 @@ impl SajiloApp {
                                     let mut video =
                                         mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                                             mpv,
+                                            state: &player_state,
                                             texture,
                                             render_px: &mut *render_px,
                                             thumbnails,
@@ -3603,6 +3621,7 @@ impl SajiloApp {
             let unused = std::cell::Cell::new(None);
             let mut video = VideoFrame {
                 mpv,
+                state: &player_state,
                 texture,
                 render_px: &mut self.render_px,
                 thumbnails: &self.thumbnails,

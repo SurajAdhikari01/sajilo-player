@@ -8,9 +8,83 @@ use anyhow::Context as _;
 use libmpv2::Format;
 use libmpv2::events::{Event, PropertyData};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 pub use libmpv2::Mpv;
+
+/// Live playback properties published by `mpv-events` so the UI never blocks
+/// on synchronous `get_property` calls.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent mpv property flags"
+)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerState {
+    /// Current playback position in seconds.
+    pub position: f64,
+    /// Whether `time-pos` is currently valid (false while loading/seeking before first frame).
+    pub position_known: bool,
+    /// Total length of the current file in seconds.
+    pub duration: f64,
+    /// Seconds buffered ahead in the demuxer cache.
+    pub cached_secs: f64,
+    /// Whether playback is paused.
+    pub paused: bool,
+    /// Current volume (`0.0..=130.0`).
+    pub volume: f64,
+    /// Whether audio is muted.
+    pub muted: bool,
+    /// Playback speed (`1.0` is normal).
+    pub speed: f64,
+    /// True while mpv paused to refill the cache.
+    pub paused_for_cache: bool,
+    /// Cache refill percentage (`0..=100`), if mpv is buffering.
+    pub buffering_pct: i64,
+    /// True while a seek is in progress.
+    pub seeking: bool,
+    /// Current subtitle delay in seconds.
+    pub sub_delay: f64,
+    /// Current audio delay in seconds.
+    pub audio_delay: f64,
+    /// Selected audio track id, if any.
+    pub aid: Option<i64>,
+    /// Selected primary subtitle track id, if any.
+    pub sid: Option<i64>,
+    /// Selected secondary subtitle track id, if any.
+    pub secondary_sid: Option<i64>,
+    /// Tracks reported by `mpv` for the current file.
+    pub tracks: Vec<Track>,
+    /// Chapters reported by `mpv` for the current file.
+    pub chapters: Vec<Chapter>,
+    /// Currently loaded media path/URL, if any.
+    pub path: Option<String>,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            position: 0.0,
+            position_known: false,
+            duration: 0.0,
+            cached_secs: 0.0,
+            paused: false,
+            volume: 100.0,
+            muted: false,
+            speed: 1.0,
+            paused_for_cache: false,
+            buffering_pct: 0,
+            seeking: false,
+            sub_delay: 0.0,
+            audio_delay: 0.0,
+            aid: None,
+            sid: None,
+            secondary_sid: None,
+            tracks: Vec::new(),
+            chapters: Vec::new(),
+            path: None,
+        }
+    }
+}
 
 /// Something that happened in the player.
 #[derive(Debug, Clone, PartialEq)]
@@ -691,6 +765,17 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("chapter-list", Format::String, 7),
     ("sub-delay", Format::Double, 8),
     ("audio-delay", Format::Double, 9),
+    ("pause", Format::Flag, 10),
+    ("volume", Format::Double, 11),
+    ("mute", Format::Flag, 12),
+    ("speed", Format::Double, 13),
+    ("demuxer-cache-duration", Format::Double, 14),
+    ("cache-buffering-state", Format::Int64, 15),
+    ("seeking", Format::Flag, 16),
+    ("aid", Format::String, 17),
+    ("sid", Format::String, 18),
+    ("secondary-sid", Format::String, 19),
+    ("path", Format::String, 20),
 ];
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
@@ -704,6 +789,7 @@ pub struct Languages<'a> {
 /// The embedded mpv instance.
 pub struct Player {
     mpv: &'static Mpv,
+    state_rx: watch::Receiver<PlayerState>,
 }
 
 impl Player {
@@ -732,17 +818,24 @@ impl Player {
                 .observe_property(name, *format, *id)
                 .map_err(|e| anyhow::anyhow!("observing {name}: {e}"))?;
         }
+        let (state_tx, state_rx) = watch::channel(PlayerState::default());
         std::thread::Builder::new()
             .name("mpv-events".into())
-            .spawn(move || forward_events(&client, &events))
+            .spawn(move || forward_events(&client, &events, &state_tx))
             .context("starting mpv event thread")?;
-        Ok(Self { mpv })
+        Ok(Self { mpv, state_rx })
     }
 
     /// The mpv handle, for the window's renderer and transport controls.
     #[must_use]
     pub const fn mpv(&self) -> &'static Mpv {
         self.mpv
+    }
+
+    /// Live playback state updated by the `mpv-events` thread without blocking.
+    #[must_use]
+    pub fn state(&self) -> watch::Receiver<PlayerState> {
+        self.state_rx.clone()
     }
 
     /// Plays `url`, starting `start_secs` in, titled `title`, with the given external
@@ -948,11 +1041,16 @@ impl Player {
     /// Current playback position in seconds, if known.
     #[must_use]
     pub fn time_pos(&self) -> Option<f64> {
-        self.mpv.get_property::<f64>("time-pos").ok()
+        let state = self.state_rx.borrow();
+        state.position_known.then_some(state.position)
     }
 }
 
-fn forward_events(client: &Mpv, events: &mpsc::Sender<PlayerEvent>) {
+fn forward_events(
+    client: &Mpv,
+    events: &mpsc::Sender<PlayerEvent>,
+    state: &watch::Sender<PlayerState>,
+) {
     loop {
         let Some(result) = client.wait_event(1.0) else {
             continue;
@@ -962,7 +1060,10 @@ fn forward_events(client: &Mpv, events: &mpsc::Sender<PlayerEvent>) {
                 let _closed_receiver_is_fine = events.blocking_send(PlayerEvent::Closed);
                 return;
             }
-            Ok(event) => map_event(&event),
+            Ok(event) => {
+                state.send_modify(|s| apply_state_event(s, &event));
+                map_event(&event)
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "mpv event");
                 None
@@ -973,6 +1074,63 @@ fn forward_events(client: &Mpv, events: &mpsc::Sender<PlayerEvent>) {
         {
             return;
         }
+    }
+}
+
+fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
+    match event {
+        Event::StartFile => {
+            state.position = 0.0;
+            state.position_known = false;
+            state.seeking = false;
+            state.buffering_pct = 0;
+        }
+        Event::PropertyChange { name, change, .. } => match (*name, change) {
+            ("time-pos", PropertyData::Double(secs)) => {
+                state.position = *secs;
+                state.position_known = true;
+            }
+            ("time-pos", PropertyData::None) => state.position_known = false,
+            ("duration", PropertyData::Double(secs)) => state.duration = *secs,
+            ("duration", PropertyData::None) => state.duration = 0.0,
+            ("demuxer-cache-duration", PropertyData::Double(secs)) => state.cached_secs = *secs,
+            ("demuxer-cache-duration", PropertyData::None) => state.cached_secs = 0.0,
+            ("pause", PropertyData::Flag(paused)) => state.paused = *paused,
+            ("volume", PropertyData::Double(vol)) => state.volume = *vol,
+            ("mute", PropertyData::Flag(muted)) => state.muted = *muted,
+            ("speed", PropertyData::Double(speed)) => state.speed = *speed,
+            ("paused-for-cache", PropertyData::Flag(stalled)) => {
+                state.paused_for_cache = *stalled;
+            }
+            ("cache-buffering-state", PropertyData::Int64(pct)) => {
+                state.buffering_pct = (*pct).clamp(0, 100);
+            }
+            ("cache-buffering-state", PropertyData::None) => state.buffering_pct = 0,
+            ("seeking", PropertyData::Flag(seeking)) => state.seeking = *seeking,
+            ("sub-delay", PropertyData::Double(secs)) => state.sub_delay = *secs,
+            ("audio-delay", PropertyData::Double(secs)) => state.audio_delay = *secs,
+            ("aid", PropertyData::Str(val)) => state.aid = val.parse::<i64>().ok(),
+            ("sid", PropertyData::Str(val)) => state.sid = val.parse::<i64>().ok(),
+            ("secondary-sid", PropertyData::Str(val)) => {
+                state.secondary_sid = val.parse::<i64>().ok();
+            }
+            ("track-list", PropertyData::Str(json)) => state.tracks = parse_tracks(json),
+            ("chapter-list", PropertyData::Str(json)) => state.chapters = parse_chapters(json),
+            ("path", PropertyData::Str(path)) => {
+                state.path = (!path.is_empty()).then(|| (*path).to_owned());
+            }
+            ("path", PropertyData::None) => state.path = None,
+            ("idle-active", PropertyData::Flag(true)) => {
+                *state = PlayerState {
+                    volume: state.volume,
+                    muted: state.muted,
+                    speed: state.speed,
+                    ..PlayerState::default()
+                };
+            }
+            _ => {}
+        },
+        _ => {}
     }
 }
 
@@ -1012,6 +1170,31 @@ mod tests {
             change,
             reply_userdata: 0,
         }
+    }
+
+    #[test]
+    fn updates_live_player_state_without_blocking() {
+        let mut state = PlayerState::default();
+        apply_state_event(&mut state, &change("pause", PropertyData::Flag(true)));
+        apply_state_event(&mut state, &change("volume", PropertyData::Double(72.0)));
+        apply_state_event(&mut state, &change("mute", PropertyData::Flag(true)));
+        apply_state_event(&mut state, &change("speed", PropertyData::Double(1.5)));
+        apply_state_event(&mut state, &change("time-pos", PropertyData::Double(42.0)));
+        apply_state_event(&mut state, &change("sid", PropertyData::Str("2")));
+        assert!(state.paused);
+        assert!((state.volume - 72.0).abs() < f64::EPSILON);
+        assert!(state.muted);
+        assert!((state.speed - 1.5).abs() < f64::EPSILON);
+        assert!(state.position_known);
+        assert_eq!(state.sid, Some(2));
+
+        apply_state_event(&mut state, &change("idle-active", PropertyData::Flag(true)));
+        assert!(!state.position_known);
+        assert_eq!(state.sid, None);
+        // User mixer preferences survive idle reset.
+        assert!((state.volume - 72.0).abs() < f64::EPSILON);
+        assert!(state.muted);
+        assert!((state.speed - 1.5).abs() < f64::EPSILON);
     }
 
     #[test]
