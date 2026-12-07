@@ -24,7 +24,7 @@ const MAX_WIDTH: f32 = 1200.0;
 const PAUSE: Duration = Duration::from_millis(450);
 
 /// What the viewer typed in the search field, and when.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct State {
     pub query: String,
     /// When the query last changed and hasn't been sent since.

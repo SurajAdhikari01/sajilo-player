@@ -19,14 +19,16 @@ pub enum Shelf {
     Watchlist,
     Favorites,
     Following,
+    NeedsMatch,
 }
 
 impl Shelf {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 5] = [
         (Self::All, "All"),
         (Self::Watchlist, "Watchlist"),
         (Self::Favorites, "Favorites"),
         (Self::Following, "Following"),
+        (Self::NeedsMatch, "Needs a match"),
     ];
 
     const fn label(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Shelf {
             Self::Watchlist => "Watchlist",
             Self::Favorites => "Favorites",
             Self::Following => "Following",
+            Self::NeedsMatch => "Needs a match",
         }
     }
 
@@ -44,6 +47,7 @@ impl Shelf {
             Self::Watchlist => title.watchlist,
             Self::Favorites => title.favorite,
             Self::Following => title.follow,
+            Self::NeedsMatch => title.needs_match,
         }
     }
 }
@@ -187,6 +191,25 @@ fn show_with_default(
                         ui.selectable_value(&mut sort, option, name);
                     }
                 });
+            let needs_match_count = snap.titles.iter().filter(|t| t.needs_match).count();
+            if needs_match_count > 0 {
+                ui.add_space(6.0);
+                let active = shelf == Shelf::NeedsMatch;
+                let chip_label = icons::with_label(
+                    Icon::Search,
+                    &format!("Needs a match ({needs_match_count})"),
+                );
+                if theme::pill(ui, &chip_label, active)
+                    .on_hover_text("Show local folders that couldn't be matched on TMDB yet")
+                    .clicked()
+                {
+                    shelf = if active {
+                        Shelf::All
+                    } else {
+                        Shelf::NeedsMatch
+                    };
+                }
+            }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(MARGIN);
@@ -362,6 +385,11 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
             Icon::Bell,
             "Not following any series",
             "Seems empty here. Open a series page and click Follow to track new episodes.",
+        ),
+        (_, _, Shelf::NeedsMatch) => (
+            Icon::Check,
+            "Every local folder is matched",
+            "All your local files are matched to TMDB titles.",
         ),
         (_, true, Shelf::All) => (
             Icon::Film,

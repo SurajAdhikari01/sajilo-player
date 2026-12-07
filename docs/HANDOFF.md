@@ -28,7 +28,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | done |
 | W3 | Windows: hovering ✕ at top of Home/Library crashes | 0.4.1 | done |
 | W4 | Windows CI job | 0.4.1 | done |
-| A1 | Fix match UI + "Needs a match" list | 0.4 | todo (backend done) |
+| A1 | Fix match UI + "Needs a match" list | 0.4 | done |
 | A2 | Jellyfin / Emby servers | 0.4 | todo |
 | A3 | Plex server | 0.4 | todo |
 | A4 | WebDAV / network shares | 0.4 | todo |
@@ -613,3 +613,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | W3: Replaced hardcoded `⌘K` / `⌘V` with platform-aware shortcut helpers (`Ctrl K` / `Ctrl+V` on Windows/Linux), gave the search field room for `Ctrl K`, and added an explicit `access::Named` (`WidgetInfo`) label to the frameless clear-search `Icon::X` button. |
 | 2026-12-07 | Gemini | A9: Published live `PlayerState` via `watch::Sender` from `mpv-events`, removed all synchronous `mpv.get_property` calls from `ui/mod.rs`, `ui/player_view.rs`, and `ui/player_menu.rs`, and moved hover `preview.rs` property observation & `loadfile`/`stop` off the UI thread. |
 | 2026-12-07 | Gemini | W4: Added `windows-latest` CI job (libmpv + clippy + test + `--self-test`) to `.github/workflows/ci.yml` and implemented `--self-test` in `main.rs`. |
+| 2026-12-07 | Gemini | A1: Added "Fix match" pill and TMDB search modal in `ui/detail.rs` (with debounced `SearchTitles` and `pending_open` redirect after `FixMatch`), plus `Shelf::NeedsMatch` and a "Needs a match" filter chip in `ui/library.rs`. |

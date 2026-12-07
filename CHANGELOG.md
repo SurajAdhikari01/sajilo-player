@@ -32,6 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Windows CI & `--self-test`:** added a `windows-latest` CI job running
   `clippy`, `cargo test`, and `sajilo --self-test` (headless artwork URI and
   secret-redaction check).
+- **Fix match UI:** unmatched or local-folder titles now show a **Fix match**
+  pill on their detail page to search TMDB and re-link progress, and Library
+  includes a **Needs a match** filter chip and shelf.
 
 ## [0.3.0] - 2026-12-07
 
