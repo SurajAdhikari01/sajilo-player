@@ -80,6 +80,8 @@ pub fn export_bundle(
         s.debrid_accounts.clear();
         s.trakt = None;
         s.simkl = None;
+        s.anilist = None;
+        s.mal = None;
         s.torznab_server.api_key.clear();
         s.socks5_proxy.clear();
         for srv in &mut s.servers {

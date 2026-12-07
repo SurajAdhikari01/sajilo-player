@@ -6,6 +6,7 @@
 //! being watched and finished episodes are cleaned up.
 
 mod addons;
+mod anime;
 mod auto_subtitles;
 mod backup;
 mod browse;
@@ -105,6 +106,7 @@ enum CatalogReply {
     PlexPin(Result<crate::mediaserver::plex::PlexPin, String>),
     PlexAuthed(Result<Vec<crate::mediaserver::MediaServer>, String>),
     Tracker(trackers::TrackerReply),
+    Anime(anime::AnimeReply),
     MdblistRatings(String, Vec<crate::mdblist::MdblistRating>),
     MdblistLists(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
@@ -368,6 +370,13 @@ pub async fn run(
         plex_pending: None,
         trakt_pending: None,
         simkl_pending: None,
+        anilist_client: None,
+        anilist_url: None,
+        mal_pending: None,
+        anime_status: None,
+        anime_busy: false,
+        anime_linking: HashSet::new(),
+        aniskip_asked: HashSet::new(),
         tracker_status: None,
         tracker_busy: false,
         mdblist_cache: HashMap::new(),
@@ -522,6 +531,18 @@ struct Controller {
     plex_pending: Option<crate::mediaserver::plex::PlexPin>,
     trakt_pending: Option<crate::trackers::trakt::TraktDeviceCode>,
     simkl_pending: Option<crate::trackers::simkl::SimklPin>,
+    /// Rate-limited `AniList` client, made on first use.
+    anilist_client: Option<crate::anime::anilist::Client>,
+    /// `AniList` approval page while signing in.
+    anilist_url: Option<String>,
+    /// `MyAnimeList` sign-in in progress: PKCE values, client id, approval page.
+    mal_pending: Option<(crate::anime::mal::Pending, String, String)>,
+    anime_status: Option<String>,
+    anime_busy: bool,
+    /// Titles whose `AniList` chain is being looked up.
+    anime_linking: HashSet<String>,
+    /// Episodes `AniSkip` was asked about this run.
+    aniskip_asked: HashSet<(String, String)>,
     tracker_status: Option<String>,
     tracker_busy: bool,
     mdblist_cache: HashMap<String, crate::mdblist::MdblistCacheEntry>,
@@ -832,6 +853,7 @@ impl Controller {
                 let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
                 let video_changed = settings.shader_preset != self.library.settings.shader_preset
                     || settings.smooth_motion != self.library.settings.smooth_motion
+                    || settings.anime_upscale != self.library.settings.anime_upscale
                     || settings.smooth_motion_interpolation
                         != self.library.settings.smooth_motion_interpolation;
                 self.library.settings = settings;
@@ -1075,6 +1097,13 @@ impl Controller {
             Command::StopLanSync => self.stop_lan_sync(),
             Command::PairLanSync { addr, pin } => self.pair_lan_sync(addr, pin),
             Command::SyncTrackers => self.sync_trackers(),
+            Command::StartAniListAuth { client_id } => self.start_anilist_auth(&client_id),
+            Command::FinishAniListAuth { pasted } => self.finish_anilist_auth(&pasted),
+            Command::DisconnectAniList => self.disconnect_anime(true),
+            Command::StartMalAuth { client_id } => self.start_mal_auth(&client_id),
+            Command::FinishMalAuth { pasted } => self.finish_mal_auth(&pasted),
+            Command::DisconnectMal => self.disconnect_anime(false),
+            Command::SetAnimeAudio { title, audio } => self.set_anime_audio(&title, audio),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
@@ -1453,6 +1482,10 @@ impl Controller {
                 self.handle_tracker_reply(reply);
                 return Ok(());
             }
+            CatalogReply::Anime(reply) => {
+                self.handle_anime_reply(reply);
+                return Ok(());
+            }
             CatalogReply::MdblistRatings(id, ratings) => {
                 self.mdblist_cache.insert(
                     id,
@@ -1532,6 +1565,7 @@ impl Controller {
             | CatalogReply::PlexPin(..)
             | CatalogReply::PlexAuthed(..)
             | CatalogReply::Tracker(..)
+            | CatalogReply::Anime(..)
             | CatalogReply::MdblistRatings(..)
             | CatalogReply::MdblistLists(..)
             | CatalogReply::BackupSync(..)

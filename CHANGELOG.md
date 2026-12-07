@@ -25,6 +25,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Anime mode (D1–D4):**
+  - Anime titles (Japanese animation on TMDB, or `kitsu:` / `anilist:` / `mal:`
+    ids) are linked to their `AniList` chain (main run plus sequels, side
+    stories skipped).
+  - Finished episodes move the viewer's `AniList` and `MyAnimeList` lists
+    forward: progress never goes back, and the last episode completes the
+    entry. Requests stay under 25 a minute.
+  - Sign-in: `AniList` uses its implicit grant with a pasted token;
+    `MyAnimeList` uses OAuth2 PKCE with no secret.
+  - `AniSkip` supplies opening and ending times when `IntroDB` has none.
+  - TMDB seasons map to `AniList` cours whether TMDB lists one long season or
+    split ones.
+  - Sub / Dub per show on the title page.
+  - Typeset (ASS) subtitles keep their own look for anime.
+  - Optional "Anime4K for anime" switch.
+
 - **Picture enhancement (E1):** Settings → Playback offers Off / Sharp (AMD
   FSR) / Light (AMD CAS) / Anime (Anime4K v4 Mode A). The shaders are the
   unmodified upstream MIT/Unlicense files, applied live through mpv

@@ -229,6 +229,37 @@ pub enum Command {
     DisconnectSimkl,
     /// Sync connected Trakt / Simkl trackers now.
     SyncTrackers,
+    /// Start `AniList` sign-in: opens its approval page (optional own client id).
+    StartAniListAuth {
+        /// Optional client id override.
+        client_id: String,
+    },
+    /// Finish `AniList` sign-in with the token (or address) the viewer pasted.
+    FinishAniListAuth {
+        /// What was pasted.
+        pasted: String,
+    },
+    /// Disconnect `AniList`.
+    DisconnectAniList,
+    /// Start `MyAnimeList` sign-in (PKCE; optional own client id).
+    StartMalAuth {
+        /// Optional client id override.
+        client_id: String,
+    },
+    /// Finish `MyAnimeList` sign-in with the address the viewer pasted.
+    FinishMalAuth {
+        /// What was pasted.
+        pasted: String,
+    },
+    /// Disconnect `MyAnimeList`.
+    DisconnectMal,
+    /// Choose sub or dub for an anime title (`None` follows Settings).
+    SetAnimeAudio {
+        /// Title id.
+        title: String,
+        /// The choice.
+        audio: Option<crate::anime::AnimeAudio>,
+    },
     /// Export library, add-ons, and settings into a `.sajilo-backup` file.
     ExportBackup {
         /// Destination file path.
@@ -986,6 +1017,10 @@ pub struct TitleView {
     pub has_local_file: bool,
     /// At least one file is available from a connected media server or `WebDAV` share.
     pub has_server: bool,
+    /// Anime: offers Sub / Dub and syncs to `AniList` / `MyAnimeList`.
+    pub is_anime: bool,
+    /// Sub or dub chosen for it.
+    pub anime_audio: Option<crate::anime::AnimeAudio>,
 }
 
 /// A folder of the viewer's own videos, for Settings.
@@ -1017,6 +1052,23 @@ pub struct TrackersView {
     /// Calm status or error message.
     pub status: Option<String>,
     /// True while a tracker request is in flight.
+    pub busy: bool,
+}
+
+/// `AniList` and `MyAnimeList` sign-in state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnimeView {
+    /// Signed in to `AniList`.
+    pub anilist_connected: bool,
+    /// Signed in to `MyAnimeList`.
+    pub mal_connected: bool,
+    /// `AniList` approval page while signing in.
+    pub anilist_url: Option<String>,
+    /// `MyAnimeList` approval page while signing in.
+    pub mal_url: Option<String>,
+    /// Calm status or error message.
+    pub status: Option<String>,
+    /// True while a sign-in request is in flight.
     pub busy: bool,
 }
 
@@ -1132,6 +1184,8 @@ pub struct Snapshot {
     pub plex_pin: Option<(String, String)>,
     /// Trakt & Simkl tracker sync status.
     pub trackers: TrackersView,
+    /// `AniList` & `MyAnimeList` sign-in status.
+    pub anime: AnimeView,
     /// Status message from the last backup / cloud sync / LAN sync operation.
     pub sync_status: Option<String>,
     /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
@@ -1382,6 +1436,12 @@ impl Controller {
                         f.title_id == title.id
                             && matches!(f.location(), crate::library::Location::Url(_))
                     }),
+                    is_anime: crate::anime::is_anime(
+                        &title.id,
+                        meta.original_language.as_deref(),
+                        &meta.genres,
+                    ),
+                    anime_audio: title.anime_audio,
                 }
             })
             .collect()
@@ -1540,6 +1600,7 @@ impl Controller {
                 .as_ref()
                 .map(|p| (p.code.clone(), p.auth_url.clone())),
             trackers: self.trackers_view(),
+            anime: self.anime_view(),
             sync_status: self.sync_status.clone(),
             lan_sync: self.lan_sync.clone(),
             vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,

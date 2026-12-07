@@ -768,6 +768,7 @@ struct TmdbDetails {
     videos: Option<TmdbVideos>,
     #[serde(default)]
     genres: Vec<TmdbGenre>,
+    original_language: Option<String>,
     /// Films' ratings, per country.
     release_dates: Option<TmdbResults<TmdbReleases>>,
     /// Series' ratings, per country.
@@ -1012,6 +1013,7 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         trailer_key,
         certification,
         genres,
+        original_language: details.original_language.filter(|l| !l.is_empty()),
     });
     Ok(title)
 }

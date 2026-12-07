@@ -439,6 +439,27 @@ fn picker(
     ui.spinner();
 }
 
+/// Sub or Dub for an anime; clicking the chosen one again goes back to Settings.
+fn anime_audio_choice(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
+    use torrent::anime::AnimeAudio;
+    for (choice, label, tip) in [
+        (AnimeAudio::Sub, "Sub", "Japanese audio with subtitles"),
+        (
+            AnimeAudio::Dub,
+            "Dub",
+            "Audio in your language (Settings → Playback → Audio)",
+        ),
+    ] {
+        let on = title.anime_audio == Some(choice);
+        if theme::pill(ui, label, on).on_hover_text(tip).clicked() {
+            actions.push(Action::Send(Command::SetAnimeAudio {
+                title: title.id.clone(),
+                audio: (!on).then_some(choice),
+            }));
+        }
+    }
+}
+
 fn header(
     ui: &mut Ui,
     title: &Title,
@@ -577,6 +598,11 @@ fn header(
                 .clicked()
         {
             open_fix_match_modal(ui.ctx(), title, actions);
+        }
+        if in_library
+            && torrent::anime::is_anime(&title.id, meta.original_language.as_deref(), &meta.genres)
+        {
+            anime_audio_choice(ui, title, actions);
         }
     });
     child.add_space(4.0);

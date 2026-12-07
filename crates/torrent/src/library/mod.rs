@@ -137,6 +137,15 @@ pub struct Settings {
     /// Simkl OAuth and sync state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simkl: Option<crate::trackers::SimklAuth>,
+    /// `AniList` sign-in (anime list sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anilist: Option<crate::anime::AniListAuth>,
+    /// `MyAnimeList` sign-in (anime list sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mal: Option<crate::anime::MalAuth>,
+    /// Use the Anime picture preset for anime when no preset is chosen.
+    #[serde(default)]
+    pub anime_upscale: bool,
     /// Optional `MDBList` API key (free tier: 1,000 requests/day).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mdblist_api_key: String,
@@ -305,6 +314,9 @@ impl Default for Settings {
             webdav_shares: Vec::new(),
             trakt: None,
             simkl: None,
+            anilist: None,
+            mal: None,
+            anime_upscale: false,
             mdblist_api_key: String::new(),
             mdblist_lists: Vec::new(),
             check_updates: true,
@@ -603,6 +615,12 @@ pub struct Title {
     /// The subtitle timing and audio sync last set, for the rest of its release.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sync: Option<ReleaseSync>,
+    /// Its `AniList` chain, once looked up (anime only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anime: Option<crate::anime::AnimeLink>,
+    /// Sub or dub, chosen for this show (anime only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anime_audio: Option<crate::anime::AnimeAudio>,
 }
 
 impl Title {

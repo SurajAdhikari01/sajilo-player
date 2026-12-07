@@ -25,6 +25,7 @@ impl Controller {
     /// chapters already mark the intro, a recent answer is cached, or it was
     /// asked this run.
     pub(super) fn fetch_skip_segments(&mut self) {
+        self.ensure_anime_link();
         if !self.library.settings.skip_lookup
             || crate::player::marks(&self.file.chapters, self.file.duration)
                 .intro
@@ -50,6 +51,8 @@ impl Controller {
             .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()))
             .filter(|id| crate::skipdb::valid_imdb(id))
         else {
+            // No IMDb id for IntroDB: anime may still be on AniSkip.
+            self.fetch_aniskip();
             return;
         };
         let episode = if key == "movie" {
@@ -81,6 +84,11 @@ impl Controller {
                 if let Some(title) = self.library.title_mut(title_id) {
                     title.skip_segments.insert(key, segments);
                     self.dirty = true;
+                }
+                // No opening from IntroDB: AniSkip knows anime better.
+                if segments.intro.is_none() && self.playing_title_id().as_deref() == Some(title_id)
+                {
+                    self.fetch_aniskip();
                 }
             }
             // Offline or `IntroDB` down: the next run asks again.

@@ -68,6 +68,9 @@ pub struct Metadata {
     /// Genre names (`Animation`, `Drama`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<String>,
+    /// Original language code (`ja`, `en`), from TMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_language: Option<String>,
 }
 
 /// Ratings that suit children, across the US and a few other systems.
@@ -266,6 +269,7 @@ pub async fn lookup(
         trailer_key: None,
         certification: None,
         genres: Vec::new(),
+        original_language: None,
     }))
 }
 

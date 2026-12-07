@@ -27,9 +27,14 @@ impl Controller {
                 title.and_then(|t| t.preferred_subtitle_lang.as_ref()),
                 &settings.subtitle_languages,
             ),
-            pick(
-                title.and_then(|t| t.preferred_audio_lang.as_ref()),
-                &settings.audio_languages,
+            title.and_then(|t| t.anime_audio).map_or_else(
+                || {
+                    pick(
+                        title.and_then(|t| t.preferred_audio_lang.as_ref()),
+                        &settings.audio_languages,
+                    )
+                },
+                |audio| audio.audio_languages(&settings.audio_languages),
             ),
         )
     }
@@ -88,6 +93,7 @@ impl Controller {
         self.play_started_at = Some(Instant::now());
         self.refresh_lan_watch();
         self.apply_subtitle_style();
+        self.apply_video_settings();
         self.position_trusted = false;
         self.forget_file();
         self.streams.message = None;
@@ -138,14 +144,15 @@ impl Controller {
                     .map_or(0, |s| s.elapsed().as_secs());
                 self.library.record_watch_event(
                     crate::library::WatchEvent {
-                        title: title_id,
-                        key,
+                        title: title_id.clone(),
+                        key: key.clone(),
                         at: now_secs(),
                         secs_watched,
                         finished: true,
                     },
                     is_private,
                 );
+                self.anime_record_finished(&title_id, &key);
                 self.dirty = true;
             }
             PlayerEvent::Closed => {
@@ -324,14 +331,17 @@ impl Controller {
         let is_private = self.private.is_some();
         self.library.record_watch_event(
             crate::library::WatchEvent {
-                title,
-                key,
+                title: title.clone(),
+                key: key.clone(),
                 at: now_secs(),
                 secs_watched: started.elapsed().as_secs(),
                 finished,
             },
             is_private,
         );
+        if finished {
+            self.anime_record_finished(&title, &key);
+        }
         self.dirty = true;
     }
 
@@ -415,9 +425,17 @@ impl Controller {
     /// Styles subtitles for what is playing: its title's own style, else the
     /// default one.
     pub(super) fn apply_subtitle_style(&self) {
-        let style = self
-            .library
-            .subtitle_style_for(self.playing_title_id().as_deref());
+        let id = self.playing_title_id();
+        let mut style = self.library.subtitle_style_for(id.as_deref());
+        // Anime subtitles are typeset (signs, karaoke): keep their own look
+        // unless the show has a style of its own.
+        if self.playing_is_anime()
+            && id
+                .and_then(|id| self.library.title(&id))
+                .is_some_and(|t| t.subtitle_style.is_none())
+        {
+            style.native_ass = true;
+        }
         if let Some(player) = &self.player
             && let Err(e) = player.style_subtitles(&style)
         {
@@ -430,9 +448,16 @@ impl Controller {
         let Some(player) = &self.player else {
             return;
         };
-        if let Err(e) =
-            player.set_shader_preset(self.library.settings.shader_preset, &self.shaders_dir)
+        let settings = &self.library.settings;
+        let preset = if settings.shader_preset == crate::player::ShaderPreset::Off
+            && settings.anime_upscale
+            && self.playing_is_anime()
         {
+            crate::player::ShaderPreset::Anime
+        } else {
+            settings.shader_preset
+        };
+        if let Err(e) = player.set_shader_preset(preset, &self.shaders_dir) {
             tracing::warn!(error = format!("{e:#}"), "applying shader preset");
         }
         if let Err(e) = player.set_smooth_motion(
@@ -712,6 +737,7 @@ impl Controller {
 
         let (subtitles, audio) = self.languages_for(self.library.title_of(show));
         self.apply_subtitle_style();
+        self.apply_video_settings();
         if let Some(player) = &self.player {
             let languages = Languages {
                 subtitles: &subtitles,

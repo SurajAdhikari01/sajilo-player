@@ -107,6 +107,7 @@ pub fn show(
                         debrid(ui, draft, snap);
                         divider(ui);
                         trackers_ui(ui, snap, actions);
+                        anime_ui(ui, snap, actions);
                         divider(ui);
                         key_row(
                             ui,
@@ -213,6 +214,10 @@ pub fn show(
                                     draft.shader_preset = preset;
                                 }
                             }
+                        });
+                        divider(ui);
+                        row(ui, "Anime4K for anime", "Use the Anime picture preset for anime when Picture enhancement is Off. Needs a recent GPU.", |ui| {
+                            theme::switch(ui, &mut draft.anime_upscale);
                         });
                         divider(ui);
                         row(ui, "Smooth motion", "Match the video to your screen's refresh rate so pans don't judder.", |ui| {
@@ -2970,6 +2975,106 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         d.insert_temp(cid_id, trakt_cid);
         d.insert_temp(csec_id, trakt_sec);
         d.insert_temp(scid_id, simkl_cid);
+    });
+    ui.add_space(10.0);
+}
+
+/// `AniList` and `MyAnimeList`: sign in, and finished anime episodes move the
+/// viewer's lists forward.
+fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let anime = &snap.anime;
+    let ids = [
+        egui::Id::NULL.with("anilist-cid"),
+        egui::Id::NULL.with("anilist-paste"),
+        egui::Id::NULL.with("mal-cid"),
+        egui::Id::NULL.with("mal-paste"),
+    ];
+    let mut text: Vec<String> = ids
+        .iter()
+        .map(|id| ui.data_mut(|d| d.get_temp::<String>(*id).unwrap_or_default()))
+        .collect();
+    row(
+        ui,
+        "Anime lists (AniList & MyAnimeList)",
+        "Finished anime episodes move your list forward. Never in private sessions or kids profiles.",
+        |_| {},
+    );
+    let services = [
+        (
+            "AniList",
+            anime.anilist_connected,
+            anime.anilist_url.as_deref(),
+            "Paste the token",
+        ),
+        (
+            "MyAnimeList",
+            anime.mal_connected,
+            anime.mal_url.as_deref(),
+            "Paste the address you were sent to",
+        ),
+    ];
+    for (index, (name, connected, url, paste_hint)) in services.into_iter().enumerate() {
+        let is_anilist = index == 0;
+        let (cid, rest) = text.split_at_mut(2 * index + 1);
+        let cid = &mut cid[2 * index];
+        let paste = &mut rest[0];
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{name}:")).size(13.0).strong());
+            if connected {
+                chip(ui, "Connected", GOOD);
+                if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::Send(if is_anilist {
+                        Command::DisconnectAniList
+                    } else {
+                        Command::DisconnectMal
+                    }));
+                }
+            } else if let Some(url) = url {
+                ui.hyperlink_to(format!("Open {name}"), url);
+                sized_field(ui, paste, paste_hint, true, 220.0);
+                if theme::Btn::new("Finish", theme::Kind::Primary)
+                    .size(theme::Size::Small)
+                    .enabled(!anime.busy && !paste.trim().is_empty())
+                    .show(ui)
+                    .clicked()
+                {
+                    let pasted = std::mem::take(paste);
+                    actions.push(Action::Send(if is_anilist {
+                        Command::FinishAniListAuth { pasted }
+                    } else {
+                        Command::FinishMalAuth { pasted }
+                    }));
+                }
+            } else {
+                sized_field(ui, cid, "Client ID (optional)", false, 170.0);
+                if theme::Btn::new(&format!("Connect {name}"), theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(!anime.busy)
+                    .show(ui)
+                    .clicked()
+                {
+                    let client_id = cid.clone();
+                    actions.push(Action::Send(if is_anilist {
+                        Command::StartAniListAuth { client_id }
+                    } else {
+                        Command::StartMalAuth { client_id }
+                    }));
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(status) = &anime.status {
+        ui.label(RichText::new(status).size(12.0).color(MUTED));
+    }
+    ui.data_mut(|d| {
+        for (id, value) in ids.into_iter().zip(text) {
+            d.insert_temp(id, value);
+        }
     });
     ui.add_space(10.0);
 }
