@@ -1,0 +1,609 @@
+# Sajilo handoff: state, rules and build plan
+
+**Who this is for:** any AI coding agent (Gemini, Claude, GPT, …) or person
+picking up Sajilo. Read it top to bottom before writing code. It is the
+single source of truth for *what exists, what's next, and how to build it*.
+
+**Improve this document.** Every agent is expected to make it better: fix
+anything wrong, add detail you verified, add ideas. Follow §11 (how to edit
+this file) so work isn't lost or duplicated.
+
+Last full rewrite: 2026-12-07 (Claude Opus 5.5). Companion files:
+- `docs/market-research.md`: the competitor comparison and the evidence for every item here.
+- `docs/ROADMAP.md`: the short version of §8.
+- `docs/v0.4-plan.md`: the original 0.4 plan.
+- `CHANGELOG.md`, `README.md`.
+
+---
+
+## 0. Status board
+
+Update this table when you start or finish an item. Status is one of: todo,
+doing (with the agent's name), done (with the commit), or blocked (with the reason).
+
+| ID | Item | Version | Status |
+|---|---|---|---|
+| W0 | Crash log file for release builds (needed to diagnose W3) | 0.4.1 | todo |
+| W1 | Windows: posters and thumbnails never load | 0.4.1 | todo |
+| W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | todo |
+| W3 | Windows: hovering ✕ at top of Home/Library crashes | 0.4.1 | todo |
+| W4 | Windows CI job | 0.4.1 | todo |
+| A1 | Fix match UI + "Needs a match" list | 0.4 | todo (backend done) |
+| A2 | Jellyfin / Emby servers | 0.4 | todo |
+| A3 | Plex server | 0.4 | todo |
+| A4 | WebDAV / network shares | 0.4 | todo |
+| A5 | One library: source badges, filter, best copy | 0.4 | todo |
+| A6 | Switch from Stremio (import addons, library, progress) | 0.4 | todo |
+| A7 | Storage meter on Home + "keep X GB free" | 0.4 | todo |
+| A8 | Backup and move (export/import) | 0.4 | todo |
+| A9 | Remove the ~2 s freeze at playback start | 0.4 | todo |
+| A10 | Release 0.4.0 | 0.4 | todo |
+| B1 | Watch-history log (start recording now) | 0.5 | todo |
+| B2 | Trakt | 0.5 | todo |
+| B3 | Simkl | 0.5 | todo |
+| B4 | MDBList ratings and lists | 0.5 | todo |
+| B5 | Calendar page + OS notifications | 0.5 | todo |
+| B6 | Spoiler shield | 0.5 | todo |
+| B7 | "Previously on" card | 0.5 | todo |
+| B8 | Discord presence | 0.5 | todo |
+| C1 | Stream rules engine | 0.6 | todo |
+| C2 | VPN guard | 0.6 | todo |
+| C3 | Download scheduler + seeding policy | 0.6 | todo |
+| C4 | Usenet (Easynews, TorBox) + RAR streaming | 0.6 | todo |
+| D1–D4 | Anime: AniList/MAL, AniSkip, numbering, sources | 0.7 | todo |
+| E1–E6 | Picture, sound, subtitles | 0.8 | todo |
+| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.9 | todo |
+| G1–G4 | Phone handoff, device sync, clips, 10-foot mode | 0.10 | todo |
+
+---
+
+## 1. What Sajilo is
+
+A free, MIT-licensed desktop app (macOS, Windows, Linux) written in Rust. It
+finds a film or episode through TMDB, Stremio addons, the viewer's own
+indexers, debrid, local folders and Live TV. It plays the video in an embedded
+mpv, downloads the next episodes ahead and **deletes watched ones**, so disk
+use stays small. Current version 0.3.0 with 0.4 in progress on branch `dev`.
+
+Positioning: the free app people choose over Stremio and Nuvio. The three
+promises:
+1. Switching is free.
+2. Your storage is safe.
+3. It's the fastest, smoothest, best-looking player on the market.
+
+Testers have said they won't install it unless it clearly beats Nuvio.
+
+What already exists is listed in full in `docs/market-research.md` §1. **Read
+it before proposing anything**: profiles, casting, an updater, offline mode,
+a cache limit, a mini-player, a shortcuts overlay, Live TV and a Torznab
+server all exist already.
+
+---
+
+## 2. Architecture
+
+```
+crates/
+  torrent/   core library, no UI
+    controller/   the app's brain: one async loop (tokio)
+      mod.rs        Controller struct, main loop, Command dispatch, CatalogReply handling
+      view.rs       Command enum (UI → controller), Snapshot (controller → UI), publish()
+      playback.rs   player events, watched state, load_direct()
+      race.rs       parallel stream race (up to 3 torrents) + loading state
+      debrid.rs     debrid runner in the race
+      local.rs      local folders: scan, match on TMDB, play files
+      streams.rs    finding streams; quality profiles
+      catalog.rs    search, title pages, Discover rows, metadata
+      follow.rs     followed series, Upcoming
+      downloads.rs  Downloads page, disk space, offline expiry
+      cast.rs, iptv.rs, skip.rs, sync.rs, shuffle.rs, prewarm.rs, failover.rs, …
+    planner.rs    PURE decision functions (what to download/delete, shuffle, expiry) + tests
+    library/      library.json persistence: Title, Progress, Settings, profiles, migrations
+    local.rs      pure folder scanning/grouping for local files
+    debrid.rs     Real-Debrid / AllDebrid / Premiumize / TorBox clients + parsers
+    addon/        Stremio addon protocol client and store
+    indexer/      Torznab, JSON, RSS indexers; network guard (SSRF)
+    iptv/, cast/, skipdb.rs (IntroDB), subtitles.rs (OpenSubtitles), metadata.rs (TMDB),
+    engine.rs (librqbit), stream_server.rs (local HTTP for the player), update.rs
+  sajilo/    egui desktop app
+    main.rs, video.rs (mpv → OpenGL texture), artwork.rs (image disk cache),
+    thumbnails.rs (ffmpeg seek previews), updater.rs, media_controls.rs, …
+    ui/mod.rs        window, top bar, routing (Screen), Action enum → Commands
+    ui/home.rs, detail.rs, title_page.rs, player_view.rs, settings.rs, library.rs, …
+    ui/theme.rs      colours, spacing, pills and buttons: use these, don't invent styles
+```
+
+**Data flow:**
+1. The UI sends `Command`s over a channel.
+2. The controller changes state and calls `publish()`, which builds an immutable `Snapshot` (Arc slices) that the UI reads every frame.
+3. Slow work (network, disk scans) runs in `tokio::spawn` or `spawn_blocking`, and the result comes back as a `CatalogReply` variant handled in `handle_catalog`.
+4. The controller never blocks on the network.
+
+**Persistence:**
+- `library.json` (the `Library` struct) holds titles, progress, settings and profiles. Every new field needs `#[serde(default)]` and, where empty, `skip_serializing_if`, so old files load.
+- `addons.json` holds installed addons.
+- Artwork is cached in the data folder.
+
+**Ids:** titles are keyed `tmdb:{movie|tv}:{id}`; local unmatched titles are `folder:{kind}:{slug}[-year]`; videos inside a title are keyed `S:E` (e.g. `1:10`) or the film key.
+
+---
+
+## 3. Rules (non-negotiable)
+
+1. Run this after every change, and only commit when all of it passes:
+   `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+   (needs `brew install mpv` on macOS; libmpv on others).
+2. Lints are strict (root `Cargo.toml`):
+   - No `unwrap`/`expect` outside tests.
+   - Silence a lint only with `#[expect(lint, reason = "…")]`.
+   - Functions over 100 lines fail `too_many_lines`, so split them.
+   - Doc comments need backticks around names like `TorBox` (`doc_markdown`).
+3. Pure decisions go in `planner.rs` (or a pure module) **with unit tests**.
+   Parsers for external APIs get tests built on sample JSON.
+4. The UI talks to the controller **only** through `Command`s; it reads only
+   the `Snapshot`.
+5. New settings use serde defaults, so old libraries still load.
+6. **New crates:**
+   - Say why in a comment in `Cargo.toml`.
+   - Prefer what is already in `Cargo.lock`.
+   - `.cargo/config.toml` enforces a 3-day publish-age cooldown.
+   - The license must be MIT-compatible: **no GPL** (Sajilo is MIT).
+7. Don't change behaviour that works. Don't remove features.
+8. Work on branch `dev`, one item per commit. Commit messages: a short summary
+   line, a blank line, then why. **Never push, tag or release without the owner's OK.**
+9. Privacy:
+   - No personal data (names, emails, IPs) sent anywhere the viewer didn't choose.
+   - Tokens stay in `library.json` and are excluded from exports by default.
+   - Any call to a new external service is opt-in and named in Settings.
+10. Write UI text in plain, friendly words, and say what happens and what to do.
+    Errors are calm and specific ("Real-Debrid turned the token down"), never
+    raw error dumps.
+
+---
+
+## 4. How to add a feature (recipe)
+
+Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
+
+1. **Pure core:** types, parsers and decisions in a `crates/torrent/src/<feature>.rs`
+   module, with tests.
+2. **Settings:** add fields to `Settings` in `library/mod.rs` with `#[serde(default)]`.
+3. **Controller:**
+   - Add a `controller/<feature>.rs` with `impl Controller { … }` and register it in `controller/mod.rs`.
+   - Spawn network work. Add a `CatalogReply` variant and handle it in `handle_catalog`. If that function is getting long, route it through a helper as `on_race_reply` does.
+4. **Commands:** add variants to `Command` in `view.rs` with doc comments, then
+   dispatch them in `controller/mod.rs`.
+5. **Snapshot:** add the fields the UI needs to `Snapshot` in `view.rs` and fill
+   them in `publish()`.
+6. **UI:**
+   - Add an `Action` in `ui/mod.rs` if navigation is involved.
+   - Draw it in the screen's file using `theme.rs` helpers.
+   - Put Settings rows in `ui/settings.rs`; follow `fn debrid(…)` and `fn folders(…)`.
+7. Run the check command, commit, and update §0 and the CHANGELOG `Unreleased` section.
+
+---
+
+## 5. Current state (2026-12-07)
+
+Recent commits on `dev`:
+- `736efeb` local folders
+- `08fc288` debrid
+- `fd83ea7` Mark as watched and Shuffle
+- `bd27cb0` 0.4 plan
+- Docs commits after these
+
+The work tree is clean. All tests pass: 272 in `torrent`, 58 in `sajilo`.
+
+**In progress: A1 Fix match UI.** The backend is done:
+- `Command::FixMatch { title, to, name, year }`
+- `Controller::fix_match`
+- `rekey_local`, which merges progress into the new id
+- `TitleView.needs_match`
+- `TitleView.file_keys`
+
+UI to build:
+- In `ui/detail.rs`'s header, show a "Fix match" pill when the title id starts
+  with `folder:`, when `needs_match` is set, or when `file_keys` is non-empty.
+- It opens an `egui::Modal` with a search field.
+  - Typing sends `Command::SearchTitles(query)`, debounced like the top bar.
+  - It lists `snap.title_search.results` filtered to ids starting with `tmdb:`, as poster, name and year.
+- Clicking a result sends `FixMatch { title, to: card.id, name, year }`, then
+  `Action::OpenLibraryTitle(to)`. The new id may only appear in `snap.titles`
+  on the next frame, so keep a `pending_open` and open it once it exists.
+- In `ui/library.rs`, add a "Needs a match" row or filter chip that lists
+  titles with `needs_match`.
+
+---
+
+## 6. Known bugs (Windows, reported by testers): fix first
+
+None of these show on macOS, and there is no Windows CI (`.github/workflows/ci.yml`
+runs only on `macos-latest`; `release.yml` builds on `windows-latest`).
+
+**W0: crash log.**
+- Release builds on Windows have no console, so panic messages vanish.
+- Add a `std::panic::set_hook` in `crates/sajilo/src/main.rs` that appends the panic message, location and a backtrace to `<data dir>/crash.log` and then calls the previous hook.
+- Also log `tracing` output to `<data dir>/sajilo.log` (rolling, max ~5 MB) in release builds.
+- Add a Settings > About button, "Open log folder".
+- Do this first: W3 can't be diagnosed without it.
+
+**W1: posters and thumbnails never load.**
+- Hypothesis 1: `artwork::uri` builds `format!("file://{}", path.display())`.
+  - That gives `file://C:\Users\…\abc.jpg` on Windows.
+  - The same pattern is in `ui/player_view.rs:3029` and `ui/title_page.rs:619`.
+  - egui_extras' file loader strips `file://` and reads the rest. Check that this works with a drive letter and backslashes, and how the image loader detects the format from such a URI.
+  - Fix: build file URIs with forward slashes (`file:///C:/…`) in **one** helper and use it in all three places.
+- Hypothesis 2: the background download (`ehttp::fetch_blocking` in
+  `artwork.rs:109`) fails on Windows (TLS or proxy).
+  - Log the error (W0) and check `sajilo.log`.
+  - If the download fails, fall back to letting egui load the `https://` URL directly.
+- Hypothesis 3: `image` is built with only the `jpeg` and `png` features. If TMDB or an
+  addon serves WebP to Windows clients, decoding fails. Consider adding the `webp` feature.
+- Test: a unit test for the URI helper with a Windows-style path, run under `#[cfg(windows)]` in CI.
+
+**W2: player controls drawn twice (a "silhouette" under the real buttons).**
+- Look at `ui/player_view.rs` (4,000 lines) and `ui/watch_view.rs`.
+- Suspects:
+  - (a) The controls are painted twice in one frame, for example both the watch-view bar and the full player bar when the window is on its first frame.
+  - (b) `video.rs` draws mpv into an OpenGL texture. On Windows (ANGLE or WGL), a frame that isn't cleared, or a stale texture holding a screenshot of the UI, shows a frozen copy of the controls underneath.
+  - (c) The launch screen (`ui/launch.rs`) and the player overlay both draw.
+- Test with an egui debug-paint run (`ctx.set_debug_on_hover`) and log the
+  number of times the play button is added per frame.
+
+**W3: hovering ✕ at the top of Home/Library crashes.**
+- The top-bar ✕ is the clear-search button (`ui/mod.rs` ~line 1431,
+  `.on_hover_text("Clear search (Esc)")`).
+- A crash on *hover* means the tooltip path. Suspects:
+  - accesskit's Windows adapter (eframe feature `accesskit`) when a tooltip appears next to a text field.
+  - A font glyph lookup: the chip next to it shows `⌘K`, which Windows fonts may lack. It should read `Ctrl K` on Windows anyway; fix that regardless.
+- Get the panic from `crash.log` (W0) and add a regression test where possible.
+- If it is the accesskit adapter, update eframe/accesskit or drop the tooltip on that one button as a stopgap.
+
+**W4: Windows CI.**
+- Add a `windows-latest` job to `ci.yml` that runs clippy and tests.
+- libmpv on Windows: copy the approach from `release.yml`, which already builds the Windows app.
+- Add a smoke test that starts the app with a `--self-test` flag (no window, or a hidden window), loads artwork from a local file URI, and exits 0.
+
+---
+
+## 7. Competitive summary (details in market-research.md)
+
+- **Stremio 5** (free, plus a paid tier):
+  - Strengths: addons, debrid, Usenet (Nov 2025), a Live TV guide (Sep 2026), every platform.
+  - Weaknesses: the cache grows, P2P buffering, a dated UI.
+- **Nuvio:**
+  - Strengths: Stremio addons, Trakt and Simkl, MDBList, IntroDB, Jellyfin and Emby.
+  - Weakness: the desktop app is an alpha.
+- **Infuse 8** (paid, Apple-only): best picture, AI upscaling, extras, profiles.
+- **Seanime:** the anime leader, with AniList, torrent plus debrid, an auto-downloader and seeding.
+- **AIOStreams** (Stremio addon): very popular because Stremio's stream list is
+  chaos. It sorts, filters, dedupes and formats. We should build this in (C1).
+
+**Sajilo's unfair advantages:**
+- Auto-managed storage.
+- The stream race with debrid.
+- A native Rust UI with no web view.
+- The mpv engine.
+- Everything already in one app: files, addons, debrid, Live TV, casting, profiles.
+
+---
+
+## 8. Build plan: detailed specs
+
+Each item lists the goal, UX, technical approach, files, tests and how it's
+accepted. **Verify every external API detail against its official docs
+before coding**; items marked *(verify)* were not confirmed.
+
+### 0.4: Every source, one library, switching is free
+
+**A2: Jellyfin / Emby**
+- UX:
+  - Settings > Sources > "Media servers" with Add server: URL, username and password, then a test.
+  - Server titles appear in the Library with a server badge and play directly.
+  - Progress syncs both ways.
+- API (Jellyfin; Emby is nearly identical but uses an `/emby` prefix and `X-Emby-Token`):
+  - Sign in with `POST /Users/AuthenticateByName {Username, Pw}` and header
+    `Authorization: MediaBrowser Client="Sajilo", Device="<host>", DeviceId="<uuid>", Version="<ver>"`.
+    This returns `AccessToken` and `User.Id`. Store the token, never the password.
+  - Libraries: `GET /Users/{uid}/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds,Path,UserData`.
+    Episodes: `GET /Shows/{id}/Episodes?UserId=…&Fields=ProviderIds,UserData`.
+  - Map to TMDB through `ProviderIds.Tmdb`, so server titles merge with existing ones (same `tmdb:` id).
+  - Direct play: `GET /Videos/{itemId}/stream?static=true&MediaSourceId=…&api_key=<token>`,
+    played through `load_direct` like local files.
+  - Progress:
+    - `POST /Sessions/Playing`, `/Sessions/Playing/Progress` (every ~10 s) and `/Sessions/Playing/Stopped`.
+    - Body: `{ItemId, PositionTicks}`. Ticks are 10,000,000 per second.
+    - Watched state comes from `UserData.Played` and `PlaybackPositionTicks`.
+- Code:
+  - A new `crates/torrent/src/mediaserver/{mod,jellyfin}.rs` holds the pure parsers.
+  - A new `controller/servers.rs`.
+  - `Settings.servers: Vec<Server{kind,url,user_id,token,name}>`.
+  - A new `LocalFile`-like record per server video, or generalise `LocalFile`
+    with a `Location::{Path, Url}`. That generalisation is preferred, and A5 depends on it.
+- Tests: parsers on sample JSON, ticks conversion, and ProviderIds mapping.
+- Accept when a Jellyfin library appears, plays, and moving the position in
+  Sajilo moves it in Jellyfin's web UI.
+
+**A3: Plex** *(verify)*
+- Sign in with a PIN: `POST https://plex.tv/api/v2/pins` (strong=true). The user opens
+  `app.plex.tv/auth#?clientID=…&code=…`. Poll `GET /api/v2/pins/{id}` until `authToken`.
+- Servers: `GET https://plex.tv/api/v2/resources?includeHttps=1`.
+- Libraries: `/library/sections`, then `/library/sections/{id}/all`. Episodes come from `/library/metadata/{id}/allLeaves`.
+- Play: the part key URL with `X-Plex-Token`.
+- Progress: `/:/timeline?ratingKey=…&state=playing&time=<ms>`. Scrobble with `/:/scrobble`.
+- Same code shape as A2.
+
+**A4: WebDAV / network shares**
+- SMB/NFS mounted by the OS already work as local folders, so explain that in the UI.
+- WebDAV:
+  - List with `PROPFIND` (Depth: 1). Parse the XML with `quick-xml` (check `Cargo.lock` first).
+  - Feed the names to the existing pure `local::group`.
+  - Play over HTTPS with basic auth. mpv accepts `http-header-fields`, or proxy it through `stream_server`.
+
+**A5: One library**
+- Badges on cards and in the detail "copies" list: File, Server, Debrid, Torrent.
+- A Library filter: All / Your files / Servers / Downloaded / Streaming.
+- Best copy when pressing Play: local file > server > downloaded torrent > debrid > new stream.
+  Put this in a pure function `planner::best_copy(copies) -> Option<usize>` with tests.
+
+**A6: Switch from Stremio** ★ *(verify against stremio-core's `types/api`)*
+- UX:
+  - In the welcome wizard and Settings: "Coming from Stremio? Bring your addons and library."
+  - Email and password (used once, never stored).
+  - A summary: "Imported 14 addons, 212 titles, progress for 57".
+- API:
+  - `POST https://api.strem.io/api/login {type:"Login", email, password}` returns `result.authKey`.
+  - `POST /api/addonCollectionGet {type:"AddonCollectionGet", authKey, update:true}` returns
+    `result.addons[]` with `transportUrl` and `manifest`. Install each through the existing addon store, skipping duplicates and Stremio's built-in Cinemeta/Local.
+  - `POST /api/datastoreGet {authKey, collection:"libraryItem", ids:[], all:true}` returns items
+    `{_id, name, type, poster, removed, temp, state:{timeOffset, duration, video_id, timesWatched, lastWatched}}`.
+    - Times are in ms. Skip `removed`.
+    - Map the imdb id to TMDB with `/find`.
+    - Map `video_id` (`tt…:S:E`) to the `S:E` key.
+    - Write `Progress`, merging with `Progress::merge`.
+  - Drop the `authKey` after the import.
+- Also offer: import a Trakt history (after B2), and import an exported Stremio
+  addons list (JSON of `transportUrl`s).
+- Tests: parsers on sample JSON, and id and progress mapping.
+
+**A7: Storage meter** ★
+- Home strip (small, calm): "Sajilo is using 12.4 GB of your 30 GB limit ·
+  saved 41 GB by deleting watched episodes · 210 GB free on disk."
+- Add `Library.bytes_freed: u64` (serde default), incremented wherever the planner deletes.
+- A new setting, `min_free_gb`: never download when free space would drop
+  below it. Pure check in the planner with tests.
+- Settings shows the same meter, the limit slider (already `cache_limit_gb`) and "Free up space now".
+
+**A8: Backup and move**
+- Export `library.json`, `addons.json` and settings to one `.sajilo-backup` (zip or plain JSON). Tokens and API keys are left out unless a box is ticked.
+- Import merges progress (`Progress::merge`) and adds missing titles and addons.
+
+**A9: ~2 s freeze at playback start**
+- Use the slow-frame log (it already exists) to find the blocking call on the UI
+  thread at start. Likely mpv init or a synchronous property read, a texture
+  allocation, or a large snapshot clone.
+- Move it off the UI thread, or make it lazy.
+- Accept when there is no frame over 50 ms during a start on a MacBook Air.
+
+**A10: Release 0.4.0**
+- CHANGELOG, README feature list, version bump, then ask the owner before tagging.
+
+### 0.5: Your history everywhere
+
+**B1: Watch-history log** (do early; year-in-review needs the data)
+- `Library.history: Vec<WatchEvent{title, key, at, secs_watched, finished}>`,
+  appended in `playback.rs` when a video stops or finishes. Cap at ~50k entries.
+- Private session must not record. Profiles keep their own history.
+
+**B2: Trakt**
+- The owner registers a Trakt app (decision O1).
+- Sign in with the device flow: `POST https://api.trakt.tv/oauth/device/code {client_id}` returns
+  `user_code`, `verification_url` and `interval`. Show the code plus a QR code (`qrcode` is already a dependency).
+  Poll `POST /oauth/device/token`. Refresh tokens before they expire.
+- Headers: `trakt-api-version: 2`, `trakt-api-key: <client_id>`.
+- Scrobble: `POST /scrobble/start|pause|stop {movie|episode ids, progress %}`.
+  Trakt marks the item watched at ≥80% on stop.
+- Sync:
+  - `GET /sync/last_activities` decides what changed.
+  - `/sync/history` and `/sync/playback` give resume points.
+  - Also `/sync/watchlist` and `/sync/ratings`.
+  - Two-way, with merge rules in a pure function: newest wins; watched beats unwatched.
+- Respect rate limits, and back off on 429 using `Retry-After`.
+
+**B3: Simkl**
+- PIN flow: `GET https://api.simkl.com/oauth/pin?client_id=…`, then poll `/oauth/pin/{user_code}`.
+- Header: `simkl-api-key`.
+- Sync: `/sync/activities`, `/sync/all-items`, `/sync/history` (add and remove).
+- Same merge rules as B2. Simkl matters for anime users.
+
+**B4: MDBList** *(verify at docs.mdblist.com)*
+- The user pastes an API key (free tier is about 1,000 requests a day).
+- Ratings (IMDb, RT critics and audience, Metacritic, Letterboxd, TMDB, Trakt) on title pages, and
+  optionally on cards. Cache per title for 7 days to stay under the limit.
+- MDBList and Trakt lists as Home rows. They join the existing reorderable Discover rows.
+
+**B5: Calendar + notifications**
+- A Calendar page (week and month) from followed series' air dates (data already
+  exists in `follow.rs`/Upcoming) and watchlisted films' release dates.
+- OS notifications for a new episode out, a downloaded episode ready to watch,
+  and a Remind me firing. Use `notify-rust` (check the license and cooldown) or
+  the native APIs. There's a setting per notification type.
+
+**B6: Spoiler shield** ★
+- A setting, on by default for new users. For unwatched episodes:
+  - Replace the still with the show's backdrop, dimmed, plus "Hidden until you watch".
+  - Hide the synopsis behind a "Show" click.
+  - Hide episode titles optionally.
+- Never show "final season" or "finale" labels for shows in progress.
+- Files: `ui/episode_tile.rs`, `ui/title_page.rs`, `ui/detail.rs`.
+
+**B7: "Previously on" card** ★
+- When resuming a series whose last play was more than 7 days ago, the launch
+  screen (`ui/launch.rs`) shows the previous episode's synopsis and a "Watch
+  recap" button if the episode has a recap skip segment.
+- Pure decision: `planner::show_previously(last_played, now) -> bool`.
+
+**B8: Discord presence** (opt-in)
+- Shows "Watching <Show> S1E2". Kids profiles and private session never share it.
+- Crate: `discord-rich-presence` (check it). Needs a Discord application id (decision O1).
+
+### 0.6: Smartest sources
+
+**C1: Stream rules engine** ★ (AIOStreams built in)
+- Model:
+  - `Rules { require: Vec<Cond>, exclude: Vec<Cond>, prefer: Vec<SortKey>, dedupe: bool }`.
+  - `Cond` is one of: resolution ≥/≤, HDR/DV, codec, audio (Atmos/DTS/channels), language, size range, release group, cached-on-debrid, seeders ≥, regex on the name.
+  - `SortKey` (ordered): cached, resolution, HDR, size, seeders, codec, language, addon.
+- It **extends the existing quality profiles** in `streams.rs`; don't replace them.
+  Presets: Best quality, Balanced, Small and fast, Data saver.
+- It's all pure: `rank(streams, rules) -> Vec<Ranked>` with heavy tests.
+- Dedupe across addons by infohash (and by size plus name for HTTP).
+- UI: a Rules editor in Settings (simple chips first, advanced regex folded away),
+  and in the stream picker a "why this is first" tooltip.
+
+**C2: VPN guard** ★
+- Setting: "Only download over …", with a dropdown of network interfaces
+  (WireGuard/utun/tun/TAP adapters detected and named).
+- Approach:
+  - (1) Check whether librqbit 9.x can bind its sockets to an interface or
+    address. `librqbit-dualstack-sockets` has a `BindDevice` type *(verify)*. If it can, bind.
+  - (2) Whether or not it can, run a watchdog. When the chosen interface is down,
+    pause every torrent session and show a banner ("VPN is off: downloads paused"). Resume when it's back.
+  - (3) An optional leak check that asks an IP echo service (opt-in, named) and
+    compares the result against the IP seen without the VPN.
+- Pure state machine in the planner (`vpn_action(state, iface_up) -> Pause|Resume|None`) with tests.
+
+**C3: Scheduler and seeding**
+- Download-ahead only within hours the viewer chooses, and pause on metered
+  connections (where the OS reports it).
+- Seeding: off / until ratio X / for Y hours. The default stays as today.
+
+**C4: Usenet and RAR**
+- Easynews: an HTTP search API with basic auth *(verify)*. Results become HTTP candidates in the race.
+- TorBox Usenet: through the existing TorBox client *(verify)*.
+- RAR: many scene releases are *stored* (uncompressed) RARs. Parse the RAR 4/5
+  headers to map byte ranges, and serve the inner video through `stream_server` without extracting. Pure parser with tests.
+
+### 0.7: Anime (D1–D4)
+
+- **D1: AniList and MyAnimeList sync.**
+  - AniList: GraphQL `https://graphql.anilist.co`, OAuth, `SaveMediaListEntry(mediaId, progress, status)`.
+  - MAL: OAuth2 with PKCE, `PATCH /v2/anime/{id}/my_list_status`.
+  - Map ids with an offline id map, e.g. the Fribb/anime-lists JSON *(verify the license)*.
+- **D2: AniSkip.** `GET https://api.aniskip.com/v2/skip-times/{malId}/{ep}?types[]=op&types[]=ed&episodeLength=…`
+  feeds the existing skip system (`skip.rs`), behind IntroDB.
+- **D3: Numbering and dub.** Absolute episode numbering and season mapping (TMDB seasons vs
+  anime cours), plus a sub/dub preference per show.
+- **D4: Sources.** Anime sources join the race, and Anime4K turns on by default for anime (see E1).
+
+### 0.8: Picture, sound, subtitles (E1–E6)
+
+- **E1: Upscaling presets.**
+  - Bundle the Anime4K (MIT) and FSR mpv shaders. Check both licenses.
+  - Set them through mpv's `glsl-shaders`.
+  - Presets: Off / Sharp / Anime; check the GPU first.
+- **E2: HDR.**
+  - The video is rendered into an egui OpenGL texture (`video.rs`), so true HDR passthrough is unlikely.
+  - Do good HDR→SDR tone-mapping instead (`tone-mapping`, `hdr-compute-peak`).
+  - Show the HDR or DV badge.
+- **E3: Smooth motion.** `video-sync=display-resample` plus an optional `interpolation`.
+  Frame-rate matching (switching the display mode) is OS-specific; do it last.
+- **E4: Subtitle auto-sync** ★
+  - `alass` is **GPL-3.0**, which Sajilo can't use (decision O2).
+  - Build our own:
+    - Pull the audio with ffmpeg (already used for thumbnails) and run a voice-activity detector (e.g. `webrtc-vad` *(check the license)*).
+    - Cross-correlate the speech segments with the subtitle segments to find a constant offset.
+    - Optionally fit a linear drift (frame-rate mismatch).
+  - Pure maths with tests. One button, "Sync to speech", plus "Auto-sync when a subtitle is off".
+- **E5: AI subtitles and translation** ★
+  - `whisper-rs` (whisper.cpp, MIT) with a model downloaded on demand. Ask first, show its size, and count it toward storage.
+  - Translate any subtitle using the viewer's own DeepL or LibreTranslate key.
+- **E6: Language-learner mode, badges, external player, extras** ★
+  - Language-learner mode builds on the existing second subtitle track: click a word for a translation, keep a saved vocabulary list, and pause at the end of each line.
+  - Quality badges.
+  - External player option (IINA/VLC: launch it with the stream URL from `stream_server`).
+  - Extras from TMDB `/videos`.
+
+### 0.9: Feels alive (F1–F6)
+
+- **F1: Command palette** ★ (⌘K / Ctrl+K)
+  - Fuzzy search over actions, titles, settings and profiles.
+  - The top-bar search already shows a `⌘K` chip, so the palette can grow from it.
+  - On Windows and Linux, show Ctrl K.
+- **F2: Ambient mode** ★
+  - Sample the average colour of the video texture a few times a second (downscale on the GPU) and tint the window around the video.
+  - Title pages take their accent colour from the poster's dominant colour, computed once when the artwork is cached.
+- **F3: Motion polish.**
+  - Shared-element transitions (card → title → player), 150–250 ms ease.
+  - Placeholders in the artwork's dominant colour, then fade in. No layout jumps.
+- **F4: Speed targets.** Cold start under 1 s, 120 fps budget. Publish the
+  time-to-first-frame benchmarks against Stremio and Nuvio.
+- **F5: Live TV guide (EPG).**
+  - XMLTV from the M3U `url-tvg` header or a chosen URL.
+  - A grid guide, plus now/next on channel cards.
+- **F6: Year in review and a stats page** ★, from B1's history.
+
+### 0.10: Everywhere you are (G1–G4)
+
+- **G1: Continue on phone** ★
+  - The LAN web player (`cast/web_player.rs`) and its progress sync already exist.
+  - Add a "Continue on phone" button that shows a QR code for the current video at the current time.
+- **G2: Sync between your own devices** ★
+  - Find other Sajilo installs over mDNS (already used for Chromecast) and pair them with a 6-digit code.
+  - Exchange progress, watchlist and follows; merge with the existing `Progress::merge`.
+- **G3: Clip and share** ★
+  - Use ffmpeg (already a dependency at runtime) to cut the last 10–30 s with subtitles burned in, as MP4 or GIF (palettegen).
+  - Or copy a `sajilo://` moment link (`deeplink.rs` exists).
+- **G4: 10-foot mode.** Full keyboard and controller navigation with big focus rings
+  (the focus-ring code is in `ui/access.rs`).
+
+### 0.11: Beta
+
+- Signed and notarised builds; the signing steps exist in `release.yml` and `installer/sign.ps1` but are off.
+- Opt-in crash reports.
+- Localisation and an accessibility pass.
+- A website with the comparison table.
+
+---
+
+## 9. Decisions only the owner can make
+
+- **O1:** Register the Trakt, Simkl and Discord applications under the owner's account
+  (the client ids are embedded in an open-source app, which is common practice).
+- **O2:** Subtitle sync. Our own MIT implementation (recommended) or GPL `alass`.
+  Using alass would make the distributed app GPL.
+- **O3:** The Whisper model size to offer (tiny about 75 MB … medium about 1.5 GB).
+- **O4:** Which IP echo service the VPN leak check uses (opt-in).
+- **O5:** Whether Plex (A3) ships in 0.4 or slips to 0.5.
+- **O6:** Usenet scope: Easynews only, or NNTP too.
+
+---
+
+## 10. Ideas not yet scheduled (add yours)
+
+- Watch party (synced playback with friends). A design was written in 0.2 and
+  dropped; reconsider after G2, since it shares the sync code.
+- A "Tonight" button that picks something from the watchlist that fits the time left before bed.
+- Per-show binge settings (skip intro always or never, playback speed, audio language).
+- A family dashboard: what kids profiles watched this week.
+- Request integration (Jellyseerr/Overseerr) for server owners.
+- A menu-bar/tray mini app: Continue watching and Up next without opening the window.
+
+---
+
+## 11. How to edit this file (for every agent)
+
+1. **Never delete** another agent's notes. Mark outdated text ~~struck~~ and
+   say why, with your name and the date.
+2. Update the §0 status board when you start (`doing (name)`) and finish (`done (commit)`).
+3. When you verify an API detail marked *(verify)*, replace the mark with
+   "verified <date> <source URL>".
+4. Put new ideas in §10 and new decisions in §9, and add your entry to §12.
+5. Keep the rules in §3; if you think a rule is wrong, propose a change in §12
+   and let the owner decide.
+
+## 12. Agent log
+
+| Date | Agent | What changed |
+|---|---|---|
+| 2026-12-07 | Claude Opus 5.5 | Wrote this handoff: inventory, architecture, Windows bug leads, specs for 0.4–0.11. Verified that alass is GPL-3.0; librqbit interface binding is unconfirmed. |
