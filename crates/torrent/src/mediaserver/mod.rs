@@ -1,6 +1,7 @@
-//! Media server integrations (Jellyfin and Emby).
+//! Media server integrations (Jellyfin, Emby, and Plex).
 
 pub mod jellyfin;
+pub mod plex;
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,8 @@ pub enum ServerKind {
     Jellyfin,
     /// Emby media server.
     Emby,
+    /// Plex media server.
+    Plex,
 }
 
 impl ServerKind {
@@ -22,14 +25,15 @@ impl ServerKind {
         match self {
             Self::Jellyfin => "Jellyfin",
             Self::Emby => "Emby",
+            Self::Plex => "Plex",
         }
     }
 
-    /// URL path prefix (`""` for Jellyfin, `"/emby"` for Emby).
+    /// URL path prefix (`""` for Jellyfin/Plex, `"/emby"` for Emby).
     #[must_use]
     pub const fn api_prefix(self) -> &'static str {
         match self {
-            Self::Jellyfin => "",
+            Self::Jellyfin | Self::Plex => "",
             Self::Emby => "/emby",
         }
     }

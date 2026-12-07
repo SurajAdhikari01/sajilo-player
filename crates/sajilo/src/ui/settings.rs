@@ -2326,7 +2326,7 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
     row(
         ui,
         "Media servers",
-        "Connect a Jellyfin or Emby server to browse and direct-play its library alongside your own files.",
+        "Connect a Jellyfin, Emby, or Plex server to browse and direct-play its library alongside your own files.",
         |ui| {
             if !draft.servers.is_empty()
                 && theme::Btn::new(
@@ -2362,11 +2362,25 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut kind, ServerKind::Jellyfin, ServerKind::Jellyfin.name());
                 ui.selectable_value(&mut kind, ServerKind::Emby, ServerKind::Emby.name());
+                ui.selectable_value(&mut kind, ServerKind::Plex, ServerKind::Plex.name());
             });
         sized_field(ui, &mut url, "https://media.example.com", false, 210.0);
-        sized_field(ui, &mut username, "Username", false, 120.0);
-        sized_field(ui, &mut password, "Password", true, 120.0);
-        let ready = !snap.servers_busy && !url.trim().is_empty() && !username.trim().is_empty();
+        let user_hint = if kind == ServerKind::Plex {
+            "Server name (optional)"
+        } else {
+            "Username"
+        };
+        let pass_hint = if kind == ServerKind::Plex {
+            "X-Plex-Token"
+        } else {
+            "Password"
+        };
+        sized_field(ui, &mut username, user_hint, false, 120.0);
+        sized_field(ui, &mut password, pass_hint, true, 120.0);
+        let ready = !snap.servers_busy
+            && !url.trim().is_empty()
+            && (kind == ServerKind::Plex || !username.trim().is_empty())
+            && !password.trim().is_empty();
         if theme::Btn::new("Connect", theme::Kind::Primary)
             .size(theme::Size::Small)
             .enabled(ready)
@@ -2379,6 +2393,32 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
                 username: username.trim().to_owned(),
                 password: std::mem::take(&mut password),
             }));
+        }
+        if kind == ServerKind::Plex {
+            if let Some((code, auth_url)) = &snap.plex_pin {
+                ui.label(
+                    RichText::new(format!("PIN: {code}"))
+                        .size(13.0)
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.hyperlink_to("Sign in at plex.tv", auth_url);
+                if theme::Btn::new("Check", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(!snap.servers_busy)
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::Send(Command::PollPlexAuth));
+                }
+            } else if theme::Btn::new("Sign in with Plex", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(!snap.servers_busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::StartPlexAuth));
+            }
         }
         if snap.servers_busy {
             ui.spinner();

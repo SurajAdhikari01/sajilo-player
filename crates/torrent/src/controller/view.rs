@@ -190,6 +190,10 @@ pub enum Command {
     RemoveMediaServer(String),
     /// Re-sync all connected media servers now.
     SyncMediaServers,
+    /// Start Plex.tv PIN OAuth.
+    StartPlexAuth,
+    /// Poll Plex.tv PIN OAuth once.
+    PollPlexAuth,
     /// Connect and sync a `WebDAV` network share.
     AddWebDavShare {
         /// Display name.
@@ -1109,6 +1113,8 @@ pub struct Snapshot {
     pub servers_busy: bool,
     /// Status message from the last media server connect/sync.
     pub servers_message: Option<String>,
+    /// Pending Plex.tv PIN `(code, auth_url)`.
+    pub plex_pin: Option<(String, String)>,
     /// Trakt & Simkl tracker sync status.
     pub trackers: TrackersView,
     /// Status message from the last backup / cloud sync / LAN sync operation.
@@ -1504,6 +1510,10 @@ impl Controller {
             stremio_import: self.stremio_import.clone(),
             servers_busy: self.servers_busy,
             servers_message: self.servers_message.clone(),
+            plex_pin: self
+                .plex_pending
+                .as_ref()
+                .map(|p| (p.code.clone(), p.auth_url.clone())),
             trackers: self.trackers_view(),
             sync_status: self.sync_status.clone(),
             lan_sync: self.lan_sync.clone(),

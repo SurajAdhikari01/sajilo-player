@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::library::{
     LocalFile, Location, MOVIE_KEY, Progress, Title, TitleKind, episode_key, now_secs,
 };
-use crate::mediaserver::{MediaServer, ServerKind, jellyfin};
+use crate::mediaserver::{MediaServer, ServerKind, jellyfin, plex};
 
 use super::{CatalogReply, Controller};
 
@@ -39,12 +39,108 @@ impl Controller {
         let tx = self.catalog_tx.clone();
         tokio::spawn(async move {
             let res = async {
-                let server = jellyfin::authenticate(kind, &url, &username, &password).await?;
+                let server = match kind {
+                    ServerKind::Jellyfin | ServerKind::Emby => {
+                        jellyfin::authenticate(kind, &url, &username, &password).await?
+                    }
+                    ServerKind::Plex => {
+                        let clean = url.trim().trim_end_matches('/').to_owned();
+                        anyhow::ensure!(!clean.is_empty(), "Plex server URL is required");
+                        anyhow::ensure!(!password.trim().is_empty(), "X-Plex-Token is required");
+                        MediaServer {
+                            id: format!("plex:{clean}"),
+                            kind: ServerKind::Plex,
+                            name: if username.trim().is_empty() {
+                                "Plex".to_owned()
+                            } else {
+                                username.trim().to_owned()
+                            },
+                            url: clean,
+                            user_id: String::new(),
+                            token: password.trim().to_owned(),
+                        }
+                    }
+                };
                 sync_one(&server, true).await
             }
             .await;
             let _ = tx.send(CatalogReply::MediaServerSync(res)).await;
         });
+    }
+
+    pub(super) fn start_plex_auth(&mut self) {
+        if self.servers_busy {
+            return;
+        }
+        self.servers_busy = true;
+        self.servers_message = Some("Requesting Plex PIN…".to_owned());
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let res = plex::start_pin_auth("sajilo-desktop")
+                .await
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(CatalogReply::PlexPin(res)).await;
+        });
+    }
+
+    pub(super) fn poll_plex_auth(&mut self) {
+        let Some(pin) = self.plex_pending.clone() else {
+            return;
+        };
+        if self.servers_busy {
+            return;
+        }
+        self.servers_busy = true;
+        self.servers_message = Some("Checking Plex authorization…".to_owned());
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let res = async {
+                let Some(token) = plex::poll_pin_auth("sajilo-desktop", pin.id).await? else {
+                    return Ok(Vec::new());
+                };
+                plex::discover_servers("sajilo-desktop", &token).await
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(CatalogReply::PlexAuthed(res)).await;
+        });
+    }
+
+    pub(super) fn finish_plex_pin(&mut self, result: Result<plex::PlexPin, String>) {
+        self.servers_busy = false;
+        match result {
+            Ok(pin) => {
+                self.servers_message = Some(format!(
+                    "Enter Plex PIN {} in your browser, then click Check.",
+                    pin.code
+                ));
+                self.plex_pending = Some(pin);
+            }
+            Err(e) => self.servers_message = Some(format!("Plex auth failed: {e}")),
+        }
+    }
+
+    pub(super) fn finish_plex_authed(&mut self, result: Result<Vec<MediaServer>, String>) {
+        self.servers_busy = false;
+        match result {
+            Ok(servers) if servers.is_empty() => {
+                self.servers_message = Some(
+                    "Plex sign-in is still pending; complete it in your browser first.".to_owned(),
+                );
+            }
+            Ok(servers) => {
+                self.plex_pending = None;
+                let count = servers.len();
+                for srv in servers {
+                    self.library.settings.servers.retain(|s| s.id != srv.id);
+                    self.library.settings.servers.push(srv);
+                }
+                self.dirty = true;
+                self.servers_message = Some(format!("Connected {count} Plex server(s); syncing…"));
+                self.sync_media_servers();
+            }
+            Err(e) => self.servers_message = Some(format!("Plex auth failed: {e}")),
+        }
     }
 
     pub(super) fn remove_media_server(&mut self, id: &str) {
@@ -173,6 +269,9 @@ impl Controller {
 }
 
 async fn sync_one(server: &MediaServer, include_server: bool) -> anyhow::Result<ServerSyncOutcome> {
+    if server.kind == ServerKind::Plex {
+        return sync_plex(server, include_server).await;
+    }
     let items = jellyfin::list_items(server).await?;
     let mut files = Vec::new();
     let mut titles = Vec::new();
@@ -216,6 +315,90 @@ async fn sync_one(server: &MediaServer, include_server: bool) -> anyhow::Result<
                             location: Some(Location::Url(url)),
                             server_id: Some(server.id.clone()),
                             item_id: Some(ep.item_id),
+                            title_id: item.title_id.clone(),
+                            key: key.clone(),
+                            size: 0,
+                        });
+                        if ep.played || ep.position_secs > 0.0 {
+                            progress.push((
+                                key,
+                                Progress {
+                                    watched: ep.played,
+                                    position_secs: ep.position_secs,
+                                    last_watched_at: now,
+                                    ..Progress::default()
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        titles.push(ServerSyncTitle {
+            id: item.title_id,
+            kind: item.kind,
+            name: item.name,
+            imdb_id: item.imdb_id,
+            progress,
+        });
+    }
+
+    Ok(ServerSyncOutcome {
+        server: include_server.then(|| server.clone()),
+        files,
+        titles,
+    })
+}
+
+async fn sync_plex(
+    server: &MediaServer,
+    include_server: bool,
+) -> anyhow::Result<ServerSyncOutcome> {
+    let items = plex::list_items(server).await?;
+    let mut files = Vec::new();
+    let mut titles = Vec::new();
+    let now = now_secs();
+
+    for item in items {
+        let mut progress = Vec::new();
+        match item.kind {
+            TitleKind::Movie => {
+                if let Some(part_key) = &item.part_key {
+                    let url = plex::direct_play_url(server, part_key);
+                    files.push(LocalFile {
+                        root: PathBuf::from(&server.id),
+                        path: PathBuf::from(&item.rating_key),
+                        location: Some(Location::Url(url)),
+                        server_id: Some(server.id.clone()),
+                        item_id: Some(item.rating_key.clone()),
+                        title_id: item.title_id.clone(),
+                        key: MOVIE_KEY.to_owned(),
+                        size: 0,
+                    });
+                }
+                if item.played || item.position_secs > 0.0 {
+                    progress.push((
+                        MOVIE_KEY.to_owned(),
+                        Progress {
+                            watched: item.played,
+                            position_secs: item.position_secs,
+                            last_watched_at: now,
+                            ..Progress::default()
+                        },
+                    ));
+                }
+            }
+            TitleKind::Series => {
+                if let Ok(episodes) = plex::list_episodes(server, &item.rating_key).await {
+                    for ep in episodes {
+                        let key = episode_key(ep.season, ep.episode);
+                        let url = plex::direct_play_url(server, &ep.part_key);
+                        files.push(LocalFile {
+                            root: PathBuf::from(&server.id),
+                            path: PathBuf::from(&ep.rating_key),
+                            location: Some(Location::Url(url)),
+                            server_id: Some(server.id.clone()),
+                            item_id: Some(ep.rating_key),
                             title_id: item.title_id.clone(),
                             key: key.clone(),
                             size: 0,

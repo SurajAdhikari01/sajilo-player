@@ -30,7 +30,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | W4 | Windows CI job | 0.4.1 | done |
 | A1 | Fix match UI + "Needs a match" list | 0.4 | done |
 | A2 | Jellyfin / Emby servers | 0.4 | done |
-| A3 | Plex server | 0.4 | todo |
+| A3 | Plex server | 0.4 | done |
 | A4 | WebDAV / network shares | 0.4 | done |
 | A5 | One library: source badges, filter, best copy | 0.4 | done |
 | A6 | Switch from Stremio (import addons, library, progress) | 0.4 | done |
@@ -630,3 +630,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | G1: Added a dedicated "Continue on phone" QR handoff button in `player_view.rs` passing `?t=<secs>` to `web_player.rs`, and auto-paused local `mpv` in `controller/cast.rs` when the phone starts playing. |
 | 2026-12-07 | Gemini | B6 & B7: Added `Settings.spoiler_shield` (default on) and `Settings.spoiler_hide_titles`, dimmed unwatched episode stills with click-to-reveal synopses in `episode_tile.rs`, added `planner::show_previously` (> 7 days) + unit test, and rendered the "Previously on" recap in `ui/launch.rs`. |
 | 2026-12-07 | Gemini | B5: Added `crates/sajilo/src/ui/calendar.rs` (Week/Month Calendar page in sidebar), `crates/torrent/src/notify.rs` (zero-crate OS-native notifications for macOS/Windows/Linux), and opt-in notification toggles in `Settings` (`notify_new_episode`, `notify_ready_download`, `notify_reminders`). |
+| 2026-12-07 | Gemini | A3: Added `crates/torrent/src/mediaserver/plex.rs` (`plex.tv` PIN OAuth, resource discovery, library/episode sync, direct play URLs, `/:/timeline` + `/:/scrobble`), wired into `controller/servers.rs` and Settings -> Sources Media servers UI. |

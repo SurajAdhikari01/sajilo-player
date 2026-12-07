@@ -100,6 +100,8 @@ enum CatalogReply {
     AddonTested(String, Result<String, String>),
     StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
     MediaServerSync(anyhow::Result<servers::ServerSyncOutcome>),
+    PlexPin(Result<crate::mediaserver::plex::PlexPin, String>),
+    PlexAuthed(Result<Vec<crate::mediaserver::MediaServer>, String>),
     Tracker(trackers::TrackerReply),
     MdblistRatings(String, Vec<crate::mdblist::MdblistRating>),
     MdblistLists(Vec<(String, Vec<crate::discovery::TitleCard>)>),
@@ -325,6 +327,7 @@ pub async fn run(
         stremio_import: StremioImportView::default(),
         servers_busy: false,
         servers_message: None,
+        plex_pending: None,
         trakt_pending: None,
         simkl_pending: None,
         tracker_status: None,
@@ -467,6 +470,7 @@ struct Controller {
     stremio_import: StremioImportView,
     servers_busy: bool,
     servers_message: Option<String>,
+    plex_pending: Option<crate::mediaserver::plex::PlexPin>,
     trakt_pending: Option<crate::trackers::trakt::TraktDeviceCode>,
     simkl_pending: Option<crate::trackers::simkl::SimklPin>,
     tracker_status: Option<String>,
@@ -941,6 +945,8 @@ impl Controller {
             } => self.add_media_server(kind, url, username, password),
             Command::RemoveMediaServer(id) => self.remove_media_server(&id),
             Command::SyncMediaServers => self.sync_media_servers(),
+            Command::StartPlexAuth => self.start_plex_auth(),
+            Command::PollPlexAuth => self.poll_plex_auth(),
             Command::AddWebDavShare {
                 name,
                 url,
@@ -1315,6 +1321,14 @@ impl Controller {
                 self.finish_media_server_sync(result);
                 return Ok(());
             }
+            CatalogReply::PlexPin(result) => {
+                self.finish_plex_pin(result);
+                return Ok(());
+            }
+            CatalogReply::PlexAuthed(result) => {
+                self.finish_plex_authed(result);
+                return Ok(());
+            }
             CatalogReply::Tracker(reply) => {
                 self.handle_tracker_reply(reply);
                 return Ok(());
@@ -1383,6 +1397,8 @@ impl Controller {
             | CatalogReply::AddonTested(..)
             | CatalogReply::StremioImport(..)
             | CatalogReply::MediaServerSync(..)
+            | CatalogReply::PlexPin(..)
+            | CatalogReply::PlexAuthed(..)
             | CatalogReply::Tracker(..)
             | CatalogReply::MdblistRatings(..)
             | CatalogReply::MdblistLists(..)

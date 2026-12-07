@@ -79,6 +79,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in the sidebar for followed series air dates, plus opt-in OS-native
   notifications for new episodes, ready downloads, and reminders in Settings
   → Advanced → Notifications.
+- **Plex Media Server:** connect Plex servers via `plex.tv` PIN sign-in or
+  direct `X-Plex-Token` in Settings → Sources to sync movies, shows, and watch
+  state and direct-play streams alongside local files.
 
 ## [0.3.0] - 2026-12-07
 
