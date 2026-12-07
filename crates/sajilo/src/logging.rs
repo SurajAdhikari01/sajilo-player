@@ -155,10 +155,11 @@ fn format_panic_report(info: &std::panic::PanicHookInfo<'_>) -> String {
     sanitize_secrets(&raw)
 }
 
-/// Redacts common API keys, tokens, and bearer credentials from crash logs.
+/// Redacts common API keys, tokens, bearer/header credentials, and URL
+/// `user:pass@` credentials from crash and runtime logs.
 #[must_use]
 pub fn sanitize_secrets(input: &str) -> String {
-    let mut out = input.to_owned();
+    let mut out = redact_url_credentials(input);
     for prefix in [
         "api_key=",
         "apikey=",
@@ -168,11 +169,52 @@ pub fn sanitize_secrets(input: &str) -> String {
         "access_token=",
         "password=",
         "X-Emby-Token=",
+        "X-Emby-Token: ",
         "X-Plex-Token=",
+        "X-Plex-Token: ",
+        "Token=\"",
         "Authorization: Bearer ",
+        "Authorization: Basic ",
+        "Authorization: MediaBrowser ",
         "Bearer ",
     ] {
         out = redact_after_prefix(&out, prefix);
+    }
+    out
+}
+
+fn redact_url_credentials(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while cursor < input.len() {
+        let rest = &input[cursor..];
+        let next_scheme = rest
+            .find("https://")
+            .map(|i| (i, 8))
+            .into_iter()
+            .chain(rest.find("http://").map(|i| (i, 7)))
+            .min_by_key(|(i, _)| *i);
+        let Some((rel, scheme_len)) = next_scheme else {
+            out.push_str(rest);
+            break;
+        };
+        let auth_start = cursor + rel + scheme_len;
+        out.push_str(&input[cursor..auth_start]);
+
+        let after_scheme = &input[auth_start..];
+        let authority_end = after_scheme
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')'))
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.find('@')
+            && authority[..at_pos].contains(':')
+        {
+            out.push_str("[REDACTED]@");
+            out.push_str(&authority[at_pos + 1..]);
+            cursor = auth_start + authority_end;
+            continue;
+        }
+        cursor = auth_start;
     }
     out
 }
@@ -328,9 +370,9 @@ impl Drop for RollingGuard<'_> {
         let Ok(mut state) = self.writer.state.lock() else {
             return;
         };
-        if state.written > 0
-            && state.written.saturating_add(self.buf.len() as u64) > state.max_bytes
-        {
+        let sanitized = sanitize_secrets(&String::from_utf8_lossy(&self.buf));
+        let bytes = sanitized.as_bytes();
+        if state.written > 0 && state.written.saturating_add(bytes.len() as u64) > state.max_bytes {
             state.file = None;
             let backup = backup_path(&state.path);
             if backup.exists() {
@@ -348,9 +390,9 @@ impl Drop for RollingGuard<'_> {
                 .ok();
         }
         if let Some(file) = state.file.as_mut()
-            && file.write_all(&self.buf).is_ok()
+            && file.write_all(bytes).is_ok()
         {
-            state.written = state.written.saturating_add(self.buf.len() as u64);
+            state.written = state.written.saturating_add(bytes.len() as u64);
         }
     }
 }
@@ -374,14 +416,25 @@ mod tests {
     fn sanitize_secrets_redacts_tokens_and_keys() {
         let raw = "GET https://api.themoviedb.org/3/movie/1?api_key=abc123def&language=en\n\
                    Authorization: Bearer super_secret_jwt.token.here\n\
+                   Authorization: Basic dXNlcjpwYXNz\n\
+                   X-Emby-Token: emby_tok_42 X-Plex-Token=plex_tok_99\n\
+                   https://alice:s3cr3tPass@nas.local:5006/media/Movie.mkv\n\
                    authKey=stremio_key_999 token=rd_tok";
         let cleaned = sanitize_secrets(raw);
         assert!(!cleaned.contains("abc123def"));
         assert!(!cleaned.contains("super_secret_jwt"));
+        assert!(!cleaned.contains("dXNlcjpwYXNz"));
+        assert!(!cleaned.contains("emby_tok_42"));
+        assert!(!cleaned.contains("plex_tok_99"));
+        assert!(!cleaned.contains("s3cr3tPass"));
+        assert!(!cleaned.contains("alice:"));
         assert!(!cleaned.contains("stremio_key_999"));
         assert!(!cleaned.contains("rd_tok"));
         assert!(cleaned.contains("api_key=[REDACTED]&language=en"));
         assert!(cleaned.contains("Bearer [REDACTED]"));
+        assert!(cleaned.contains("X-Emby-Token: [REDACTED]"));
+        assert!(cleaned.contains("X-Plex-Token=[REDACTED]"));
+        assert!(cleaned.contains("https://[REDACTED]@nas.local:5006/media/Movie.mkv"));
         assert!(cleaned.contains("authKey=[REDACTED]"));
         assert!(cleaned.contains("token=[REDACTED]"));
     }
