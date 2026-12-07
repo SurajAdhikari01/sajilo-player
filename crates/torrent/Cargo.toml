@@ -46,6 +46,18 @@ rustfft = "6.4"
 flate2 = "1.1"
 tracing.workspace = true
 
+# E5: on-device speech-to-text. Off by default: building it needs CMake and a C++
+# compiler (whisper.cpp). `whisper-rs` is Unlicense (public domain) and
+# whisper.cpp is MIT. GPU: Metal on macOS, Vulkan on Windows and Linux; no CUDA.
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", optional = true, features = ["metal", "tracing_backend"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+whisper-rs = { version = "0.16", optional = true, features = ["vulkan", "tracing_backend"] }
+
+[features]
+whisper = ["dep:whisper-rs"]
+
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = "3"

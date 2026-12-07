@@ -471,6 +471,12 @@ pub enum Command {
     CheckIpLeak,
     /// Align the active subtitle track to the video's speech (`earshot` + `rustfft`).
     SyncSubtitles,
+    /// Download a speech model; sent only from the viewer's click (`E5`).
+    DownloadWhisperModel(crate::transcribe::WhisperModel),
+    /// Delete a downloaded speech model.
+    DeleteWhisperModel(crate::transcribe::WhisperModel),
+    /// Make subtitles for the playing video from its speech.
+    MakeSubtitles(crate::transcribe::Output),
     /// Set the active MIT shader preset live (`E1`).
     SetShaderPreset(crate::player::ShaderPreset),
     /// Toggle Smooth Motion (`video-sync=display-resample` + optional interpolation) live (`E3`).
@@ -1055,6 +1061,40 @@ pub struct TrackersView {
     pub busy: bool,
 }
 
+/// A speech model in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhisperModelView {
+    /// Which.
+    pub model: crate::transcribe::WhisperModel,
+    /// Its name.
+    pub label: &'static str,
+    /// Its download size in bytes.
+    pub size: u64,
+    /// On disk.
+    pub downloaded: bool,
+}
+
+/// Subtitles from speech: the models and what is happening (`E5`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhisperView {
+    /// This build includes speech-to-text.
+    pub available: bool,
+    /// The models.
+    pub models: Vec<WhisperModelView>,
+    /// A model downloading, and how far (0..1).
+    pub downloading: Option<(crate::transcribe::WhisperModel, f32)>,
+    /// Subtitles are being made.
+    pub busy: bool,
+    /// Calm status or error message.
+    pub status: Option<String>,
+    /// A translation service is set up.
+    pub translator_ready: bool,
+    /// Its target language.
+    pub translate_target: String,
+    /// Bytes the models take, for the storage meter.
+    pub models_bytes: u64,
+}
+
 /// `AniList` and `MyAnimeList` sign-in state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnimeView {
@@ -1186,6 +1226,8 @@ pub struct Snapshot {
     pub trackers: TrackersView,
     /// `AniList` & `MyAnimeList` sign-in status.
     pub anime: AnimeView,
+    /// Speech-to-text models and progress (`E5`).
+    pub whisper: WhisperView,
     /// Status message from the last backup / cloud sync / LAN sync operation.
     pub sync_status: Option<String>,
     /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
@@ -1601,6 +1643,7 @@ impl Controller {
                 .map(|p| (p.code.clone(), p.auth_url.clone())),
             trackers: self.trackers_view(),
             anime: self.anime_view(),
+            whisper: self.whisper_view(),
             sync_status: self.sync_status.clone(),
             lan_sync: self.lan_sync.clone(),
             vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,

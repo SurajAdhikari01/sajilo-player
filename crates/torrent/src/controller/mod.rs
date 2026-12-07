@@ -31,6 +31,7 @@ mod sync;
 mod trackers;
 mod view;
 mod vpn;
+mod whisper;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -56,7 +57,7 @@ pub use view::{
     LoadingPhase, LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView,
     Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView, SwarmSample,
     TitleList, TitleSearchView, TitleView, TrackersView, TvChannelView, TvView, UpcomingView,
-    VideoRef,
+    VideoRef, WhisperModelView, WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -107,6 +108,7 @@ enum CatalogReply {
     PlexAuthed(Result<Vec<crate::mediaserver::MediaServer>, String>),
     Tracker(trackers::TrackerReply),
     Anime(anime::AnimeReply),
+    Whisper(whisper::WhisperReply),
     MdblistRatings(String, Vec<crate::mdblist::MdblistRating>),
     MdblistLists(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
@@ -308,6 +310,11 @@ pub async fn run(
         last_cleanup: Instant::now(),
         last_revive: HashMap::new(),
         subtitles_dir: data_dir.join("subtitles"),
+        models_dir: data_dir.join("models"),
+        whisper_models_bytes: crate::transcribe::models_on_disk(&data_dir.join("models")),
+        whisper_download: None,
+        whisper_busy: false,
+        whisper_status: None,
         shaders_dir: data_dir.join("shaders"),
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
@@ -602,6 +609,15 @@ struct Controller {
     lab_records: Vec<PlayRecord>,
     measurement: Option<(String, usize, Measurement)>,
     subtitles_dir: PathBuf,
+    /// Downloaded speech models (`E5`).
+    models_dir: PathBuf,
+    /// Bytes the speech models take, for the storage meter.
+    whisper_models_bytes: u64,
+    /// A model downloading, with the bytes so far.
+    whisper_download: Option<(crate::transcribe::WhisperModel, u64)>,
+    /// Subtitles are being made from speech.
+    whisper_busy: bool,
+    whisper_status: Option<String>,
     shaders_dir: PathBuf,
     subtitle_search: SubtitleSearchView,
     last_publish: Instant,
@@ -1200,6 +1216,9 @@ impl Controller {
             Command::RefreshNetworkInterfaces => self.refresh_network_interfaces(),
             Command::CheckIpLeak => self.start_ip_leak_check(),
             Command::SyncSubtitles => self.start_subsync(),
+            Command::DownloadWhisperModel(model) => self.download_whisper_model(model),
+            Command::DeleteWhisperModel(model) => self.delete_whisper_model(model),
+            Command::MakeSubtitles(output) => self.make_subtitles(output),
             Command::SetShaderPreset(preset) => {
                 self.library.settings.shader_preset = preset;
                 self.dirty = true;
@@ -1486,6 +1505,10 @@ impl Controller {
                 self.handle_anime_reply(reply);
                 return Ok(());
             }
+            CatalogReply::Whisper(reply) => {
+                self.handle_whisper_reply(reply);
+                return Ok(());
+            }
             CatalogReply::MdblistRatings(id, ratings) => {
                 self.mdblist_cache.insert(
                     id,
@@ -1566,6 +1589,7 @@ impl Controller {
             | CatalogReply::PlexAuthed(..)
             | CatalogReply::Tracker(..)
             | CatalogReply::Anime(..)
+            | CatalogReply::Whisper(..)
             | CatalogReply::MdblistRatings(..)
             | CatalogReply::MdblistLists(..)
             | CatalogReply::BackupSync(..)

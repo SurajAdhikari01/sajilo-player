@@ -146,6 +146,12 @@ pub struct Settings {
     /// Use the Anime picture preset for anime when no preset is chosen.
     #[serde(default)]
     pub anime_upscale: bool,
+    /// Speech model to make subtitles with (`E5`).
+    #[serde(default)]
+    pub whisper_model: crate::transcribe::WhisperModel,
+    /// The viewer's own translation service for subtitles from speech.
+    #[serde(default)]
+    pub translator: crate::transcribe::Translator,
     /// Optional `MDBList` API key (free tier: 1,000 requests/day).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mdblist_api_key: String,
@@ -317,6 +323,8 @@ impl Default for Settings {
             anilist: None,
             mal: None,
             anime_upscale: false,
+            whisper_model: crate::transcribe::WhisperModel::default(),
+            translator: crate::transcribe::Translator::default(),
             mdblist_api_key: String::new(),
             mdblist_lists: Vec::new(),
             check_updates: true,

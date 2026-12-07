@@ -234,6 +234,7 @@ pub fn subtitles_menu(
                 if let Some(status) = video.subsync_status {
                     hint(ui, status);
                 }
+                speech_rows(ui, video.whisper, actions);
             });
             hint(
                 ui,
@@ -570,6 +571,50 @@ fn intro_label(intro: Option<(f64, f64)>, source: Option<torrent::player::IntroS
             )
         }
         _ => "Not found".to_owned(),
+    }
+}
+
+/// Make subtitles from speech (`E5`), once a model is downloaded.
+fn speech_rows(
+    ui: &mut Ui,
+    whisper: &torrent::controller::WhisperView,
+    actions: &mut Vec<PlayerAction>,
+) {
+    use torrent::transcribe::Output;
+    if !whisper.available {
+        return;
+    }
+    menu_divider(ui);
+    if !whisper.models.iter().any(|m| m.downloaded) {
+        hint(
+            ui,
+            "Download a speech model in Settings to make subtitles from speech.",
+        );
+        return;
+    }
+    let mut rows = vec![
+        (Output::Spoken, "Make subtitles from speech".to_owned()),
+        (Output::English, "Make English subtitles".to_owned()),
+    ];
+    if whisper.translator_ready {
+        rows.push((
+            Output::Translated,
+            format!("Make subtitles in {}", whisper.translate_target),
+        ));
+    }
+    for (output, label) in rows {
+        if ui
+            .add_enabled_ui(!whisper.busy, |ui| {
+                action_row(ui, Icon::AudioLines, &label, &[])
+            })
+            .inner
+            .clicked()
+        {
+            actions.push(PlayerAction::MakeSubtitles(output));
+        }
+    }
+    if let Some(status) = &whisper.status {
+        hint(ui, status);
     }
 }
 

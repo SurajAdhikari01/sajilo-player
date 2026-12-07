@@ -129,7 +129,8 @@ fn storage_strip_text(
 }
 
 fn storage_strip(ui: &mut Ui, snap: &Snapshot) {
-    let used_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
+    let used_bytes: u64 =
+        snap.titles.iter().map(|t| t.bytes_on_disk).sum::<u64>() + snap.whisper.models_bytes;
     let Some(text) = storage_strip_text(
         used_bytes,
         snap.settings.cache_limit_gb,

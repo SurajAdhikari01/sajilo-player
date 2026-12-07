@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Subtitles from speech (E5):** in builds with the `whisper` feature, the
+  player menu can make subtitles from a video's audio, in the spoken language
+  or English. A speech model (574 MB or 488 MB) downloads only when you click,
+  and counts toward storage. Subtitles can also be translated through your own
+  LibreTranslate or Ollama server.
 - **Usenet through TorBox (C4):**
   - Newznab indexers (added like Torznab ones) now give NZB results.
   - With a TorBox account, the best Usenet release races alongside the

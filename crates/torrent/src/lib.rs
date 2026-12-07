@@ -47,6 +47,7 @@ pub mod sync_bundle;
 pub mod title;
 pub mod torznab_server;
 pub mod trackers;
+pub mod transcribe;
 pub mod update;
 pub mod usenet;
 pub mod vpn;

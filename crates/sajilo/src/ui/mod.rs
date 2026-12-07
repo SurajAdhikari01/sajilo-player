@@ -1023,6 +1023,9 @@ impl SajiloApp {
             Action::Video(PlayerAction::SyncSubtitles) => {
                 self.send(Command::SyncSubtitles);
             }
+            Action::Video(PlayerAction::MakeSubtitles(output)) => {
+                self.send(Command::MakeSubtitles(output));
+            }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {
                 if let Some((show, _)) = &snap.now_playing {
                     self.send(Command::Play {
@@ -3469,6 +3472,7 @@ impl SajiloApp {
                                 transfer: playing_transfer,
                                 subsync_busy: snap.subsync_busy,
                                 subsync_status: snap.subsync_status.as_deref(),
+                                whisper: &snap.whisper,
                             });
                             watch_view::show(
                                 ui,
@@ -3523,6 +3527,7 @@ impl SajiloApp {
                             transfer: playing_transfer,
                             subsync_busy: snap.subsync_busy,
                             subsync_status: snap.subsync_status.as_deref(),
+                            whisper: &snap.whisper,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3634,6 +3639,7 @@ impl SajiloApp {
                                             transfer: playing_transfer,
                                             subsync_busy: snap.subsync_busy,
                                             subsync_status: snap.subsync_status.as_deref(),
+                                            whisper: &snap.whisper,
                                         });
                                     title_page::show(
                                         ui,
@@ -3707,6 +3713,7 @@ impl SajiloApp {
                 transfer: playing_transfer,
                 subsync_busy: snap.subsync_busy,
                 subsync_status: snap.subsync_status.as_deref(),
+                whisper: &snap.whisper,
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,

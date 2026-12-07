@@ -162,6 +162,7 @@ pub fn sanitize_secrets(input: &str) -> String {
     let mut out = redact_url_credentials(input);
     for prefix in [
         "api_key=",
+        "\"api_key\":\"",
         "apikey=",
         "authKey=",
         "auth_key=",
@@ -437,6 +438,13 @@ mod tests {
         assert!(cleaned.contains("https://[REDACTED]@nas.local:5006/media/Movie.mkv"));
         assert!(cleaned.contains("authKey=[REDACTED]"));
         assert!(cleaned.contains("token=[REDACTED]"));
+    }
+
+    #[test]
+    fn sanitize_secrets_redacts_json_api_keys() {
+        let cleaned = sanitize_secrets(r#"{"q":["Hi"],"api_key":"lt_secret_1","target":"es"}"#);
+        assert!(!cleaned.contains("lt_secret_1"));
+        assert!(cleaned.contains("\"target\":\"es\""));
     }
 
     #[test]

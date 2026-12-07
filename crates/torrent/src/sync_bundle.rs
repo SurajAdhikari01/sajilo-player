@@ -82,6 +82,7 @@ pub fn export_bundle(
         s.simkl = None;
         s.anilist = None;
         s.mal = None;
+        s.translator.api_key.clear();
         s.torznab_server.api_key.clear();
         s.socks5_proxy.clear();
         for srv in &mut s.servers {

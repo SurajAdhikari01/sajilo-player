@@ -29,6 +29,8 @@ pub enum PlayerAction {
     SearchSubtitles,
     /// Align the active subtitle track to the video's speech.
     SyncSubtitles,
+    /// Make subtitles from the video's speech (`E5`).
+    MakeSubtitles(torrent::transcribe::Output),
     /// Play the next episode of the series.
     NextEpisode,
     /// Play another episode of the series, by file id.
@@ -130,6 +132,8 @@ pub struct VideoFrame<'a> {
     pub subsync_busy: bool,
     /// Status message from the last speech-to-subtitle alignment.
     pub subsync_status: Option<&'a str>,
+    /// Subtitles from speech: models and progress.
+    pub whisper: &'a torrent::controller::WhisperView,
 }
 
 /// One episode in the player's episode list.

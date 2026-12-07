@@ -125,6 +125,8 @@ pub fn show(
                             "https://subdl.com/panel/api",
                         );
                         divider(ui);
+                        speech_ui(ui, draft, snap, actions);
+                        divider(ui);
                         key_row(
                             ui,
                             "MDBList",
@@ -528,7 +530,8 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     reason = "storage usage bar fraction only needs display precision"
 )]
 fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let used_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
+    let used_bytes: u64 =
+        snap.titles.iter().map(|t| t.bytes_on_disk).sum::<u64>() + snap.whisper.models_bytes;
     let used_text = theme::format_bytes(used_bytes);
     let limit_bytes = u64::from(draft.cache_limit_gb) * 1_000_000_000;
     let mut parts = Vec::new();
@@ -3077,6 +3080,108 @@ fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         }
     });
     ui.add_space(10.0);
+}
+
+/// Subtitles from speech (`E5`): the model, downloaded only on a click, and the
+/// viewer's own translation service.
+fn speech_ui(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::transcribe::TranslatorKind;
+    let whisper = &snap.whisper;
+    row(
+        ui,
+        "Subtitles from speech",
+        "Make subtitles on this computer from what is said, or straight into English. \
+         Needs a speech model, downloaded only when you click.",
+        |_| {},
+    );
+    if !whisper.available {
+        hint(ui, "This build doesn't include speech-to-text.");
+        return;
+    }
+    for model in &whisper.models {
+        ui.horizontal_wrapped(|ui| {
+            if theme::pill(ui, model.label, draft.whisper_model == model.model).clicked() {
+                draft.whisper_model = model.model;
+            }
+            let size = theme::format_bytes(model.size);
+            match whisper.downloading {
+                Some((m, done)) if m == model.model => {
+                    ui.label(
+                        RichText::new(format!("Downloading {:.0}% of {size}", done * 100.0))
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                }
+                _ if model.downloaded => {
+                    chip(ui, "Downloaded", GOOD);
+                    if theme::Btn::new("Delete", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::DeleteWhisperModel(model.model)));
+                    }
+                }
+                _ => {
+                    if theme::Btn::new(&format!("Download ({size})"), theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .enabled(whisper.downloading.is_none())
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::DownloadWhisperModel(model.model)));
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(status) = &whisper.status {
+        hint(ui, status);
+    }
+    divider(ui);
+    let t = &mut draft.translator;
+    row(
+        ui,
+        "Translate subtitles",
+        "Into other languages through a service you run or pay for: your own LibreTranslate \
+         server (hosted ones need a paid key) or a local Ollama.",
+        |ui| {
+            for (kind, label) in [
+                (TranslatorKind::Off, "Off"),
+                (TranslatorKind::LibreTranslate, "LibreTranslate"),
+                (TranslatorKind::Ollama, "Ollama"),
+            ] {
+                if theme::pill(ui, label, t.kind == kind).clicked() {
+                    t.kind = kind;
+                    if t.url.trim().is_empty() {
+                        match kind {
+                            TranslatorKind::LibreTranslate => "http://localhost:5000",
+                            TranslatorKind::Ollama => "http://localhost:11434",
+                            TranslatorKind::Off => "",
+                        }
+                        .clone_into(&mut t.url);
+                    }
+                }
+            }
+        },
+    );
+    if t.kind != TranslatorKind::Off {
+        ui.horizontal_wrapped(|ui| {
+            sized_field(ui, &mut t.url, "Address", false, 220.0);
+            sized_field(ui, &mut t.target, "Language (e.g. es)", false, 120.0);
+            match t.kind {
+                TranslatorKind::LibreTranslate => {
+                    sized_field(ui, &mut t.api_key, "API key (if needed)", true, 180.0);
+                }
+                TranslatorKind::Ollama => {
+                    sized_field(ui, &mut t.model, "Model (e.g. llama3.1)", false, 160.0);
+                }
+                TranslatorKind::Off => {}
+            }
+        });
+        ui.add_space(8.0);
+    }
 }
 
 fn paint_qr_code(ui: &mut Ui, data: &str) {
