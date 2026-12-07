@@ -25,6 +25,7 @@ mod shuffle;
 mod skip;
 mod streams;
 mod sync;
+mod trackers;
 mod view;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,7 +51,8 @@ pub use view::{
     DetailView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS, LabView,
     LoadingPhase, LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView,
     Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView, SwarmSample,
-    TitleList, TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
+    TitleList, TitleSearchView, TitleView, TrackersView, TvChannelView, TvView, UpcomingView,
+    VideoRef,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -97,6 +99,7 @@ enum CatalogReply {
     AddonTested(String, Result<String, String>),
     StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
     MediaServerSync(anyhow::Result<servers::ServerSyncOutcome>),
+    Tracker(trackers::TrackerReply),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
     /// the search's number, and what it found.
     Streams(String, String, u64, crate::streams::Found),
@@ -315,6 +318,10 @@ pub async fn run(
         stremio_import: StremioImportView::default(),
         servers_busy: false,
         servers_message: None,
+        trakt_pending: None,
+        simkl_pending: None,
+        tracker_status: None,
+        tracker_busy: false,
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
@@ -452,6 +459,10 @@ struct Controller {
     stremio_import: StremioImportView,
     servers_busy: bool,
     servers_message: Option<String>,
+    trakt_pending: Option<crate::trackers::trakt::TraktDeviceCode>,
+    simkl_pending: Option<crate::trackers::simkl::SimklPin>,
+    tracker_status: Option<String>,
+    tracker_busy: bool,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -925,6 +936,26 @@ impl Controller {
                 password,
             } => self.add_webdav_share(&name, &url, &username, password),
             Command::RemoveWebDavShare(id) => self.remove_webdav_share(&id),
+            Command::StartTraktAuth {
+                client_id,
+                client_secret,
+            } => self.start_trakt_auth(&client_id, &client_secret),
+            Command::PollTraktAuth => self.poll_trakt_auth(),
+            Command::DisconnectTrakt => {
+                self.library.settings.trakt = None;
+                self.trakt_pending = None;
+                self.tracker_status = None;
+                self.dirty = true;
+            }
+            Command::StartSimklAuth { client_id } => self.start_simkl_auth(&client_id),
+            Command::PollSimklAuth => self.poll_simkl_auth(),
+            Command::DisconnectSimkl => {
+                self.library.settings.simkl = None;
+                self.simkl_pending = None;
+                self.tracker_status = None;
+                self.dirty = true;
+            }
+            Command::SyncTrackers => self.sync_trackers(),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
@@ -1254,6 +1285,10 @@ impl Controller {
                 self.finish_media_server_sync(result);
                 return Ok(());
             }
+            CatalogReply::Tracker(reply) => {
+                self.handle_tracker_reply(reply);
+                return Ok(());
+            }
             _ => {}
         }
         self.handle_catalog_rest(reply).await
@@ -1300,6 +1335,7 @@ impl Controller {
             | CatalogReply::AddonTested(..)
             | CatalogReply::StremioImport(..)
             | CatalogReply::MediaServerSync(..)
+            | CatalogReply::Tracker(..)
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)

@@ -40,6 +40,7 @@ pub mod stremio_import;
 pub mod subtitles;
 pub mod title;
 pub mod torznab_server;
+pub mod trackers;
 pub mod update;
 pub mod webdav;
 pub mod webseed;

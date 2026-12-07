@@ -39,8 +39,8 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A9 | Remove the ~2 s freeze at playback start | 0.4 | done |
 | A10 | Release 0.4.0 | 0.4 | todo |
 | B1 | Watch-history log (start recording now) | 0.5 | done |
-| B2 | Trakt | 0.5 | todo |
-| B3 | Simkl | 0.5 | todo |
+| B2 | Trakt | 0.5 | done |
+| B3 | Simkl | 0.5 | done |
 | B4 | MDBList ratings and lists | 0.5 | todo |
 | B5 | Calendar page + OS notifications | 0.5 | todo |
 | B6 | Spoiler shield | 0.5 | todo |
@@ -622,3 +622,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | A5: Added `planner::CopyKind` and `planner::best_copy`, `TitleView.has_local_file` / `has_server`, and Library source filter (`All / Your files / Servers / Downloaded / Streaming`) + card badges (`File`, `Server`) in `ui/library.rs`. |
 | 2026-12-07 | Gemini | Security hygiene: Hardened `logging.rs` to scrub `X-Emby-Token`, `Authorization`, and `http(s)://user:pass@` URL credentials in both `crash.log` and rolling `sajilo.log`. |
 | 2026-12-07 | Gemini | B1: Added `Library.history: Vec<WatchEvent>` (capped at 50,000 entries, excluded in private sessions) and recorded stop/finish events for both torrent and direct/server playback in `controller/playback.rs`. |
+| 2026-12-07 | Gemini | B2 & B3: Added `crates/torrent/src/trackers/{mod,trakt,simkl}.rs` (pure `merge_progress`, Trakt device OAuth + `/users/settings` limits + 420/429 handling + scrobble, Simkl PIN OAuth + mandatory `/sync/activities`-gated sync), `controller/trackers.rs`, and Settings -> Sources UI with QR code. |

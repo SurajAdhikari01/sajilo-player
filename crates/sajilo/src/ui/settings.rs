@@ -106,6 +106,8 @@ pub fn show(
                         divider(ui);
                         debrid(ui, draft, snap);
                         divider(ui);
+                        trackers_ui(ui, snap, actions);
+                        divider(ui);
                         key_row(
                             ui,
                             "OpenSubtitles",
@@ -2478,6 +2480,179 @@ fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 }
 
 /// The debrid service: which one, its token, and whether the token works.
+fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let cid_id = egui::Id::NULL.with("trakt-cid");
+    let csec_id = egui::Id::NULL.with("trakt-csec");
+    let scid_id = egui::Id::NULL.with("simkl-cid");
+    let mut trakt_cid = ui.data_mut(|d| d.get_temp::<String>(cid_id).unwrap_or_default());
+    let mut trakt_sec = ui.data_mut(|d| d.get_temp::<String>(csec_id).unwrap_or_default());
+    let mut simkl_cid = ui.data_mut(|d| d.get_temp::<String>(scid_id).unwrap_or_default());
+
+    row(
+        ui,
+        "Trackers (Trakt & Simkl)",
+        "Two-way watch history, resume points, and watchlist sync. Never active in private sessions or kids profiles.",
+        |ui| {
+            if (snap.trackers.trakt_connected || snap.trackers.simkl_connected)
+                && theme::Btn::new(
+                    &icons::with_label(Icon::RefreshCw, "Sync now"),
+                    theme::Kind::Secondary,
+                )
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::SyncTrackers));
+            }
+        },
+    );
+
+    // Trakt
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Trakt:").size(13.0).strong());
+        if snap.trackers.trakt_connected {
+            chip(ui, "Connected", GOOD);
+            if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::DisconnectTrakt));
+            }
+        } else if let Some((code, url)) = &snap.trackers.trakt_code {
+            ui.label(
+                RichText::new(format!("Code: {code}"))
+                    .size(13.5)
+                    .strong()
+                    .color(ACCENT),
+            );
+            ui.hyperlink_to("Open Trakt", url);
+            if theme::Btn::new("I entered the code", theme::Kind::Primary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::PollTraktAuth));
+            }
+        } else {
+            sized_field(
+                ui,
+                &mut trakt_cid,
+                "Trakt Client ID (optional)",
+                false,
+                180.0,
+            );
+            sized_field(ui, &mut trakt_sec, "Client Secret (optional)", true, 160.0);
+            if theme::Btn::new("Connect Trakt", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::StartTraktAuth {
+                    client_id: trakt_cid.clone(),
+                    client_secret: trakt_sec.clone(),
+                }));
+            }
+        }
+    });
+    if let Some((code, url)) = &snap.trackers.trakt_code {
+        paint_qr_code(ui, &format!("{url}?code={code}"));
+    }
+
+    ui.add_space(6.0);
+    // Simkl
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Simkl:").size(13.0).strong());
+        if snap.trackers.simkl_connected {
+            chip(ui, "Connected", GOOD);
+            if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::DisconnectSimkl));
+            }
+        } else if let Some((code, url)) = &snap.trackers.simkl_code {
+            ui.label(
+                RichText::new(format!("PIN: {code}"))
+                    .size(13.5)
+                    .strong()
+                    .color(ACCENT),
+            );
+            ui.hyperlink_to("Open Simkl", url);
+            if theme::Btn::new("I entered the PIN", theme::Kind::Primary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::PollSimklAuth));
+            }
+        } else {
+            sized_field(
+                ui,
+                &mut simkl_cid,
+                "Simkl Client ID (optional)",
+                false,
+                190.0,
+            );
+            if theme::Btn::new("Connect Simkl", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::StartSimklAuth {
+                    client_id: simkl_cid.clone(),
+                }));
+            }
+        }
+    });
+
+    if let Some(status) = &snap.trackers.status {
+        ui.add_space(4.0);
+        ui.label(RichText::new(status).size(12.0).color(MUTED));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(cid_id, trakt_cid);
+        d.insert_temp(csec_id, trakt_sec);
+        d.insert_temp(scid_id, simkl_cid);
+    });
+    ui.add_space(10.0);
+}
+
+fn paint_qr_code(ui: &mut Ui, data: &str) {
+    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+        return;
+    };
+    let width = code.width();
+    let module = 3.0_f32;
+    let pad = 6.0_f32;
+    let total = (width as f32).mul_add(module, pad * 2.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(total, total), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, Color32::WHITE);
+    for y in 0..width {
+        for x in 0..width {
+            if code[(x, y)] == qrcode::Color::Dark {
+                let min = pos2(
+                    (x as f32).mul_add(module, rect.left() + pad),
+                    (y as f32).mul_add(module, rect.top() + pad),
+                );
+                painter.rect_filled(
+                    egui::Rect::from_min_size(min, vec2(module, module)),
+                    0.0,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+}
+
 fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
     use torrent::debrid::Service;
     row(

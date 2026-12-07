@@ -203,6 +203,28 @@ pub enum Command {
     },
     /// Remove a `WebDAV` share by id.
     RemoveWebDavShare(String),
+    /// Start Trakt device OAuth.
+    StartTraktAuth {
+        /// Optional user-supplied client id.
+        client_id: String,
+        /// Optional user-supplied client secret.
+        client_secret: String,
+    },
+    /// Poll Trakt device token once.
+    PollTraktAuth,
+    /// Disconnect Trakt.
+    DisconnectTrakt,
+    /// Start Simkl PIN OAuth.
+    StartSimklAuth {
+        /// Optional user-supplied client id.
+        client_id: String,
+    },
+    /// Poll Simkl PIN once.
+    PollSimklAuth,
+    /// Disconnect Simkl.
+    DisconnectSimkl,
+    /// Sync connected Trakt / Simkl trackers now.
+    SyncTrackers,
     /// Play one of the viewer's own files.
     PlayFile {
         /// Title id.
@@ -922,6 +944,23 @@ pub struct FolderView {
     pub connected: bool,
 }
 
+/// Status of Trakt and Simkl tracker connections.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackersView {
+    /// Whether Trakt is connected.
+    pub trakt_connected: bool,
+    /// Whether Simkl is connected.
+    pub simkl_connected: bool,
+    /// Pending Trakt `(user_code, verification_url)`.
+    pub trakt_code: Option<(String, String)>,
+    /// Pending Simkl `(user_code, verification_url)`.
+    pub simkl_code: Option<(String, String)>,
+    /// Calm status or error message.
+    pub status: Option<String>,
+    /// True while a tracker request is in flight.
+    pub busy: bool,
+}
+
 /// Status of a one-click Stremio account or add-ons import.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StremioImportView {
@@ -1030,6 +1069,8 @@ pub struct Snapshot {
     pub servers_busy: bool,
     /// Status message from the last media server connect/sync.
     pub servers_message: Option<String>,
+    /// Trakt & Simkl tracker sync status.
+    pub trackers: TrackersView,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1410,6 +1451,7 @@ impl Controller {
             stremio_import: self.stremio_import.clone(),
             servers_busy: self.servers_busy,
             servers_message: self.servers_message.clone(),
+            trackers: self.trackers_view(),
         });
     }
 

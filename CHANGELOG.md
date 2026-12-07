@@ -58,6 +58,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Watch-history log:** Sajilo now records completed and stopped playback
   sessions in `Library.history` (capped at 50,000 entries, and skipped during
   private sessions).
+- **Trakt & Simkl two-way sync:** connect Trakt (device OAuth with QR code,
+  dynamic `/users/settings` limits, and HTTP 420/429 handling) and Simkl (PIN
+  OAuth with `/sync/activities`-gated sync) in Settings → Sources.
 
 ## [0.3.0] - 2026-12-07
 

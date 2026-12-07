@@ -128,6 +128,12 @@ pub struct Settings {
     /// Configured `WebDAV` network shares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webdav_shares: Vec<crate::webdav::WebDavShare>,
+    /// Trakt OAuth and sync state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trakt: Option<crate::trackers::TraktAuth>,
+    /// Simkl OAuth and sync state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simkl: Option<crate::trackers::SimklAuth>,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
@@ -248,6 +254,8 @@ impl Default for Settings {
             debrid_accounts: Vec::new(),
             servers: Vec::new(),
             webdav_shares: Vec::new(),
+            trakt: None,
+            simkl: None,
             check_updates: true,
             indexers: Vec::new(),
             folders: Vec::new(),
