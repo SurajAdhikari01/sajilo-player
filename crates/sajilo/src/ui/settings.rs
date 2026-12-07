@@ -285,6 +285,37 @@ pub fn show(
                         });
                         divider(ui);
                         update_row(ui, updater);
+                    });
+                    section(ui, width, Icon::Info, "About", |ui| {
+                        row(
+                            ui,
+                            "Diagnostics & logs",
+                            "Crash reports and runtime logs are saved locally in your data folder.",
+                            |ui| {
+                                if theme::Btn::new(
+                                    &icons::with_label(Icon::FolderOpen, "Open log folder"),
+                                    theme::Kind::Secondary,
+                                )
+                                .size(theme::Size::Small)
+                                .show(ui)
+                                .clicked()
+                                {
+                                    crate::logging::open_log_folder();
+                                }
+                                if theme::Btn::new(
+                                    &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
+                                    theme::Kind::Secondary,
+                                )
+                                .size(theme::Size::Small)
+                                .show(ui)
+                                .clicked()
+                                {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        crate::logging::crash_report_url(),
+                                    ));
+                                }
+                            },
+                        );
                         divider(ui);
                         row(
                             ui,

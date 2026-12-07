@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Crash & rolling file logging:** panics now write a sanitized report with
+  backtrace to `crash.log`, runtime logs rotate at ~5 MB in `sajilo.log`, and
+  Settings → Advanced → About includes **Open log folder** and **Report crash on
+  GitHub** buttons.
+
 ## [0.3.0] - 2026-12-07
 
 ### Changed

@@ -23,7 +23,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 
 | ID | Item | Version | Status |
 |---|---|---|---|
-| W0 | Crash log file for release builds (needed to diagnose W3) | 0.4.1 | todo |
+| W0 | Crash log file for release builds (needed to diagnose W3) | 0.4.1 | done |
 | W1 | Windows: posters and thumbnails never load | 0.4.1 | todo |
 | W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | todo |
 | W3 | Windows: hovering ✕ at top of Home/Library crashes | 0.4.1 | todo |
@@ -607,3 +607,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | Date | Agent | What changed |
 |---|---|---|
 | 2026-12-07 | Claude Opus 5.5 | Wrote this handoff: inventory, architecture, Windows bug leads, specs for 0.4–0.11. Verified that alass is GPL-3.0; librqbit interface binding is unconfirmed. |
+| 2026-12-07 | Gemini | W0: Added `logging.rs` (panic hook -> `crash.log` with secret redaction, rolling 5 MB `sajilo.log`, Settings -> Advanced -> About buttons). |

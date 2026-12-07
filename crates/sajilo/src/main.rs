@@ -13,6 +13,7 @@
 
 mod app_icon;
 mod artwork;
+mod logging;
 mod media_controls;
 mod preview;
 mod single_instance;
@@ -31,7 +32,6 @@ use clap::Parser;
 use tokio::sync::{mpsc, watch};
 use torrent::controller::{self, Command, Snapshot};
 use torrent::player::Player;
-use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -79,16 +79,11 @@ fn migrate_old_data_dir(data_dir: &std::path::Path) {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,librqbit=warn")),
-        )
-        .init();
     let args = Args::parse();
     torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
+    logging::init(&data_dir);
     // A second launch hands its links to the copy already open and exits.
     let inbox = match single_instance::claim(&data_dir, &single_instance::absolute_args(&args.add))
     {
