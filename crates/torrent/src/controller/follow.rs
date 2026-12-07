@@ -32,7 +32,8 @@ impl Controller {
                 .find(|t| {
                     t.follow
                         && t.kind == TitleKind::Series
-                        && now.saturating_sub(t.checked_at) >= REFRESH_EVERY_SECS
+                        && (now.saturating_sub(t.checked_at) >= REFRESH_EVERY_SECS
+                            || !self.timed.contains(&t.id))
                 })
                 .cloned();
             if let Some(title) = due {
@@ -57,6 +58,7 @@ impl Controller {
     fn refresh_followed(&mut self, title: crate::library::Title) {
         tracing::info!(title = %title.name, "refreshing a followed series");
         self.refreshing = Some(title.id.clone());
+        self.timed.insert(title.id.clone());
         let key = crate::metadata::tmdb_key(&self.library.settings.tmdb_api_key);
         let (tx, addons, id) = (
             self.catalog_tx.clone(),
@@ -64,9 +66,18 @@ impl Controller {
             title.id.clone(),
         );
         tokio::spawn(async move {
-            let found = crate::discovery::details(title, key, addons)
-                .await
-                .map(Box::new);
+            let mut found = crate::discovery::details(title, key, addons).await;
+            // Air times to the minute, for the calendar; TMDB has only dates.
+            if let Ok(title) = &mut found
+                && let Some(imdb) = title.imdb_id.clone()
+                && let Some(meta) = title.metadata.as_mut()
+            {
+                match crate::metadata::tvmaze_airstamps(&imdb).await {
+                    Ok(stamps) => crate::metadata::apply_airstamps(&mut meta.episodes, &stamps),
+                    Err(e) => tracing::debug!(error = format!("{e:#}"), "no TVmaze air times"),
+                }
+            }
+            let found = found.map(Box::new);
             let _closed_receiver_is_fine = tx.send(CatalogReply::FollowRefresh(id, found)).await;
         });
     }
@@ -141,6 +152,12 @@ impl Controller {
             .and_then(|d| d.binge.clone());
         for key in wanted {
             tracing::info!(title = %title.name, episode = %key, "looking for a followed episode");
+            if self.library.settings.notify_new_episode {
+                crate::notify::send(
+                    "New episode",
+                    &format!("{} {} is out", title.name, episode_label(&key)),
+                );
+            }
             self.grab_tried
                 .insert((title_id.to_owned(), key.clone()), Instant::now());
             self.fetch_ahead(&title, key, binge.clone(), true);
@@ -164,7 +181,12 @@ impl Controller {
                 .map(|(_, key)| key)
                 .collect();
             for episode in &meta.episodes {
-                let Some(day) = episode.aired.as_deref().and_then(crate::calendar::day_of) else {
+                let local = episode.airstamp.and_then(crate::calendar::local_time);
+                let Some(day) = local
+                    .as_ref()
+                    .map(|(day, _)| *day)
+                    .or_else(|| episode.aired.as_deref().and_then(crate::calendar::day_of))
+                else {
                     continue;
                 };
                 if episode.season == 0
@@ -187,7 +209,10 @@ impl Controller {
                         .filter(|n| !n.is_empty() && !super::is_placeholder_name(n)),
                     day,
                     when: crate::calendar::label(day, today),
-                    aired: day <= today,
+                    aired: episode.airstamp.map_or(day <= today, |stamp| {
+                        stamp <= i64::try_from(now_secs()).unwrap_or(i64::MAX)
+                    }),
+                    time: local.map(|(_, time)| time),
                     have: held.contains(&key),
                     watched: title.progress.get(&key).is_some_and(|p| p.watched),
                     key,

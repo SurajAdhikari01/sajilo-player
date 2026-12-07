@@ -27,9 +27,14 @@ impl Controller {
                 title.and_then(|t| t.preferred_subtitle_lang.as_ref()),
                 &settings.subtitle_languages,
             ),
-            pick(
-                title.and_then(|t| t.preferred_audio_lang.as_ref()),
-                &settings.audio_languages,
+            title.and_then(|t| t.anime_audio).map_or_else(
+                || {
+                    pick(
+                        title.and_then(|t| t.preferred_audio_lang.as_ref()),
+                        &settings.audio_languages,
+                    )
+                },
+                |audio| audio.audio_languages(&settings.audio_languages),
             ),
         )
     }
@@ -47,6 +52,18 @@ impl Controller {
         crate::indexer::guard::check(&parsed, allow_local)
             .await
             .map_err(|e| anyhow::anyhow!("won't open that stream: {e}"))?;
+        self.load_direct(title, video_key, url)
+    }
+
+    /// Plays `target` (a checked link, or one of the viewer's own files) as
+    /// `video_key` of `title`, from where it was left.
+    pub(super) fn load_direct(
+        &mut self,
+        title: &crate::library::Title,
+        video_key: &str,
+        target: &str,
+    ) -> anyhow::Result<()> {
+        let url = target;
         let Some(player) = &self.player else {
             anyhow::bail!("the video player didn't start; check that mpv is installed");
         };
@@ -73,8 +90,10 @@ impl Controller {
         self.playing_live = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.playing_direct_url = Some(url.to_owned());
+        self.play_started_at = Some(Instant::now());
         self.refresh_lan_watch();
         self.apply_subtitle_style();
+        self.apply_video_settings();
         self.position_trusted = false;
         self.forget_file();
         self.streams.message = None;
@@ -100,10 +119,11 @@ impl Controller {
             return;
         }
         let trusted = self.position_trusted;
+        let is_private = self.private.is_some();
         let Some(title) = self.library.title_mut(&title_id) else {
             return;
         };
-        let progress = title.progress.entry(key).or_default();
+        let progress = title.progress.entry(key.clone()).or_default();
         match *event {
             PlayerEvent::Position { secs } if trusted => {
                 progress.record_position(secs, now_secs());
@@ -118,7 +138,38 @@ impl Controller {
                 progress.position_secs = 0.0;
                 progress.last_watched_at = now_secs();
                 self.playing_direct = None;
+                let secs_watched = self
+                    .play_started_at
+                    .take()
+                    .map_or(0, |s| s.elapsed().as_secs());
+                self.library.record_watch_event(
+                    crate::library::WatchEvent {
+                        title: title_id.clone(),
+                        key: key.clone(),
+                        at: now_secs(),
+                        secs_watched,
+                        finished: true,
+                    },
+                    is_private,
+                );
+                self.anime_record_finished(&title_id, &key);
                 self.dirty = true;
+            }
+            PlayerEvent::Closed => {
+                self.playing_direct = None;
+                if let Some(started) = self.play_started_at.take() {
+                    self.library.record_watch_event(
+                        crate::library::WatchEvent {
+                            title: title_id,
+                            key,
+                            at: now_secs(),
+                            secs_watched: started.elapsed().as_secs(),
+                            finished: false,
+                        },
+                        is_private,
+                    );
+                    self.dirty = true;
+                }
             }
             _ => {}
         }
@@ -152,26 +203,30 @@ impl Controller {
             self.leave_playing();
         }
         let Some((show, file_id)) = self.playing.clone() else {
+            let ended = self
+                .playing_direct
+                .clone()
+                .filter(|_| matches!(event, PlayerEvent::Finished));
             if !self.handle_live_player(&event) {
                 self.handle_direct_player(&event);
             }
+            // One of the viewer's own episodes ended: the next one plays too.
+            if let Some((title, key)) = ended
+                && self.library.settings.autoplay_next
+                && let Some(next) = self.next_file(&title, &key)
+            {
+                self.play_file(&title, &next)?;
+            }
             return Ok(());
         };
-        if let Some((m_show, m_file, m)) = self.measurement.as_mut()
-            && *m_show == show
-            && *m_file == file_id
-        {
-            match event {
-                PlayerEvent::Started => m.on_started(Instant::now()),
-                PlayerEvent::Position { secs } => m.on_position(secs),
-                PlayerEvent::Buffering { stalled } => m.on_buffering(stalled, Instant::now()),
-                _ => {}
-            }
-        }
+        self.update_measurement(&show, file_id, &event);
         match event {
             PlayerEvent::Started => {
                 self.position_trusted = true;
                 self.mid_stall_since = None;
+                if self.play_started_at.is_none() {
+                    self.play_started_at = Some(Instant::now());
+                }
                 self.mark_loading_ready();
                 if let Some(seek_to) = self.pending_seek_after_start.take()
                     && let Some(player) = &self.player
@@ -204,8 +259,12 @@ impl Controller {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;
                 self.dirty = true;
             }
-            PlayerEvent::Finished => self.on_finished(&show, file_id).await?,
+            PlayerEvent::Finished => {
+                self.record_torrent_history(&show, file_id, true);
+                self.on_finished(&show, file_id).await?;
+            }
             PlayerEvent::Closed => {
+                self.record_torrent_history(&show, file_id, false);
                 self.finish_measurement();
                 self.playing = None;
                 self.save();
@@ -244,6 +303,48 @@ impl Controller {
             .unwrap_or_default()
     }
 
+    fn update_measurement(&mut self, show: &str, file_id: usize, event: &PlayerEvent) {
+        if let Some((m_show, m_file, m)) = self.measurement.as_mut()
+            && m_show == show
+            && *m_file == file_id
+        {
+            match event {
+                PlayerEvent::Started => m.on_started(Instant::now()),
+                PlayerEvent::Position { secs } => m.on_position(*secs),
+                PlayerEvent::Buffering { stalled } => m.on_buffering(*stalled, Instant::now()),
+                _ => {}
+            }
+        }
+    }
+
+    fn record_torrent_history(&mut self, show: &str, file_id: usize, finished: bool) {
+        let Some(started) = self.play_started_at.take() else {
+            return;
+        };
+        let Some((title, key)) = self
+            .library
+            .download(show)
+            .map(|d| (d.title_id.clone(), d.video_key(file_id)))
+        else {
+            return;
+        };
+        let is_private = self.private.is_some();
+        self.library.record_watch_event(
+            crate::library::WatchEvent {
+                title: title.clone(),
+                key: key.clone(),
+                at: now_secs(),
+                secs_watched: started.elapsed().as_secs(),
+                finished,
+            },
+            is_private,
+        );
+        if finished {
+            self.anime_record_finished(&title, &key);
+        }
+        self.dirty = true;
+    }
+
     /// Leaving what is playing (another video, Stop, or the player closing): it
     /// counts as watched when it was left in its end credits.
     pub(super) fn leave_playing(&mut self) {
@@ -275,6 +376,22 @@ impl Controller {
     }
 
     /// Starting `file_id` of `show` leaves whatever else was playing.
+    /// Saves where the viewer was and stops whatever plays.
+    pub(super) fn stop_playing(&mut self) -> anyhow::Result<()> {
+        self.leave_playing();
+        self.pending_seek_after_start = None;
+        self.mid_stall_since = None;
+        if let Some(player) = &self.player {
+            player.stop()?;
+        }
+        self.playing = None;
+        self.playing_direct = None;
+        self.playing_live = None;
+        self.playing_direct_url = None;
+        self.refresh_lan_watch();
+        Ok(())
+    }
+
     fn leave_playing_for(&mut self, show: &str, file_id: usize) {
         if self
             .playing
@@ -294,6 +411,11 @@ impl Controller {
         entry.position_secs = 0.0;
         entry.last_watched_at = now_secs();
         self.dirty = true;
+        if self.library.settings.autoplay_next
+            && let Some(title) = self.shuffling_show(show)
+        {
+            return self.shuffle(&title).await;
+        }
         let next = self
             .loaded
             .get(show)
@@ -319,13 +441,46 @@ impl Controller {
     /// Styles subtitles for what is playing: its title's own style, else the
     /// default one.
     pub(super) fn apply_subtitle_style(&self) {
-        let style = self
-            .library
-            .subtitle_style_for(self.playing_title_id().as_deref());
+        let id = self.playing_title_id();
+        let mut style = self.library.subtitle_style_for(id.as_deref());
+        // Anime subtitles are typeset (signs, karaoke): keep their own look
+        // unless the show has a style of its own.
+        if self.playing_is_anime()
+            && id
+                .and_then(|id| self.library.title(&id))
+                .is_some_and(|t| t.subtitle_style.is_none())
+        {
+            style.native_ass = true;
+        }
         if let Some(player) = &self.player
             && let Err(e) = player.style_subtitles(&style)
         {
             tracing::warn!(error = format!("{e:#}"), "styling subtitles");
+        }
+    }
+
+    /// Applies the active MIT shader preset and Smooth Motion settings to `mpv`.
+    pub(super) fn apply_video_settings(&self) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        let settings = &self.library.settings;
+        let preset = if settings.shader_preset == crate::player::ShaderPreset::Off
+            && settings.anime_upscale
+            && self.playing_is_anime()
+        {
+            crate::player::ShaderPreset::Anime
+        } else {
+            settings.shader_preset
+        };
+        if let Err(e) = player.set_shader_preset(preset, &self.shaders_dir) {
+            tracing::warn!(error = format!("{e:#}"), "applying shader preset");
+        }
+        if let Err(e) = player.set_smooth_motion(
+            self.library.settings.smooth_motion,
+            self.library.settings.smooth_motion_interpolation,
+        ) {
+            tracing::warn!(error = format!("{e:#}"), "applying smooth motion");
         }
     }
 
@@ -511,6 +666,8 @@ impl Controller {
         }
         self.unwatch_unless(show, file_id);
         self.leave_playing_for(show, file_id);
+        // Playing another title ends a shuffle; shuffle() sets it again after.
+        self.shuffling = None;
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
@@ -596,6 +753,7 @@ impl Controller {
 
         let (subtitles, audio) = self.languages_for(self.library.title_of(show));
         self.apply_subtitle_style();
+        self.apply_video_settings();
         if let Some(player) = &self.player {
             let languages = Languages {
                 subtitles: &subtitles,

@@ -21,3 +21,7 @@ episodes and deleting watched ones.
 
 - Run: `cargo run -p sajilo` (needs `brew install mpv`)
 - Check: `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+## Handoff
+
+The plan, status board and specs live in `docs/HANDOFF.md`; keep it updated.

@@ -13,6 +13,7 @@
 
 mod app_icon;
 mod artwork;
+mod logging;
 mod media_controls;
 mod preview;
 mod single_instance;
@@ -31,7 +32,6 @@ use clap::Parser;
 use tokio::sync::{mpsc, watch};
 use torrent::controller::{self, Command, Snapshot};
 use torrent::player::Player;
-use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -39,6 +39,9 @@ struct Args {
     /// Folder for the library and saved `.torrent` files.
     #[arg(long, env = "SAJILO_DATA_DIR")]
     data_dir: Option<PathBuf>,
+    /// Run a headless startup and artwork self-test and exit.
+    #[arg(long)]
+    self_test: bool,
     /// Magnet links or `.torrent` files to add on start.
     add: Vec<String>,
 }
@@ -79,16 +82,14 @@ fn migrate_old_data_dir(data_dir: &std::path::Path) {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,librqbit=warn")),
-        )
-        .init();
     let args = Args::parse();
     torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
+    logging::init(&data_dir);
+    if args.self_test {
+        return run_self_test();
+    }
     // A second launch hands its links to the copy already open and exits.
     let inbox = match single_instance::claim(&data_dir, &single_instance::absolute_args(&args.add))
     {
@@ -126,6 +127,7 @@ fn main() -> anyhow::Result<()> {
         tracing::error!(error = e, "video player unavailable");
     }
     let mpv = player.as_ref().ok().map(Player::mpv);
+    let player_state = player.as_ref().ok().map(Player::state);
     if let Some(mpv) = mpv {
         sleep_guard::start(mpv);
     }
@@ -160,12 +162,13 @@ fn main() -> anyhow::Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    let runtime_handle = runtime.handle().clone();
     eframe::run_native(
         "Sajilo",
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            artwork::install(&cc.egui_ctx, artwork_dir);
+            artwork::install(&cc.egui_ctx, artwork_dir, runtime_handle);
             ui::icons::install(&cc.egui_ctx);
             ui::theme::apply(&cc.egui_ctx, false);
             inbox.attach(&cc.egui_ctx);
@@ -184,6 +187,7 @@ fn main() -> anyhow::Result<()> {
                 commands,
                 snapshot_rx,
                 mpv,
+                player_state,
                 video,
                 preview,
                 Some(inbox),
@@ -204,4 +208,43 @@ fn main() -> anyhow::Result<()> {
     }
     runtime.shutdown_timeout(Duration::from_millis(500));
     Ok(())
+}
+
+/// Verifies artwork URI formatting, local file reading, image decoding, and log
+/// secret redaction without opening a window (used in CI).
+fn run_self_test() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("sajilo-self-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).context("creating self-test dir")?;
+    let result = (|| -> anyhow::Result<()> {
+        // 1x1 transparent PNG.
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let img_path = dir.join("poster.png");
+        std::fs::write(&img_path, PNG_1X1).context("writing self-test image")?;
+        let uri = artwork::file_uri(&img_path);
+        let fs_path = uri
+            .strip_prefix("file://")
+            .context("file_uri missing file:// prefix")?;
+        let bytes = std::fs::read(fs_path)
+            .with_context(|| format!("reading artwork file URI {uri} ({fs_path})"))?;
+        let decoded = image::load_from_memory(&bytes).context("decoding self-test PNG")?;
+        anyhow::ensure!(
+            decoded.width() == 1 && decoded.height() == 1,
+            "unexpected self-test image size"
+        );
+        let redacted = logging::sanitize_secrets("api_key=secret_token_123");
+        anyhow::ensure!(
+            !redacted.contains("secret_token_123"),
+            "secret not redacted"
+        );
+        println!("self-test: ok ({uri})");
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
 }

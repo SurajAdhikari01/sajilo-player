@@ -90,6 +90,7 @@ impl Controller {
             year: title.metadata.as_ref().and_then(|m| m.year),
             imdb_id,
             episode: crate::library::parse_episode_key(video_key),
+            anime: super::anime::release_aliases(title, video_key),
         };
         let video_id = target.video_id().unwrap_or_default();
         let addons = addon_targets(
@@ -119,6 +120,8 @@ impl Controller {
             .title(&request.title.id)
             .cloned()
             .unwrap_or(request.title);
+        // A link found now helps the next search (names releases go by).
+        self.ensure_anime_link_for(&title.id);
         let Search {
             target,
             addons,
@@ -144,6 +147,17 @@ impl Controller {
                 video_key: request.video_key.clone(),
                 auto_play: true,
             };
+            // Another video still playing would go on under the loading
+            // screen, sound and all, and its frames would end it early.
+            let other_playing = self.playing.is_some()
+                || self.playing_live.is_some()
+                || self
+                    .playing_direct
+                    .as_ref()
+                    .is_some_and(|(t, k)| *t != title.id || *k != request.video_key);
+            if other_playing {
+                self.stop_playing()?;
+            }
             self.begin_loading_state(&req);
             if self.try_promote_prewarm(&req).await? {
                 self.auto_play = None;
@@ -245,20 +259,26 @@ impl Controller {
                     binge_group: None,
                     rejected: None,
                     blocked: None,
+                    why_won: None,
                 })
             })
             .collect()
     }
 
     /// Sorts `candidates` for `video_key` of title `title_id` by the title's
-    /// quality profile, with its blocked releases last.
+    /// quality profile, deduplicating when `rules.dedupe` is enabled, with
+    /// blocked releases last.
     pub(super) fn rank_streams(
         &self,
         title_id: &str,
         video_key: &str,
-        candidates: &mut [crate::streams::Candidate],
+        candidates: &mut Vec<crate::streams::Candidate>,
     ) {
-        crate::streams::rank(candidates, &self.library.profile_for(title_id));
+        let profile = self.library.profile_for(title_id);
+        if profile.rules.dedupe {
+            crate::streams::dedupe(candidates);
+        }
+        crate::streams::rank(candidates, &profile);
         crate::streams::mark_blocked(candidates, |c| {
             self.library
                 .blocked(title_id, video_key, &c.key())
@@ -313,6 +333,12 @@ impl Controller {
                 };
                 self.streams.message = Some("Loading the torrent…".to_owned());
                 self.fetch_torrent(infohash, link, target).await
+            }
+            // Played through TorBox in the race; never fetched directly.
+            crate::streams::Source::Usenet { .. } => {
+                self.streams.message =
+                    Some("Usenet releases play through a TorBox account.".to_owned());
+                Ok(())
             }
         }
     }
@@ -624,7 +650,14 @@ impl Controller {
         let done = self.streams_pending == 0;
         let mut candidates = std::mem::take(&mut self.streams.candidates);
         candidates.extend(self.local_candidates(title_id, video_key));
-        candidates.extend(found.candidates);
+        // Usenet releases play only through TorBox.
+        let torbox = self.torbox_token().is_some();
+        candidates.extend(
+            found
+                .candidates
+                .into_iter()
+                .filter(|c| torbox || !matches!(c.source, crate::streams::Source::Usenet { .. })),
+        );
         let mut candidates = crate::streams::merge(candidates);
         self.rank_streams(title_id, video_key, &mut candidates);
         self.streams.candidates = candidates;

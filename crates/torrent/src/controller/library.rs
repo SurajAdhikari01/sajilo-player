@@ -271,6 +271,9 @@ impl Controller {
     }
 
     pub(super) async fn apply_all_plans(&mut self) -> anyhow::Result<()> {
+        if self.vpn_state == crate::planner::VpnState::PausedByVpn {
+            return Ok(());
+        }
         let ids: Vec<String> = self.loaded.keys().cloned().collect();
         let mut first_error = None;
         for id in ids {
@@ -360,18 +363,98 @@ impl Controller {
                 (done + have.min(v.len), total + v.len)
             });
         self.planned.insert(show_id.to_owned(), planned);
-        // Paused by the viewer, or waiting its turn in the queue.
-        if !self.queue_runs(show_id) {
+        // Paused by the viewer, waiting its turn in the queue, blocked by the
+        // free-space guard, or outside the download schedule / on a metered link.
+        let remaining = planned.1.saturating_sub(planned.0);
+        if !self.queue_runs(show_id)
+            || (playing.is_none()
+                && (!self.background_download_allowed()
+                    || !planner::has_free_space(
+                        self.free_space,
+                        self.library.settings.min_free_gb,
+                        remaining,
+                    )))
+        {
             download.clear();
         }
         self.engine.select_files(&handle, &download).await?;
-        for file_id in plan.delete {
-            Engine::delete_file(&handle, file_id).await?;
-            tracing::info!(show = show_id, file_id, "deleted watched episode");
+        self.enforce_seeding_policy(
+            show_id,
+            &handle,
+            &transfer,
+            remaining,
+            planned.1,
+            playing.is_some(),
+        )
+        .await?;
+        self.delete_planned_files(show_id, &handle, &transfer, &plan.delete)
+            .await
+    }
+
+    async fn delete_planned_files(
+        &mut self,
+        show_id: &str,
+        handle: &TorrentHandle,
+        transfer: &crate::engine::TransferStats,
+        delete: &BTreeSet<usize>,
+    ) -> anyhow::Result<()> {
+        for &file_id in delete {
+            let freed = transfer.file_progress.get(file_id).copied().unwrap_or(0);
+            Engine::delete_file(handle, file_id).await?;
+            tracing::info!(show = show_id, file_id, freed, "deleted watched episode");
             if let Some(download) = self.library.download_mut(show_id) {
                 download.deleted.insert(file_id);
             }
+            self.library.bytes_freed = self.library.bytes_freed.saturating_add(freed);
             self.dirty = true;
+        }
+        Ok(())
+    }
+
+    fn background_download_allowed(&self) -> bool {
+        planner::can_background_download(
+            self.library.settings.download_schedule,
+            super::downloads::current_local_hour(),
+            self.library.settings.pause_on_metered,
+            self.metered_connection,
+        )
+    }
+
+    async fn enforce_seeding_policy(
+        &mut self,
+        show_id: &str,
+        handle: &TorrentHandle,
+        transfer: &crate::engine::TransferStats,
+        remaining: u64,
+        planned_total: u64,
+        is_playing: bool,
+    ) -> anyhow::Result<()> {
+        let now = now_secs();
+        if remaining == 0
+            && planned_total > 0
+            && let Some(dl) = self.library.download_mut(show_id)
+            && dl.completed_at.is_none()
+        {
+            dl.completed_at = Some(now);
+            self.dirty = true;
+        }
+        let completed_at = self
+            .library
+            .download(show_id)
+            .and_then(|d| d.completed_at.or(Some(d.added_at)))
+            .unwrap_or(now);
+        let seeded_secs = now.saturating_sub(completed_at);
+        if !is_playing
+            && !handle.is_paused()
+            && planner::should_stop_seeding(
+                self.library.settings.seeding_policy,
+                transfer.finished && remaining == 0,
+                transfer.uploaded_bytes,
+                transfer.downloaded_bytes,
+                seeded_secs,
+            )
+        {
+            self.engine.pause(handle).await?;
         }
         Ok(())
     }
@@ -580,7 +663,8 @@ impl Controller {
             .map(str::to_owned)
             .collect();
         for id in gone {
-            tracing::info!(download = %id, "cache over its limit; deleting the least recently used download");
+            let freed = self.bytes_on_disk(&id);
+            tracing::info!(download = %id, freed, "cache over its limit; deleting the least recently used download");
             if let Some(loaded) = self.loaded.remove(&id) {
                 self.engine.remove(&loaded.handle, true).await?;
             }
@@ -589,6 +673,7 @@ impl Controller {
             {
                 remove_saved_torrent(&download.source).await;
             }
+            self.library.bytes_freed = self.library.bytes_freed.saturating_add(freed);
             self.dirty = true;
         }
         Ok(())

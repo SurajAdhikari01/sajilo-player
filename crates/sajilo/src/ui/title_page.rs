@@ -61,12 +61,12 @@ pub fn show(
     ui.add_space(12.0);
     // While playing, the episode column beside the video lists them.
     if show.is_series && !playing {
-        episodes(ui, show, season, thumbs, actions);
+        episodes(ui, snap, show, season, thumbs, actions);
     } else if !show.is_series
         && !playing
         && let Some(ep) = show.episodes.first()
     {
-        movie_file(ui, show, ep, thumbs, actions);
+        movie_file(ui, snap, show, ep, thumbs, actions);
     }
     other_streams(ui, snap, show, actions);
     ui.add_space(28.0);
@@ -499,6 +499,7 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
 
 fn episodes(
     ui: &mut Ui,
+    snap: &Snapshot,
     show: &ShowView,
     season: &mut Option<u32>,
     thumbs: &Thumbnailer,
@@ -521,7 +522,7 @@ fn episodes(
     }
     let up_next = theme::next_episode(show).map(|e| e.file_id);
     episode_tile::grid(ui, &in_season, |ui, ep, width| {
-        let tile = tile_for(ui, show, ep, up_next == Some(ep.file_id), thumbs);
+        let tile = tile_for(ui, snap, show, ep, up_next == Some(ep.file_id), thumbs);
         episode_clicked(show, ep, episode_tile::show(ui, &tile, width), actions);
     });
 }
@@ -606,6 +607,7 @@ pub fn season_header(
 /// How a tile shows one of the torrent's episodes.
 fn tile_for<'a>(
     ui: &Ui,
+    snap: &Snapshot,
     show: &'a ShowView,
     ep: &'a EpisodeView,
     up_next: bool,
@@ -616,7 +618,7 @@ fn tile_for<'a>(
         start_downloaded(&ep.pieces)
             .then(|| thumbs.request(&ep.stream_url, STILL_AT_SECS, ui.ctx()))
             .flatten()
-            .map(|path| format!("file://{}", path.display()))
+            .map(|path| crate::artwork::file_uri(&path))
     });
     let mut details = Vec::new();
     if ep.playing || (ep.position_secs > 15.0 && !ep.watched && ep.duration_secs > 0.0) {
@@ -644,16 +646,22 @@ fn tile_for<'a>(
     } else {
         None
     };
-    let named = ep.title.is_some();
+    let spoiler_hidden =
+        show.is_series && !ep.watched && !ep.playing && snap.settings.spoiler_shield;
+    let named = ep.title.is_some() && !(spoiler_hidden && snap.settings.spoiler_hide_titles);
+    let fallback_name = ep
+        .episode
+        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
     episode_tile::Tile {
         still,
         artwork: show.backdrop_url.as_deref().or(show.poster_url.as_deref()),
         show: &show.title,
         number: ep.episode.filter(|_| named),
-        name: ep.title.clone().unwrap_or_else(|| {
-            ep.episode
-                .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"))
-        }),
+        name: if named {
+            ep.title.clone().unwrap_or(fallback_name)
+        } else {
+            fallback_name
+        },
         details,
         state,
         overview: ep.overview.as_deref(),
@@ -664,6 +672,7 @@ fn tile_for<'a>(
         selected: false,
         can_delete: !ep.deleted && ep.downloaded > 0 && !ep.playing,
         tip: None,
+        spoiler_hidden,
     }
 }
 
@@ -696,6 +705,7 @@ fn episode_clicked(
 /// For a movie: its file as one tile, with its download state and progress.
 fn movie_file(
     ui: &mut Ui,
+    snap: &Snapshot,
     show: &ShowView,
     ep: &EpisodeView,
     thumbs: &Thumbnailer,
@@ -708,7 +718,7 @@ fn movie_file(
     ui.add_space(14.0);
     let one = [ep];
     episode_tile::grid(ui, &one, |ui, ep, width| {
-        let tile = tile_for(ui, show, ep, false, thumbs);
+        let tile = tile_for(ui, snap, show, ep, false, thumbs);
         episode_clicked(
             show,
             ep,

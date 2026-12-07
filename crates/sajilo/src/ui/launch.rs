@@ -40,6 +40,8 @@ struct About {
     overview: String,
     /// `With A, B and C`.
     cast: String,
+    /// Previous episode recap when resuming after > 7 days (`label`, `overview`).
+    previously: Option<(String, String)>,
 }
 
 impl About {
@@ -84,10 +86,38 @@ impl About {
             [one] => format!("With {one}"),
             [rest @ .., last] => format!("With {} and {last}", rest.join(", ")),
         };
+        let previously = if torrent::planner::show_previously(
+            title.last_watched_at,
+            torrent::library::now_secs(),
+        ) {
+            torrent::library::parse_episode_key(video_key).and_then(|(s, e)| {
+                let eps = &meta?.episodes;
+                let idx = eps
+                    .iter()
+                    .position(|ep| ep.season == s && ep.episode == e)?;
+                let prev = idx.checked_sub(1).and_then(|i| eps.get(i))?;
+                let ov = prev.overview.trim();
+                if ov.is_empty() {
+                    return None;
+                }
+                let label = if prev.name.is_empty() {
+                    format!("Previously on S{:02}E{:02}", prev.season, prev.episode)
+                } else {
+                    format!(
+                        "Previously on S{:02}E{:02} · {}",
+                        prev.season, prev.episode, prev.name
+                    )
+                };
+                Some((label, ov.to_owned()))
+            })
+        } else {
+            None
+        };
         Self {
             facts: facts.join("  ·  "),
             overview,
             cast,
+            previously,
         }
     }
 
@@ -379,6 +409,25 @@ pub fn show_in_video_rect(
                 MUTED.gamma_multiply(shown(3.0)),
                 stack_w,
                 1,
+            ));
+        }
+        if let Some((prev_label, prev_overview)) = &about.previously
+            && rect.height() >= 460.0
+        {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(prev_label)
+                    .size(12.0)
+                    .strong()
+                    .color(ACCENT.gamma_multiply(shown(3.0))),
+            );
+            ui.add_space(2.0);
+            ui.label(wrapped(
+                prev_overview,
+                12.0,
+                MUTED.gamma_multiply(shown(3.0)),
+                stack_w,
+                2,
             ));
         }
 

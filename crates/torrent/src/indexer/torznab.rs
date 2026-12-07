@@ -247,6 +247,8 @@ impl ItemState {
             self.result.link = magnet;
         }
         let item = &mut self.result;
+        item.usenet = !item.link.starts_with("magnet:")
+            && (item.usenet || crate::usenet::is_nzb(&item.link, None));
         if let (Some(peers), Some(seeders)) = (self.peers, item.seeders) {
             item.leechers
                 .get_or_insert_with(|| peers.saturating_sub(seeders));
@@ -267,6 +269,13 @@ fn read_tag(tag: &BytesStart<'_>, item: Option<&mut ItemState>, page: &mut Page)
         ("response", _) => page.total = attr(tag, "total").and_then(|t| t.parse().ok()),
         ("enclosure", Some(state)) => {
             let item = &mut state.result;
+            let kind = attr(tag, "type");
+            if kind
+                .as_deref()
+                .is_some_and(|k| crate::usenet::is_nzb("", Some(k)))
+            {
+                item.usenet = true;
+            }
             if item.link.is_empty()
                 && let Some(url) = attr(tag, "url")
             {
@@ -373,6 +382,28 @@ mod tests {
     <item><title>No link</title></item>
   </channel>
 </rss>"#;
+
+    #[test]
+    fn marks_newznab_nzb_results_as_usenet() -> anyhow::Result<()> {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+  <channel>
+    <item>
+      <title>Show.S01E01.1080p.WEB.H264-GRP</title>
+      <link>https://nzb.example/api?t=get&amp;id=abc</link>
+      <enclosure url="https://nzb.example/api?t=get&amp;id=abc" length="1500000000" type="application/x-nzb" />
+      <newznab:attr name="size" value="1500000000" />
+    </item>
+  </channel>
+</rss>"#;
+        let page = parse_feed(feed, "Newznab")?;
+        let nzb = &page.results[0];
+        assert!(nzb.usenet);
+        assert_eq!(nzb.link, "https://nzb.example/api?t=get&id=abc");
+        let torrents = parse_feed(FEED, "Test")?;
+        assert!(torrents.results.iter().all(|r| !r.usenet));
+        Ok(())
+    }
 
     #[test]
     fn reads_torznab_feeds() -> anyhow::Result<()> {

@@ -48,6 +48,15 @@ pub struct Plan {
     pub delete: BTreeSet<usize>,
 }
 
+/// Seconds after which resuming a series shows a "Previously on" recap card (7 days).
+pub const PREVIOUSLY_ON_GAP_SECS: u64 = 7 * 86_400;
+
+/// Returns `true` when resuming a series after more than 7 days since the last watch.
+#[must_use]
+pub const fn show_previously(last_played_at: u64, now: u64) -> bool {
+    last_played_at > 0 && now.saturating_sub(last_played_at) > PREVIOUSLY_ON_GAP_SECS
+}
+
 /// Plans downloads and deletions for one show.
 ///
 /// `episodes` must be in watch order. The anchor is the episode playing now, or the
@@ -450,12 +459,63 @@ pub fn estimate_bytes(known: &[u64], runtime_mins: Option<u32>, count: usize) ->
     each.saturating_mul(count)
 }
 
+/// Source kind of an available copy for a film or episode, ordered from best
+/// to lowest priority for one-click playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKind {
+    /// Local file from the viewer's folders.
+    LocalFile,
+    /// Direct-play stream from a connected Jellyfin / Emby / `WebDAV` server.
+    Server,
+    /// Already-downloaded torrent file in Sajilo's cache.
+    DownloadedTorrent,
+    /// Instant debrid stream.
+    Debrid,
+    /// New P2P or add-on stream.
+    Stream,
+}
+
+impl CopyKind {
+    const fn priority(self) -> u8 {
+        match self {
+            Self::LocalFile => 0,
+            Self::Server => 1,
+            Self::DownloadedTorrent => 2,
+            Self::Debrid => 3,
+            Self::Stream => 4,
+        }
+    }
+}
+
+/// Picks the index of the best copy to play:
+/// local file > server > downloaded torrent > debrid > new stream.
+#[must_use]
+pub fn best_copy(copies: &[CopyKind]) -> Option<usize> {
+    copies
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, kind)| kind.priority())
+        .map(|(idx, _)| idx)
+}
+
 /// Whether `needed` more bytes fit on a drive with `free` bytes, keeping
 /// [`DISK_RESERVE`] free. Unknown free space never warns.
 #[must_use]
 pub const fn fits_on_disk(free: Option<u64>, needed: u64) -> bool {
+    has_free_space(free, 0, needed)
+}
+
+/// Whether `needed` more bytes can be downloaded without dropping free disk
+/// space below `min_free_gb` (or [`DISK_RESERVE`] when `min_free_gb == 0`).
+#[must_use]
+pub const fn has_free_space(free: Option<u64>, min_free_gb: u32, needed: u64) -> bool {
+    let reserve = if min_free_gb > 0 {
+        (min_free_gb as u64).saturating_mul(1_000_000_000)
+    } else {
+        DISK_RESERVE
+    };
     match free {
-        Some(free) => needed.saturating_add(DISK_RESERVE) <= free,
+        Some(free) => needed.saturating_add(reserve) <= free,
         None => true,
     }
 }
@@ -557,6 +617,154 @@ pub fn due_reminders<'a>(reminders: &[(&'a str, Option<i64>)], today: i64) -> Ve
         .collect()
 }
 
+/// A condition in a profile's stream rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cond {
+    /// Minimum resolution (`2160p`, `1080p`, `720p`, `480p`).
+    MinResolution(String),
+    /// Maximum resolution (`2160p`, `1080p`, `720p`, `480p`).
+    MaxResolution(String),
+    /// Release must be HDR or Dolby Vision.
+    Hdr,
+    /// Release name contains codec (`x265`, `AV1`, `x264`).
+    Codec(String),
+    /// Release name contains audio tag (`Atmos`, `DTS`, `5.1`, `7.1`).
+    Audio(String),
+    /// Release name contains language tag.
+    Language(String),
+    /// Minimum size in MB.
+    MinSizeMb(u64),
+    /// Maximum size in MB.
+    MaxSizeMb(u64),
+    /// Release group name.
+    ReleaseGroup(String),
+    /// Cached / instant-play (HTTP, debrid, or already downloaded).
+    Cached,
+    /// Minimum torrent seeders.
+    MinSeeders(u32),
+    /// Case-insensitive regex on the release name.
+    Regex(String),
+}
+
+impl Cond {
+    /// Plain-English label for UI chips and rejection reasons.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::MinResolution(r) => format!("Resolution ≥ {r}"),
+            Self::MaxResolution(r) => format!("Resolution ≤ {r}"),
+            Self::Hdr => "HDR / DV".to_owned(),
+            Self::Codec(c) => format!("Codec {c}"),
+            Self::Audio(a) => format!("Audio {a}"),
+            Self::Language(l) => format!("Language {l}"),
+            Self::MinSizeMb(mb) => format!("Size ≥ {mb} MB"),
+            Self::MaxSizeMb(mb) => format!("Size ≤ {mb} MB"),
+            Self::ReleaseGroup(g) => format!("Group {g}"),
+            Self::Cached => "Cached / instant".to_owned(),
+            Self::MinSeeders(n) => format!("Seeders ≥ {n}"),
+            Self::Regex(pat) => format!("Matches /{pat}/"),
+        }
+    }
+
+    /// Whether `release` (and `cached` status) satisfies this condition.
+    #[must_use]
+    pub fn matches(&self, release: &Release<'_>, cached: bool) -> bool {
+        let tokens = words(release.name);
+        match self {
+            Self::MinResolution(min) => {
+                let Some(got) = release.quality.and_then(cond_resolution_rank) else {
+                    return false;
+                };
+                cond_resolution_rank(min).is_some_and(|req| got >= req)
+            }
+            Self::MaxResolution(max) => {
+                let Some(got) = release.quality.and_then(cond_resolution_rank) else {
+                    return true;
+                };
+                cond_resolution_rank(max).is_some_and(|cap| got <= cap)
+            }
+            Self::Hdr => ["hdr", "hdr10", "hdr10+", "dv", "dolby"]
+                .iter()
+                .any(|w| contains_words(&tokens, w)),
+            Self::Codec(c) => contains_words(&tokens, c),
+            Self::Audio(a) => contains_words(&tokens, a),
+            Self::Language(l) => contains_words(&tokens, l),
+            Self::MinSizeMb(mb) => {
+                release.season_pack
+                    || release
+                        .size
+                        .is_none_or(|b| b >= mb.saturating_mul(1024 * 1024))
+            }
+            Self::MaxSizeMb(mb) => {
+                release.season_pack
+                    || release
+                        .size
+                        .is_none_or(|b| b <= mb.saturating_mul(1024 * 1024))
+            }
+            Self::ReleaseGroup(g) => contains_words(&tokens, g),
+            Self::Cached => cached,
+            Self::MinSeeders(n) => release.seeders.is_none_or(|s| s >= *n),
+            Self::Regex(pat) => regex::RegexBuilder::new(pat)
+                .case_insensitive(true)
+                .build()
+                .is_ok_and(|re| re.is_match(release.name)),
+        }
+    }
+}
+
+/// Ordered tie-breaker keys for stream ranking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortKey {
+    /// Cached / instant streams first.
+    Cached,
+    /// Higher profile-preferred resolution first.
+    Resolution,
+    /// HDR / Dolby Vision first.
+    Hdr,
+    /// Smaller file size first.
+    Size,
+    /// More seeders first.
+    Seeders,
+    /// Preferred codec / release words first.
+    Codec,
+    /// Preferred language first.
+    Language,
+    /// Add-on streams before raw indexers.
+    Addon,
+}
+
+/// Declarative stream rules extending a [`QualityProfile`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    /// Conditions every accepted stream must satisfy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require: Vec<Cond>,
+    /// Conditions that immediately reject a stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<Cond>,
+    /// Ordered preference keys for ranking accepted streams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefer: Vec<SortKey>,
+    /// Deduplicate identical releases across add-ons and indexers.
+    #[serde(default)]
+    pub dedupe: bool,
+}
+
+fn cond_resolution_rank(res: &str) -> Option<u8> {
+    if res.eq_ignore_ascii_case("2160p") || res.eq_ignore_ascii_case("4k") {
+        Some(4)
+    } else if res.eq_ignore_ascii_case("1080p") {
+        Some(3)
+    } else if res.eq_ignore_ascii_case("720p") {
+        Some(2)
+    } else if res.eq_ignore_ascii_case("480p") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 /// The id of the built-in profile, used when a title has none of its own.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -587,6 +795,9 @@ pub struct QualityProfile {
     /// Words that put a release first among those of the same resolution, comma
     /// separated: codecs, HDR, release groups (`x265, HDR, NTb`).
     pub prefer_words: String,
+    /// Declarative stream rules (require, exclude, prefer, dedupe).
+    #[serde(default)]
+    pub rules: Rules,
 }
 
 impl Default for QualityProfile {
@@ -603,56 +814,97 @@ impl Default for QualityProfile {
             min_seeders: 0,
             reject_words: String::new(),
             prefer_words: String::new(),
+            rules: Rules::default(),
         }
     }
 }
 
 impl QualityProfile {
-    /// Built-in "Balanced 1080p" preset.
+    /// Built-in "Balanced" preset.
     #[must_use]
     pub fn balanced_1080p() -> Self {
         Self {
             id: "balanced-1080p".to_owned(),
-            name: "Balanced 1080p".to_owned(),
+            name: "Balanced".to_owned(),
             resolutions: ["1080p", "720p", "2160p"].map(str::to_owned).to_vec(),
             max_size_mb: 8_000,
             reject_words: "CAM, TS, HDCAM".to_owned(),
+            rules: Rules {
+                prefer: vec![SortKey::Cached, SortKey::Resolution, SortKey::Seeders],
+                dedupe: true,
+                ..Rules::default()
+            },
             ..Self::default()
         }
     }
 
-    /// Built-in "Best 4K HDR" preset.
+    /// Built-in "Best quality" preset.
     #[must_use]
     pub fn best_4k_hdr() -> Self {
         Self {
             id: "best-4k-hdr".to_owned(),
-            name: "Best 4K HDR".to_owned(),
+            name: "Best quality".to_owned(),
             resolutions: ["2160p", "1080p", "720p"].map(str::to_owned).to_vec(),
             prefer_words: "HDR, DV, Atmos, x265".to_owned(),
             reject_words: "CAM, TS, HDCAM".to_owned(),
+            rules: Rules {
+                prefer: vec![
+                    SortKey::Resolution,
+                    SortKey::Hdr,
+                    SortKey::Codec,
+                    SortKey::Seeders,
+                ],
+                dedupe: true,
+                ..Rules::default()
+            },
             ..Self::default()
         }
     }
 
-    /// Built-in "Data Saver 720p" preset.
+    /// Built-in "Small and fast" preset.
+    #[must_use]
+    pub fn small_and_fast() -> Self {
+        Self {
+            id: "small-and-fast".to_owned(),
+            name: "Small and fast".to_owned(),
+            resolutions: ["1080p", "720p", "480p"].map(str::to_owned).to_vec(),
+            max_size_mb: 4_000,
+            reject_words: "CAM, TS, HDCAM, REMUX".to_owned(),
+            prefer_words: "x265, HEVC".to_owned(),
+            rules: Rules {
+                prefer: vec![SortKey::Cached, SortKey::Size, SortKey::Seeders],
+                dedupe: true,
+                ..Rules::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Built-in "Data saver" preset.
     #[must_use]
     pub fn data_saver_720p() -> Self {
         Self {
             id: "data-saver-720p".to_owned(),
-            name: "Data Saver 720p".to_owned(),
+            name: "Data saver".to_owned(),
             resolutions: ["720p", "480p", "1080p"].map(str::to_owned).to_vec(),
             max_size_mb: 2_500,
             reject_words: "CAM, TS, HDCAM, REMUX".to_owned(),
+            rules: Rules {
+                prefer: vec![SortKey::Size, SortKey::Cached, SortKey::Seeders],
+                dedupe: true,
+                ..Rules::default()
+            },
             ..Self::default()
         }
     }
 
-    /// The three built-in plain-English presets.
+    /// The four built-in plain-English presets.
     #[must_use]
-    pub fn presets() -> [Self; 3] {
+    pub fn presets() -> [Self; 4] {
         [
-            Self::balanced_1080p(),
             Self::best_4k_hdr(),
+            Self::balanced_1080p(),
+            Self::small_and_fast(),
             Self::data_saver_720p(),
         ]
     }
@@ -724,6 +976,15 @@ impl QualityProfile {
     /// # Errors
     /// The reason, when the profile rejects it.
     pub fn assess(&self, release: &Release<'_>) -> Result<Score, String> {
+        self.assess_with_cached(release, true)
+    }
+
+    /// Accepts `release` (knowing whether it is `cached`) with its score, or
+    /// rejects it with a plain-English reason.
+    ///
+    /// # Errors
+    /// The reason, when the profile or its [`Rules`] rejects it.
+    pub fn assess_with_cached(&self, release: &Release<'_>, cached: bool) -> Result<Score, String> {
         let listed = release.quality.and_then(|q| {
             self.resolutions
                 .iter()
@@ -756,12 +1017,54 @@ impl QualityProfile {
                 self.min_seeders
             ));
         }
+        for cond in &self.rules.require {
+            if !cond.matches(release, cached) {
+                return Err(format!("Missing rule: {}", cond.label()));
+            }
+        }
+        for cond in &self.rules.exclude {
+            if cond.matches(release, cached) {
+                return Err(format!("Excluded: {}", cond.label()));
+            }
+        }
         Ok(Score {
             resolution: listed.map_or(0, |i| self.resolutions.len() - i),
             preferred: word_list(&self.prefer_words)
                 .filter(|w| contains_words(&tokens, w))
                 .count(),
         })
+    }
+}
+
+/// Plain-English explanation of why the winning release was picked first.
+#[must_use]
+pub fn explain_winner(release: &Release<'_>, cached: bool, profile: &QualityProfile) -> String {
+    let mut reasons = Vec::new();
+    if cached {
+        reasons.push("cached / instant".to_owned());
+    }
+    if let Some(q) = release.quality {
+        reasons.push(q.to_owned());
+    }
+    if Cond::Hdr.matches(release, cached) {
+        reasons.push("HDR".to_owned());
+    }
+    if let Some(size) = release.size {
+        #[expect(clippy::cast_precision_loss, reason = "display-only GB formatting")]
+        let gb = size as f64 / 1_000_000_000.0;
+        if gb >= 1.0 {
+            reasons.push(format!("{gb:.1} GB"));
+        } else {
+            reasons.push(format!("{} MB", size / 1_000_000));
+        }
+    }
+    if let Some(seeders) = release.seeders {
+        reasons.push(format!("{seeders} seeders"));
+    }
+    if reasons.is_empty() {
+        format!("Best match for “{}”", profile.name)
+    } else {
+        format!("Won for “{}”: {}", profile.name, reasons.join(" · "))
     }
 }
 
@@ -908,6 +1211,33 @@ pub fn pick_video<'a>(
 /// Seconds into a video below which playback starts from the beginning.
 pub const RESUME_MIN_SECS: f64 = 15.0;
 
+/// How long a release Sajilo added to a debrid account stays there: long
+/// enough to finish the episode, rewind or come back to it the same day.
+pub const DEBRID_KEEP_SECS: u64 = 12 * 3600;
+
+/// Whether a release added to a debrid account at `added_at` should be taken
+/// back out at `now`. The one playing (`playing`) always stays.
+#[must_use]
+pub const fn debrid_expired(added_at: u64, now: u64, playing: bool) -> bool {
+    !playing && now.saturating_sub(added_at) >= DEBRID_KEEP_SECS
+}
+
+/// Which of `count` episodes to shuffle to: any but the one playing
+/// (`current`), from a random `seed`. `None` when there is nothing else.
+#[must_use]
+pub fn shuffle_pick(count: usize, current: Option<usize>, seed: u64) -> Option<usize> {
+    let others = count - usize::from(current.is_some_and(|c| c < count));
+    if others == 0 {
+        return None;
+    }
+    let pick = usize::try_from(seed % others as u64).unwrap_or(0);
+    // Step over the one playing.
+    Some(match current {
+        Some(c) if pick >= c => pick + 1,
+        _ => pick,
+    })
+}
+
 /// Share of a video after which, with no credits mark, what is left counts as
 /// the end credits.
 pub const CREDITS_SHARE: f64 = 0.95;
@@ -1029,6 +1359,115 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
         return (watch.since_start >= METADATA_TIMEOUT).then_some(Stall::NoMetadata);
     }
     (watch.idle_for >= STALL_TIMEOUT).then_some(Stall::NoData)
+}
+
+/// Current VPN guard state for torrent downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VpnState {
+    /// Downloads are allowed to run normally.
+    #[default]
+    Running,
+    /// Downloads were paused because the required VPN interface went down.
+    PausedByVpn,
+}
+
+/// Action the controller should take when the VPN interface status changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpnAction {
+    /// Pause all active torrent downloads immediately.
+    Pause,
+    /// Resume torrent downloads that were paused by the VPN guard.
+    Resume,
+    /// Leave torrent downloads in their current state.
+    None,
+}
+
+/// Pure state machine deciding whether to pause or resume torrents for the VPN guard (`C2`).
+///
+/// When `guard_enabled` is false, any session paused by the guard is resumed.
+#[must_use]
+pub const fn vpn_action(state: VpnState, guard_enabled: bool, iface_up: bool) -> VpnAction {
+    if !guard_enabled {
+        return match state {
+            VpnState::PausedByVpn => VpnAction::Resume,
+            VpnState::Running => VpnAction::None,
+        };
+    }
+    match (state, iface_up) {
+        (VpnState::Running, false) => VpnAction::Pause,
+        (VpnState::PausedByVpn, true) => VpnAction::Resume,
+        (VpnState::Running, true) | (VpnState::PausedByVpn, false) => VpnAction::None,
+    }
+}
+
+/// Whether `local_hour` (`0..=23`) falls inside `schedule` (`C3`).
+///
+/// `None` or equal start/end hours allow downloads around the clock. When
+/// `start_hour > end_hour` (e.g. `22..6`), the window wraps past midnight.
+#[must_use]
+pub const fn in_schedule_window(
+    schedule: Option<crate::library::DownloadSchedule>,
+    local_hour: u8,
+) -> bool {
+    let Some(win) = schedule else {
+        return true;
+    };
+    let start = win.start_hour % 24;
+    let end = win.end_hour % 24;
+    let hour = local_hour % 24;
+    if start == end {
+        return true;
+    }
+    if start < end {
+        hour >= start && hour < end
+    } else {
+        hour >= start || hour < end
+    }
+}
+
+/// Whether background downloads are allowed right now given the schedule and metered state (`C3`).
+#[must_use]
+pub const fn can_background_download(
+    schedule: Option<crate::library::DownloadSchedule>,
+    local_hour: u8,
+    pause_on_metered: bool,
+    is_metered: bool,
+) -> bool {
+    if pause_on_metered && is_metered {
+        return false;
+    }
+    in_schedule_window(schedule, local_hour)
+}
+
+/// Whether a finished torrent has reached its seeding limit (`C3`).
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "upload/download byte ratio only needs f64 precision"
+)]
+pub fn should_stop_seeding(
+    policy: crate::library::SeedingPolicy,
+    finished: bool,
+    uploaded_bytes: u64,
+    downloaded_bytes: u64,
+    seeded_secs: u64,
+) -> bool {
+    if !finished {
+        return false;
+    }
+    match policy {
+        crate::library::SeedingPolicy::Off => false,
+        crate::library::SeedingPolicy::UntilRatio(target) => {
+            if target <= 0.0 {
+                return true;
+            }
+            downloaded_bytes > 0
+                && (uploaded_bytes as f64 / downloaded_bytes as f64) >= f64::from(target)
+        }
+        crate::library::SeedingPolicy::ForHours(hours) => {
+            seeded_secs >= u64::from(hours).saturating_mul(3600)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1363,6 +1802,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn debrid_releases_leave_the_account_after_half_a_day() {
+        let added = 1_000;
+        assert!(!debrid_expired(added, added + 3600, false));
+        assert!(debrid_expired(added, added + DEBRID_KEEP_SECS, false));
+        // Never while it plays, and a clock gone backwards keeps it.
+        assert!(!debrid_expired(added, added + DEBRID_KEEP_SECS * 3, true));
+        assert!(!debrid_expired(added, 0, false));
+    }
+
+    #[test]
+    fn shuffle_never_repeats_the_episode_playing() {
+        for seed in 0..50 {
+            let pick = shuffle_pick(5, Some(2), seed);
+            assert!(pick.is_some_and(|p| p < 5 && p != 2), "{pick:?}");
+        }
+        assert_eq!(shuffle_pick(1, Some(0), 7), None);
+        assert_eq!(shuffle_pick(0, None, 7), None);
+        assert_eq!(shuffle_pick(3, None, 4), Some(1));
+        // Every other episode can come up.
+        let seen: std::collections::BTreeSet<_> = (0..20)
+            .filter_map(|s| shuffle_pick(4, Some(0), s))
+            .collect();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
 
     const POLICY: Policy = Policy {
         lookahead: 2,
@@ -1745,6 +2210,23 @@ mod download_tests {
         assert!(fits_on_disk(None, u64::MAX));
         assert!(fits_on_disk(Some(DISK_RESERVE + 10), 10));
         assert!(!fits_on_disk(Some(DISK_RESERVE + 10), 11));
+        assert!(has_free_space(Some(12_000_000_000), 10, 2_000_000_000));
+        assert!(!has_free_space(Some(11_000_000_000), 10, 2_000_000_000));
+        assert!(has_free_space(None, 100, u64::MAX));
+        assert_eq!(best_copy(&[]), None);
+        assert_eq!(
+            best_copy(&[
+                CopyKind::Stream,
+                CopyKind::Debrid,
+                CopyKind::DownloadedTorrent,
+                CopyKind::Server,
+            ]),
+            Some(3)
+        );
+        assert_eq!(
+            best_copy(&[CopyKind::Server, CopyKind::LocalFile, CopyKind::Debrid]),
+            Some(1)
+        );
     }
 
     #[test]
@@ -1793,5 +2275,122 @@ mod download_tests {
         assert_eq!(expires_label(3700, 0), "Expires in 1 h");
         assert_eq!(expires_label(61, 0), "Expires in 2 min");
         assert_eq!(expires_label(5, 9), "Expired");
+    }
+
+    #[test]
+    fn previously_on_triggers_after_seven_days() {
+        let week = 7 * 86_400;
+        assert!(!show_previously(0, week * 2));
+        assert!(!show_previously(100, 100 + week));
+        assert!(show_previously(100, 100 + week + 1));
+    }
+
+    #[test]
+    fn vpn_guard_state_machine_pauses_and_resumes_cleanly() {
+        use super::{VpnAction, VpnState, vpn_action};
+
+        assert_eq!(vpn_action(VpnState::Running, true, true), VpnAction::None);
+        assert_eq!(vpn_action(VpnState::Running, true, false), VpnAction::Pause);
+        assert_eq!(
+            vpn_action(VpnState::PausedByVpn, true, false),
+            VpnAction::None
+        );
+        assert_eq!(
+            vpn_action(VpnState::PausedByVpn, true, true),
+            VpnAction::Resume
+        );
+        // Disabling the guard while paused resumes downloads.
+        assert_eq!(
+            vpn_action(VpnState::PausedByVpn, false, false),
+            VpnAction::Resume
+        );
+        assert_eq!(vpn_action(VpnState::Running, false, false), VpnAction::None);
+    }
+
+    #[test]
+    fn schedule_window_handles_daytime_and_overnight_wraps() {
+        use super::{can_background_download, in_schedule_window};
+        use crate::library::DownloadSchedule;
+
+        assert!(in_schedule_window(None, 14));
+
+        let day = Some(DownloadSchedule {
+            start_hour: 9,
+            end_hour: 17,
+        });
+        assert!(!in_schedule_window(day, 8));
+        assert!(in_schedule_window(day, 9));
+        assert!(in_schedule_window(day, 16));
+        assert!(!in_schedule_window(day, 17));
+
+        let night = Some(DownloadSchedule {
+            start_hour: 23,
+            end_hour: 6,
+        });
+        assert!(!in_schedule_window(night, 22));
+        assert!(in_schedule_window(night, 23));
+        assert!(in_schedule_window(night, 0));
+        assert!(in_schedule_window(night, 5));
+        assert!(!in_schedule_window(night, 6));
+
+        let all_day = Some(DownloadSchedule {
+            start_hour: 5,
+            end_hour: 5,
+        });
+        assert!(in_schedule_window(all_day, 12));
+
+        assert!(!can_background_download(None, 12, true, true));
+        assert!(can_background_download(None, 12, false, true));
+        assert!(can_background_download(day, 12, true, false));
+        assert!(!can_background_download(day, 20, true, false));
+    }
+
+    #[test]
+    fn seeding_policy_stops_only_when_finished_and_limit_reached() {
+        use super::should_stop_seeding;
+        use crate::library::SeedingPolicy;
+
+        assert!(!should_stop_seeding(
+            SeedingPolicy::Off,
+            true,
+            10_000,
+            1_000,
+            100_000
+        ));
+        assert!(!should_stop_seeding(
+            SeedingPolicy::UntilRatio(1.0),
+            false,
+            2_000,
+            1_000,
+            0
+        ));
+        assert!(!should_stop_seeding(
+            SeedingPolicy::UntilRatio(1.5),
+            true,
+            1_400,
+            1_000,
+            0
+        ));
+        assert!(should_stop_seeding(
+            SeedingPolicy::UntilRatio(1.5),
+            true,
+            1_500,
+            1_000,
+            0
+        ));
+        assert!(!should_stop_seeding(
+            SeedingPolicy::ForHours(2),
+            true,
+            0,
+            1_000,
+            7_199
+        ));
+        assert!(should_stop_seeding(
+            SeedingPolicy::ForHours(2),
+            true,
+            0,
+            1_000,
+            7_200
+        ));
     }
 }

@@ -124,6 +124,9 @@ impl Controller {
             }
         }
         for text in notices {
+            if self.library.settings.notify_reminders {
+                crate::notify::send("Reminder", &text);
+            }
             self.set_notice(text, None);
         }
     }

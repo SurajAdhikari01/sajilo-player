@@ -33,6 +33,89 @@ struct Target {
     size: [i32; 2],
 }
 
+/// Saves the OpenGL state that `mpv` or our FBO clear mutates and restores it
+/// on drop so `eframe`/`egui`'s painter state stays intact across frames.
+struct GlStateGuard<'a> {
+    gl: &'a glow::Context,
+    draw_fbo: Option<glow::Framebuffer>,
+    read_fbo: Option<glow::Framebuffer>,
+    viewport: [i32; 4],
+    scissor_enabled: bool,
+    scissor_box: [i32; 4],
+    blend_enabled: bool,
+    active_texture: u32,
+}
+
+impl<'a> GlStateGuard<'a> {
+    unsafe fn save(gl: &'a glow::Context) -> Self {
+        let fbo_from_i32 = |v: i32| {
+            u32::try_from(v)
+                .ok()
+                .and_then(std::num::NonZeroU32::new)
+                .map(glow::NativeFramebuffer)
+        };
+        // SAFETY: caller ensures the GL context is current.
+        unsafe {
+            let draw_fbo = fbo_from_i32(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING));
+            let read_fbo = fbo_from_i32(gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING));
+            let mut viewport = [0_i32; 4];
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+            let scissor_enabled = gl.is_enabled(glow::SCISSOR_TEST);
+            let mut scissor_box = [0_i32; 4];
+            gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor_box);
+            let blend_enabled = gl.is_enabled(glow::BLEND);
+            let active_texture =
+                u32::try_from(gl.get_parameter_i32(glow::ACTIVE_TEXTURE)).unwrap_or(glow::TEXTURE0);
+            Self {
+                gl,
+                draw_fbo,
+                read_fbo,
+                viewport,
+                scissor_enabled,
+                scissor_box,
+                blend_enabled,
+                active_texture,
+            }
+        }
+    }
+}
+
+impl Drop for GlStateGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: GL context is still current for the duration of the frame.
+        unsafe {
+            self.gl
+                .bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.draw_fbo);
+            self.gl
+                .bind_framebuffer(glow::READ_FRAMEBUFFER, self.read_fbo);
+            self.gl.viewport(
+                self.viewport[0],
+                self.viewport[1],
+                self.viewport[2],
+                self.viewport[3],
+            );
+            if self.scissor_enabled {
+                self.gl.enable(glow::SCISSOR_TEST);
+            } else {
+                self.gl.disable(glow::SCISSOR_TEST);
+            }
+            self.gl.scissor(
+                self.scissor_box[0],
+                self.scissor_box[1],
+                self.scissor_box[2],
+                self.scissor_box[3],
+            );
+            if self.blend_enabled {
+                self.gl.enable(glow::BLEND);
+            } else {
+                self.gl.disable(glow::BLEND);
+            }
+            self.gl.active_texture(self.active_texture);
+            self.gl.color_mask(true, true, true, true);
+        }
+    }
+}
+
 /// mpv's render context plus the texture it draws into.
 pub struct VideoSurface {
     gl: Arc<glow::Context>,
@@ -87,11 +170,12 @@ impl VideoSurface {
             // SAFETY: plain state changes on the context eframe made current for this
             // frame; the framebuffer is ours and owned by this struct.
             unsafe {
+                let _guard = GlStateGuard::save(&self.gl);
+                self.gl.disable(glow::SCISSOR_TEST);
                 self.gl
                     .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
                 self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
-                self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             }
         }
     }
@@ -124,23 +208,24 @@ impl VideoSurface {
         }
         if resized || got_new {
             let fbo = i32::try_from(target.framebuffer.0.get()).unwrap_or(0);
-            if let Err(e) = self.render.render::<GlLoader>(fbo, size[0], size[1], false) {
-                tracing::warn!(error = %e, "mpv render");
-            }
-            // mpv's subtitle blending also writes the alpha channel, leaving text partly
-            // transparent; egui would then blend the dark page through it, so the text
-            // looked dark with a light edge. Force the frame opaque.
-            // SAFETY: plain state changes on the context eframe made current for this
-            // frame; the framebuffer is ours and still bound from mpv's render.
+            // SAFETY: eframe's GL context is current; `GlStateGuard` restores FBO,
+            // viewport, scissor, blend, and active texture unit on drop.
             unsafe {
+                let _guard = GlStateGuard::save(&self.gl);
+                if let Err(e) = self.render.render::<GlLoader>(fbo, size[0], size[1], false) {
+                    tracing::warn!(error = %e, "mpv render");
+                }
+                // mpv's subtitle blending also writes the alpha channel, leaving text partly
+                // transparent; egui would then blend the dark page through it, so the text
+                // looked dark with a light edge. Force the frame opaque with scissor off.
+                self.gl.disable(glow::SCISSOR_TEST);
                 self.gl
                     .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
                 self.gl.color_mask(false, false, false, true);
                 self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
-                self.gl.color_mask(true, true, true, true);
-                self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             }
+            self.render.report_swap();
         }
         self.has_fresh_frame.then_some(target.id)
     }

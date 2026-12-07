@@ -6,22 +6,32 @@
 //! being watched and finished episodes are cleaned up.
 
 mod addons;
+mod anime;
 mod auto_subtitles;
+mod backup;
 mod browse;
 mod cast;
 mod catalog;
+mod debrid;
 mod downloads;
 mod failover;
 mod follow;
 mod iptv;
 mod library;
+mod local;
 mod playback;
 mod prewarm;
 mod race;
+mod servers;
+mod shuffle;
 mod skip;
 mod streams;
+mod subsync;
 mod sync;
+mod trackers;
 mod view;
+mod vpn;
+mod whisper;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -45,8 +55,9 @@ pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
     DetailView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS, LabView,
     LoadingPhase, LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView,
-    Snapshot, StreamRequest, StreamsView, SubtitleSearchView, SwarmSample, TitleList,
-    TitleSearchView, TitleView, TvChannelView, TvView, UpcomingView, VideoRef,
+    Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView, SwarmSample,
+    TitleList, TitleSearchView, TitleView, TrackersView, TvChannelView, TvView, UpcomingView,
+    VideoRef, WhisperModelView, WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -91,6 +102,15 @@ enum CatalogReply {
         result: Result<crate::addon::Manifest, String>,
     },
     AddonTested(String, Result<String, String>),
+    StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
+    MediaServerSync(anyhow::Result<servers::ServerSyncOutcome>),
+    PlexPin(Result<crate::mediaserver::plex::PlexPin, String>),
+    PlexAuthed(Result<Vec<crate::mediaserver::MediaServer>, String>),
+    Tracker(trackers::TrackerReply),
+    Anime(anime::AnimeReply),
+    Whisper(whisper::WhisperReply),
+    MdblistRatings(String, Vec<crate::mdblist::MdblistRating>),
+    MdblistLists(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
     /// the search's number, and what it found.
     Streams(String, String, u64, crate::streams::Found),
@@ -127,6 +147,18 @@ enum CatalogReply {
         index: usize,
         result: anyhow::Result<(String, TorrentHandle)>,
     },
+    /// A debrid service's answer for the release a race started with.
+    Debrid {
+        race_id: u64,
+        candidate: Box<crate::streams::Candidate>,
+        result: anyhow::Result<Option<crate::debrid::Ready>>,
+    },
+    /// The debrid account, after its token was checked.
+    DebridAccount(anyhow::Result<crate::debrid::Account>),
+    /// The viewer's folders, looked through.
+    Scanned(Vec<local::Scanned>),
+    /// What TMDB says a title made from files is.
+    LocalMetadata(Box<local::LocalMatch>),
     PrewarmStreams {
         title_id: String,
         video_key: String,
@@ -137,6 +169,12 @@ enum CatalogReply {
         index: usize,
         result: anyhow::Result<(String, TorrentHandle)>,
     },
+    BackupSync(Box<backup::BackupReply>),
+    VpnStatus(bool),
+    VpnInterfaces(Vec<crate::vpn::VpnInterface>),
+    IpCheck(Result<crate::vpn::IpCheckResult, String>),
+    MeteredStatus(bool),
+    SubSync(anyhow::Result<subsync::SubSyncOutcome>),
 }
 
 struct Loaded {
@@ -175,12 +213,42 @@ pub async fn run(
         tracing::info!("library migrated to version 2:\n{report}");
     }
     let library = loaded.library;
-    let engine = Engine::start(
+    let deleted = deleted_files(&library);
+    let bind_device = library
+        .settings
+        .vpn_interface
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+    let socks5_proxy = (!library.settings.socks5_proxy.trim().is_empty())
+        .then(|| library.settings.socks5_proxy.clone());
+    let (engine, initial_vpn_state) = match Engine::start_with_vpn(
         library.settings.download_dir.clone(),
         data_dir.join("session"),
-        &deleted_files(&library),
+        &deleted,
+        bind_device.clone(),
+        socks5_proxy.clone(),
     )
-    .await?;
+    .await
+    {
+        Ok(engine) => (engine, crate::planner::VpnState::Running),
+        Err(err) if bind_device.is_some() => {
+            tracing::warn!(
+                error = format!("{err:#}"),
+                interface = ?bind_device,
+                "VPN interface unavailable at startup; starting paused"
+            );
+            let engine = Engine::start_with_vpn(
+                library.settings.download_dir.clone(),
+                data_dir.join("session"),
+                &deleted,
+                None,
+                socks5_proxy,
+            )
+            .await?;
+            (engine, crate::planner::VpnState::PausedByVpn)
+        }
+        Err(err) => return Err(err),
+    };
     engine
         .forget_others(&library.downloads.iter().map(|d| d.id.clone()).collect())
         .await;
@@ -216,7 +284,14 @@ pub async fn run(
         player: player.ok(),
         playing: None,
         pending_play: None,
+        play_started_at: None,
         private: None,
+        shuffling: None,
+        debrid_status: None,
+        debrid_playing: None,
+        scanning: false,
+        last_scan: Instant::now(),
+        offline_roots: HashSet::new(),
         dirty: false,
         save_task: None,
         last_save: Instant::now(),
@@ -235,6 +310,12 @@ pub async fn run(
         last_cleanup: Instant::now(),
         last_revive: HashMap::new(),
         subtitles_dir: data_dir.join("subtitles"),
+        models_dir: data_dir.join("models"),
+        whisper_models_bytes: crate::transcribe::models_on_disk(&data_dir.join("models")),
+        whisper_download: None,
+        whisper_busy: false,
+        whisper_status: None,
+        shaders_dir: data_dir.join("shaders"),
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
         file: FileState::default(),
@@ -248,6 +329,9 @@ pub async fn run(
         genre: GenreView::default(),
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
+        sync_status: None,
+        lan_sync: None,
+        lan_sync_task: None,
         stream_targets: HashMap::new(),
         binge_pending: HashSet::new(),
         auto_play: None,
@@ -260,6 +344,7 @@ pub async fn run(
         skip_asked: HashSet::new(),
         grab_tried: HashMap::new(),
         refreshing: None,
+        timed: HashSet::new(),
         last_grab_check: Instant::now(),
         planned: HashMap::new(),
         free_space: None,
@@ -287,11 +372,38 @@ pub async fn run(
         addon_busy: Vec::new(),
         addon_message: None,
         addon_tests: HashMap::new(),
+        stremio_import: StremioImportView::default(),
+        servers_busy: false,
+        servers_message: None,
+        plex_pending: None,
+        trakt_pending: None,
+        simkl_pending: None,
+        anilist_client: None,
+        anilist_url: None,
+        mal_pending: None,
+        anime_status: None,
+        anime_busy: false,
+        anime_linking: HashSet::new(),
+        aniskip_asked: HashSet::new(),
+        tracker_status: None,
+        tracker_busy: false,
+        mdblist_cache: HashMap::new(),
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
         auto_offline: false,
         loading_race: None,
+        vpn_state: initial_vpn_state,
+        vpn_paused_ids: Vec::new(),
+        last_vpn_poll: Instant::now(),
+        vpn_interfaces: crate::vpn::list_interfaces(),
+        ip_check: crate::vpn::IpCheckStatus::Idle,
+        metered_connection: false,
+        last_metered_check: Instant::now()
+            .checked_sub(Duration::from_secs(30))
+            .unwrap_or_else(Instant::now),
+        subsync_busy: false,
+        subsync_status: None,
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
@@ -301,6 +413,9 @@ pub async fn run(
     };
     controller.sync_server().await;
     controller.load_saved();
+    controller.check_debrid_account();
+    controller.tidy_debrid();
+    controller.scan_folders();
     controller
         .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
         .await;
@@ -383,6 +498,8 @@ struct Controller {
     grab_tried: HashMap<(String, String), Instant>,
     /// The followed series whose episode list is being refreshed.
     refreshing: Option<String>,
+    /// Followed series refreshed this session, so each gets its air times.
+    timed: HashSet<String>,
     /// When followed series were last checked for episodes to fetch.
     last_grab_check: Instant,
     /// Bytes fetched and wanted of what the planner picked, by download id.
@@ -418,6 +535,30 @@ struct Controller {
     addon_busy: Vec<String>,
     addon_message: Option<(bool, String)>,
     addon_tests: HashMap<String, Result<String, String>>,
+    stremio_import: StremioImportView,
+    servers_busy: bool,
+    servers_message: Option<String>,
+    plex_pending: Option<crate::mediaserver::plex::PlexPin>,
+    trakt_pending: Option<crate::trackers::trakt::TraktDeviceCode>,
+    simkl_pending: Option<crate::trackers::simkl::SimklPin>,
+    /// Rate-limited `AniList` client, made on first use.
+    anilist_client: Option<crate::anime::anilist::Client>,
+    /// `AniList` approval page while signing in.
+    anilist_url: Option<String>,
+    /// `MyAnimeList` sign-in in progress: PKCE values, client id, approval page.
+    mal_pending: Option<(crate::anime::mal::Pending, String, String)>,
+    anime_status: Option<String>,
+    anime_busy: bool,
+    /// Titles whose `AniList` chain is being looked up.
+    anime_linking: HashSet<String>,
+    /// Episodes `AniSkip` was asked about this run.
+    aniskip_asked: HashSet<(String, String)>,
+    tracker_status: Option<String>,
+    tracker_busy: bool,
+    mdblist_cache: HashMap<String, crate::mdblist::MdblistCacheEntry>,
+    sync_status: Option<String>,
+    lan_sync: Option<(String, u16)>,
+    lan_sync_task: Option<tokio::task::JoinHandle<()>>,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -437,9 +578,22 @@ struct Controller {
     adding: Vec<String>,
     player: Option<Player>,
     playing: Option<(String, usize)>,
+    play_started_at: Option<Instant>,
     /// A private session's starting watch history, put back when it ends and
     /// in every save meanwhile.
     private: Option<crate::library::WatchHistory>,
+    /// The title whose episodes play in random order.
+    shuffling: Option<String>,
+    /// What the debrid service said about the account, for Settings.
+    debrid_status: Option<String>,
+    /// The debrid release playing, which tidying leaves alone.
+    debrid_playing: Option<String>,
+    /// The folders are being looked through.
+    scanning: bool,
+    /// When they were last looked through.
+    last_scan: Instant,
+    /// Folders that couldn't be read at the last scan.
+    offline_roots: HashSet<std::path::PathBuf>,
     pending_play: Option<(String, usize)>,
     dirty: bool,
     save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
@@ -458,6 +612,16 @@ struct Controller {
     lab_records: Vec<PlayRecord>,
     measurement: Option<(String, usize, Measurement)>,
     subtitles_dir: PathBuf,
+    /// Downloaded speech models (`E5`).
+    models_dir: PathBuf,
+    /// Bytes the speech models take, for the storage meter.
+    whisper_models_bytes: u64,
+    /// A model downloading, with the bytes so far.
+    whisper_download: Option<(crate::transcribe::WhisperModel, u64)>,
+    /// Subtitles are being made from speech.
+    whisper_busy: bool,
+    whisper_status: Option<String>,
+    shaders_dir: PathBuf,
     subtitle_search: SubtitleSearchView,
     last_publish: Instant,
     /// When the download cache was last trimmed to its size limit.
@@ -483,6 +647,15 @@ struct Controller {
     /// Downloads ahead are paused so the playing episode gets the bandwidth.
     prefetch_yield: bool,
     prewarms: Vec<prewarm::PrewarmEntry>,
+    vpn_state: crate::planner::VpnState,
+    vpn_paused_ids: Vec<usize>,
+    last_vpn_poll: Instant,
+    vpn_interfaces: Vec<crate::vpn::VpnInterface>,
+    ip_check: crate::vpn::IpCheckStatus,
+    metered_connection: bool,
+    last_metered_check: Instant,
+    subsync_busy: bool,
+    subsync_status: Option<String>,
 }
 
 /// What mpv told about the playing file.
@@ -520,6 +693,11 @@ impl Controller {
             let _ = self.ensure_lan_server().await;
         }
         self.apply_subtitle_style();
+        self.apply_video_settings();
+        if self.vpn_state == crate::planner::VpnState::PausedByVpn {
+            self.vpn_paused_ids = self.engine.pause_all().await;
+        }
+        self.maybe_poll_vpn();
         self.publish();
         loop {
             let result = tokio::select! {
@@ -649,18 +827,8 @@ impl Controller {
                 self.last_space_check = None;
             }
             Command::StopPlayback => {
-                self.leave_playing();
                 self.cancel_race();
-                self.pending_seek_after_start = None;
-                self.mid_stall_since = None;
-                if let Some(player) = &self.player {
-                    player.stop()?;
-                }
-                self.playing = None;
-                self.playing_direct = None;
-                self.playing_live = None;
-                self.playing_direct_url = None;
-                self.refresh_lan_watch();
+                self.stop_playing()?;
             }
             Command::SetShowLookahead { show, lookahead } => {
                 if let Some(title) = self.library.title_of_mut(&show) {
@@ -683,13 +851,26 @@ impl Controller {
                 settings.volume = self.library.settings.volume;
                 settings.muted = self.library.settings.muted;
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
+                let debrid_changed = settings.debrid_service
+                    != self.library.settings.debrid_service
+                    || settings.debrid_token != self.library.settings.debrid_token
+                    || settings.debrid_accounts != self.library.settings.debrid_accounts;
+                let vpn_changed = settings.vpn_interface != self.library.settings.vpn_interface;
                 if settings.level_loudness != self.library.settings.level_loudness {
                     self.apply_loudness(settings.level_loudness);
                 }
                 let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
+                let video_changed = settings.shader_preset != self.library.settings.shader_preset
+                    || settings.smooth_motion != self.library.settings.smooth_motion
+                    || settings.anime_upscale != self.library.settings.anime_upscale
+                    || settings.smooth_motion_interpolation
+                        != self.library.settings.smooth_motion_interpolation;
                 self.library.settings = settings;
                 if restyle {
                     self.apply_subtitle_style();
+                }
+                if video_changed {
+                    self.apply_video_settings();
                 }
                 if key_changed {
                     self.discover = DiscoverView::default();
@@ -698,6 +879,20 @@ impl Controller {
                     for id in ids {
                         self.request_metadata(&id);
                     }
+                }
+                if debrid_changed {
+                    self.check_debrid_account();
+                }
+                if vpn_changed {
+                    let iface = self
+                        .library
+                        .settings
+                        .vpn_interface
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    self.poll_vpn_now(iface);
                 }
                 self.dirty = true;
                 self.sync_server().await;
@@ -831,6 +1026,95 @@ impl Controller {
                     }
                 }
             }
+            Command::Shuffle(title) => self.shuffle(&title).await?,
+            Command::AddFolder(folder) => {
+                let folders = &mut self.library.settings.folders;
+                if !folders.iter().any(|f| f.path == folder.path) {
+                    folders.push(folder);
+                }
+                self.dirty = true;
+                self.scan_folders();
+            }
+            Command::RemoveFolder(path) => {
+                self.library.settings.folders.retain(|f| f.path != path);
+                self.dirty = true;
+                self.scan_folders();
+            }
+            Command::ScanFolders => self.scan_folders(),
+            Command::FixMatch {
+                title,
+                to,
+                name,
+                year,
+            } => self.fix_match(&title, &to, &name, year),
+            Command::ImportStremio { email, password } => {
+                self.start_stremio_import(email, password);
+            }
+            Command::ImportStremioAddonsJson(json) => self.start_stremio_addons_json(json),
+            Command::AddMediaServer {
+                kind,
+                url,
+                username,
+                password,
+            } => self.add_media_server(kind, url, username, password),
+            Command::RemoveMediaServer(id) => self.remove_media_server(&id),
+            Command::SyncMediaServers => self.sync_media_servers(),
+            Command::StartPlexAuth => self.start_plex_auth(),
+            Command::PollPlexAuth => self.poll_plex_auth(),
+            Command::AddWebDavShare {
+                name,
+                url,
+                username,
+                password,
+            } => self.add_webdav_share(&name, &url, &username, password),
+            Command::RemoveWebDavShare(id) => self.remove_webdav_share(&id),
+            Command::StartTraktAuth {
+                client_id,
+                client_secret,
+            } => self.start_trakt_auth(&client_id, &client_secret),
+            Command::PollTraktAuth => self.poll_trakt_auth(),
+            Command::DisconnectTrakt => {
+                self.library.settings.trakt = None;
+                self.trakt_pending = None;
+                self.tracker_status = None;
+                self.dirty = true;
+            }
+            Command::StartSimklAuth { client_id } => self.start_simkl_auth(&client_id),
+            Command::PollSimklAuth => self.poll_simkl_auth(),
+            Command::DisconnectSimkl => {
+                self.library.settings.simkl = None;
+                self.simkl_pending = None;
+                self.tracker_status = None;
+                self.dirty = true;
+            }
+            Command::ExportBackup {
+                path,
+                include_secrets,
+            } => self.export_backup(path, include_secrets),
+            Command::ImportBackup(path) => self.import_backup(path),
+            Command::CloudSyncPush {
+                passphrase,
+                gist_token,
+                gist_id,
+            } => self.cloud_sync_push(passphrase, gist_token, gist_id),
+            Command::CloudSyncPull {
+                passphrase,
+                gist_token,
+                gist_id,
+            } => self.cloud_sync_pull(passphrase, gist_token, gist_id),
+            Command::StartLanSync => self.start_lan_sync(),
+            Command::StopLanSync => self.stop_lan_sync(),
+            Command::PairLanSync { addr, pin } => self.pair_lan_sync(addr, pin),
+            Command::SyncTrackers => self.sync_trackers(),
+            Command::StartAniListAuth { client_id } => self.start_anilist_auth(&client_id),
+            Command::FinishAniListAuth { pasted } => self.finish_anilist_auth(&pasted),
+            Command::DisconnectAniList => self.disconnect_anime(true),
+            Command::StartMalAuth { client_id } => self.start_mal_auth(&client_id),
+            Command::FinishMalAuth { pasted } => self.finish_mal_auth(&pasted),
+            Command::DisconnectMal => self.disconnect_anime(false),
+            Command::SetAnimeAudio { title, audio } => self.set_anime_audio(&title, audio),
+            Command::PlayFile { title, key } => self.play_file(&title, &key)?,
+            Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
                 if let Some(title) = self.library.title_mut(&id) {
                     title.continue_hidden_at = now_secs().max(title.last_watched_at);
@@ -922,6 +1206,26 @@ impl Controller {
             Command::CastToDevice(udn) => self.cast_to_device(&udn).await?,
             Command::CastControl(action) => self.cast_control(action),
             Command::StopCast => self.stop_cast_and_resume_local(),
+            Command::RefreshNetworkInterfaces => self.refresh_network_interfaces(),
+            Command::CheckIpLeak => self.start_ip_leak_check(),
+            Command::SyncSubtitles => self.start_subsync(),
+            Command::DownloadWhisperModel(model) => self.download_whisper_model(model),
+            Command::DeleteWhisperModel(model) => self.delete_whisper_model(model),
+            Command::MakeSubtitles(output) => self.make_subtitles(output),
+            Command::SetShaderPreset(preset) => {
+                self.library.settings.shader_preset = preset;
+                self.dirty = true;
+                self.apply_video_settings();
+            }
+            Command::SetSmoothMotion {
+                enabled,
+                interpolation,
+            } => {
+                self.library.settings.smooth_motion = enabled;
+                self.library.settings.smooth_motion_interpolation = interpolation;
+                self.dirty = true;
+                self.apply_video_settings();
+            }
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
@@ -947,6 +1251,7 @@ impl Controller {
                     .opensubtitles_api_key
                     .trim()
                     .to_owned();
+                let subdl_key = self.library.settings.subdl_api_key.trim().to_owned();
                 self.subtitle_search = SubtitleSearchView::default();
                 // Add-ons that serve subtitles for what is playing are asked too.
                 let addon_ask = self.playing_video().map(|(kind, video_id)| {
@@ -962,9 +1267,9 @@ impl Controller {
                     (kind, video_id, addons)
                 });
                 let has_addons = addon_ask.as_ref().is_some_and(|(_, _, a)| !a.is_empty());
-                if key.is_empty() && !has_addons {
+                if key.is_empty() && subdl_key.is_empty() && !has_addons {
                     self.subtitle_search.error = Some(
-                        "Add a free OpenSubtitles API key in Settings, or install a subtitles add-on, to search subtitles."
+                        "Add a free OpenSubtitles or SubDL API key in Settings, or install a subtitles add-on, to search subtitles."
                             .to_owned(),
                     );
                     return Ok(());
@@ -977,6 +1282,13 @@ impl Controller {
                             Ok(Vec::new())
                         } else {
                             subtitles::search(&key, &query).await
+                        }
+                    };
+                    let subdl = async {
+                        if subdl_key.is_empty() {
+                            Ok(Vec::new())
+                        } else {
+                            subtitles::search_subdl(&subdl_key, &query).await
                         }
                     };
                     let from_addons = async {
@@ -993,19 +1305,28 @@ impl Controller {
                             _ => Vec::new(),
                         }
                     };
-                    let (online, from_addons) = tokio::join!(online, from_addons);
-                    // OpenSubtitles first (sorted by downloads), then add-ons; an
-                    // OpenSubtitles failure only matters when add-ons found nothing.
-                    let found = match online {
-                        Ok(mut hits) => {
-                            hits.extend(from_addons);
-                            Ok(hits)
+                    let (online, subdl, from_addons) = tokio::join!(online, subdl, from_addons);
+                    let mut combined = Vec::new();
+                    let mut err = None;
+                    match online {
+                        Ok(hits) => combined.extend(hits),
+                        Err(e) => err = Some(e),
+                    }
+                    match subdl {
+                        Ok(hits) => combined.extend(hits),
+                        Err(e) => {
+                            if err.is_none() {
+                                err = Some(e);
+                            }
                         }
-                        Err(e) if !from_addons.is_empty() => {
-                            tracing::debug!(error = %e, "OpenSubtitles failed; showing add-on subtitles");
-                            Ok(from_addons)
-                        }
-                        Err(e) => Err(e),
+                    }
+                    combined.extend(from_addons);
+                    let found = if combined.is_empty()
+                        && let Some(e) = err
+                    {
+                        Err(e)
+                    } else {
+                        Ok(combined)
                     };
                     let _closed_receiver_is_fine =
                         tx.send(CatalogReply::SubtitleSearch(found)).await;
@@ -1029,6 +1350,9 @@ impl Controller {
                 let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
                 tokio::spawn(async move {
                     let saved = match &hit.url {
+                        Some(_) if hit.source == "SubDL" => subtitles::download_url(&hit, &dir)
+                            .await
+                            .map(|path| path.to_string_lossy().into_owned()),
                         // An add-on's subtitle: mpv fetches the link itself, once it is
                         // known to point somewhere allowed.
                         Some(url) => match reqwest::Url::parse(url) {
@@ -1150,9 +1474,71 @@ impl Controller {
                 self.addon_tests.insert(id, result);
                 return Ok(());
             }
+            CatalogReply::StremioImport(result) => {
+                self.finish_stremio_import(result);
+                return Ok(());
+            }
+            CatalogReply::MediaServerSync(result) => {
+                self.finish_media_server_sync(result);
+                return Ok(());
+            }
+            CatalogReply::PlexPin(result) => {
+                self.finish_plex_pin(result);
+                return Ok(());
+            }
+            CatalogReply::PlexAuthed(result) => {
+                self.finish_plex_authed(result);
+                return Ok(());
+            }
+            CatalogReply::Tracker(reply) => {
+                self.handle_tracker_reply(reply);
+                return Ok(());
+            }
+            CatalogReply::Anime(reply) => {
+                self.handle_anime_reply(reply);
+                return Ok(());
+            }
+            CatalogReply::Whisper(reply) => {
+                self.handle_whisper_reply(reply);
+                return Ok(());
+            }
+            CatalogReply::MdblistRatings(id, ratings) => {
+                self.mdblist_cache.insert(
+                    id,
+                    crate::mdblist::MdblistCacheEntry {
+                        ratings,
+                        fetched_at: now_secs(),
+                    },
+                );
+                return Ok(());
+            }
+            CatalogReply::MdblistLists(rows) => {
+                self.addon_shelves.extend(rows);
+                return Ok(());
+            }
+            CatalogReply::BackupSync(reply) => {
+                self.handle_backup_reply(*reply);
+                return Ok(());
+            }
             _ => {}
         }
+        self.handle_catalog_rest(reply).await
+    }
+
+    async fn handle_catalog_rest(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
+            CatalogReply::VpnStatus(up) => self.on_vpn_status(up).await,
+            CatalogReply::VpnInterfaces(list) => self.vpn_interfaces = list,
+            CatalogReply::IpCheck(result) => {
+                self.ip_check = match result {
+                    Ok(res) => crate::vpn::IpCheckStatus::Done(res),
+                    Err(err) => crate::vpn::IpCheckStatus::Error(err),
+                };
+            }
+            CatalogReply::MeteredStatus(metered) => {
+                self.metered_connection = metered;
+            }
+            CatalogReply::SubSync(result) => self.on_subsync_reply(result),
             CatalogReply::TmdbShelves(Ok(shelves)) => {
                 self.discover.loading = false;
                 self.discover.shelves = shelves;
@@ -1167,11 +1553,11 @@ impl Controller {
                 self.on_skip_segments(&title, key, found);
             }
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
-            CatalogReply::RaceHandle {
-                race_id,
-                index,
-                result,
-            } => self.on_race_handle(race_id, index, result),
+            reply @ (CatalogReply::RaceHandle { .. }
+            | CatalogReply::Debrid { .. }
+            | CatalogReply::DebridAccount(_)) => self.on_race_reply(reply).await?,
+            CatalogReply::Scanned(scanned) => self.on_scanned(scanned),
+            CatalogReply::LocalMetadata(reply) => self.on_local_metadata(*reply),
             CatalogReply::PrewarmStreams {
                 title_id,
                 video_key,
@@ -1190,6 +1576,16 @@ impl Controller {
             // Handled above, or a search that is no longer current.
             CatalogReply::AddonManifest { .. }
             | CatalogReply::AddonTested(..)
+            | CatalogReply::StremioImport(..)
+            | CatalogReply::MediaServerSync(..)
+            | CatalogReply::PlexPin(..)
+            | CatalogReply::PlexAuthed(..)
+            | CatalogReply::Tracker(..)
+            | CatalogReply::Anime(..)
+            | CatalogReply::Whisper(..)
+            | CatalogReply::MdblistRatings(..)
+            | CatalogReply::MdblistLists(..)
+            | CatalogReply::BackupSync(..)
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)
@@ -1209,6 +1605,9 @@ impl Controller {
         self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_follows();
+        self.rescan_when_due();
+        self.maybe_poll_vpn();
+        self.maybe_check_metered();
         self.update_prefetch_yield();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
@@ -1418,6 +1817,109 @@ fn deleted_files(library: &Library) -> HashMap<String, std::collections::BTreeSe
         .iter()
         .map(|d| (d.id.clone(), d.deleted.clone()))
         .collect()
+}
+
+impl Controller {
+    fn start_stremio_import(&mut self, email: String, password: String) {
+        if self.stremio_import.busy {
+            return;
+        }
+        self.stremio_import = StremioImportView {
+            busy: true,
+            summary: None,
+            error: None,
+        };
+        let tmdb_key =
+            crate::metadata::tmdb_key(&self.library.settings.tmdb_api_key).unwrap_or_default();
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let result = crate::stremio_import::import_account(&email, &password, &tmdb_key).await;
+            let _ = tx.send(CatalogReply::StremioImport(result)).await;
+        });
+    }
+
+    fn start_stremio_addons_json(&mut self, json: String) {
+        if self.stremio_import.busy {
+            return;
+        }
+        self.stremio_import = StremioImportView {
+            busy: true,
+            summary: None,
+            error: None,
+        };
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let result = crate::stremio_import::import_addon_urls(&json).await;
+            let _ = tx.send(CatalogReply::StremioImport(result)).await;
+        });
+    }
+
+    fn finish_stremio_import(
+        &mut self,
+        result: anyhow::Result<crate::stremio_import::StremioImportResult>,
+    ) {
+        self.stremio_import.busy = false;
+        match result {
+            Ok(imported) => {
+                let mut addons_added = 0usize;
+                for addon in imported.addons {
+                    let exists = self.addons.addons.iter().any(|a| {
+                        a.manifest.id == addon.manifest.id || a.manifest_url == addon.manifest_url
+                    });
+                    if !exists {
+                        self.addons.upsert(addon);
+                        addons_added += 1;
+                    }
+                }
+                if addons_added > 0 {
+                    self.addon_shelves.clear();
+                    self.save_addons();
+                }
+
+                let mut titles_added = 0usize;
+                let mut progress_updated = 0usize;
+                for item in imported.titles {
+                    let is_new = self.library.title(&item.id).is_none();
+                    if is_new {
+                        self.library.titles.push(crate::library::Title {
+                            id: item.id.clone(),
+                            kind: item.kind,
+                            name: item.name,
+                            imdb_id: item.imdb_id,
+                            watchlist: true,
+                            added_at: crate::library::now_secs(),
+                            ..crate::library::Title::default()
+                        });
+                        titles_added += 1;
+                    }
+                    if let Some((key, incoming)) = item.progress
+                        && let Some(title) = self.library.title_mut(&item.id)
+                    {
+                        let before = title.progress.get(&key).cloned();
+                        title
+                            .progress
+                            .entry(key)
+                            .and_modify(|p| p.merge(incoming.clone()))
+                            .or_insert_with(|| incoming.clone());
+                        if before.is_none_or(|b| b != incoming) {
+                            progress_updated += 1;
+                        }
+                    }
+                }
+                if titles_added > 0 || progress_updated > 0 {
+                    self.dirty = true;
+                }
+                self.stremio_import.error = None;
+                self.stremio_import.summary = Some(format!(
+                    "Imported {addons_added} addons, {titles_added} titles, progress for {progress_updated}"
+                ));
+            }
+            Err(err) => {
+                self.stremio_import.summary = None;
+                self.stremio_import.error = Some(format!("{err:#}"));
+            }
+        }
+    }
 }
 
 /// The installed add-ons, or none when the list can't be read.

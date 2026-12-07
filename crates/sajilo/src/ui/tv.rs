@@ -308,19 +308,38 @@ fn filter_bar(
         ui.add_space(MARGIN);
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 
-        // Search input
+        // Search input, the same height as the tabs beside it.
+        let search_id = ui.make_persistent_id("tv-channel-search");
+        let focused = ui.ctx().memory(|m| m.has_focus(search_id));
         egui::Frame::new()
             .fill(SURFACE)
+            .stroke(egui::Stroke::new(
+                1.0,
+                if focused {
+                    theme::ACCENT
+                } else {
+                    theme::BORDER
+                },
+            ))
             .corner_radius(8)
-            .inner_margin(vec2(10.0, 6.0))
+            .inner_margin(vec2(10.0, 3.0))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(icons::sized(Icon::Search, 14.0).color(MUTED));
+                ui.set_height(26.0);
+                ui.set_width(240.0);
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(icons::icon(Icon::Search))
+                            .size(13.5)
+                            .color(if focused { theme::TEXT } else { MUTED }),
+                    );
                     ui.add(
                         TextEdit::singleline(&mut filter.query)
+                            .id(search_id)
                             .frame(egui::Frame::NONE)
-                            .hint_text("Filter channels...")
-                            .desired_width(190.0),
+                            .align(egui::Align2::LEFT_CENTER)
+                            .font(egui::FontId::proportional(13.5))
+                            .hint_text(RichText::new("Filter channels").size(13.5).color(MUTED))
+                            .desired_width(ui.available_width() - 22.0),
                     );
                     if !filter.query.is_empty()
                         && ui
@@ -330,6 +349,7 @@ fn filter_bar(
                                 )
                                 .frame(false),
                             )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text("Clear search")
                             .clicked()
                     {
@@ -350,8 +370,8 @@ fn filter_bar(
             &labels,
             selected,
             true,
-            false,
-            0.0,
+            true,
+            72.0,
             26.0,
         ) {
             filter.tab = Tab::ALL[idx].0;

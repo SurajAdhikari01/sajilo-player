@@ -30,8 +30,46 @@ use serde::{Deserialize, Serialize};
 use crate::episode::VideoFile;
 use crate::metadata::Metadata;
 
+/// Maximum number of [`WatchEvent`]s kept in `Library.history`.
+pub const MAX_HISTORY_ENTRIES: usize = 50_000;
+
+/// One completed or stopped playback session recorded in `Library.history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatchEvent {
+    /// Title id (`tmdb:movie:123`, `tmdb:tv:456`, etc.).
+    pub title: String,
+    /// Video key (`1:2`, `movie`).
+    pub key: String,
+    /// Unix timestamp (seconds) when playback stopped or finished.
+    pub at: u64,
+    /// Seconds watched during this playback session.
+    pub secs_watched: u64,
+    /// Whether the video reached its end / was marked finished.
+    pub finished: bool,
+}
+
 /// The format version this build writes.
 pub const VERSION: u32 = 2;
+
+/// One configured debrid account for automatic stream resolution and failover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebridAccount {
+    /// Debrid provider (`Real-Debrid`, `AllDebrid`, `Premiumize`, `TorBox`).
+    pub service: crate::debrid::Service,
+    /// API token for [`Self::service`].
+    pub token: String,
+}
+
+impl Default for DebridAccount {
+    fn default() -> Self {
+        Self {
+            service: crate::debrid::Service::RealDebrid,
+            token: String::new(),
+        }
+    }
+}
 
 /// User-adjustable behaviour.
 #[expect(
@@ -77,21 +115,108 @@ pub struct Settings {
     pub audio_languages: String,
     /// Optional OpenSubtitles API key for subtitle search. Empty means off.
     pub opensubtitles_api_key: String,
+    /// Optional `SubDL` API key (2,000 req/day free) for subtitle search. Empty means off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subdl_api_key: String,
+    /// The debrid service asked for each release started, if any.
+    pub debrid_service: Option<crate::debrid::Service>,
+    /// The viewer's API token for [`Self::debrid_service`].
+    pub debrid_token: String,
+    /// Ordered list of debrid accounts tried in turn for automatic failover.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debrid_accounts: Vec<DebridAccount>,
+    /// Connected Jellyfin / Emby media servers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<crate::mediaserver::MediaServer>,
+    /// Configured `WebDAV` network shares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webdav_shares: Vec<crate::webdav::WebDavShare>,
+    /// Trakt OAuth and sync state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trakt: Option<crate::trackers::TraktAuth>,
+    /// Simkl OAuth and sync state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simkl: Option<crate::trackers::SimklAuth>,
+    /// `AniList` sign-in (anime list sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anilist: Option<crate::anime::AniListAuth>,
+    /// `MyAnimeList` sign-in (anime list sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mal: Option<crate::anime::MalAuth>,
+    /// Use the Anime picture preset for anime when no preset is chosen.
+    #[serde(default)]
+    pub anime_upscale: bool,
+    /// Speech model to make subtitles with (`E5`).
+    #[serde(default)]
+    pub whisper_model: crate::transcribe::WhisperModel,
+    /// The viewer's own translation service for subtitles from speech.
+    #[serde(default)]
+    pub translator: crate::transcribe::Translator,
+    /// Optional `MDBList` API key (free tier: 1,000 requests/day).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mdblist_api_key: String,
+    /// Custom `MDBList` lists shown as Home/Discover rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mdblist_lists: Vec<crate::mdblist::MdblistList>,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
     pub indexers: Vec<crate::indexer::Indexer>,
+    /// Folders of the viewer's own videos.
+    pub folders: Vec<crate::local::Folder>,
     /// Sajilo's own Torznab API for other apps; off by default.
     pub torznab_server: crate::torznab_server::ServerSettings,
     /// Most space downloads may take, in GB; 0 for no limit. Past it, the least
     /// recently used downloads are deleted, except titles marked Keep downloaded.
     pub cache_limit_gb: u32,
+    /// Minimum free disk space to preserve, in GB; 0 uses the built-in reserve.
+    #[serde(default)]
+    pub min_free_gb: u32,
+    /// Hide unwatched episode stills and synopses until watched.
+    #[serde(default = "default_spoiler_shield")]
+    pub spoiler_shield: bool,
+    /// Also mask unwatched episode titles when spoiler shield is on.
+    #[serde(default)]
+    pub spoiler_hide_titles: bool,
+    /// Send an OS notification when a new episode of a followed series airs.
+    #[serde(default)]
+    pub notify_new_episode: bool,
+    /// Send an OS notification when a queued download finishes.
+    #[serde(default)]
+    pub notify_ready_download: bool,
+    /// Send an OS notification when an episode reminder comes due.
+    #[serde(default)]
+    pub notify_reminders: bool,
+    /// Network interface to bind torrent traffic to and watch (e.g. `utun4`, `wg0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_interface: Option<String>,
+    /// Optional `socks5://` or `socks5h://` proxy URL for torrent peer & tracker traffic.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub socks5_proxy: String,
+    /// Optional time window (local hours `0..=23`) when background downloads are allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_schedule: Option<DownloadSchedule>,
+    /// Pause background downloads when the OS reports a metered network connection.
+    #[serde(default)]
+    pub pause_on_metered: bool,
+    /// When to stop seeding finished torrents.
+    #[serde(default)]
+    pub seeding_policy: SeedingPolicy,
     /// Size of everything on screen, 0.75–1.75.
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
     pub compact: bool,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
+    /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
+    #[serde(default)]
+    pub shader_preset: crate::player::ShaderPreset,
+    /// Smooth Motion (`video-sync=display-resample`) (`E3`).
+    #[serde(default)]
+    pub smooth_motion: bool,
+    /// Frame interpolation (`interpolation=yes`) when Smooth Motion is on (`E3`).
+    #[serde(default)]
+    pub smooth_motion_interpolation: bool,
     /// Play a muted clip in a card while the pointer rests on it.
     pub hover_previews: bool,
     /// Configured Live TV (IPTV) sources.
@@ -187,13 +312,43 @@ impl Default for Settings {
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),
             opensubtitles_api_key: String::new(),
+            subdl_api_key: String::new(),
+            debrid_service: None,
+            debrid_token: String::new(),
+            debrid_accounts: Vec::new(),
+            servers: Vec::new(),
+            webdav_shares: Vec::new(),
+            trakt: None,
+            simkl: None,
+            anilist: None,
+            mal: None,
+            anime_upscale: false,
+            whisper_model: crate::transcribe::WhisperModel::default(),
+            translator: crate::transcribe::Translator::default(),
+            mdblist_api_key: String::new(),
+            mdblist_lists: Vec::new(),
             check_updates: true,
             indexers: Vec::new(),
+            folders: Vec::new(),
             torznab_server: crate::torznab_server::ServerSettings::default(),
             cache_limit_gb: 0,
+            min_free_gb: 0,
+            spoiler_shield: true,
+            spoiler_hide_titles: false,
+            notify_new_episode: false,
+            notify_ready_download: false,
+            notify_reminders: false,
+            vpn_interface: None,
+            socks5_proxy: String::new(),
+            download_schedule: None,
+            pause_on_metered: false,
+            seeding_policy: SeedingPolicy::Off,
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,
+            shader_preset: crate::player::ShaderPreset::Off,
+            smooth_motion: false,
+            smooth_motion_interpolation: false,
             hover_previews: false,
             iptv_sources: Vec::new(),
             iptv_show_nsfw: false,
@@ -214,7 +369,36 @@ impl Default for Settings {
     }
 }
 
+const fn default_spoiler_shield() -> bool {
+    true
+}
+
 impl Settings {
+    /// Ordered debrid accounts with non-empty tokens, falling back to the legacy
+    /// single `debrid_service` / `debrid_token` fields when `debrid_accounts` is empty.
+    #[must_use]
+    pub fn active_debrid_accounts(&self) -> Vec<DebridAccount> {
+        let mut out: Vec<DebridAccount> = self
+            .debrid_accounts
+            .iter()
+            .filter(|a| !a.token.trim().is_empty())
+            .map(|a| DebridAccount {
+                service: a.service,
+                token: a.token.trim().to_owned(),
+            })
+            .collect();
+        if out.is_empty()
+            && let Some(service) = self.debrid_service
+            && !self.debrid_token.trim().is_empty()
+        {
+            out.push(DebridAccount {
+                service,
+                token: self.debrid_token.trim().to_owned(),
+            });
+        }
+        out
+    }
+
     /// The quality profile `id`, else the default one (built in when missing).
     #[must_use]
     pub fn profile(&self, id: Option<&str>) -> crate::planner::QualityProfile {
@@ -348,7 +532,7 @@ impl Progress {
     }
 
     /// Keeps whichever of the two was played more recently.
-    const fn merge(&mut self, other: Self) {
+    pub const fn merge(&mut self, other: Self) {
         if other.last_watched_at > self.last_watched_at
             || (other.last_watched_at == self.last_watched_at && other.watched && !self.watched)
         {
@@ -425,6 +609,10 @@ pub struct Title {
     /// something in it is played again. 0 if never.
     #[serde(skip_serializing_if = "is_zero")]
     pub continue_hidden_at: u64,
+    /// Made from the viewer's own files, and TMDB's best answer wasn't
+    /// clearly the same title: it waits for Fix match.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_match: bool,
     /// The opening, as (start, end) seconds, marked by the viewer for files
     /// whose chapters don't say. Used for each episode.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,6 +623,12 @@ pub struct Title {
     /// The subtitle timing and audio sync last set, for the rest of its release.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sync: Option<ReleaseSync>,
+    /// Its `AniList` chain, once looked up (anime only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anime: Option<crate::anime::AnimeLink>,
+    /// Sub or dub, chosen for this show (anime only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anime_audio: Option<crate::anime::AnimeAudio>,
 }
 
 impl Title {
@@ -485,6 +679,27 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// Local-time hour window (`0..=23`) for background downloads (`C3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadSchedule {
+    /// Hour of day (`0..=23`) when background downloads start.
+    pub start_hour: u8,
+    /// Hour of day (`0..=23`) when background downloads stop.
+    pub end_hour: u8,
+}
+
+/// When to stop seeding a finished torrent (`C3`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum SeedingPolicy {
+    /// Keep seeding (existing behavior).
+    #[default]
+    Off,
+    /// Stop seeding once `uploaded / downloaded >= ratio`.
+    UntilRatio(f32),
+    /// Stop seeding after `hours` hours following download completion.
+    ForHours(u32),
+}
+
 /// One torrent downloaded for a title.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -521,6 +736,9 @@ pub struct Download {
     /// The viewer paused it on the Downloads page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// Unix timestamp when all selected files finished downloading, for seeding duration limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
 }
 
 impl Download {
@@ -660,9 +878,76 @@ pub struct Library {
     /// Local household profiles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<profiles::HouseholdProfile>,
+    /// Total bytes freed by automatic cleanup and watched-episode deletion.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bytes_freed: u64,
+    /// Chronological watch-history log (capped at [`MAX_HISTORY_ENTRIES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<WatchEvent>,
     /// Active household profile id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_profile: String,
+    /// Releases Sajilo added to a debrid account, to take back out later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debrid_added: Vec<DebridAdded>,
+    /// The viewer's own video files, from the folders in Settings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<LocalFile>,
+}
+
+/// Where a [`LocalFile`] lives: on disk or on a media server / `WebDAV` share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Location {
+    /// A file on the local filesystem.
+    Path(std::path::PathBuf),
+    /// A direct-play HTTP(S) URL.
+    Url(String),
+}
+
+/// One of the viewer's own video files, indexed from a folder or media server.
+/// Sajilo never changes or deletes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalFile {
+    /// The folder from Settings it was found in.
+    pub root: std::path::PathBuf,
+    /// Where it is (local path).
+    pub path: std::path::PathBuf,
+    /// Generalized location (`Path` or `Url`), overriding `path` when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    /// Media server id if this file came from a Jellyfin/Emby/WebDAV source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    /// Media server item id for progress sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    /// The title it belongs to.
+    pub title_id: String,
+    /// Its video key (`1:2`, `movie`).
+    pub key: String,
+    /// Size in bytes.
+    pub size: u64,
+}
+
+impl LocalFile {
+    /// Returns the file's location (`Path` or `Url`).
+    #[must_use]
+    pub fn location(&self) -> Location {
+        self.location
+            .clone()
+            .unwrap_or_else(|| Location::Path(self.path.clone()))
+    }
+}
+
+/// A release Sajilo added to the viewer's debrid account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebridAdded {
+    /// The service.
+    pub service: crate::debrid::Service,
+    /// The service's id for it.
+    pub id: String,
+    /// When it was added (Unix seconds).
+    pub added_at: u64,
 }
 
 impl Default for Library {
@@ -676,7 +961,11 @@ impl Default for Library {
             iptv_favorites: Vec::new(),
             iptv_recent: Vec::new(),
             profiles: Vec::new(),
+            bytes_freed: 0,
+            history: Vec::new(),
             active_profile: String::new(),
+            debrid_added: Vec::new(),
+            files: Vec::new(),
         }
     }
 }
@@ -710,6 +999,19 @@ pub struct Loaded {
 }
 
 impl Library {
+    /// Appends a watch event to `history`, capping at [`MAX_HISTORY_ENTRIES`]
+    /// and ignoring events during a private session.
+    pub fn record_watch_event(&mut self, event: WatchEvent, is_private: bool) {
+        if is_private {
+            return;
+        }
+        self.history.push(event);
+        if self.history.len() > MAX_HISTORY_ENTRIES {
+            let excess = self.history.len() - MAX_HISTORY_ENTRIES;
+            self.history.drain(..excess);
+        }
+    }
+
     /// Reads the library from `path`, migrating an older file. An empty library
     /// when the file does not exist.
     ///
@@ -1250,6 +1552,41 @@ mod tests {
         assert!(loaded.migrated.is_none());
         assert_eq!(loaded.library.settings.lookahead, 2);
         Ok(())
+    }
+
+    #[test]
+    fn watch_history_caps_at_limit_and_skips_private_sessions() {
+        let mut lib = Library::default();
+        lib.record_watch_event(
+            WatchEvent {
+                title: "tmdb:movie:1".to_owned(),
+                key: MOVIE_KEY.to_owned(),
+                at: 100,
+                secs_watched: 60,
+                finished: false,
+            },
+            true,
+        );
+        assert!(lib.history.is_empty(), "private session must not record");
+
+        for idx in 0..=MAX_HISTORY_ENTRIES {
+            lib.record_watch_event(
+                WatchEvent {
+                    title: format!("tmdb:movie:{idx}"),
+                    key: MOVIE_KEY.to_owned(),
+                    at: idx as u64,
+                    secs_watched: 10,
+                    finished: true,
+                },
+                false,
+            );
+        }
+        assert_eq!(lib.history.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(lib.history[0].title, "tmdb:movie:1");
+        assert_eq!(
+            lib.history[MAX_HISTORY_ENTRIES - 1].title,
+            format!("tmdb:movie:{MAX_HISTORY_ENTRIES}")
+        );
     }
 
     #[test]

@@ -5,6 +5,173 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+### Fixed
+
+- **Share on a title:** clicking it no longer freezes and crashes the app.
+- **Continue watching ✕:** no longer flickers while the pointer is on it, and
+  shows a hand cursor.
+- **Starting another video:** the old one stops at once and the loading screen
+  shows, instead of its last frame freezing until the new one starts.
+- **Settings layout:** rows with several fields (stream rules, seeding,
+  Gist and LAN sync, translation) stack under their description, and the
+  VPN rows line up on the right.
+- **Search by person:** films in an actor's row no longer touch, so ratings
+  don't run into the next card's year.
+- **Calendar:** the month grid always fits the window, and the week is now an
+  agenda: a row per day with poster cards for its episodes.
+- **Downloads:** the progress bar no longer covers the speed line, and rows
+  are tall enough for their text.
+- **Live TV:** the channel filter matches the height of the tabs beside it,
+  with its text centred.
+- **Phone QR code:** stays the same while it's on screen instead of changing
+  every second.
+
+- **Playback start UI freeze:** `mpv-events` now publishes live `PlayerState`
+  over a `watch` channel so the UI never blocks on synchronous
+  `mpv.get_property` calls per frame, and hover previews run property updates
+  and `loadfile` off the UI thread.
+- **Windows top-bar hover & shortcut chips:** show `Ctrl K` / `Ctrl+V` on
+  Windows and Linux instead of `⌘K` / `⌘V`, and give the clear-search `✕`
+  button an explicit accessibility label so hovering it doesn't expose a raw
+  icon glyph to `accesskit`.
+- **Windows ghost player controls:** `video.rs` now saves and restores OpenGL
+  state around `mpv` rendering, disables `GL_SCISSOR_TEST` before clearing the
+  FBO alpha channel, and calls `report_swap()` after rendering.
+- **Windows artwork & thumbnails:** enabled `webp` image decoding, switched
+  artwork caching to `reqwest` on the Tokio runtime with remote-URL fallback on
+  failure, made `.part` file replacement Windows-safe, and normalized local
+  `file://` URIs so Windows drive paths load properly.
+
+### Added
+
+- **Search filters:** All / Films / Series, with counts, and sorting by best
+  match, newest or top rated.
+- **Air times:** followed series get exact air times from TVmaze (no key
+  needed), shown in your own time zone on the Calendar and Home. Days follow
+  your local date. Clicking an upcoming episode opens it in its season.
+- **Upcoming on Home:** a card per episode with its poster and whether it's
+  out or already downloaded.
+
+- **Anime releases in the search (D4):** for anime, your indexers are also
+  searched by the show's Japanese and English names with a plain episode
+  number, and releases named like `[Group] Show - 05` or batch packs
+  (`01-12`) are recognised, including later seasons that restart their
+  numbering. No anime tracker is bundled.
+- **Subtitles from speech (E5):** in builds with the `whisper` feature, the
+  player menu can make subtitles from a video's audio, in the spoken language
+  or English. A speech model (574 MB or 488 MB) downloads only when you click,
+  and counts toward storage. Subtitles can also be translated through your own
+  LibreTranslate or Ollama server.
+- **Usenet through TorBox (C4):**
+  - Newznab indexers (added like Torznab ones) now give NZB results.
+  - With a TorBox account, the best Usenet release races alongside the
+    torrents and plays from TorBox's direct link when TorBox already has it
+    cached. Nothing is left in the account when it doesn't.
+- **Stored RAR releases stream (C4):** scene releases packed as uncompressed
+  multi-volume RARs play directly, with seeking, without unpacking. RAR 4 and
+  RAR 5 are read by our own parser; compressed or password-protected sets are
+  refused.
+- **Anime mode (D1–D4):**
+  - Anime titles (Japanese animation on TMDB, or `kitsu:` / `anilist:` / `mal:`
+    ids) are linked to their `AniList` chain (main run plus sequels, side
+    stories skipped).
+  - Finished episodes move the viewer's `AniList` and `MyAnimeList` lists
+    forward: progress never goes back, and the last episode completes the
+    entry. Requests stay under 25 a minute.
+  - Sign-in: `AniList` uses its implicit grant with a pasted token;
+    `MyAnimeList` uses OAuth2 PKCE with no secret.
+  - `AniSkip` supplies opening and ending times when `IntroDB` has none.
+  - TMDB seasons map to `AniList` cours whether TMDB lists one long season or
+    split ones.
+  - Sub / Dub per show on the title page.
+  - Typeset (ASS) subtitles keep their own look for anime.
+  - Optional "Anime4K for anime" switch.
+
+- **Picture enhancement (E1):** Settings → Playback offers Off / Sharp (AMD
+  FSR) / Light (AMD CAS) / Anime (Anime4K v4 Mode A). The shaders are the
+  unmodified upstream MIT/Unlicense files, applied live through mpv
+  `glsl-shaders`.
+- **HDR (E2):** HDR→SDR tone-mapping (`bt.2446a`, `hdr-compute-peak`,
+  perceptual gamut mapping), set best-effort so older libmpv still plays, and
+  an HDR / HLG / DV badge in the player's top bar.
+- **Smooth motion (E3):** `video-sync=display-resample`, with optional frame
+  blending (`interpolation`).
+
+- **Crash & rolling file logging:** panics now write a sanitized report with
+  backtrace to `crash.log`, runtime logs rotate at ~5 MB in `sajilo.log`, and
+  Settings → Advanced → About includes **Open log folder** and **Report crash on
+  GitHub** buttons.
+- **Windows CI & `--self-test`:** added a `windows-latest` CI job running
+  `clippy`, `cargo test`, and `sajilo --self-test` (headless artwork URI and
+  secret-redaction check).
+- **Fix match UI:** unmatched or local-folder titles now show a **Fix match**
+  pill on their detail page to search TMDB and re-link progress, and Library
+  includes a **Needs a match** filter chip and shelf.
+- **One-click Stremio migration:** import your Stremio add-ons, library, and
+  watch progress from the Welcome wizard or Settings → Sources (credentials are
+  used once and discarded immediately), or import an exported add-ons JSON list.
+- **Storage meter & free-space guard:** Home now shows a calm storage summary
+  (used space, total GB saved by deleting watched episodes, and free disk
+  space), and Settings → Storage adds a **Keep free on disk** guard to pause
+  background downloads before disk space gets low.
+- **Stream rules engine & multi-debrid failover:** Quality profiles now support
+  declarative `require`, `exclude`, `prefer`, and cross-addon deduplication
+  rules, 4 built-in presets, a **Top pick** tooltip explaining why a stream won
+  in the stream picker, and backup debrid accounts with automatic failover.
+- **Jellyfin & Emby media servers:** connect Jellyfin or Emby servers in
+  Settings → Sources to sync titles and watch state and direct-play streams
+  alongside local files.
+- **WebDAV & network shares:** connect WebDAV shares in Settings → Sources
+  (`PROPFIND` listing and direct HTTPS streaming), alongside OS-mounted SMB/NFS
+  folders.
+- **Unified Library:** filter your library by source (`All sources`,
+  `Your files`, `Servers`, `Downloaded`, `Streaming`), see `File` and `Server`
+  badges on cards, and rank copies via `planner::best_copy`.
+- **Watch-history log:** Sajilo now records completed and stopped playback
+  sessions in `Library.history` (capped at 50,000 entries, and skipped during
+  private sessions).
+- **Trakt & Simkl two-way sync:** connect Trakt (device OAuth with QR code,
+  dynamic `/users/settings` limits, and HTTP 420/429 handling) and Simkl (PIN
+  OAuth with `/sync/activities`-gated sync) in Settings → Sources.
+- **MDBList ratings & custom lists:** add a free MDBList API key in Settings →
+  Sources to show IMDb, Rotten Tomatoes, Metacritic, Letterboxd, and Trakt
+  rating pills (cached 7 days) and custom Home rows.
+- **Backup, encrypted Gist sync & LAN sync:** export/merge `.sajilo-backup`
+  bundles (secrets stripped by default), sync client-side
+  `ChaCha20-Poly1305`-encrypted backups to your own secret GitHub Gist, or pair
+  devices on Wi-Fi with a 6-digit PIN in Settings → Advanced → Backup & Sync.
+- **Continue on phone QR handoff:** player bar now includes a **Continue on
+  phone** button with a `?t=<secs>` QR code pointing to the LAN web player,
+  and automatically pauses local `mpv` once playback starts on the phone.
+- **Spoiler shield & "Previously on" recap:** unwatched episode stills are
+  dimmed with click-to-reveal synopses (plus optional title masking in Settings
+  → Playback & Subs), and resuming a series after more than 7 days shows a
+  **Previously on** recap on the launch screen.
+- **Calendar page & OS notifications:** added a Week/Month **Calendar** page
+  in the sidebar for followed series air dates, plus opt-in OS-native
+  notifications for new episodes, ready downloads, and reminders in Settings
+  → Advanced → Notifications.
+- **Plex Media Server:** connect Plex servers via `plex.tv` PIN sign-in or
+  direct `X-Plex-Token` in Settings → Sources to sync movies, shows, and watch
+  state and direct-play streams alongside local files.
+- **VPN Guard:** bind torrent traffic to a specific VPN interface (`utun*`,
+  `wg*`, `tun*`, TAP/Wintun) and/or a `socks5h://` proxy in Settings →
+  Advanced → VPN Guard, automatically pause all torrent sessions when the chosen
+  interface drops (with a persistent **"VPN is off: downloads paused"** banner),
+  and run an opt-in IP leak check via `api.ipify.org`.
+- **Download scheduler & seeding policy:** set a local-hour background
+  download window (supporting overnight wraps like 23:00 → 06:00), pause
+  background downloads on OS-reported metered connections, and configure
+  automatic seeding limits (`Off`, `Until ratio`, or `For hours`) in Settings →
+  Storage → Schedule & Seeding.
+- **MIT Subtitle Auto-Sync & SubDL:** added **"Sync to speech"** in the
+  player's Audio & subtitles menu (`earshot` minGRU VAD + `rustfft`
+  cross-correlation + RANSAC drift fitting for both constant offsets and
+  23.976/25 fps framerate drift), plus optional BYOK **SubDL** search & ZIP
+  extraction in Settings → Sources.
+
 ## [0.3.0] - 2026-12-07
 
 ### Changed
@@ -161,8 +328,6 @@ Speed and window fixes:
 
 
 
-### Added
-
 - Streamlined zero-jargon UX (`streamlined-ux`):
   - **First-run Welcome Wizard**: skippable 3-step setup on fresh installs (Sources, Quality preset, Disk cache limit).
   - **Basic / Advanced Settings**: streamlined Basic tabs (Sources, Playback & Subtitles, Storage & Offline with storage usage bar and one-click **Clear watch cache**, Profiles) with power-user Torznab server and JSON indexer templates under Advanced.
@@ -278,7 +443,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SurajAdhikari01/sajilo-player/releases/tag/v0.1.0

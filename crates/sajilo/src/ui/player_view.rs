@@ -27,6 +27,10 @@ pub enum PlayerAction {
     Expand,
     /// Open the online subtitle search.
     SearchSubtitles,
+    /// Align the active subtitle track to the video's speech.
+    SyncSubtitles,
+    /// Make subtitles from the video's speech (`E5`).
+    MakeSubtitles(torrent::transcribe::Output),
     /// Play the next episode of the series.
     NextEpisode,
     /// Play another episode of the series, by file id.
@@ -72,6 +76,8 @@ pub enum SleepChoice {
 )]
 pub struct VideoFrame<'a> {
     pub mpv: &'static Mpv,
+    /// Live playback properties from `mpv-events` (never blocks on `mpv`).
+    pub state: &'a torrent::player::PlayerState,
     pub texture: Option<egui::TextureId>,
     pub render_px: &'a mut [i32; 2],
     /// Seek-bar preview frames.
@@ -122,6 +128,12 @@ pub struct VideoFrame<'a> {
     pub next_countdown: u32,
     /// How the playing torrent is doing, for Stats for nerds.
     pub transfer: Option<super::stats::Transfer>,
+    /// True while speech-to-subtitle alignment is running.
+    pub subsync_busy: bool,
+    /// Status message from the last speech-to-subtitle alignment.
+    pub subsync_status: Option<&'a str>,
+    /// Subtitles from speech: models and progress.
+    pub whisper: &'a torrent::controller::WhisperView,
 }
 
 /// One episode in the player's episode list.
@@ -166,31 +178,27 @@ pub(super) struct Status {
     waiting: bool,
     buffering_pct: i64,
     /// Playback speed, 1.0 normally.
-    speed: f64,
+    pub(super) speed: f64,
     /// A seek is still finding its spot (fetching it, for a torrent).
     seeking: bool,
+    /// HDR format of the video, for the badge.
+    hdr: torrent::player::HdrKind,
 }
 
 impl Status {
-    fn read(mpv: &Mpv) -> Self {
-        let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
+    fn from_state(state: &torrent::player::PlayerState) -> Self {
         Self {
-            paused: mpv.get_property("pause").unwrap_or(false),
-            position,
-            duration: mpv.get_property("duration").unwrap_or(0.0),
-            cached_until: position
-                + mpv
-                    .get_property::<f64>("demuxer-cache-duration")
-                    .unwrap_or(0.0),
-            volume: mpv.get_property("volume").unwrap_or(100.0),
-            muted: mpv.get_property("mute").unwrap_or(false),
-            speed: mpv.get_property("speed").unwrap_or(1.0),
-            waiting: mpv.get_property("paused-for-cache").unwrap_or(false)
-                || mpv.get_property::<f64>("time-pos").is_err(),
-            buffering_pct: mpv
-                .get_property::<i64>("cache-buffering-state")
-                .unwrap_or(0),
-            seeking: mpv.get_property("seeking").unwrap_or(false),
+            paused: state.paused,
+            position: state.position,
+            duration: state.duration,
+            cached_until: state.position + state.cached_secs,
+            volume: state.volume,
+            muted: state.muted,
+            speed: state.speed,
+            waiting: state.paused_for_cache || !state.position_known,
+            buffering_pct: state.buffering_pct,
+            seeking: state.seeking,
+            hdr: state.hdr,
         }
     }
 }
@@ -314,7 +322,7 @@ pub fn show(
         seek_flash(ui, rect);
     }
     let mpv = video.mpv;
-    let status = Status::read(mpv);
+    let status = Status::from_state(video.state);
     if status.waiting && (compact || video.texture.is_some()) {
         if compact {
             let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
@@ -601,6 +609,9 @@ fn full_controls(
     if round_button(ui, close, Icon::X, "Close video").clicked() {
         actions.push(PlayerAction::Close);
     }
+    if let Some(badge) = status.hdr.badge() {
+        hdr_badge(ui, pos2(close.left() - 10.0, close.center().y), badge);
+    }
 
     // Layout: a full-width seek bar, then a row of dark capsules: play on its own,
     // then volume and time on the left, and every other control grouped on the right.
@@ -641,7 +652,7 @@ fn full_controls(
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        5.0 + list_slots,
+        6.0 + list_slots,
         4.0 + list_slots,
         &time_widths,
     );
@@ -767,7 +778,7 @@ fn full_controls(
     // Right group, laid out from the right edge: full screen, Settings, the
     // mini-player (folded into Settings when narrow), Audio & subtitles, cast,
     // then the episodes or channels.
-    let slots = if fit.fold { 4.0 } else { 5.0 } + list_slots;
+    let slots = if fit.fold { 4.0 } else { 6.0 } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -850,11 +861,42 @@ fn full_controls(
                 ui.data_mut(|d| d.insert_temp(cast_open_id, true));
                 actions.push(PlayerAction::DiscoverCastDevices);
             }
-            cast_menu(ui, video.cast, actions);
+            cast_menu(ui, video.cast, status.position, actions);
         });
     menu_settled(ui.ctx(), cast_shown.as_ref());
     if cast_shown.is_none() {
         ui.data_mut(|d| d.remove::<bool>(cast_open_id));
+    }
+
+    if !fit.fold {
+        let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
+        let phone_open_id = phone_btn.id.with("phone-open");
+        let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
+                if !was_open {
+                    ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                    actions.push(PlayerAction::DiscoverCastDevices);
+                }
+                if let Some(url) = &video.cast.watch_url {
+                    let handoff = phone_handoff_url(url, status.position);
+                    menu_card(ui, |ui| phone_card(ui, &handoff));
+                } else {
+                    menu_card(ui, |ui| {
+                        cast_status_row(
+                            ui,
+                            true,
+                            "Preparing phone handoff…",
+                            "Starting local stream on this Wi-Fi",
+                        );
+                    });
+                }
+            });
+        menu_settled(ui.ctx(), phone_shown.as_ref());
+        if phone_shown.is_none() {
+            ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+        }
     }
 
     if has_episodes {
@@ -937,6 +979,28 @@ const PLAY_GROUP: f32 = 136.0;
 
 /// A circular-arrow button with the jump length inside it, for jumping back or
 /// forward.
+/// A small outlined format badge (HDR, HLG, DV), right-aligned to `right_center`.
+fn hdr_badge(ui: &Ui, right_center: egui::Pos2, text: &str) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
+    let size = galley.size() + vec2(14.0, 6.0);
+    let rect = Rect::from_min_size(
+        pos2(right_center.x - size.x, right_center.y - size.y / 2.0),
+        size,
+    );
+    ui.painter()
+        .rect_filled(rect, 4.0, Color32::from_black_alpha(140));
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, Color32::from_white_alpha(170)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
 fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(tip), Sense::click())
@@ -1169,7 +1233,43 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
 /// Width of the episode list.
 const EPISODE_MENU_WIDTH: f32 = 400.0;
 
-fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Vec<PlayerAction>) {
+/// The link the phone card shows: the one it had when it came on screen, kept
+/// while it stays there, so the QR code doesn't redraw as playback moves on.
+/// Shown again later, it picks up the position from then.
+fn steady_url(ui: &Ui, url: &str) -> String {
+    let id = egui::Id::NULL.with("phone-card-url");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let base = url.split(['?', '&']).next().unwrap_or(url).to_owned();
+    let kept = ui.data(|d| d.get_temp::<(u64, String, String)>(id));
+    let shown = match kept {
+        Some((last, kept_base, kept_url)) if last + 1 >= frame && kept_base == base => kept_url,
+        _ => url.to_owned(),
+    };
+    ui.data_mut(|d| d.insert_temp(id, (frame, base, shown.clone())));
+    shown
+}
+
+fn phone_handoff_url(base: &str, position_secs: f64) -> String {
+    if position_secs.is_finite() && position_secs >= 1.0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped positive playback seconds"
+        )]
+        let secs = position_secs.floor() as u64;
+        let sep = if base.contains('?') { '&' } else { '?' };
+        format!("{base}{sep}t={secs}")
+    } else {
+        base.to_owned()
+    }
+}
+
+fn cast_menu(
+    ui: &mut Ui,
+    cast: &torrent::controller::CastView,
+    position_secs: f64,
+    actions: &mut Vec<PlayerAction>,
+) {
     ui.spacing_mut().item_spacing.y = 2.0;
     if cast_header(ui, cast.discovering) {
         actions.push(PlayerAction::DiscoverCastDevices);
@@ -1210,9 +1310,10 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
         });
     }
     if let Some(url) = &cast.watch_url {
+        let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
-        menu_card(ui, |ui| phone_card(ui, url));
+        menu_card(ui, |ui| phone_card(ui, &handoff));
     }
 }
 
@@ -1284,6 +1385,8 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
 
 /// The phone card: a QR code beside how to use it, and a button to copy the link.
 fn phone_card(ui: &mut Ui, url: &str) {
+    let url = steady_url(ui, url);
+    let url = url.as_str();
     let copied_id = egui::Id::NULL.with("cast-link-copied");
     ui.horizontal(|ui| {
         ui.add_space(6.0);
@@ -2070,8 +2173,7 @@ fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 
 /// A timing stepper for an mpv delay property (`sub-delay`, `audio-delay`):
 /// earlier, the offset in words, later, and back in sync.
-pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, what: &str) {
-    let delay = mpv.get_property::<f64>(property).unwrap_or(0.0);
+pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, delay: f64, what: &str) {
     ui.horizontal(|ui| {
         ui.set_min_height(44.0);
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -2222,33 +2324,40 @@ struct Track {
 
 /// The tracks of one `kind`, marked selected when `property` (`aid`, `sid` or
 /// `secondary-sid`) shows them.
-fn tracks(mpv: &Mpv, kind: &str, property: &str) -> Vec<Track> {
-    let showing = mpv.get_property::<i64>(property).ok();
-    let count = mpv.get_property::<i64>("track-list/count").unwrap_or(0);
-    (0..count)
-        .filter_map(|i| {
-            let prop = |name: &str| {
-                mpv.get_property::<String>(&format!("track-list/{i}/{name}"))
-                    .unwrap_or_default()
-            };
-            let id = mpv.get_property(&format!("track-list/{i}/id")).unwrap_or(0);
-            (prop("type") == kind).then(|| Track {
-                id,
-                title: prop("title"),
-                lang: prop("lang"),
-                codec: prop("codec"),
-                external: mpv
-                    .get_property(&format!("track-list/{i}/external"))
-                    .unwrap_or(false),
-                selected: showing == Some(id),
-            })
+fn tracks(state: &torrent::player::PlayerState, kind: &str, property: &str) -> Vec<Track> {
+    let want = match kind {
+        "audio" => torrent::player::TrackKind::Audio,
+        "sub" => torrent::player::TrackKind::Subtitle,
+        _ => return Vec::new(),
+    };
+    let showing = match property {
+        "aid" => state.aid,
+        "sid" => state.sid,
+        "secondary-sid" => state.secondary_sid,
+        _ => None,
+    };
+    state
+        .tracks
+        .iter()
+        .filter(|t| t.kind == want)
+        .map(|t| Track {
+            id: t.id,
+            title: t.title.clone(),
+            lang: t.lang.clone(),
+            codec: t.codec.clone(),
+            external: t.external,
+            selected: showing == Some(t.id),
         })
         .collect()
 }
 
 /// The name of the track `property` shows, if any.
-pub(super) fn showing_track(mpv: &Mpv, kind: &str, property: &str) -> Option<String> {
-    tracks(mpv, kind, property)
+pub(super) fn showing_track(
+    state: &torrent::player::PlayerState,
+    kind: &str,
+    property: &str,
+) -> Option<String> {
+    tracks(state, kind, property)
         .iter()
         .find(|t| t.selected)
         .map(|t| track_text(t).0)
@@ -2256,9 +2365,15 @@ pub(super) fn showing_track(mpv: &Mpv, kind: &str, property: &str) -> Option<Str
 
 /// The tracks of one kind (`sub` or `audio`) that `property` (`aid`, `sid` or
 /// `secondary-sid`) picks from, with Off for subtitles.
-pub(super) fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str, property: &str) {
+pub(super) fn track_menu(
+    ui: &mut Ui,
+    mpv: &Mpv,
+    state: &torrent::player::PlayerState,
+    kind: &str,
+    property: &str,
+) {
     menu_card(ui, |ui| {
-        let list = tracks(mpv, kind, property);
+        let list = tracks(state, kind, property);
         if kind == "sub"
             && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked()
         {
@@ -2548,18 +2663,11 @@ pub(super) fn format_speed(speed: f64) -> String {
 }
 
 /// Chapter start times and titles, if the file has chapters.
-fn chapters(mpv: &Mpv) -> Vec<(f64, String)> {
-    let count = mpv.get_property::<i64>("chapter-list/count").unwrap_or(0);
-    (0..count)
-        .filter_map(|i| {
-            let time = mpv
-                .get_property::<f64>(&format!("chapter-list/{i}/time"))
-                .ok()?;
-            let title = mpv
-                .get_property::<String>(&format!("chapter-list/{i}/title"))
-                .unwrap_or_default();
-            Some((time, title))
-        })
+fn chapters(state: &torrent::player::PlayerState) -> Vec<(f64, String)> {
+    state
+        .chapters
+        .iter()
+        .map(|c| (c.start, c.title.clone()))
         .collect()
 }
 
@@ -2941,7 +3049,7 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     }
 
     let chapters = if status.duration > 0.0 {
-        chapters(mpv)
+        chapters(video.state)
     } else {
         Vec::new()
     };
@@ -2970,9 +3078,11 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
             .filter(|t| meaningful_chapter(t));
         let loaded = is_loaded(along, at, status, video.pieces);
         let thumbnail = if loaded {
-            mpv.get_property::<String>("path")
-                .ok()
-                .and_then(|url| video.thumbnails.request(&url, at, ui.ctx()))
+            video
+                .state
+                .path
+                .as_deref()
+                .and_then(|url| video.thumbnails.request(url, at, ui.ctx()))
         } else {
             None
         };
@@ -3026,7 +3136,7 @@ fn preview(
         if let Some(path) = thumbnail {
             // Paint on the preview's own layer: the controls' layer sits below it, so
             // an image drawn there was hidden behind the dark frame.
-            let texture = egui::Image::new(format!("file://{}", path.display()))
+            let texture = egui::Image::new(crate::artwork::file_uri(path))
                 .load_for_size(ui.ctx(), frame.size())
                 .ok()
                 .and_then(|poll| poll.texture_id());
@@ -3287,7 +3397,11 @@ pub struct KeyResult {
     pub next_episode: bool,
 }
 
-pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
+pub fn handle_keys(
+    ctx: &egui::Context,
+    mpv: &Mpv,
+    state: &torrent::player::PlayerState,
+) -> KeyResult {
     if ctx.egui_wants_keyboard_input() {
         return KeyResult::default();
     }
@@ -3315,7 +3429,7 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
         toggle_shortcuts(ctx);
     }
     if pressed(egui::Key::Space) || pressed(egui::Key::K) {
-        toggle_pause(mpv, mpv.get_property("pause").unwrap_or(false));
+        toggle_pause(mpv, state.paused);
     }
     for (key, secs) in [
         (egui::Key::ArrowLeft, -SKIP_SECS),
@@ -3338,7 +3452,7 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     let slower = typed("<") || (shift && pressed(egui::Key::Comma));
     let faster = typed(">") || (shift && pressed(egui::Key::Period));
     if slower || faster {
-        let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+        let speed = state.speed;
         let _ignored = mpv.set_property("speed", step_speed(speed, faster));
     } else {
         if pressed(egui::Key::Comma) {
@@ -3364,14 +3478,14 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
         let _ignored = mpv.command("cycle", &["mute"]);
     }
     if pressed(egui::Key::C) {
-        toggle_subtitles(ctx, mpv);
+        toggle_subtitles(ctx, mpv, state.sid);
     }
     let digit = DIGITS
         .iter()
         .zip(0u8..)
         .find_map(|(&key, n)| pressed(key).then_some(n));
     if let Some(digit) = digit
-        && let Some(at) = percent_target(digit, mpv.get_property("duration").unwrap_or(0.0))
+        && let Some(at) = percent_target(digit, state.duration)
     {
         let _ignored = mpv.command("seek", &[&format!("{at:.3}"), "absolute"]);
     }
@@ -3465,10 +3579,9 @@ fn percent_target(digit: u8, duration: f64) -> Option<f64> {
 }
 
 /// Turns subtitles off, or back on with the track that was showing before.
-fn toggle_subtitles(ctx: &egui::Context, mpv: &Mpv) {
+fn toggle_subtitles(ctx: &egui::Context, mpv: &Mpv, current: Option<i64>) {
     let last_id = egui::Id::NULL.with("player-last-subtitle");
-    let current = mpv.get_property::<String>("sid").unwrap_or_default();
-    if let Ok(id) = current.parse::<i64>() {
+    if let Some(id) = current {
         ctx.data_mut(|d| d.insert_temp(last_id, id));
         let _ignored = mpv.set_property("sid", "no");
     } else {

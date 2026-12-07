@@ -9,7 +9,7 @@ use super::Action;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT, WARN};
 
-const ROW_HEIGHT: f32 = 84.0;
+const ROW_HEIGHT: f32 = 100.0;
 const THUMB: egui::Vec2 = vec2(48.0, 72.0);
 
 /// Where a download stands, for its row.
@@ -181,12 +181,13 @@ fn row_frame(
     } else {
         ui.painter().rect_filled(inner, 10, theme::SURFACE);
     }
-    let thumb = Rect::from_min_size(
-        pos2(inner.left() + 8.0, inner.center().y - THUMB.y / 2.0 + 0.0),
-        vec2(
-            THUMB.x * (inner.height() - 8.0) / THUMB.y,
-            inner.height() - 8.0,
+    let thumb_height = inner.height() - 16.0;
+    let thumb = Rect::from_center_size(
+        pos2(
+            inner.left() + 10.0 + THUMB.x * thumb_height / THUMB.y / 2.0,
+            inner.center().y,
         ),
+        vec2(THUMB.x * thumb_height / THUMB.y, thumb_height),
     );
     if let Some(url) = poster {
         theme::paint_cover(ui, url, thumb, 2.0 / 3.0, 6);
@@ -196,7 +197,7 @@ fn row_frame(
     let text_left = thumb.right() + 14.0;
     let buttons_width = 200.0;
     let text_rect = Rect::from_min_max(
-        pos2(text_left, inner.top() + 10.0),
+        pos2(text_left, inner.top() + 12.0),
         pos2(inner.right() - buttons_width, inner.bottom() - 8.0),
     );
     let mut text = ui.new_child(
@@ -212,10 +213,9 @@ fn row_frame(
     }
     text.add(egui::Label::new(lines.1).truncate());
     if let Some((fraction, color)) = progress {
-        let bar = Rect::from_min_size(
-            pos2(text_left, inner.bottom() - 12.0),
-            vec2(text_rect.width(), 4.0),
-        );
+        // Under the text, wherever its last line ended.
+        let top = (text.min_rect().bottom() + 6.0).min(inner.bottom() - 8.0);
+        let bar = Rect::from_min_size(pos2(text_left, top), vec2(text_rect.width(), 4.0));
         ui.painter().rect_filled(bar, 2, theme::SURFACE_HIGHEST);
         theme::progress_line(ui, bar, fraction, color);
     }

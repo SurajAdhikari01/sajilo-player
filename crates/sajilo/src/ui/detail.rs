@@ -28,7 +28,20 @@ pub fn show(
         loading_skeleton(ui);
         return;
     };
-    header(ui, title, detail, &snap.settings.profiles, actions);
+    let shuffling = snap.shuffling.as_deref() == Some(title.id.as_str());
+    let title_view = snap.titles.iter().find(|t| t.id == title.id);
+    let can_fix_match = title.id.starts_with("folder:")
+        || title_view.is_some_and(|v| v.needs_match || !v.file_keys.is_empty());
+    header(
+        ui,
+        title,
+        detail,
+        &snap.settings.profiles,
+        shuffling,
+        can_fix_match,
+        actions,
+    );
+    fix_match_modal(ui, snap, title, actions);
     let meta = title.metadata.as_ref();
     if snap.active_profile.kids_safe
         && !meta
@@ -244,10 +257,17 @@ fn downloaded(snap: &Snapshot, video: &LocalVideo) -> Option<f32> {
 }
 
 /// Plays a video from disk; the page with the player opens once it starts.
-fn play_local(video: &LocalVideo, actions: &mut Vec<Action>) {
-    actions.push(Action::Play {
-        show: video.show.clone(),
-        file_id: video.file_id,
+fn play_local(title: &Title, video: &LocalVideo, actions: &mut Vec<Action>) {
+    actions.push(if video.file {
+        Action::PlayFile {
+            title: title.id.clone(),
+            key: video.key.clone(),
+        }
+    } else {
+        Action::Play {
+            show: video.show.clone(),
+            file_id: video.file_id,
+        }
     });
 }
 
@@ -306,7 +326,7 @@ fn up_next(
         ui.add_space(MARGIN);
         if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
             if let Some(video) = on_disk {
-                play_local(video, actions);
+                play_local(title, video, actions);
             } else {
                 *selected = Some(next.key.clone());
                 actions.push(find(title, &next.key, true));
@@ -419,11 +439,34 @@ fn picker(
     ui.spinner();
 }
 
+/// Sub or Dub for an anime; clicking the chosen one again goes back to Settings.
+fn anime_audio_choice(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
+    use torrent::anime::AnimeAudio;
+    for (choice, label, tip) in [
+        (AnimeAudio::Sub, "Sub", "Japanese audio with subtitles"),
+        (
+            AnimeAudio::Dub,
+            "Dub",
+            "Audio in your language (Settings → Playback → Audio)",
+        ),
+    ] {
+        let on = title.anime_audio == Some(choice);
+        if theme::pill(ui, label, on).on_hover_text(tip).clicked() {
+            actions.push(Action::Send(Command::SetAnimeAudio {
+                title: title.id.clone(),
+                audio: (!on).then_some(choice),
+            }));
+        }
+    }
+}
+
 fn header(
     ui: &mut Ui,
     title: &Title,
     detail: &torrent::controller::DetailView,
     profiles: &[QualityProfile],
+    shuffling: bool,
+    can_fix_match: bool,
     actions: &mut Vec<Action>,
 ) {
     let (in_library, loading) = (detail.in_library, detail.loading);
@@ -513,6 +556,27 @@ fn header(
                 }));
             }
         }
+        if in_library && title.kind == TitleKind::Series {
+            let text = icons::with_label(
+                Icon::Shuffle,
+                if shuffling { "Shuffling" } else { "Shuffle" },
+            );
+            let tip = if shuffling {
+                "Episodes play in random order. Click to play them in order again."
+            } else {
+                "Play a random episode, then keep picking at random"
+            };
+            if theme::pill(ui, &text, shuffling)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                actions.push(if shuffling {
+                    Action::Send(Command::StopShuffle)
+                } else {
+                    Action::Shuffle(title.id.clone())
+                });
+            }
+        }
         if in_library {
             offline_control(ui, title, actions);
         }
@@ -528,10 +592,22 @@ fn header(
         if in_library && profiles.len() > 1 {
             profile_choice(ui, title, profiles, actions);
         }
+        if can_fix_match
+            && theme::pill(ui, &icons::with_label(Icon::Search, "Fix match"), false)
+                .on_hover_text("Match this title to the right film or series on TMDB")
+                .clicked()
+        {
+            open_fix_match_modal(ui.ctx(), title, actions);
+        }
+        if in_library
+            && torrent::anime::is_anime(&title.id, meta.original_language.as_deref(), &meta.genres)
+        {
+            anime_audio_choice(ui, title, actions);
+        }
     });
     child.add_space(4.0);
     child.horizontal_wrapped(|ui| {
-        extras_row(ui, title, &meta, actions);
+        extras_row(ui, title, &meta, &detail.ratings, actions);
     });
     child.add_space(6.0);
     if !meta.overview.is_empty() {
@@ -543,6 +619,191 @@ fn header(
             3,
         );
     }
+}
+
+fn fix_match_open_id(id: &str) -> egui::Id {
+    egui::Id::NULL.with(("fix-match-open", id))
+}
+
+fn fix_match_search_id(id: &str) -> egui::Id {
+    egui::Id::NULL.with(("fix-match-search", id))
+}
+
+fn fix_match_pending_id() -> egui::Id {
+    egui::Id::NULL.with("fix-match-pending-open")
+}
+
+fn open_fix_match_modal(ctx: &egui::Context, title: &Title, actions: &mut Vec<Action>) {
+    let mut state = super::search::State::default();
+    state.query.clone_from(&title.name);
+    let initial = state.query.trim().to_owned();
+    if !initial.is_empty() {
+        actions.push(Action::Send(Command::SearchTitles(initial)));
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(fix_match_open_id(&title.id), true);
+        d.insert_temp(fix_match_search_id(&title.id), state);
+    });
+}
+
+fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: &mut Vec<Action>) {
+    let ctx = ui.ctx().clone();
+    if let Some(target) = ctx.data(|d| d.get_temp::<String>(fix_match_pending_id()))
+        && snap.titles.iter().any(|t| t.id == target)
+    {
+        ctx.data_mut(|d| {
+            d.remove::<String>(fix_match_pending_id());
+            d.insert_temp(fix_match_open_id(&title.id), false);
+        });
+        actions.push(Action::OpenLibraryTitle(target));
+        return;
+    }
+
+    let open = ctx.data(|d| {
+        d.get_temp::<bool>(fix_match_open_id(&title.id))
+            .unwrap_or(false)
+    });
+    if !open {
+        return;
+    }
+
+    let mut state: super::search::State = ctx.data_mut(|d| {
+        d.get_temp(fix_match_search_id(&title.id))
+            .unwrap_or_default()
+    });
+    let mut close = false;
+    let modal = egui::Modal::new(fix_match_open_id(&title.id).with("modal")).show(&ctx, |ui| {
+        ui.set_min_width(440.0);
+        ui.set_max_width(520.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Fix match").size(18.0).strong().color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(icons::icon(Icon::X)).size(14.0).color(MUTED),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("Choose the TMDB entry for \"{}\".", title.name))
+                .size(13.0)
+                .color(MUTED),
+        );
+        ui.add_space(10.0);
+
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut state.query)
+                .hint_text("Search TMDB by title…")
+                .desired_width(f32::INFINITY),
+        );
+        if field.changed() {
+            state.typed();
+        }
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(query) = state.due(entered) {
+            actions.push(Action::Send(Command::SearchTitles(query)));
+        } else if state.waiting() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+        ui.add_space(10.0);
+
+        let matches: Vec<&torrent::discovery::TitleCard> = snap
+            .title_search
+            .results
+            .iter()
+            .filter(|c| c.id.starts_with("tmdb:"))
+            .collect();
+
+        if snap.title_search.loading && matches.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Searching TMDB…").size(13.0).color(MUTED));
+            });
+        } else if matches.is_empty() {
+            ui.label(
+                RichText::new("No TMDB matches yet. Try another search.")
+                    .size(13.0)
+                    .color(MUTED),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(340.0)
+                .show(ui, |ui| {
+                    for card in matches {
+                        if fix_match_row(ui, card).clicked() {
+                            actions.push(Action::Send(Command::FixMatch {
+                                title: title.id.clone(),
+                                to: card.id.clone(),
+                                name: card.name.clone(),
+                                year: card.year,
+                            }));
+                            if snap.titles.iter().any(|t| t.id == card.id) {
+                                actions.push(Action::OpenLibraryTitle(card.id.clone()));
+                                close = true;
+                            } else {
+                                ctx.data_mut(|d| {
+                                    d.insert_temp(fix_match_pending_id(), card.id.clone());
+                                });
+                            }
+                        }
+                    }
+                });
+        }
+    });
+
+    if modal.should_close() || close {
+        ctx.data_mut(|d| d.insert_temp(fix_match_open_id(&title.id), false));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(fix_match_search_id(&title.id), state));
+    }
+}
+
+fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 8, theme::SURFACE_HIGHEST);
+    }
+    let poster_rect = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(38.0, 56.0));
+    if let Some(url) = card.poster.as_deref().and_then(crate::artwork::uri) {
+        egui::Image::new(url)
+            .corner_radius(4)
+            .paint_at(ui, poster_rect);
+    } else {
+        ui.painter()
+            .rect_filled(poster_rect, 4, theme::SURFACE_HIGHEST);
+    }
+    let text_left = poster_rect.right() + 12.0;
+    ui.painter().text(
+        pos2(text_left, rect.center().y - 9.0),
+        egui::Align2::LEFT_CENTER,
+        &card.name,
+        FontId::proportional(14.0),
+        TEXT,
+    );
+    let kind = match card.kind {
+        TitleKind::Movie => "Film",
+        TitleKind::Series => "Series",
+    };
+    let sub = card
+        .year
+        .map_or_else(|| kind.to_owned(), |y| format!("{kind} · {y}"));
+    ui.painter().text(
+        pos2(text_left, rect.center().y + 10.0),
+        egui::Align2::LEFT_CENTER,
+        sub,
+        FontId::proportional(12.0),
+        MUTED,
+    );
+    response
 }
 
 fn offline_control(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
@@ -821,12 +1082,16 @@ fn episodes(
             }),
             None => None,
         };
+        let is_playing = playing.as_deref() == Some(key.as_str());
+        let spoiler_hidden = !watched && !is_playing && snap.settings.spoiler_shield;
         let card = episode_tile::Tile {
             still: episode.still_url.clone(),
             artwork,
             show: title.name.as_str(),
             number: Some(episode.episode),
-            name: if episode.name.is_empty() {
+            name: if episode.name.is_empty()
+                || (spoiler_hidden && snap.settings.spoiler_hide_titles)
+            {
                 format!("Episode {}", episode.episode)
             } else {
                 episode.name.clone()
@@ -840,7 +1105,7 @@ fn episodes(
                 f
             }),
             watched,
-            playing: playing.as_deref() == Some(key.as_str()),
+            playing: is_playing,
             up_next: next.as_deref() == Some(key.as_str()),
             selected: selected.as_deref() == Some(key.as_str()),
             can_delete: false,
@@ -849,6 +1114,7 @@ fn episodes(
             } else {
                 "Play the best stream. Right-click to pick one yourself."
             }),
+            spoiler_hidden,
         };
         let clicked = if list_view {
             episode_tile::show_row(ui, &card, width)
@@ -858,7 +1124,7 @@ fn episodes(
         match clicked {
             episode_tile::Clicked::Play => {
                 if let Some(video) = on_disk {
-                    play_local(video, actions);
+                    play_local(title, video, actions);
                 } else {
                     *selected = Some(key.clone());
                     actions.push(find(title, &key, true));
@@ -1042,8 +1308,17 @@ fn extras_row(
     ui: &mut Ui,
     title: &Title,
     meta: &torrent::metadata::Metadata,
+    ratings: &[torrent::mdblist::MdblistRating],
     actions: &mut Vec<Action>,
 ) {
+    for rating in ratings {
+        if let Some(label) = rating.pill_label() {
+            let _ = theme::Btn::new(&label, theme::Kind::Chip)
+                .size(theme::Size::Chip)
+                .enabled(false)
+                .show(ui);
+        }
+    }
     for genre in &meta.genres {
         let known = torrent::genres::named(genre);
         let chip = theme::Btn::new(genre, theme::Kind::Chip)
@@ -1081,7 +1356,10 @@ fn extras_row(
     if share.clicked() {
         ui.ctx()
             .copy_text(share_text(&title.name, meta.year, &title.id, title.kind));
-        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), ui.input(|i| i.time)));
+        // Read the clock first: `input` inside `data_mut` locks the context
+        // twice and deadlocks the app.
+        let now = ui.input(|i| i.time);
+        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), now));
     }
     let copied: Option<f64> = ui.data(|d| d.get_temp(egui::Id::NULL.with("share-copied")));
     if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {

@@ -4,8 +4,13 @@
 //! loads it after a short hover, and once frames arrive the card draws them
 //! ([`Showing`]). Leaving the card stops playback so nothing keeps streaming.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
 use eframe::egui;
-use libmpv2::Mpv;
+use libmpv2::events::{Event, PropertyData};
+use libmpv2::{Format, Mpv};
 
 use crate::video::VideoSurface;
 
@@ -69,9 +74,37 @@ pub fn ask(ctx: &egui::Context, request: Request) -> Option<egui::TextureId> {
     texture
 }
 
+struct PreviewReady {
+    has_time_pos: AtomicBool,
+    paused_for_cache: AtomicBool,
+    has_video: AtomicBool,
+}
+
+impl PreviewReady {
+    const fn new() -> Self {
+        Self {
+            has_time_pos: AtomicBool::new(false),
+            paused_for_cache: AtomicBool::new(true),
+            has_video: AtomicBool::new(false),
+        }
+    }
+
+    fn is_playing(&self) -> bool {
+        self.has_time_pos.load(Ordering::Acquire)
+            && !self.paused_for_cache.load(Ordering::Acquire)
+            && self.has_video.load(Ordering::Acquire)
+    }
+}
+
+enum PreviewCmd {
+    Load { url: String, start: String },
+    Stop,
+}
+
 pub struct Preview {
-    mpv: &'static Mpv,
     surface: VideoSurface,
+    ready: Arc<PreviewReady>,
+    cmds: mpsc::Sender<PreviewCmd>,
     /// The URL hovered and since when.
     hovered: Option<(String, f64)>,
     loaded: Option<String>,
@@ -92,9 +125,37 @@ impl Preview {
         .map_err(|e| anyhow::anyhow!("starting the preview player: {e}"))?;
         let mpv: &'static Mpv = Box::leak(Box::new(mpv));
         let surface = VideoSurface::new(cc, mpv)?;
+        let ready = Arc::new(PreviewReady::new());
+
+        let client = mpv
+            .create_client(Some("sajilo-preview-events"))
+            .map_err(|e| anyhow::anyhow!("creating preview event client: {e}"))?;
+        client
+            .observe_property("time-pos", Format::Double, 1)
+            .map_err(|e| anyhow::anyhow!("observing preview time-pos: {e}"))?;
+        client
+            .observe_property("paused-for-cache", Format::Flag, 2)
+            .map_err(|e| anyhow::anyhow!("observing preview paused-for-cache: {e}"))?;
+        client
+            .observe_property("video-params/w", Format::Int64, 3)
+            .map_err(|e| anyhow::anyhow!("observing preview video-params/w: {e}"))?;
+
+        let ready_events = Arc::clone(&ready);
+        std::thread::Builder::new()
+            .name("mpv-preview-events".into())
+            .spawn(move || watch_preview_events(&client, &ready_events))
+            .map_err(|e| anyhow::anyhow!("starting preview event thread: {e}"))?;
+
+        let (cmds, cmd_rx) = mpsc::channel::<PreviewCmd>();
+        std::thread::Builder::new()
+            .name("mpv-preview-cmd".into())
+            .spawn(move || run_preview_cmds(mpv, &cmd_rx))
+            .map_err(|e| anyhow::anyhow!("starting preview command thread: {e}"))?;
+
         Ok(Self {
-            mpv,
             surface,
+            ready,
+            cmds,
             hovered: None,
             loaded: None,
         })
@@ -123,19 +184,14 @@ impl Preview {
         if now - since < HOVER_DELAY_SECS {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         } else if self.loaded.as_ref() != Some(&request.url) {
-            let _shown_as_no_preview = self.mpv.set_property("start", request.start.as_str());
-            let _shown_as_no_preview = self.mpv.command("loadfile", &[&request.url, "replace"]);
-            let _shown_as_no_preview = self.mpv.set_property("pause", false);
+            let _ = self.cmds.send(PreviewCmd::Load {
+                url: request.url.clone(),
+                start: request.start,
+            });
             self.loaded = Some(request.url.clone());
         }
 
-        let playing = self.loaded.as_ref() == Some(&request.url)
-            && self.mpv.get_property::<f64>("time-pos").is_ok()
-            && !self
-                .mpv
-                .get_property::<bool>("paused-for-cache")
-                .unwrap_or(true)
-            && self.mpv.get_property::<i64>("video-params/w").is_ok();
+        let playing = self.loaded.as_ref() == Some(&request.url) && self.ready.is_playing();
         let showing = if playing {
             self.surface
                 .texture(frame, request.size)
@@ -158,7 +214,61 @@ impl Preview {
 
     fn stop(&mut self) {
         if self.loaded.take().is_some() {
-            let _already_stopped_is_fine = self.mpv.command("stop", &[]);
+            let _ = self.cmds.send(PreviewCmd::Stop);
+        }
+    }
+}
+
+fn watch_preview_events(client: &Mpv, ready: &PreviewReady) {
+    loop {
+        let Some(result) = client.wait_event(1.0) else {
+            continue;
+        };
+        match result {
+            Ok(Event::Shutdown) => return,
+            Ok(Event::StartFile) => {
+                ready.has_time_pos.store(false, Ordering::Release);
+                ready.has_video.store(false, Ordering::Release);
+            }
+            Ok(Event::PropertyChange { name, change, .. }) => match (name, change) {
+                ("time-pos", PropertyData::Double(_)) => {
+                    ready.has_time_pos.store(true, Ordering::Release);
+                }
+                ("time-pos", PropertyData::None) => {
+                    ready.has_time_pos.store(false, Ordering::Release);
+                }
+                ("paused-for-cache", PropertyData::Flag(stalled)) => {
+                    ready.paused_for_cache.store(stalled, Ordering::Release);
+                }
+                ("video-params/w", PropertyData::Int64(w)) => {
+                    ready.has_video.store(w > 0, Ordering::Release);
+                }
+                ("video-params/w", PropertyData::None) => {
+                    ready.has_video.store(false, Ordering::Release);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn run_preview_cmds(mpv: &'static Mpv, rx: &mpsc::Receiver<PreviewCmd>) {
+    while let Ok(cmd) = rx.recv() {
+        // Coalesce queued commands so rapid hover changes only load the latest URL.
+        let mut latest = cmd;
+        while let Ok(newer) = rx.try_recv() {
+            latest = newer;
+        }
+        match latest {
+            PreviewCmd::Load { url, start } => {
+                let _ = mpv.set_property("start", start.as_str());
+                let _ = mpv.command("loadfile", &[url.as_str(), "replace"]);
+                let _ = mpv.set_property("pause", false);
+            }
+            PreviewCmd::Stop => {
+                let _ = mpv.command("stop", &[]);
+            }
         }
     }
 }

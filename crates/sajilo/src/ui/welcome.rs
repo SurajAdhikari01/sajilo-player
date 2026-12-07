@@ -170,6 +170,11 @@ fn step_sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions:
     ui.add_space(14.0);
     ui.separator();
     ui.add_space(12.0);
+    super::settings::stremio_import_block(ui, snap, actions);
+
+    ui.add_space(14.0);
+    ui.separator();
+    ui.add_space(12.0);
 
     // 2. JSON indexer template import
     ui.horizontal(|ui| {

@@ -44,6 +44,8 @@ pub struct Tile<'a> {
     /// Its file can be deleted from disk now.
     pub can_delete: bool,
     pub tip: Option<&'a str>,
+    /// Blur/dim unwatched still and hide synopsis until revealed.
+    pub spoiler_hidden: bool,
 }
 
 /// What a click on a tile asked for.
@@ -161,7 +163,9 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         painter.rect_filled(thumb, 8, bottom);
         theme::vertical_gradient(ui, thumb.shrink2(vec2(0.0, 8.0)), top, bottom);
     }
-    let dim = if tile.watched && !tile.playing {
+    let dim = if tile.spoiler_hidden {
+        0.78
+    } else if tile.watched && !tile.playing {
         0.35
     } else {
         0.10
@@ -171,6 +175,9 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         8,
         Color32::BLACK.gamma_multiply((dim - 0.10f32).mul_add(-hover, dim)),
     );
+    if tile.spoiler_hidden && !tile.up_next && !tile.playing && hover <= 0.0 {
+        draw_hidden_thumb_overlay(painter, thumb);
+    }
 
     if tile.up_next || tile.playing {
         let center = thumb.center();
@@ -267,16 +274,12 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     }
 
     if let Some(overview) = tile.overview.filter(|o| !o.is_empty()) {
-        let mut job = egui::text::LayoutJob::simple(
-            overview.to_owned(),
-            FontId::proportional(13.0),
-            MUTED,
-            text_width.min(680.0),
-        );
-        job.wrap.max_rows = 2;
-        painter.galley(
+        draw_synopsis(
+            ui,
+            tile,
+            overview,
             pos2(text_left, title_y + 26.0),
-            painter.layout_job(job),
+            text_width.min(680.0),
             MUTED,
         );
     }
@@ -353,7 +356,9 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         theme::vertical_gradient(ui, thumb.shrink2(vec2(0.0, f32::from(RADIUS))), top, bottom);
     }
     // Watched ones step back; hovering lifts the picture.
-    let dim = if tile.watched && !tile.playing {
+    let dim = if tile.spoiler_hidden {
+        0.80
+    } else if tile.watched && !tile.playing {
         0.4
     } else {
         0.12
@@ -363,6 +368,9 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         RADIUS,
         Color32::BLACK.gamma_multiply((dim - 0.12f32).mul_add(-hover, dim)),
     );
+    if tile.spoiler_hidden && !tile.playing && hover <= 0.0 {
+        draw_hidden_thumb_overlay(painter, thumb);
+    }
     let ring = if tile.playing || tile.selected {
         Some((ACCENT, 2.0))
     } else if hover > 0.0 {
@@ -475,17 +483,13 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     );
 
     if let Some(overview) = tile.overview.filter(|o| !o.is_empty()) {
-        let mut job = egui::text::LayoutJob::simple(
-            overview.to_owned(),
-            FontId::proportional(13.0),
-            TEXT_SOFT.gamma_multiply(0.85),
-            width,
-        );
-        job.wrap.max_rows = 2;
-        painter.galley(
+        draw_synopsis(
+            ui,
+            tile,
+            overview,
             pos2(rect.left(), top + 46.0),
-            painter.layout_job(job),
-            TEXT_SOFT,
+            width,
+            TEXT_SOFT.gamma_multiply(0.85),
         );
     }
 
@@ -521,6 +525,55 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         Clicked::Streams
     } else {
         Clicked::Nothing
+    }
+}
+
+fn draw_hidden_thumb_overlay(painter: &egui::Painter, thumb: Rect) {
+    let text = "Hidden until you watch";
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.5), TEXT_SOFT);
+    let pad = vec2(14.0, 8.0);
+    let pill = Rect::from_center_size(thumb.center(), galley.size() + pad);
+    painter.rect_filled(pill, 99, Color32::from_black_alpha(190));
+    painter.galley(pill.center() - galley.size() / 2.0, galley, TEXT_SOFT);
+}
+
+fn draw_synopsis(
+    ui: &Ui,
+    tile: &Tile<'_>,
+    overview: &str,
+    pos: egui::Pos2,
+    width: f32,
+    color: Color32,
+) {
+    let reveal_id = ui
+        .scope_id()
+        .with(("spoiler-reveal", tile.show, tile.number, &tile.name));
+    let revealed =
+        !tile.spoiler_hidden || ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
+    if revealed {
+        let mut job = egui::text::LayoutJob::simple(
+            overview.to_owned(),
+            FontId::proportional(13.0),
+            color,
+            width,
+        );
+        job.wrap.max_rows = 2;
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(pos, galley, color);
+    } else {
+        let label_rect = Rect::from_min_size(pos, vec2(width.min(200.0), 22.0));
+        let resp = ui.interact(label_rect, reveal_id, Sense::click());
+        let text_color = if resp.hovered() { TEXT } else { MUTED };
+        ui.painter().text(
+            pos,
+            egui::Align2::LEFT_TOP,
+            "Synopsis hidden · Click to show",
+            FontId::proportional(12.5),
+            text_color,
+        );
+        if resp.clicked() {
+            ui.data_mut(|d| d.insert_temp(reveal_id, true));
+        }
     }
 }
 

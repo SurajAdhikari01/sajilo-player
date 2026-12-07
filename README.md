@@ -47,6 +47,10 @@ release page instead.
 - Automatic subtitles (with your own OpenSubtitles key), per-profile styling.
 - Full keyboard control, media keys and system Now Playing, mini-player, float
   on top, choice of screen for full screen.
+- Picture presets (sharpening, Anime4K for anime), HDR tone-mapping and smooth
+  motion.
+- Subtitle auto-sync to speech, SubDL, and optional on-device Whisper
+  subtitles with translation through your own key.
 
 **Finding things**
 - Home rows from your library, TMDB and your add-ons' catalogs; "Because you
@@ -55,6 +59,18 @@ release page instead.
   together and de-duplicated. Sajilo can also serve that merged search as a
   Torznab API for Sonarr and Radarr.
 - Follow a series to fetch new episodes as they air.
+- Calendar (week agenda and month) with local air times and desktop
+  notifications; search filters for films and series.
+- Anime mode: AniList and MyAnimeList sync, AniSkip, season and episode
+  numbering that matches releases, Sub/Dub preference.
+- Stream rules (quality profiles with conditions), several debrid services
+  with failover, TorBox Usenet, and stored RAR releases.
+
+**Your other sources**
+- Jellyfin, Emby and Plex servers, WebDAV and local folders in one library
+  with source badges; Fix match for anything unmatched.
+- Move from Stremio: import add-ons, library and progress in one click.
+- Trakt and Simkl two-way sync, MDBList ratings and lists.
 
 **Living-room**
 - Cast to **Chromecast / Google TV** and **DLNA TVs**, or open a LAN web player
@@ -68,6 +84,10 @@ release page instead.
 - Offline mode: download for a trip, with automatic expiry.
 - Share links (`sajilo://title/…`, `sajilo://watch/…?t=…`) that open a title or
   resume at a moment.
+- Backup and restore, encrypted Gist sync and LAN sync between your devices.
+- Storage meter, "keep X GB free", download schedule, seeding limits and a
+  VPN guard.
+- Spoiler shield and a "Previously on" recap.
 
 **Accessibility**: screen-reader names for every icon control and a visible
 focus ring for keyboard navigation.

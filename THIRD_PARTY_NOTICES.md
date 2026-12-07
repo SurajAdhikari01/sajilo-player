@@ -30,6 +30,20 @@ available from the project's GitHub issues.
   its own free license (LGPL/GPL/MIT/BSD/ISC). FFmpeg:
   <https://ffmpeg.org/legal.html>, source at <https://ffmpeg.org/download.html>.
 
+### Video shaders
+
+Bundled unmodified in `crates/torrent/shaders/`; each file keeps its own
+license header.
+
+- **Anime4K v4.0.1** (`Anime4K_Clamp_Highlights`, `Restore_CNN_M`,
+  `Upscale_CNN_x2_M`, `Upscale_CNN_x2_S`): MIT License, Copyright (c)
+  2019-2021 bloc97 (<https://github.com/bloc97/Anime4K>).
+  `Anime4K_AutoDownscalePre_x2` / `_x4`: The Unlicense (public domain).
+- **FSR** (`FSR.glsl`, FidelityFX Super Resolution 1.0) and **CAS**
+  (`CAS-scaled.glsl`, Contrast Adaptive Sharpening): MIT License, Copyright
+  (c) 2017-2021 Advanced Micro Devices, Inc.; ported to mpv by agyild
+  (2022 revisions of <https://gist.github.com/agyild>).
+
 ### Rust crates
 
 - Every crate Sajilo is built from is under a license allowed by `deny.toml`

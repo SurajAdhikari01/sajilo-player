@@ -10,6 +10,7 @@ use eframe::egui::{RichText, Ui};
 use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
+use torrent::library::TitleKind;
 
 use super::Action;
 use super::discover::Owned;
@@ -23,8 +24,41 @@ const MAX_WIDTH: f32 = 1200.0;
 /// How long typing pauses before TMDB and add-ons are asked.
 const PAUSE: Duration = Duration::from_millis(450);
 
+/// Which results show: films, series or both, and in what order.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Filter {
+    kind: Option<TitleKind>,
+    order: Order,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Order {
+    /// Library matches first, then as TMDB and add-ons ranked them.
+    #[default]
+    Best,
+    Newest,
+    TopRated,
+}
+
+impl Filter {
+    fn keeps(self, card: &TitleCard) -> bool {
+        self.kind.is_none_or(|kind| card.kind == kind)
+    }
+
+    /// `cards` of the chosen kind, in the chosen order.
+    fn apply(self, cards: &[TitleCard]) -> Vec<TitleCard> {
+        let mut kept: Vec<TitleCard> = cards.iter().filter(|c| self.keeps(c)).cloned().collect();
+        match self.order {
+            Order::Best => {}
+            Order::Newest => kept.sort_by_key(|c| std::cmp::Reverse(c.year)),
+            Order::TopRated => kept.sort_by_key(|c| std::cmp::Reverse(c.rating)),
+        }
+        kept
+    }
+}
+
 /// What the viewer typed in the search field, and when.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct State {
     pub query: String,
     /// When the query last changed and hasn't been sent since.
@@ -252,7 +286,19 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             actions.push(Action::OpenGenre(genre.clone()));
         }
     }
+    let filter_id = eframe::egui::Id::NULL.with("search-filter");
+    let mut filter: Filter = ui.ctx().data(|d| d.get_temp(filter_id).unwrap_or_default());
+    if !cards.is_empty() || !search.people.is_empty() {
+        ui.add_space(12.0);
+        filter_bar(ui, &cards, &mut filter);
+        ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter));
+    }
+    let cards = filter.apply(&cards);
     for person in &search.people {
+        let person_titles = filter.apply(&person.titles);
+        if person_titles.is_empty() {
+            continue;
+        }
         ui.add_space(18.0);
         ui.label(
             RichText::new(format!(
@@ -268,13 +314,20 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             .strong(),
         );
         ui.add_space(6.0);
-        super::carousel::show(ui, ("search-person", &person.name), 0.0, 120.0, |ui| {
-            for card in &person.titles {
-                if super::posters::sized(ui, "person", card, super::posters::WIDTH).clicked() {
-                    actions.push(Action::OpenTitle(Box::new(card.clone())));
+        super::carousel::show_from(
+            ui,
+            ("search-person", &person.name),
+            18.0,
+            120.0,
+            0.0,
+            |ui| {
+                for card in &person_titles {
+                    if super::posters::sized(ui, "person", card, super::posters::WIDTH).clicked() {
+                        actions.push(Action::OpenTitle(Box::new(card.clone())));
+                    }
                 }
-            }
-        });
+            },
+        );
     }
     ui.add_space(14.0);
     let gap = 18.0;
@@ -435,6 +488,36 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     }
 }
 
+/// Chips for All / Films / Series, with how many of each were found, and
+/// the order results show in.
+fn filter_bar(ui: &mut Ui, cards: &[TitleCard], filter: &mut Filter) {
+    let films = cards.iter().filter(|c| c.kind == TitleKind::Movie).count();
+    let series = cards.len() - films;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (label, kind) in [
+            (format!("All {}", cards.len()), None),
+            (format!("Films {films}"), Some(TitleKind::Movie)),
+            (format!("Series {series}"), Some(TitleKind::Series)),
+        ] {
+            if theme::pill(ui, &label, filter.kind == kind).clicked() {
+                filter.kind = kind;
+            }
+        }
+        ui.add_space(16.0);
+        ui.label(RichText::new("Sort").size(12.5).color(MUTED));
+        for (label, order) in [
+            ("Best match", Order::Best),
+            ("Newest", Order::Newest),
+            ("Top rated", Order::TopRated),
+        ] {
+            if theme::pill(ui, label, filter.order == order).clicked() {
+                filter.order = order;
+            }
+        }
+    });
+}
+
 const fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
@@ -442,6 +525,54 @@ const fn plural(n: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn card(id: &str, kind: TitleKind, year: u16, rating: u8) -> TitleCard {
+        TitleCard {
+            id: id.to_owned(),
+            kind,
+            name: id.to_owned(),
+            year: Some(year),
+            poster: None,
+            overview: String::new(),
+            source: String::new(),
+            rating: Some(rating),
+        }
+    }
+
+    #[test]
+    fn filters_and_orders_results() {
+        let cards = [
+            card("a", TitleKind::Series, 2001, 70),
+            card("b", TitleKind::Movie, 2015, 60),
+            card("c", TitleKind::Series, 2010, 85),
+        ];
+        let ids = |f: Filter| {
+            f.apply(&cards)
+                .into_iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Filter::default()), ["a", "b", "c"]);
+        let series = Filter {
+            kind: Some(TitleKind::Series),
+            order: Order::Best,
+        };
+        assert_eq!(ids(series), ["a", "c"]);
+        assert_eq!(
+            ids(Filter {
+                order: Order::Newest,
+                ..series
+            }),
+            ["c", "a"]
+        );
+        assert_eq!(
+            ids(Filter {
+                kind: None,
+                order: Order::TopRated
+            }),
+            ["c", "a", "b"]
+        );
+    }
 
     #[test]
     fn library_search_forgives_typos() {

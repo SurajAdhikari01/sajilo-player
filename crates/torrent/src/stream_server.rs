@@ -37,7 +37,8 @@ use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
 
 use crate::cast::web_player::{ProgressUpdate, WebPlayerParams, render_html};
-use crate::engine::Engine;
+use crate::engine::{Engine, TorrentHandle};
+use crate::rar;
 
 /// Starts the server on a free localhost port and returns its address.
 ///
@@ -160,6 +161,9 @@ async fn serve(
                 .map(|f| f.relative_filename.to_string_lossy().into_owned())
         })?
         .context("unknown file")?;
+    if rar::is_first_volume(&name) {
+        return serve_rar(engine, &handle, file_id, head_only, headers).await;
+    }
     let stats = Engine::stats(&handle);
     let complete = handle
         .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))?
@@ -251,6 +255,134 @@ async fn serve(
     Ok(builder
         .header(header::CONTENT_LENGTH, body_len)
         .body(body)?)
+}
+
+/// A RAR set's joined-file layout and the file ids of its volumes, in order.
+type RarSet = (Arc<rar::Layout>, Vec<usize>);
+
+/// Layouts already read, by (torrent id, first volume's file id).
+static RAR_SETS: std::sync::LazyLock<std::sync::Mutex<HashMap<(usize, usize), RarSet>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Reads the headers of every volume in the set `first` starts (concurrently,
+/// [`rar::HEAD_BYTES`] each) and joins them into the stored file's layout.
+async fn rar_set(handle: &TorrentHandle, first: usize) -> anyhow::Result<RarSet> {
+    let key = (handle.id(), first);
+    if let Some(set) = RAR_SETS.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return Ok(set);
+    }
+    let files = Engine::files(handle)?;
+    let paths: Vec<&str> = files.iter().map(|(_, p, _)| p.as_str()).collect();
+    let first_path = files
+        .iter()
+        .find(|(id, _, _)| *id == first)
+        .map(|(_, p, _)| p.as_str())
+        .context("unknown file")?;
+    let volumes: Vec<usize> = rar::volume_set(&paths, first_path)
+        .into_iter()
+        .filter_map(|i| files.get(i).map(|(id, _, _)| *id))
+        .collect();
+    let reads: Vec<_> = volumes
+        .iter()
+        .map(|&file_id| {
+            let handle = Arc::clone(handle);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                handle
+                    .stream(file_id)
+                    .await?
+                    .take(rar::HEAD_BYTES)
+                    .read_to_end(&mut head)
+                    .await?;
+                rar::parse_volume(&head)
+            })
+        })
+        .collect();
+    let mut entries = Vec::with_capacity(reads.len());
+    for read in reads {
+        entries.push(read.await??);
+    }
+    let set = (Arc::new(rar::layout(&entries)?), volumes);
+    if let Ok(mut sets) = RAR_SETS.lock() {
+        sets.insert(key, set.clone());
+    }
+    Ok(set)
+}
+
+/// Serves the file stored in the RAR set that `first` starts as if it were
+/// one plain file: `Range` requests are mapped onto the volumes' slices.
+async fn serve_rar(
+    engine: &Engine,
+    handle: &TorrentHandle,
+    first: usize,
+    head_only: bool,
+    headers: &HeaderMap,
+) -> anyhow::Result<Response> {
+    let (layout, volumes) = rar_set(handle, first).await?;
+    let len = layout.len;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| parse_range(v, len));
+    let mut builder = Response::builder()
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, content_type(&layout.name));
+    let (start, end) = match range {
+        None => (0, len.saturating_sub(1)),
+        Some(Some((start, end))) => {
+            builder = builder
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+            (start, end)
+        }
+        Some(None) => {
+            return Ok(Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())?);
+        }
+    };
+    let body_len = if len == 0 { 0 } else { end - start + 1 };
+    builder = builder.header(header::CONTENT_LENGTH, body_len);
+    if head_only || body_len == 0 {
+        return Ok(builder.body(Body::empty())?);
+    }
+    let slices: Vec<(usize, u64, u64)> = rar::slices(&layout, start, end)
+        .into_iter()
+        .filter_map(|(v, off, n)| volumes.get(v).map(|&file_id| (file_id, off, n)))
+        .collect();
+    let (mut writer, reader) = tokio::io::duplex(256 * 1024);
+    let engine = engine.clone();
+    let handle = Arc::clone(handle);
+    let torrent_id = handle.id();
+    tokio::spawn(async move {
+        for (file_id, offset, n) in slices {
+            let copied = async {
+                let mut stream = Arc::clone(&handle).stream(file_id).await?;
+                stream.seek(SeekFrom::Start(offset)).await?;
+                engine.record_read(torrent_id, file_id, offset);
+                let mut tracked = TrackedRead {
+                    inner: Box::pin(stream),
+                    engine: engine.clone(),
+                    torrent_id,
+                    file_id,
+                    offset,
+                }
+                .take(n);
+                tokio::io::copy(&mut tracked, &mut writer).await?;
+                anyhow::Ok(())
+            };
+            // Stops when the player hangs up (the write fails) or a read fails.
+            if let Err(e) = copied.await {
+                tracing::debug!(file_id, error = %e, "RAR slice stopped");
+                return;
+            }
+        }
+    });
+    Ok(builder.body(Body::from_stream(ReaderStream::with_capacity(
+        reader,
+        64 * 1024,
+    )))?)
 }
 
 /// Forwards the request (with its `Range`) to an HTTP mirror and streams the answer back.

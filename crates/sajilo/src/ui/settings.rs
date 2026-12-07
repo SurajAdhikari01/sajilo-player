@@ -92,11 +92,22 @@ pub fn show(
             match tab {
                 SettingsTab::Sources => {
                     section(ui, width, Icon::Puzzle, "Sources", |ui| {
+                        folders(ui, snap, actions);
+                        divider(ui);
+                        media_servers(ui, draft, snap, actions);
+                        divider(ui);
                         addons(ui, &snap.addons, actions);
+                        ui.add_space(12.0);
+                        stremio_import_block(ui, snap, actions);
                         ui.add_space(12.0);
                         divider(ui);
                         live_tv(ui, draft, snap, actions);
                         ui.add_space(12.0);
+                        divider(ui);
+                        debrid(ui, draft, snap);
+                        divider(ui);
+                        trackers_ui(ui, snap, actions);
+                        anime_ui(ui, snap, actions);
                         divider(ui);
                         key_row(
                             ui,
@@ -105,6 +116,25 @@ pub fn show(
                             &mut draft.opensubtitles_api_key,
                             "https://www.opensubtitles.com/en/consumers",
                         );
+                        divider(ui);
+                        key_row(
+                            ui,
+                            "SubDL",
+                            "Optional free SubDL API key (2,000 requests/day) searched alongside OpenSubtitles.",
+                            &mut draft.subdl_api_key,
+                            "https://subdl.com/panel/api",
+                        );
+                        divider(ui);
+                        speech_ui(ui, draft, snap, actions);
+                        divider(ui);
+                        key_row(
+                            ui,
+                            "MDBList",
+                            "Aggregated IMDb, Rotten Tomatoes, Metacritic, Letterboxd and Trakt ratings (cached 7 days) plus custom Home lists.",
+                            &mut draft.mdblist_api_key,
+                            "https://mdblist.com/preferences/",
+                        );
+                        mdblist_lists_ui(ui, &mut draft.mdblist_lists);
                         divider(ui);
                         key_row(
                             ui,
@@ -147,6 +177,16 @@ pub fn show(
                             theme::switch(ui, &mut draft.auto_skip);
                         });
                         divider(ui);
+                        row(ui, "Spoiler shield", "Dim unwatched episode stills and hide synopses until you watch.", |ui| {
+                            theme::switch(ui, &mut draft.spoiler_shield);
+                        });
+                        if draft.spoiler_shield {
+                            divider(ui);
+                            row(ui, "Also hide episode titles", "Show \"Episode N\" instead of episode names for unwatched episodes.", |ui| {
+                                theme::switch(ui, &mut draft.spoiler_hide_titles);
+                            });
+                        }
+                        divider(ui);
                         row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
                             let mut episodes = draft.still_there_after as usize;
                             stepper(ui, &mut episodes, 0, 10);
@@ -169,6 +209,28 @@ pub fn show(
                         row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
                             theme::switch(ui, &mut draft.level_loudness);
                         });
+                        divider(ui);
+                        row(ui, "Picture enhancement", "Sharp upscales with AMD FSR, Light sharpens with less GPU, Anime uses Anime4K for drawn shows.", |ui| {
+                            for preset in torrent::player::ShaderPreset::ALL {
+                                if theme::pill(ui, preset.label(), draft.shader_preset == preset).clicked() {
+                                    draft.shader_preset = preset;
+                                }
+                            }
+                        });
+                        divider(ui);
+                        row(ui, "Anime4K for anime", "Use the Anime picture preset for anime when Picture enhancement is Off. Needs a recent GPU.", |ui| {
+                            theme::switch(ui, &mut draft.anime_upscale);
+                        });
+                        divider(ui);
+                        row(ui, "Smooth motion", "Match the video to your screen's refresh rate so pans don't judder.", |ui| {
+                            theme::switch(ui, &mut draft.smooth_motion);
+                        });
+                        if draft.smooth_motion {
+                            divider(ui);
+                            row(ui, "Blend frames", "Interpolate between frames for even smoother motion. Uses more GPU.", |ui| {
+                                theme::switch(ui, &mut draft.smooth_motion_interpolation);
+                            });
+                        }
                         divider(ui);
                         row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
                             theme::switch(ui, &mut draft.lan_streaming);
@@ -244,6 +306,25 @@ pub fn show(
                             }
                         });
                         divider(ui);
+                        row(
+                            ui,
+                            "Keep free on disk",
+                            "Pause background downloads if free disk space would drop below this.",
+                            |ui| {
+                                for (label, gb) in [
+                                    ("Off", 0_u32),
+                                    ("5 GB", 5),
+                                    ("10 GB", 10),
+                                    ("20 GB", 20),
+                                    ("50 GB", 50),
+                                ] {
+                                    if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
+                                        draft.min_free_gb = gb;
+                                    }
+                                }
+                            },
+                        );
+                        divider(ui);
                         row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
                             if theme::Btn::new(&icons::with_label(Icon::FolderOpen, "Change…"), theme::Kind::Secondary).size(theme::Size::Small).show(ui).clicked()
                                 && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
@@ -255,6 +336,9 @@ pub fn show(
                             let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
                             ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
                         });
+                    });
+                    section(ui, width, Icon::Clock, "Schedule & Seeding", |ui| {
+                        schedule_and_seeding(ui, draft);
                     });
                 }
                 SettingsTab::Profiles => {
@@ -269,11 +353,42 @@ pub fn show(
                     });
                 }
                 SettingsTab::Advanced => {
+                    section(ui, width, Icon::Shield, "VPN Guard", |ui| {
+                        vpn_guard(ui, draft, snap, actions);
+                    });
                     section(ui, width, Icon::ServerCog, "Indexers & JSON templates", |ui| {
                         indexers(ui, &mut draft.indexers);
                     });
                     section(ui, width, Icon::Radio, "Torznab server", |ui| {
                         server(ui, &mut draft.torznab_server, server_status);
+                    });
+                    section(ui, width, Icon::Bell, "Notifications", |ui| {
+                        row(
+                            ui,
+                            "New episodes",
+                            "Send an OS notification when a followed series airs a new episode.",
+                            |ui| {
+                                theme::switch(ui, &mut draft.notify_new_episode);
+                            },
+                        );
+                        divider(ui);
+                        row(
+                            ui,
+                            "Ready downloads",
+                            "Send an OS notification when a queued download finishes.",
+                            |ui| {
+                                theme::switch(ui, &mut draft.notify_ready_download);
+                            },
+                        );
+                        divider(ui);
+                        row(
+                            ui,
+                            "Reminders",
+                            "Send an OS notification when an episode reminder comes due.",
+                            |ui| {
+                                theme::switch(ui, &mut draft.notify_reminders);
+                            },
+                        );
                     });
                     section(ui, width, Icon::RefreshCw, "Updates", |ui| {
                         row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
@@ -281,6 +396,40 @@ pub fn show(
                         });
                         divider(ui);
                         update_row(ui, updater);
+                    });
+                    section(ui, width, Icon::HardDrive, "Backup & Sync", |ui| {
+                        backup_and_sync_ui(ui, snap, actions);
+                    });
+                    section(ui, width, Icon::Info, "About", |ui| {
+                        row(
+                            ui,
+                            "Diagnostics & logs",
+                            "Crash reports and runtime logs are saved locally in your data folder.",
+                            |ui| {
+                                if theme::Btn::new(
+                                    &icons::with_label(Icon::FolderOpen, "Open log folder"),
+                                    theme::Kind::Secondary,
+                                )
+                                .size(theme::Size::Small)
+                                .show(ui)
+                                .clicked()
+                                {
+                                    crate::logging::open_log_folder();
+                                }
+                                if theme::Btn::new(
+                                    &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
+                                    theme::Kind::Secondary,
+                                )
+                                .size(theme::Size::Small)
+                                .show(ui)
+                                .clicked()
+                                {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        crate::logging::crash_report_url(),
+                                    ));
+                                }
+                            },
+                        );
                         divider(ui);
                         row(
                             ui,
@@ -381,17 +530,32 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     reason = "storage usage bar fraction only needs display precision"
 )]
 fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let used_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
+    let used_bytes: u64 =
+        snap.titles.iter().map(|t| t.bytes_on_disk).sum::<u64>() + snap.whisper.models_bytes;
     let used_text = theme::format_bytes(used_bytes);
     let limit_bytes = u64::from(draft.cache_limit_gb) * 1_000_000_000;
-    let subtitle = if limit_bytes > 0 {
-        format!("{used_text} used of {} GB limit", draft.cache_limit_gb)
+    let mut parts = Vec::new();
+    if limit_bytes > 0 {
+        parts.push(format!(
+            "{used_text} used of {} GB limit",
+            draft.cache_limit_gb
+        ));
     } else {
-        format!("{used_text} used (no limit)")
-    };
+        parts.push(format!("{used_text} used (no limit)"));
+    }
+    if snap.bytes_freed > 0 {
+        parts.push(format!(
+            "saved {} total",
+            theme::format_bytes(snap.bytes_freed)
+        ));
+    }
+    if let Some(free) = snap.free_space {
+        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+    }
+    let subtitle = parts.join(" · ");
     row(ui, "Watch cache", &subtitle, |ui| {
         if theme::Btn::new(
-            &icons::with_label(Icon::Trash2, "Clear watch cache"),
+            &icons::with_label(Icon::Trash2, "Free up space now"),
             theme::Kind::Secondary,
         )
         .enabled(used_bytes > 0)
@@ -915,6 +1079,86 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
         ui.add_space(8.0);
     }
     ui.add_space(6.0);
+}
+
+/// One-click migration from Stremio (used in Settings and the welcome wizard).
+pub(super) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let email_id = egui::Id::NULL.with("stremio-import-email");
+    let pass_id = egui::Id::NULL.with("stremio-import-pass");
+    let file_err_id = egui::Id::NULL.with("stremio-import-file-err");
+    let mut email = ui.data_mut(|d| d.get_temp::<String>(email_id).unwrap_or_default());
+    let mut password = ui.data_mut(|d| d.get_temp::<String>(pass_id).unwrap_or_default());
+    let mut file_err = ui.data_mut(|d| d.get_temp::<Option<String>>(file_err_id).flatten());
+
+    ui.label(
+        RichText::new("Coming from Stremio? Bring your addons and library.")
+            .size(14.5)
+            .strong()
+            .color(theme::TEXT),
+    );
+    ui.add_space(2.0);
+    hint(
+        ui,
+        "Your email and password are used once to fetch your add-ons and watch history, then discarded immediately.",
+    );
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        sized_field(ui, &mut email, "Stremio email", false, 210.0);
+        sized_field(ui, &mut password, "Password", true, 180.0);
+        let ready = !snap.stremio_import.busy && !email.trim().is_empty() && !password.is_empty();
+        if theme::Btn::new("Import from Stremio", theme::Kind::Primary)
+            .size(theme::Size::Small)
+            .enabled(ready)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::ImportStremio {
+                email: email.trim().to_owned(),
+                password: std::mem::take(&mut password),
+            }));
+            file_err = None;
+        }
+        if theme::Btn::new(
+            &icons::with_label(Icon::Upload, "Import exported addons (.json)"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .enabled(!snap.stremio_import.busy)
+        .show(ui)
+        .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+        {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    actions.push(Action::Send(Command::ImportStremioAddonsJson(text)));
+                    file_err = None;
+                }
+                Err(err) => {
+                    file_err = Some(format!("Could not read file: {err}"));
+                }
+            }
+        }
+        if snap.stremio_import.busy {
+            ui.spinner();
+        }
+    });
+
+    if let Some(summary) = &snap.stremio_import.summary {
+        ui.add_space(6.0);
+        ui.label(RichText::new(summary).size(12.5).color(GOOD));
+    }
+    if let Some(err) = file_err.as_ref().or(snap.stremio_import.error.as_ref()) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).size(12.5).color(theme::ERROR));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(email_id, email);
+        d.insert_temp(pass_id, password);
+        d.insert_temp(file_err_id, file_err);
+    });
 }
 
 fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Action>) {
@@ -1702,6 +1946,8 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
             field(ui, &mut profile.prefer_words, "x265, HDR", false);
         },
     );
+    divider(ui);
+    rules_editor(ui, profile);
     if built_in {
         return false;
     }
@@ -1720,6 +1966,123 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
         },
     );
     delete
+}
+
+fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
+    use torrent::planner::Cond;
+
+    row(
+        ui,
+        "Deduplicate across add-ons",
+        "Merge identical torrents and streams found in multiple add-ons into one row.",
+        |ui| {
+            theme::switch(ui, &mut profile.rules.dedupe);
+        },
+    );
+    divider(ui);
+    stacked_row(
+        ui,
+        "Stream rules",
+        "Require or exclude streams matching these rules.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut toggle_req = |label: &str, cond: Cond| {
+                    let on = profile.rules.require.contains(&cond);
+                    if theme::pill(ui, label, on).clicked() {
+                        if on {
+                            profile.rules.require.retain(|c| *c != cond);
+                        } else {
+                            profile.rules.require.push(cond);
+                        }
+                    }
+                };
+                toggle_req("Require HDR / DV", Cond::Hdr);
+                toggle_req("Require Cached", Cond::Cached);
+                toggle_req("Require 1080p+", Cond::MinResolution("1080p".to_owned()));
+
+                let cam = Cond::Regex("^(.*\\b(CAM|HDCAM|TS|TELESYNC)\\b.*)$".to_owned());
+                let exc_cam = profile.rules.exclude.contains(&cam);
+                if theme::pill(ui, "Exclude CAM / TS", exc_cam).clicked() {
+                    if exc_cam {
+                        profile.rules.exclude.retain(|c| *c != cam);
+                    } else {
+                        profile.rules.exclude.push(cam);
+                    }
+                }
+            });
+        },
+    );
+    egui::CollapsingHeader::new("Advanced (Regex rules)")
+        .id_salt(("profile-regex", &profile.id))
+        .show(ui, |ui| {
+            let pat_id = egui::Id::NULL.with(("profile-regex-input", &profile.id));
+            let mut pat = ui.data_mut(|d| d.get_temp::<String>(pat_id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                sized_field(ui, &mut pat, "Case-insensitive regex…", false, 240.0);
+                let has_pat = !pat.trim().is_empty();
+                if theme::Btn::new("Require", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(has_pat)
+                    .show(ui)
+                    .clicked()
+                {
+                    profile
+                        .rules
+                        .require
+                        .push(Cond::Regex(pat.trim().to_owned()));
+                    pat.clear();
+                }
+                if theme::Btn::new("Exclude", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(has_pat)
+                    .show(ui)
+                    .clicked()
+                {
+                    profile
+                        .rules
+                        .exclude
+                        .push(Cond::Regex(pat.trim().to_owned()));
+                    pat.clear();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(pat_id, pat));
+            let mut drop_req = None;
+            for (idx, cond) in profile.rules.require.iter().enumerate() {
+                if let Cond::Regex(p) = cond {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Require /{p}/"))
+                                .size(12.0)
+                                .color(GOOD),
+                        );
+                        if step_button(ui, Icon::X, true).clicked() {
+                            drop_req = Some(idx);
+                        }
+                    });
+                }
+            }
+            if let Some(idx) = drop_req {
+                profile.rules.require.remove(idx);
+            }
+            let mut drop_exc = None;
+            for (idx, cond) in profile.rules.exclude.iter().enumerate() {
+                if let Cond::Regex(p) = cond {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Exclude /{p}/"))
+                                .size(12.0)
+                                .color(theme::WARN),
+                        );
+                        if step_button(ui, Icon::X, true).clicked() {
+                            drop_exc = Some(idx);
+                        }
+                    });
+                }
+            }
+            if let Some(idx) = drop_exc {
+                profile.rules.exclude.remove(idx);
+            }
+        });
 }
 
 fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -1888,6 +2251,17 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
     );
 }
 
+/// Title and explanation, then the controls on their own full-width line: for
+/// rows with more controls than fit beside the text.
+fn stacked_row(ui: &mut Ui, title: &str, description: &str, controls: impl FnOnce(&mut Ui)) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
+    ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(controls);
+    ui.add_space(12.0);
+}
+
 fn divider(ui: &Ui) {
     let rect = ui.max_rect();
     let y = ui.cursor().top();
@@ -1986,6 +2360,1034 @@ fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 }
 
 /// An API key row: a status chip, the key field and a link to get one.
+/// Folders of the viewer's own videos: what each holds, and adding more.
+fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::mediaserver::ServerKind;
+
+    let kind_id = egui::Id::NULL.with("ms-kind");
+    let url_id = egui::Id::NULL.with("ms-url");
+    let user_id = egui::Id::NULL.with("ms-user");
+    let pass_id = egui::Id::NULL.with("ms-pass");
+
+    let mut kind = ui.data_mut(|d| d.get_temp::<ServerKind>(kind_id).unwrap_or_default());
+    let mut url = ui.data_mut(|d| d.get_temp::<String>(url_id).unwrap_or_default());
+    let mut username = ui.data_mut(|d| d.get_temp::<String>(user_id).unwrap_or_default());
+    let mut password = ui.data_mut(|d| d.get_temp::<String>(pass_id).unwrap_or_default());
+
+    row(
+        ui,
+        "Media servers",
+        "Connect a Jellyfin, Emby, or Plex server to browse and direct-play its library alongside your own files.",
+        |ui| {
+            if !draft.servers.is_empty()
+                && theme::Btn::new(
+                    &icons::with_label(Icon::RefreshCw, "Sync now"),
+                    theme::Kind::Secondary,
+                )
+                .size(theme::Size::Small)
+                .enabled(!snap.servers_busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::SyncMediaServers));
+            }
+        },
+    );
+    for server in &draft.servers {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icons::with_label(Icon::ServerCog, &server.name))
+                    .size(13.0)
+                    .color(theme::TEXT),
+            );
+            ui.label(RichText::new(&server.url).size(12.0).color(MUTED));
+            if step_button(ui, Icon::X, true).clicked() {
+                actions.push(Action::Send(Command::RemoveMediaServer(server.id.clone())));
+            }
+        });
+    }
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("ms-kind-combo")
+            .selected_text(kind.name())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut kind, ServerKind::Jellyfin, ServerKind::Jellyfin.name());
+                ui.selectable_value(&mut kind, ServerKind::Emby, ServerKind::Emby.name());
+                ui.selectable_value(&mut kind, ServerKind::Plex, ServerKind::Plex.name());
+            });
+        sized_field(ui, &mut url, "https://media.example.com", false, 210.0);
+        let user_hint = if kind == ServerKind::Plex {
+            "Server name (optional)"
+        } else {
+            "Username"
+        };
+        let pass_hint = if kind == ServerKind::Plex {
+            "X-Plex-Token"
+        } else {
+            "Password"
+        };
+        sized_field(ui, &mut username, user_hint, false, 120.0);
+        sized_field(ui, &mut password, pass_hint, true, 120.0);
+        let ready = !snap.servers_busy
+            && !url.trim().is_empty()
+            && (kind == ServerKind::Plex || !username.trim().is_empty())
+            && !password.trim().is_empty();
+        if theme::Btn::new("Connect", theme::Kind::Primary)
+            .size(theme::Size::Small)
+            .enabled(ready)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::AddMediaServer {
+                kind,
+                url: url.trim().to_owned(),
+                username: username.trim().to_owned(),
+                password: std::mem::take(&mut password),
+            }));
+        }
+        if kind == ServerKind::Plex {
+            if let Some((code, auth_url)) = &snap.plex_pin {
+                ui.label(
+                    RichText::new(format!("PIN: {code}"))
+                        .size(13.0)
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.hyperlink_to("Sign in at plex.tv", auth_url);
+                if theme::Btn::new("Check", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(!snap.servers_busy)
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::Send(Command::PollPlexAuth));
+                }
+            } else if theme::Btn::new("Sign in with Plex", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(!snap.servers_busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::StartPlexAuth));
+            }
+        }
+        if snap.servers_busy {
+            ui.spinner();
+        }
+    });
+    if let Some(msg) = &snap.servers_message {
+        ui.add_space(4.0);
+        let color = if msg.starts_with("Media server error") {
+            theme::ERROR
+        } else {
+            GOOD
+        };
+        ui.label(RichText::new(msg).size(12.5).color(color));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(kind_id, kind);
+        d.insert_temp(url_id, url);
+        d.insert_temp(user_id, username);
+        d.insert_temp(pass_id, password);
+    });
+    ui.add_space(10.0);
+    row(
+        ui,
+        "WebDAV / network shares",
+        "SMB or NFS shares mounted by your OS already work as local folders above. Add a WebDAV URL below to stream directly over HTTPS.",
+        |_| {},
+    );
+    let wd_url_id = egui::Id::NULL.with("wd-url");
+    let wd_user_id = egui::Id::NULL.with("wd-user");
+    let wd_pass_id = egui::Id::NULL.with("wd-pass");
+    let mut wd_url = ui.data_mut(|d| d.get_temp::<String>(wd_url_id).unwrap_or_default());
+    let mut wd_user = ui.data_mut(|d| d.get_temp::<String>(wd_user_id).unwrap_or_default());
+    let mut wd_pass = ui.data_mut(|d| d.get_temp::<String>(wd_pass_id).unwrap_or_default());
+    for share in &draft.webdav_shares {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icons::with_label(Icon::FolderOpen, &share.name))
+                    .size(13.0)
+                    .color(theme::TEXT),
+            );
+            ui.label(RichText::new(&share.url).size(12.0).color(MUTED));
+            if step_button(ui, Icon::X, true).clicked() {
+                actions.push(Action::Send(Command::RemoveWebDavShare(share.id.clone())));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        sized_field(ui, &mut wd_url, "https://nas.local/media", false, 220.0);
+        sized_field(ui, &mut wd_user, "Username (optional)", false, 130.0);
+        sized_field(ui, &mut wd_pass, "Password", true, 120.0);
+        if theme::Btn::new("Add WebDAV", theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .enabled(!snap.servers_busy && !wd_url.trim().is_empty())
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::AddWebDavShare {
+                name: String::new(),
+                url: wd_url.trim().to_owned(),
+                username: wd_user.trim().to_owned(),
+                password: std::mem::take(&mut wd_pass),
+            }));
+            wd_url.clear();
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(wd_url_id, wd_url);
+        d.insert_temp(wd_user_id, wd_user);
+        d.insert_temp(wd_pass_id, wd_pass);
+    });
+    ui.add_space(10.0);
+}
+
+fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
+    use torrent::library::{DownloadSchedule, SeedingPolicy};
+
+    row(
+        ui,
+        "Download schedule",
+        "Only download ahead in the background during these local hours (supports overnight windows like 23:00 -> 06:00).",
+        |ui| {
+            let mut scheduled = draft.download_schedule.is_some();
+            if theme::switch(ui, &mut scheduled) {
+                draft.download_schedule = scheduled.then_some(DownloadSchedule {
+                    start_hour: 23,
+                    end_hour: 6,
+                });
+            }
+            if let Some(sched) = &mut draft.download_schedule {
+                ui.label(RichText::new("From").size(13.0).color(MUTED));
+                hour_combo(ui, "sched-start", &mut sched.start_hour);
+                ui.label(RichText::new("to").size(13.0).color(MUTED));
+                hour_combo(ui, "sched-end", &mut sched.end_hour);
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Pause on metered connections",
+        "Hold background downloads when the OS reports a metered Wi-Fi or cellular link.",
+        |ui| {
+            theme::switch(ui, &mut draft.pause_on_metered);
+        },
+    );
+    divider(ui);
+    stacked_row(
+        ui,
+        "Seeding policy",
+        "Automatically pause seeding finished torrents after reaching a share ratio or time limit.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if theme::pill(
+                    ui,
+                    "Off",
+                    matches!(draft.seeding_policy, SeedingPolicy::Off),
+                )
+                .clicked()
+                {
+                    draft.seeding_policy = SeedingPolicy::Off;
+                }
+                if theme::pill(
+                    ui,
+                    "Until ratio",
+                    matches!(draft.seeding_policy, SeedingPolicy::UntilRatio(_)),
+                )
+                .clicked()
+                    && !matches!(draft.seeding_policy, SeedingPolicy::UntilRatio(_))
+                {
+                    draft.seeding_policy = SeedingPolicy::UntilRatio(1.0);
+                }
+                if theme::pill(
+                    ui,
+                    "For hours",
+                    matches!(draft.seeding_policy, SeedingPolicy::ForHours(_)),
+                )
+                .clicked()
+                    && !matches!(draft.seeding_policy, SeedingPolicy::ForHours(_))
+                {
+                    draft.seeding_policy = SeedingPolicy::ForHours(24);
+                }
+                match &mut draft.seeding_policy {
+                    SeedingPolicy::Off => {}
+                    SeedingPolicy::UntilRatio(ratio) => {
+                        ui.add(
+                            egui::DragValue::new(ratio)
+                                .range(0.1..=10.0)
+                                .speed(0.1)
+                                .max_decimals(1)
+                                .suffix("x"),
+                        );
+                    }
+                    SeedingPolicy::ForHours(hours) => {
+                        ui.add(
+                            egui::DragValue::new(hours)
+                                .range(1..=720)
+                                .speed(1.0)
+                                .suffix(" h"),
+                        );
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn hour_combo(ui: &mut Ui, id_salt: &str, hour: &mut u8) {
+    let label = format!("{:02}:00", *hour % 24);
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(label)
+        .width(78.0)
+        .show_ui(ui, |ui| {
+            for h in 0_u8..24 {
+                if ui
+                    .selectable_label(*hour == h, format!("{h:02}:00"))
+                    .clicked()
+                {
+                    *hour = h;
+                }
+            }
+        });
+}
+
+fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    row(
+        ui,
+        "Only download over",
+        "Pause all torrent downloads automatically if this VPN interface goes down.",
+        |ui| {
+            let selected_label = draft
+                .vpn_interface
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Any interface (off)");
+            egui::ComboBox::from_id_salt("vpn-interface-select")
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(draft.vpn_interface.is_none(), "Any interface (off)")
+                        .clicked()
+                    {
+                        draft.vpn_interface = None;
+                    }
+                    for iface in &snap.vpn_interfaces {
+                        let tag = match (iface.is_vpn, iface.up) {
+                            (true, true) => " (VPN, up)",
+                            (true, false) => " (VPN, down)",
+                            (false, true) => " (up)",
+                            (false, false) => " (down)",
+                        };
+                        let label = format!("{}{tag}", iface.name);
+                        let is_selected = draft.vpn_interface.as_deref() == Some(&iface.name);
+                        if ui.selectable_label(is_selected, label).clicked() {
+                            draft.vpn_interface = Some(iface.name.clone());
+                        }
+                    }
+                });
+            if theme::Btn::new(
+                &icons::with_label(Icon::RefreshCw, "Refresh"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                actions.push(Action::RefreshNetworkInterfaces);
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "SOCKS5 proxy",
+        "Optional socks5h:// proxy for torrent peers & trackers (no admin rights needed). Restart Sajilo after changing.",
+        |ui| {
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                let has_auth = draft.socks5_proxy.contains('@');
+                ui.add_sized(
+                    [260.0, 28.0],
+                    egui::TextEdit::singleline(&mut draft.socks5_proxy)
+                        .hint_text("socks5h://127.0.0.1:1080")
+                        .password(has_auth),
+                );
+                if let Err(err) = torrent::vpn::validate_socks5_url(&draft.socks5_proxy) {
+                    ui.label(RichText::new(err).size(11.5).color(theme::ERROR));
+                }
+            });
+        },
+    );
+    divider(ui);
+    vpn_ip_leak_row(ui, snap, actions);
+}
+
+fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::vpn::IpCheckStatus;
+    row(
+        ui,
+        "Check for IP leak",
+        "Opt-in check: asks api.ipify.org for your visible public IP (and your SOCKS5 proxy IP if set).",
+        |ui| {
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                let busy = matches!(snap.ip_check, IpCheckStatus::Checking);
+                if theme::Btn::new(
+                    &icons::with_label(
+                        Icon::Shield,
+                        if busy {
+                            "Checking..."
+                        } else {
+                            "Check for IP leak"
+                        },
+                    ),
+                    theme::Kind::Secondary,
+                )
+                .size(theme::Size::Small)
+                .enabled(!busy)
+                .show(ui)
+                .clicked()
+                {
+                    actions.push(Action::CheckIpLeak);
+                }
+                match &snap.ip_check {
+                    IpCheckStatus::Idle | IpCheckStatus::Checking => {}
+                    IpCheckStatus::Done(res) => {
+                        let summary = match (&res.direct_ip, &res.proxy_ip) {
+                            (Some(d), Some(p)) => format!("Direct IP: {d}  |  SOCKS5 IP: {p}"),
+                            (Some(d), None) => format!("Visible public IP: {d}"),
+                            (None, Some(p)) => format!("SOCKS5 proxy IP: {p}"),
+                            (None, None) => "No IP returned".to_owned(),
+                        };
+                        ui.label(RichText::new(summary).size(12.0).color(GOOD));
+                    }
+                    IpCheckStatus::Error(err) => {
+                        ui.label(RichText::new(err).size(12.0).color(theme::ERROR));
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::local::{Folder, FolderKind};
+    row(
+        ui,
+        "Your folders",
+        "Videos on this computer, a drive or a mounted network share (SMB, NFS) show up in your library with posters, like everything else. Sajilo never changes or deletes them.",
+        |ui| {
+            let label = if snap.scanning {
+                "Looking…"
+            } else {
+                "Scan now"
+            };
+            let scan = theme::Btn::new(label, theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui);
+            if scan.clicked() && !snap.scanning {
+                actions.push(Action::Send(Command::ScanFolders));
+            }
+        },
+    );
+    for folder in &snap.folders {
+        let name = folder.path.file_name().map_or_else(
+            || folder.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let detail = if folder.connected {
+            format!(
+                "{} · {} videos in {} titles · {}",
+                folder.kind.name(),
+                folder.videos,
+                folder.titles,
+                folder.path.display()
+            )
+        } else {
+            format!(
+                "Not connected: its titles stay until it is back · {}",
+                folder.path.display()
+            )
+        };
+        row(ui, &name, &detail, |ui| {
+            let remove = theme::Btn::new("Remove", theme::Kind::Quiet)
+                .size(theme::Size::Small)
+                .show(ui)
+                .on_hover_text("Its videos leave the library; the files stay where they are");
+            if remove.clicked() {
+                actions.push(Action::Send(Command::RemoveFolder(folder.path.clone())));
+            }
+        });
+    }
+    let kind_id = egui::Id::NULL.with("new-folder-kind");
+    let mut kind: FolderKind = ui.data(|d| d.get_temp(kind_id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Holds").size(12.5).color(MUTED));
+        egui::ComboBox::from_id_salt("new-folder-kind")
+            .selected_text(kind.name())
+            .show_ui(ui, |ui| {
+                for option in [FolderKind::Mixed, FolderKind::Series, FolderKind::Films] {
+                    ui.selectable_value(&mut kind, option, option.name());
+                }
+            });
+        let add = theme::Btn::new(
+            &icons::with_label(Icon::FolderOpen, "Add a folder…"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui);
+        if add.clicked()
+            && let Some(path) = rfd::FileDialog::new().pick_folder()
+        {
+            actions.push(Action::Send(Command::AddFolder(Folder { path, kind })));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(kind_id, kind));
+    ui.add_space(12.0);
+}
+
+/// The debrid service: which one, its token, and whether the token works.
+fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let cid_id = egui::Id::NULL.with("trakt-cid");
+    let csec_id = egui::Id::NULL.with("trakt-csec");
+    let scid_id = egui::Id::NULL.with("simkl-cid");
+    let mut trakt_cid = ui.data_mut(|d| d.get_temp::<String>(cid_id).unwrap_or_default());
+    let mut trakt_sec = ui.data_mut(|d| d.get_temp::<String>(csec_id).unwrap_or_default());
+    let mut simkl_cid = ui.data_mut(|d| d.get_temp::<String>(scid_id).unwrap_or_default());
+
+    row(
+        ui,
+        "Trackers (Trakt & Simkl)",
+        "Two-way watch history, resume points, and watchlist sync. Never active in private sessions or kids profiles.",
+        |ui| {
+            if (snap.trackers.trakt_connected || snap.trackers.simkl_connected)
+                && theme::Btn::new(
+                    &icons::with_label(Icon::RefreshCw, "Sync now"),
+                    theme::Kind::Secondary,
+                )
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::SyncTrackers));
+            }
+        },
+    );
+
+    // Trakt
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Trakt:").size(13.0).strong());
+        if snap.trackers.trakt_connected {
+            chip(ui, "Connected", GOOD);
+            if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::DisconnectTrakt));
+            }
+        } else if let Some((code, url)) = &snap.trackers.trakt_code {
+            ui.label(
+                RichText::new(format!("Code: {code}"))
+                    .size(13.5)
+                    .strong()
+                    .color(ACCENT),
+            );
+            ui.hyperlink_to("Open Trakt", url);
+            if theme::Btn::new("I entered the code", theme::Kind::Primary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::PollTraktAuth));
+            }
+        } else {
+            sized_field(
+                ui,
+                &mut trakt_cid,
+                "Trakt Client ID (optional)",
+                false,
+                180.0,
+            );
+            sized_field(ui, &mut trakt_sec, "Client Secret (optional)", true, 160.0);
+            if theme::Btn::new("Connect Trakt", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::StartTraktAuth {
+                    client_id: trakt_cid.clone(),
+                    client_secret: trakt_sec.clone(),
+                }));
+            }
+        }
+    });
+    if let Some((code, url)) = &snap.trackers.trakt_code {
+        paint_qr_code(ui, &format!("{url}?code={code}"));
+    }
+
+    ui.add_space(6.0);
+    // Simkl
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Simkl:").size(13.0).strong());
+        if snap.trackers.simkl_connected {
+            chip(ui, "Connected", GOOD);
+            if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::DisconnectSimkl));
+            }
+        } else if let Some((code, url)) = &snap.trackers.simkl_code {
+            ui.label(
+                RichText::new(format!("PIN: {code}"))
+                    .size(13.5)
+                    .strong()
+                    .color(ACCENT),
+            );
+            ui.hyperlink_to("Open Simkl", url);
+            if theme::Btn::new("I entered the PIN", theme::Kind::Primary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::PollSimklAuth));
+            }
+        } else {
+            sized_field(
+                ui,
+                &mut simkl_cid,
+                "Simkl Client ID (optional)",
+                false,
+                190.0,
+            );
+            if theme::Btn::new("Connect Simkl", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .enabled(!snap.trackers.busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::StartSimklAuth {
+                    client_id: simkl_cid.clone(),
+                }));
+            }
+        }
+    });
+
+    if let Some(status) = &snap.trackers.status {
+        ui.add_space(4.0);
+        ui.label(RichText::new(status).size(12.0).color(MUTED));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(cid_id, trakt_cid);
+        d.insert_temp(csec_id, trakt_sec);
+        d.insert_temp(scid_id, simkl_cid);
+    });
+    ui.add_space(10.0);
+}
+
+/// `AniList` and `MyAnimeList`: sign in, and finished anime episodes move the
+/// viewer's lists forward.
+fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let anime = &snap.anime;
+    let ids = [
+        egui::Id::NULL.with("anilist-cid"),
+        egui::Id::NULL.with("anilist-paste"),
+        egui::Id::NULL.with("mal-cid"),
+        egui::Id::NULL.with("mal-paste"),
+    ];
+    let mut text: Vec<String> = ids
+        .iter()
+        .map(|id| ui.data_mut(|d| d.get_temp::<String>(*id).unwrap_or_default()))
+        .collect();
+    row(
+        ui,
+        "Anime lists (AniList & MyAnimeList)",
+        "Finished anime episodes move your list forward. Never in private sessions or kids profiles.",
+        |_| {},
+    );
+    let services = [
+        (
+            "AniList",
+            anime.anilist_connected,
+            anime.anilist_url.as_deref(),
+            "Paste the token",
+        ),
+        (
+            "MyAnimeList",
+            anime.mal_connected,
+            anime.mal_url.as_deref(),
+            "Paste the address you were sent to",
+        ),
+    ];
+    for (index, (name, connected, url, paste_hint)) in services.into_iter().enumerate() {
+        let is_anilist = index == 0;
+        let (cid, rest) = text.split_at_mut(2 * index + 1);
+        let cid = &mut cid[2 * index];
+        let paste = &mut rest[0];
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{name}:")).size(13.0).strong());
+            if connected {
+                chip(ui, "Connected", GOOD);
+                if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::Send(if is_anilist {
+                        Command::DisconnectAniList
+                    } else {
+                        Command::DisconnectMal
+                    }));
+                }
+            } else if let Some(url) = url {
+                ui.hyperlink_to(format!("Open {name}"), url);
+                sized_field(ui, paste, paste_hint, true, 220.0);
+                if theme::Btn::new("Finish", theme::Kind::Primary)
+                    .size(theme::Size::Small)
+                    .enabled(!anime.busy && !paste.trim().is_empty())
+                    .show(ui)
+                    .clicked()
+                {
+                    let pasted = std::mem::take(paste);
+                    actions.push(Action::Send(if is_anilist {
+                        Command::FinishAniListAuth { pasted }
+                    } else {
+                        Command::FinishMalAuth { pasted }
+                    }));
+                }
+            } else {
+                sized_field(ui, cid, "Client ID (optional)", false, 170.0);
+                if theme::Btn::new(&format!("Connect {name}"), theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(!anime.busy)
+                    .show(ui)
+                    .clicked()
+                {
+                    let client_id = cid.clone();
+                    actions.push(Action::Send(if is_anilist {
+                        Command::StartAniListAuth { client_id }
+                    } else {
+                        Command::StartMalAuth { client_id }
+                    }));
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(status) = &anime.status {
+        ui.label(RichText::new(status).size(12.0).color(MUTED));
+    }
+    ui.data_mut(|d| {
+        for (id, value) in ids.into_iter().zip(text) {
+            d.insert_temp(id, value);
+        }
+    });
+    ui.add_space(10.0);
+}
+
+/// Subtitles from speech (`E5`): the model, downloaded only on a click, and the
+/// viewer's own translation service.
+fn speech_ui(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::transcribe::TranslatorKind;
+    let whisper = &snap.whisper;
+    row(
+        ui,
+        "Subtitles from speech",
+        "Make subtitles on this computer from what is said, or straight into English. \
+         Needs a speech model, downloaded only when you click.",
+        |_| {},
+    );
+    if !whisper.available {
+        hint(ui, "This build doesn't include speech-to-text.");
+        return;
+    }
+    for model in &whisper.models {
+        ui.horizontal_wrapped(|ui| {
+            if theme::pill(ui, model.label, draft.whisper_model == model.model).clicked() {
+                draft.whisper_model = model.model;
+            }
+            let size = theme::format_bytes(model.size);
+            match whisper.downloading {
+                Some((m, done)) if m == model.model => {
+                    ui.label(
+                        RichText::new(format!("Downloading {:.0}% of {size}", done * 100.0))
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                }
+                _ if model.downloaded => {
+                    chip(ui, "Downloaded", GOOD);
+                    if theme::Btn::new("Delete", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::DeleteWhisperModel(model.model)));
+                    }
+                }
+                _ => {
+                    if theme::Btn::new(&format!("Download ({size})"), theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .enabled(whisper.downloading.is_none())
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::DownloadWhisperModel(model.model)));
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(status) = &whisper.status {
+        hint(ui, status);
+    }
+    divider(ui);
+    let t = &mut draft.translator;
+    stacked_row(
+        ui,
+        "Translate subtitles",
+        "Into other languages through a service you run or pay for: your own LibreTranslate \
+         server (hosted ones need a paid key) or a local Ollama.",
+        |ui| {
+            for (kind, label) in [
+                (TranslatorKind::Off, "Off"),
+                (TranslatorKind::LibreTranslate, "LibreTranslate"),
+                (TranslatorKind::Ollama, "Ollama"),
+            ] {
+                if theme::pill(ui, label, t.kind == kind).clicked() {
+                    t.kind = kind;
+                    if t.url.trim().is_empty() {
+                        match kind {
+                            TranslatorKind::LibreTranslate => "http://localhost:5000",
+                            TranslatorKind::Ollama => "http://localhost:11434",
+                            TranslatorKind::Off => "",
+                        }
+                        .clone_into(&mut t.url);
+                    }
+                }
+            }
+        },
+    );
+    if t.kind != TranslatorKind::Off {
+        ui.horizontal_wrapped(|ui| {
+            sized_field(ui, &mut t.url, "Address", false, 220.0);
+            sized_field(ui, &mut t.target, "Language (e.g. es)", false, 120.0);
+            match t.kind {
+                TranslatorKind::LibreTranslate => {
+                    sized_field(ui, &mut t.api_key, "API key (if needed)", true, 180.0);
+                }
+                TranslatorKind::Ollama => {
+                    sized_field(ui, &mut t.model, "Model (e.g. llama3.1)", false, 160.0);
+                }
+                TranslatorKind::Off => {}
+            }
+        });
+        ui.add_space(8.0);
+    }
+}
+
+fn paint_qr_code(ui: &mut Ui, data: &str) {
+    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+        return;
+    };
+    let width = code.width();
+    let module = 3.0_f32;
+    let pad = 6.0_f32;
+    let total = (width as f32).mul_add(module, pad * 2.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(total, total), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, Color32::WHITE);
+    for y in 0..width {
+        for x in 0..width {
+            if code[(x, y)] == qrcode::Color::Dark {
+                let min = pos2(
+                    (x as f32).mul_add(module, rect.left() + pad),
+                    (y as f32).mul_add(module, rect.top() + pad),
+                );
+                painter.rect_filled(
+                    egui::Rect::from_min_size(min, vec2(module, module)),
+                    0.0,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+}
+
+fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
+    use torrent::debrid::Service;
+    row(
+        ui,
+        "Debrid",
+        "With a Real-Debrid, AllDebrid, Premiumize or TorBox account, releases the service already has start at once and seek instantly. Sajilo asks it alongside the torrent, and whichever is ready first plays.",
+        |ui| {
+            let name = draft.debrid_service.map_or("Off", Service::name);
+            egui::ComboBox::from_id_salt("debrid-service")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.debrid_service, None, "Off");
+                    for service in Service::ALL {
+                        ui.selectable_value(
+                            &mut draft.debrid_service,
+                            Some(service),
+                            service.name(),
+                        );
+                    }
+                });
+        },
+    );
+    let Some(service) = draft.debrid_service else {
+        ui.add_space(12.0);
+        return;
+    };
+    row(
+        ui,
+        &format!("{} token", service.name()),
+        "Kept on this computer. Releases Sajilo adds to your account are taken back out after half a day.",
+        |ui| {
+            field(ui, &mut draft.debrid_token, "Paste your API token", true);
+            ui.add_space(4.0);
+            let (text, color) = match snap.debrid_status.as_deref() {
+                _ if draft.debrid_token.trim().is_empty() => ("Not set", MUTED),
+                Some(status) if status.starts_with("Signed in as") || status == "Signed in" => {
+                    (status, GOOD)
+                }
+                Some(status) if status.starts_with("Checking") => (status, MUTED),
+                Some(_) => ("Not working", theme::WARN),
+                None => ("Saved", MUTED),
+            };
+            chip(ui, text, color);
+        },
+    );
+    if let Some(status) = snap.debrid_status.as_deref()
+        && !status.starts_with("Signed in as")
+        && status != "Signed in"
+        && !status.starts_with("Checking")
+        && !draft.debrid_token.trim().is_empty()
+    {
+        ui.label(RichText::new(status).size(12.0).color(theme::WARN));
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Where is my token?").size(12.0).color(MUTED));
+        ui.hyperlink_to(
+            RichText::new(format!("Open {}", service.name())).size(12.0),
+            service.token_page(),
+        );
+    });
+    if !draft.debrid_token.trim().is_empty() {
+        // Keep `debrid_accounts[0]` synced with the primary account, and allow adding
+        // backup accounts for automatic failover.
+        if draft.debrid_accounts.is_empty() {
+            draft.debrid_accounts.push(torrent::library::DebridAccount {
+                service,
+                token: draft.debrid_token.clone(),
+            });
+        } else {
+            draft.debrid_accounts[0].service = service;
+            draft.debrid_accounts[0]
+                .token
+                .clone_from(&draft.debrid_token);
+        }
+        let mut remove_idx = None;
+        for (idx, account) in draft.debrid_accounts.iter_mut().enumerate().skip(1) {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Backup #{idx}"))
+                        .size(12.5)
+                        .color(MUTED),
+                );
+                egui::ComboBox::from_id_salt(("debrid-backup-svc", idx))
+                    .selected_text(account.service.name())
+                    .show_ui(ui, |ui| {
+                        for svc in Service::ALL {
+                            ui.selectable_value(&mut account.service, svc, svc.name());
+                        }
+                    });
+                sized_field(ui, &mut account.token, "Backup API token", true, 220.0);
+                if step_button(ui, Icon::X, true).clicked() {
+                    remove_idx = Some(idx);
+                }
+            });
+        }
+        if let Some(idx) = remove_idx {
+            draft.debrid_accounts.remove(idx);
+        }
+        ui.add_space(6.0);
+        if theme::Btn::new(
+            &icons::with_label(Icon::Plus, "Add backup debrid account"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui)
+        .clicked()
+        {
+            draft
+                .debrid_accounts
+                .push(torrent::library::DebridAccount::default());
+        }
+    }
+    ui.add_space(12.0);
+}
+
+fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::MdblistList>) {
+    let id_key = egui::Id::NULL.with("mdblist-new-id");
+    let name_key = egui::Id::NULL.with("mdblist-new-name");
+    let mut new_id = ui.data_mut(|d| d.get_temp::<String>(id_key).unwrap_or_default());
+    let mut new_name = ui.data_mut(|d| d.get_temp::<String>(name_key).unwrap_or_default());
+
+    let mut remove = None;
+    for (idx, list) in lists.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&list.name).size(12.5).color(theme::TEXT));
+            ui.label(
+                RichText::new(format!("(#{})", list.id))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            if step_button(ui, Icon::X, true).clicked() {
+                remove = Some(idx);
+            }
+        });
+    }
+    if let Some(idx) = remove {
+        lists.remove(idx);
+    }
+    ui.horizontal_wrapped(|ui| {
+        sized_field(ui, &mut new_id, "List ID (e.g. 12345)", false, 150.0);
+        sized_field(ui, &mut new_name, "Row title on Home", false, 180.0);
+        if theme::Btn::new("Add list", theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .enabled(!new_id.trim().is_empty())
+            .show(ui)
+            .clicked()
+        {
+            let id = new_id.trim().to_owned();
+            let name = if new_name.trim().is_empty() {
+                format!("MDBList #{id}")
+            } else {
+                new_name.trim().to_owned()
+            };
+            lists.push(torrent::mdblist::MdblistList { id, name });
+            new_id.clear();
+            new_name.clear();
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(id_key, new_id);
+        d.insert_temp(name_key, new_name);
+    });
+}
+
 fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &str) {
     row(ui, title, description, |ui| {
         field(ui, key, "Paste your API key", true);
@@ -2002,6 +3404,184 @@ fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &
         ui.hyperlink_to(RichText::new("Get a free one").size(12.0), url);
     });
     ui.add_space(12.0);
+}
+
+fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let secrets_id = ui.make_persistent_id("backup_include_secrets");
+    let mut include_secrets = ui.data_mut(|d| d.get_temp::<bool>(secrets_id).unwrap_or(false));
+
+    row(
+        ui,
+        "Backup & Restore",
+        "Export library, add-ons, and settings to a .sajilo-backup file, or merge one in.",
+        |ui| {
+            ui.checkbox(&mut include_secrets, "Include tokens & API keys");
+            if theme::Btn::new("Export…", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("library.sajilo-backup")
+                    .add_filter("Sajilo Backup", &["sajilo-backup", "json"])
+                    .save_file()
+            {
+                actions.push(Action::Send(Command::ExportBackup {
+                    path,
+                    include_secrets,
+                }));
+            }
+            if theme::Btn::new("Import…", theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui)
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Sajilo Backup", &["sajilo-backup", "json"])
+                    .pick_file()
+            {
+                actions.push(Action::Send(Command::ImportBackup(path)));
+            }
+        },
+    );
+    ui.data_mut(|d| d.insert_temp(secrets_id, include_secrets));
+
+    divider(ui);
+    cloud_sync_row(ui, actions);
+    divider(ui);
+    lan_sync_row(ui, snap, actions);
+
+    if let Some(status) = &snap.sync_status {
+        ui.add_space(6.0);
+        ui.label(RichText::new(status).size(12.5).color(MUTED));
+    }
+}
+
+fn cloud_sync_row(ui: &mut Ui, actions: &mut Vec<Action>) {
+    let pass_id = ui.make_persistent_id("cloud_sync_passphrase");
+    let tok_id = ui.make_persistent_id("cloud_sync_gist_token");
+    let gid_id = ui.make_persistent_id("cloud_sync_gist_id");
+    let (mut passphrase, mut gist_token, mut gist_id) = ui.data_mut(|d| {
+        (
+            d.get_temp::<String>(pass_id).unwrap_or_default(),
+            d.get_temp::<String>(tok_id).unwrap_or_default(),
+            d.get_temp::<String>(gid_id).unwrap_or_default(),
+        )
+    });
+
+    stacked_row(
+        ui,
+        "Encrypted Cloud Sync (GitHub Gist)",
+        "Encrypts your backup client-side with ChaCha20-Poly1305 and stores it in your own secret GitHub Gist.",
+        |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    sized_field(ui, &mut passphrase, "Encryption passphrase", true, 160.0);
+                    sized_field(
+                        ui,
+                        &mut gist_token,
+                        "GitHub token (gist scope)",
+                        true,
+                        175.0,
+                    );
+                    sized_field(ui, &mut gist_id, "Gist ID (blank to create)", false, 165.0);
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::Btn::new("Push", theme::Kind::Primary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::CloudSyncPush {
+                            passphrase: passphrase.clone(),
+                            gist_token: gist_token.clone(),
+                            gist_id: (!gist_id.trim().is_empty()).then(|| gist_id.clone()),
+                        }));
+                    }
+                    if theme::Btn::new("Pull", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::CloudSyncPull {
+                            passphrase: passphrase.clone(),
+                            gist_token: gist_token.clone(),
+                            gist_id: gist_id.clone(),
+                        }));
+                    }
+                });
+            });
+        },
+    );
+
+    ui.data_mut(|d| {
+        d.insert_temp(pass_id, passphrase);
+        d.insert_temp(tok_id, gist_token);
+        d.insert_temp(gid_id, gist_id);
+    });
+}
+
+fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let addr_id = ui.make_persistent_id("lan_sync_addr");
+    let pin_id = ui.make_persistent_id("lan_sync_pin");
+    let (mut addr, mut pin) = ui.data_mut(|d| {
+        (
+            d.get_temp::<String>(addr_id).unwrap_or_default(),
+            d.get_temp::<String>(pin_id).unwrap_or_default(),
+        )
+    });
+
+    stacked_row(
+        ui,
+        "LAN Device Sync (Wi-Fi)",
+        "Share progress, watchlist, and follows directly with another Sajilo device on your local network.",
+        |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some((active_pin, port)) = &snap.lan_sync {
+                        ui.label(
+                            RichText::new(format!("Port {port}  ·  PIN {active_pin}"))
+                                .size(13.0)
+                                .strong()
+                                .color(ACCENT),
+                        );
+                        if theme::Btn::new("Stop sharing", theme::Kind::Secondary)
+                            .size(theme::Size::Small)
+                            .show(ui)
+                            .clicked()
+                        {
+                            actions.push(Action::Send(Command::StopLanSync));
+                        }
+                    } else if theme::Btn::new("Share on Wi-Fi", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::StartLanSync));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    sized_field(ui, &mut addr, "Device host:port", false, 150.0);
+                    sized_field(ui, &mut pin, "6-digit PIN", false, 95.0);
+                    if theme::Btn::new("Receive", theme::Kind::Primary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                    {
+                        actions.push(Action::Send(Command::PairLanSync {
+                            addr: addr.clone(),
+                            pin: pin.clone(),
+                        }));
+                    }
+                });
+            });
+        },
+    );
+
+    ui.data_mut(|d| {
+        d.insert_temp(addr_id, addr);
+        d.insert_temp(pin_id, pin);
+    });
 }
 
 fn chip(ui: &mut Ui, text: &str, color: Color32) {

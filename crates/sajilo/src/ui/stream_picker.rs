@@ -360,14 +360,18 @@ fn row(
         badge_color,
     );
 
-    let hover_tip = if candidate.detail.is_empty() {
+    let mut hover_tip = if candidate.detail.is_empty() {
         candidate.title.clone()
     } else {
         format!("{}\n\n{}", candidate.title, candidate.detail)
     };
+    if let Some(why) = &candidate.why_won {
+        hover_tip = format!("{why}\n\n{hover_tip}");
+    }
     let size = candidate.size.map_or_else(String::new, theme::format_bytes);
     let (swarm, swarm_color) = match (&candidate.source, candidate.seeders) {
         (Source::Http { .. }, _) => (icons::with_label(Icon::Zap, "Direct"), GOOD),
+        (Source::Usenet { .. }, _) => (icons::with_label(Icon::Zap, "Usenet"), TEXT),
         (_, Some(0)) => (format!("{} 0", icons::icon(Icon::ArrowUp)), theme::ERROR),
         (_, Some(n)) => (
             format!("{} {n}", icons::icon(Icon::ArrowUp)),
@@ -514,6 +518,9 @@ fn row(
         } else {
             Vec::new()
         };
+        if candidate.why_won.is_some() {
+            tags.insert(0, "Top pick".to_owned());
+        }
         if candidate.local {
             tags.insert(0, "Cached".to_owned());
         }

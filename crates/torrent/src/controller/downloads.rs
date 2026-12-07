@@ -219,4 +219,66 @@ impl Controller {
             self.set_notice(text, None);
         }
     }
+
+    /// Polls OS metered-connection status every 30s when `pause_on_metered` is enabled.
+    pub(super) fn maybe_check_metered(&mut self) {
+        if !self.library.settings.pause_on_metered {
+            self.metered_connection = false;
+            return;
+        }
+        if self.last_metered_check.elapsed() < Duration::from_secs(30) {
+            return;
+        }
+        self.last_metered_check = Instant::now();
+        let tx = self.catalog_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let metered = is_connection_metered();
+            let _ = tx.try_send(super::CatalogReply::MeteredStatus(metered));
+        });
+    }
+}
+
+/// Returns the current local hour (`0..=23`) for download schedule checks.
+#[must_use]
+pub(super) fn current_local_hour() -> u8 {
+    u8::try_from(jiff::ZonedDateTime::now().hour().clamp(0, 23)).unwrap_or(0)
+}
+
+/// Best-effort OS check for whether the active internet connection is metered.
+#[cfg(target_os = "windows")]
+fn is_connection_metered() -> bool {
+    let Ok(out) = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "[Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime] > $null; \
+             $p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile(); \
+             if ($p) { $p.GetConnectionCost().NetworkCostType }",
+        ])
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let trimmed = text.trim();
+    trimmed.eq_ignore_ascii_case("Fixed") || trimmed.eq_ignore_ascii_case("Variable")
+}
+
+#[cfg(target_os = "linux")]
+fn is_connection_metered() -> bool {
+    let Ok(out) = std::process::Command::new("nmcli")
+        .args(["-t", "-f", "GENERAL.METERED", "dev", "show"])
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().any(|line| line.contains("yes"))
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
+const fn is_connection_metered() -> bool {
+    false
 }

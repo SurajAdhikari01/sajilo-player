@@ -146,6 +146,167 @@ pub enum Command {
     DeleteProfile(String),
     /// Take a title off Continue watching until something in it is played again.
     HideFromContinue(String),
+    /// Play a random episode of a title, and keep shuffling after it.
+    Shuffle(String),
+    /// Add a folder of the viewer's own videos, and look through it.
+    AddFolder(crate::local::Folder),
+    /// Take a folder out; its files leave the library, nothing is deleted.
+    RemoveFolder(std::path::PathBuf),
+    /// Look through the folders again now.
+    ScanFolders,
+    /// Fix match: a title made from files is really this TMDB title.
+    FixMatch {
+        /// The title as it is now.
+        title: String,
+        /// The TMDB title id it is (`tmdb:tv:1399`).
+        to: String,
+        /// Its name on TMDB.
+        name: String,
+        /// Its year on TMDB.
+        year: Option<u16>,
+    },
+    /// Import add-ons, library, and progress from a Stremio account (one-shot;
+    /// credentials are never stored).
+    ImportStremio {
+        /// Stremio account email.
+        email: String,
+        /// Stremio account password.
+        password: String,
+    },
+    /// Import add-ons from an exported Stremio JSON list of `transportUrl`s.
+    ImportStremioAddonsJson(String),
+    /// Connect and sync a Jellyfin or Emby media server.
+    AddMediaServer {
+        /// Server kind (`Jellyfin` or `Emby`).
+        kind: crate::mediaserver::ServerKind,
+        /// Base URL (`https://media.example.com`).
+        url: String,
+        /// Username (used once to authenticate; never stored).
+        username: String,
+        /// Password (used once to authenticate; never stored).
+        password: String,
+    },
+    /// Disconnect and remove a media server by id.
+    RemoveMediaServer(String),
+    /// Re-sync all connected media servers now.
+    SyncMediaServers,
+    /// Start Plex.tv PIN OAuth.
+    StartPlexAuth,
+    /// Poll Plex.tv PIN OAuth once.
+    PollPlexAuth,
+    /// Connect and sync a `WebDAV` network share.
+    AddWebDavShare {
+        /// Display name.
+        name: String,
+        /// Base `WebDAV` URL.
+        url: String,
+        /// Optional username.
+        username: String,
+        /// Optional password.
+        password: String,
+    },
+    /// Remove a `WebDAV` share by id.
+    RemoveWebDavShare(String),
+    /// Start Trakt device OAuth.
+    StartTraktAuth {
+        /// Optional user-supplied client id.
+        client_id: String,
+        /// Optional user-supplied client secret.
+        client_secret: String,
+    },
+    /// Poll Trakt device token once.
+    PollTraktAuth,
+    /// Disconnect Trakt.
+    DisconnectTrakt,
+    /// Start Simkl PIN OAuth.
+    StartSimklAuth {
+        /// Optional user-supplied client id.
+        client_id: String,
+    },
+    /// Poll Simkl PIN once.
+    PollSimklAuth,
+    /// Disconnect Simkl.
+    DisconnectSimkl,
+    /// Sync connected Trakt / Simkl trackers now.
+    SyncTrackers,
+    /// Start `AniList` sign-in: opens its approval page (optional own client id).
+    StartAniListAuth {
+        /// Optional client id override.
+        client_id: String,
+    },
+    /// Finish `AniList` sign-in with the token (or address) the viewer pasted.
+    FinishAniListAuth {
+        /// What was pasted.
+        pasted: String,
+    },
+    /// Disconnect `AniList`.
+    DisconnectAniList,
+    /// Start `MyAnimeList` sign-in (PKCE; optional own client id).
+    StartMalAuth {
+        /// Optional client id override.
+        client_id: String,
+    },
+    /// Finish `MyAnimeList` sign-in with the address the viewer pasted.
+    FinishMalAuth {
+        /// What was pasted.
+        pasted: String,
+    },
+    /// Disconnect `MyAnimeList`.
+    DisconnectMal,
+    /// Choose sub or dub for an anime title (`None` follows Settings).
+    SetAnimeAudio {
+        /// Title id.
+        title: String,
+        /// The choice.
+        audio: Option<crate::anime::AnimeAudio>,
+    },
+    /// Export library, add-ons, and settings into a `.sajilo-backup` file.
+    ExportBackup {
+        /// Destination file path.
+        path: std::path::PathBuf,
+        /// Whether to include API keys and tokens.
+        include_secrets: bool,
+    },
+    /// Import and merge a `.sajilo-backup` file.
+    ImportBackup(std::path::PathBuf),
+    /// Encrypt and push a backup bundle to a `GitHub` Gist.
+    CloudSyncPush {
+        /// Client-side encryption passphrase.
+        passphrase: String,
+        /// `GitHub` personal access token (`gist` scope).
+        gist_token: String,
+        /// Existing Gist ID to update, or `None` to create a new secret Gist.
+        gist_id: Option<String>,
+    },
+    /// Pull and decrypt a backup bundle from a `GitHub` Gist.
+    CloudSyncPull {
+        /// Client-side decryption passphrase.
+        passphrase: String,
+        /// `GitHub` personal access token (`gist` scope).
+        gist_token: String,
+        /// Gist ID to fetch.
+        gist_id: String,
+    },
+    /// Start advertising this device on LAN Wi-Fi with a 6-digit PIN.
+    StartLanSync,
+    /// Stop the LAN Wi-Fi sync server.
+    StopLanSync,
+    /// Pair with another Sajilo device on LAN Wi-Fi and merge its library.
+    PairLanSync {
+        /// Host and port (`192.168.1.10:12345`).
+        addr: String,
+        /// 6-digit pairing PIN shown on the other device.
+        pin: String,
+    },
+    /// Play one of the viewer's own files.
+    PlayFile {
+        /// Title id.
+        title: String,
+        /// Video key (`1:2`, `movie`).
+        key: String,
+    },
+    /// Stop shuffling; the next episode is the following one again.
+    StopShuffle,
     /// Mark where a title's opening runs, for files whose chapters don't say;
     /// `None` forgets it.
     SetIntroMarker {
@@ -304,6 +465,27 @@ pub enum Command {
     CastControl(CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Refresh the list of local network interfaces for VPN Guard.
+    RefreshNetworkInterfaces,
+    /// Run an opt-in IP leak check against `api.ipify.org`.
+    CheckIpLeak,
+    /// Align the active subtitle track to the video's speech (`earshot` + `rustfft`).
+    SyncSubtitles,
+    /// Download a speech model; sent only from the viewer's click (`E5`).
+    DownloadWhisperModel(crate::transcribe::WhisperModel),
+    /// Delete a downloaded speech model.
+    DeleteWhisperModel(crate::transcribe::WhisperModel),
+    /// Make subtitles for the playing video from its speech.
+    MakeSubtitles(crate::transcribe::Output),
+    /// Set the active MIT shader preset live (`E1`).
+    SetShaderPreset(crate::player::ShaderPreset),
+    /// Toggle Smooth Motion (`video-sync=display-resample` + optional interpolation) live (`E3`).
+    SetSmoothMotion {
+        /// Enable `display-resample`.
+        enabled: bool,
+        /// Enable frame interpolation (`interpolation=yes`).
+        interpolation: bool,
+    },
 }
 
 /// Transport action sent to an active DLNA renderer.
@@ -466,6 +648,8 @@ pub struct DetailView {
     pub error: Option<String>,
     /// Films and episodes of this title that its torrents hold, playable from disk.
     pub local: Vec<LocalVideo>,
+    /// Aggregated ratings from `MDBList` (cached 7 days).
+    pub ratings: Vec<crate::mdblist::MdblistRating>,
 }
 
 /// A film or episode of a title held by one of its torrents.
@@ -479,6 +663,8 @@ pub struct LocalVideo {
     pub file_id: usize,
     /// Deleted after watching: playing it downloads it again from the torrent.
     pub deleted: bool,
+    /// One of the viewer's own files (`show` and `file_id` unused).
+    pub file: bool,
 }
 
 /// A film or episode to find streams for.
@@ -749,6 +935,8 @@ pub struct UpcomingView {
     pub day: i64,
     /// `Today`, `Tomorrow`, `Fri 12 Dec`.
     pub when: String,
+    /// The viewer's clock time it airs at (`9:00 PM`), when known.
+    pub time: Option<String>,
     /// Aired already.
     pub aired: bool,
     /// Downloaded, or on its way.
@@ -829,6 +1017,112 @@ pub struct TitleView {
     pub hidden_from_continue: bool,
     /// Rated (or, unrated, a genre) for children: a Kids profile shows it.
     pub kids_ok: bool,
+    /// Video keys the viewer's own folders have a file for.
+    pub file_keys: Vec<String>,
+    /// Made from the viewer's files and not clearly matched: Fix match.
+    pub needs_match: bool,
+    /// At least one file exists in the viewer's local folders.
+    pub has_local_file: bool,
+    /// At least one file is available from a connected media server or `WebDAV` share.
+    pub has_server: bool,
+    /// Anime: offers Sub / Dub and syncs to `AniList` / `MyAnimeList`.
+    pub is_anime: bool,
+    /// Sub or dub chosen for it.
+    pub anime_audio: Option<crate::anime::AnimeAudio>,
+}
+
+/// A folder of the viewer's own videos, for Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderView {
+    /// Where it is.
+    pub path: std::path::PathBuf,
+    /// What it holds.
+    pub kind: crate::local::FolderKind,
+    /// Videos found in it.
+    pub videos: usize,
+    /// Titles they make.
+    pub titles: usize,
+    /// It could be read at the last scan.
+    pub connected: bool,
+}
+
+/// Status of Trakt and Simkl tracker connections.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackersView {
+    /// Whether Trakt is connected.
+    pub trakt_connected: bool,
+    /// Whether Simkl is connected.
+    pub simkl_connected: bool,
+    /// Pending Trakt `(user_code, verification_url)`.
+    pub trakt_code: Option<(String, String)>,
+    /// Pending Simkl `(user_code, verification_url)`.
+    pub simkl_code: Option<(String, String)>,
+    /// Calm status or error message.
+    pub status: Option<String>,
+    /// True while a tracker request is in flight.
+    pub busy: bool,
+}
+
+/// A speech model in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhisperModelView {
+    /// Which.
+    pub model: crate::transcribe::WhisperModel,
+    /// Its name.
+    pub label: &'static str,
+    /// Its download size in bytes.
+    pub size: u64,
+    /// On disk.
+    pub downloaded: bool,
+}
+
+/// Subtitles from speech: the models and what is happening (`E5`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhisperView {
+    /// This build includes speech-to-text.
+    pub available: bool,
+    /// The models.
+    pub models: Vec<WhisperModelView>,
+    /// A model downloading, and how far (0..1).
+    pub downloading: Option<(crate::transcribe::WhisperModel, f32)>,
+    /// Subtitles are being made.
+    pub busy: bool,
+    /// Calm status or error message.
+    pub status: Option<String>,
+    /// A translation service is set up.
+    pub translator_ready: bool,
+    /// Its target language.
+    pub translate_target: String,
+    /// Bytes the models take, for the storage meter.
+    pub models_bytes: u64,
+}
+
+/// `AniList` and `MyAnimeList` sign-in state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnimeView {
+    /// Signed in to `AniList`.
+    pub anilist_connected: bool,
+    /// Signed in to `MyAnimeList`.
+    pub mal_connected: bool,
+    /// `AniList` approval page while signing in.
+    pub anilist_url: Option<String>,
+    /// `MyAnimeList` approval page while signing in.
+    pub mal_url: Option<String>,
+    /// Calm status or error message.
+    pub status: Option<String>,
+    /// True while a sign-in request is in flight.
+    pub busy: bool,
+}
+
+/// Status of a one-click Stremio account or add-ons import.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StremioImportView {
+    /// True while fetching from Stremio.
+    pub busy: bool,
+    /// Summary of the last completed import.
+    pub summary: Option<String>,
+    /// Error from the last failed import.
+    pub error: Option<String>,
 }
 
 /// Everything the window draws.
@@ -886,6 +1180,8 @@ pub struct Snapshot {
     pub choosing: Vec<FileChoice>,
     /// Free bytes on the download drive, when known.
     pub free_space: Option<u64>,
+    /// Total bytes freed by automatic cleanup and watched-episode deletion.
+    pub bytes_freed: u64,
     /// The genre page.
     pub genre: GenreView,
     /// The opening and end credits of what is playing, from its chapters.
@@ -912,6 +1208,42 @@ pub struct Snapshot {
     pub intro_marker: Option<(f64, f64)>,
     /// Where the opening in `marks` came from.
     pub intro_source: Option<crate::player::IntroSource>,
+    /// The title whose episodes play in random order, if any.
+    pub shuffling: Option<String>,
+    /// The debrid account as checked: "Signed in as …", or what went wrong.
+    pub debrid_status: Option<String>,
+    /// Folders of the viewer's own videos.
+    pub folders: Vec<FolderView>,
+    /// The folders are being looked through.
+    pub scanning: bool,
+    /// One-click Stremio migration status.
+    pub stremio_import: StremioImportView,
+    /// True while connecting or syncing a media server.
+    pub servers_busy: bool,
+    /// Status message from the last media server connect/sync.
+    pub servers_message: Option<String>,
+    /// Pending Plex.tv PIN `(code, auth_url)`.
+    pub plex_pin: Option<(String, String)>,
+    /// Trakt & Simkl tracker sync status.
+    pub trackers: TrackersView,
+    /// `AniList` & `MyAnimeList` sign-in status.
+    pub anime: AnimeView,
+    /// Speech-to-text models and progress (`E5`).
+    pub whisper: WhisperView,
+    /// Status message from the last backup / cloud sync / LAN sync operation.
+    pub sync_status: Option<String>,
+    /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
+    pub lan_sync: Option<(String, u16)>,
+    /// True when the VPN Guard paused torrent downloads because the chosen interface is down.
+    pub vpn_paused: bool,
+    /// Local network interfaces discovered for the VPN Guard dropdown.
+    pub vpn_interfaces: Vec<crate::vpn::VpnInterface>,
+    /// Status of the opt-in IP leak check.
+    pub ip_check: crate::vpn::IpCheckStatus,
+    /// True while speech-to-subtitle alignment is running.
+    pub subsync_busy: bool,
+    /// Calm status from the last speech-to-subtitle alignment.
+    pub subsync_status: Option<String>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1029,6 +1361,33 @@ pub struct Notice {
 }
 
 impl Controller {
+    /// The viewer's folders with what was found in each.
+    fn folder_views(&self) -> Vec<FolderView> {
+        self.library
+            .settings
+            .folders
+            .iter()
+            .map(|folder| {
+                let files: Vec<_> = self
+                    .library
+                    .files
+                    .iter()
+                    .filter(|f| f.root == folder.path)
+                    .collect();
+                let mut titles: Vec<&str> = files.iter().map(|f| f.title_id.as_str()).collect();
+                titles.sort_unstable();
+                titles.dedup();
+                FolderView {
+                    path: folder.path.clone(),
+                    kind: folder.kind,
+                    videos: files.len(),
+                    titles: titles.len(),
+                    connected: !self.offline_roots.contains(&folder.path),
+                }
+            })
+            .collect()
+    }
+
     /// Library titles for Home and the Library page.
     pub(super) fn title_views(&self) -> Vec<TitleView> {
         self.library
@@ -1086,7 +1445,17 @@ impl Controller {
                         .max_by_key(|d| d.added_at)
                         .map(|d| d.id.clone()),
                     downloads: downloads.len(),
-                    bytes_on_disk: downloads.iter().map(|d| self.bytes_on_disk(&d.id)).sum(),
+                    bytes_on_disk: downloads
+                        .iter()
+                        .map(|d| self.bytes_on_disk(&d.id))
+                        .sum::<u64>()
+                        + self
+                            .library
+                            .files
+                            .iter()
+                            .filter(|f| f.title_id == title.id)
+                            .map(|f| f.size)
+                            .sum::<u64>(),
                     up_next,
                     watched: titles::watched_count(title, &order),
                     total: order.len(),
@@ -1095,6 +1464,28 @@ impl Controller {
                         meta.certification.as_deref(),
                         &meta.genres,
                     ),
+                    file_keys: self
+                        .library
+                        .files
+                        .iter()
+                        .filter(|f| f.title_id == title.id)
+                        .map(|f| f.key.clone())
+                        .collect(),
+                    needs_match: title.needs_match,
+                    has_local_file: self.library.files.iter().any(|f| {
+                        f.title_id == title.id
+                            && matches!(f.location(), crate::library::Location::Path(_))
+                    }),
+                    has_server: self.library.files.iter().any(|f| {
+                        f.title_id == title.id
+                            && matches!(f.location(), crate::library::Location::Url(_))
+                    }),
+                    is_anime: crate::anime::is_anime(
+                        &title.id,
+                        meta.original_language.as_deref(),
+                        &meta.genres,
+                    ),
+                    anime_audio: title.anime_audio,
                 }
             })
             .collect()
@@ -1118,6 +1509,62 @@ impl Controller {
         (active, all)
     }
 
+    /// What to skip in the video playing, where its opening came from, and the
+    /// viewer's own intro marker for its title.
+    fn playing_marks(
+        &self,
+        title: Option<&str>,
+    ) -> (
+        crate::player::Marks,
+        Option<crate::player::IntroSource>,
+        Option<(f64, f64)>,
+    ) {
+        let intro_marker = title
+            .and_then(|id| self.library.title(id))
+            .and_then(|t| t.intro_marker);
+        let (marks, source) = crate::skipdb::combine(
+            crate::player::marks(&self.file.chapters, self.file.duration),
+            self.playing_segments().as_ref(),
+            intro_marker,
+            self.file.duration,
+        );
+        (marks, source, intro_marker)
+    }
+
+    fn shared_snapshot_arcs(
+        &self,
+    ) -> (
+        std::sync::Arc<Settings>,
+        std::sync::Arc<DiscoverView>,
+        std::sync::Arc<AddonsView>,
+        std::sync::Arc<TvView>,
+    ) {
+        let addons = self.addons_view();
+        let tv = self.tv_view();
+        let prev = self.snapshot.borrow();
+        let settings_arc = if *prev.settings == self.library.settings {
+            std::sync::Arc::clone(&prev.settings)
+        } else {
+            std::sync::Arc::new(self.library.settings.clone())
+        };
+        let discover_arc = if *prev.discover == self.discover {
+            std::sync::Arc::clone(&prev.discover)
+        } else {
+            std::sync::Arc::new(self.discover.clone())
+        };
+        let addons_arc = if *prev.addons == addons {
+            std::sync::Arc::clone(&prev.addons)
+        } else {
+            std::sync::Arc::new(addons)
+        };
+        let tv_arc = if *prev.tv == tv {
+            std::sync::Arc::clone(&prev.tv)
+        } else {
+            std::sync::Arc::new(tv)
+        };
+        (settings_arc, discover_arc, addons_arc, tv_arc)
+    }
+
     pub(super) fn publish(&mut self) {
         self.last_publish = Instant::now();
         let shows = self
@@ -1135,42 +1582,8 @@ impl Controller {
         };
         let titles = self.title_views();
         let playing_title = self.playing_title_id();
-        let intro_marker = playing_title
-            .as_deref()
-            .and_then(|id| self.library.title(id))
-            .and_then(|t| t.intro_marker);
-        let (marks, intro_source) = crate::skipdb::combine(
-            crate::player::marks(&self.file.chapters, self.file.duration),
-            self.playing_segments().as_ref(),
-            intro_marker,
-            self.file.duration,
-        );
-        let addons = self.addons_view();
-        let tv = self.tv_view();
-        let (settings_arc, discover_arc, addons_arc, tv_arc) = {
-            let prev = self.snapshot.borrow();
-            let settings_arc = if *prev.settings == self.library.settings {
-                std::sync::Arc::clone(&prev.settings)
-            } else {
-                std::sync::Arc::new(self.library.settings.clone())
-            };
-            let discover_arc = if *prev.discover == self.discover {
-                std::sync::Arc::clone(&prev.discover)
-            } else {
-                std::sync::Arc::new(self.discover.clone())
-            };
-            let addons_arc = if *prev.addons == addons {
-                std::sync::Arc::clone(&prev.addons)
-            } else {
-                std::sync::Arc::new(addons)
-            };
-            let tv_arc = if *prev.tv == tv {
-                std::sync::Arc::clone(&prev.tv)
-            } else {
-                std::sync::Arc::new(tv)
-            };
-            (settings_arc, discover_arc, addons_arc, tv_arc)
-        };
+        let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
+        let (settings_arc, discover_arc, addons_arc, tv_arc) = self.shared_snapshot_arcs();
         let (active_profile, household_profiles) = self.profile_views();
         self.snapshot.send_replace(Snapshot {
             titles,
@@ -1199,6 +1612,10 @@ impl Controller {
             intro_source,
             intro_marker,
             private_session: self.private.is_some(),
+            shuffling: self.shuffling.clone(),
+            debrid_status: self.debrid_status.clone(),
+            folders: self.folder_views(),
+            scanning: self.scanning,
             lab,
             subtitle_search: self.subtitle_search.clone(),
             tv: tv_arc,
@@ -1206,6 +1623,7 @@ impl Controller {
             cast: self.cast.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             free_space: self.free_space,
+            bytes_freed: self.library.bytes_freed,
             genre: self.genre.clone(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),
@@ -1218,6 +1636,23 @@ impl Controller {
             household_profiles,
             active_profile,
             loading_state: self.loading_snapshot(),
+            stremio_import: self.stremio_import.clone(),
+            servers_busy: self.servers_busy,
+            servers_message: self.servers_message.clone(),
+            plex_pin: self
+                .plex_pending
+                .as_ref()
+                .map(|p| (p.code.clone(), p.auth_url.clone())),
+            trackers: self.trackers_view(),
+            anime: self.anime_view(),
+            whisper: self.whisper_view(),
+            sync_status: self.sync_status.clone(),
+            lan_sync: self.lan_sync.clone(),
+            vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,
+            vpn_interfaces: self.vpn_interfaces.clone(),
+            ip_check: self.ip_check.clone(),
+            subsync_busy: self.subsync_busy,
+            subsync_status: self.subsync_status.clone(),
         });
     }
 

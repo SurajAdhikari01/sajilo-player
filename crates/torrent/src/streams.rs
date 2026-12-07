@@ -25,7 +25,7 @@ use regex::Regex;
 use crate::addon::Stream;
 use crate::indexer::{self, Category, Query, SearchResult, aggregate};
 use crate::library::TitleKind;
-use crate::planner::{QualityProfile, Release, Score};
+use crate::planner::{Cond, QualityProfile, Release, Score, SortKey, explain_winner};
 use crate::title::parse_release_name;
 
 /// How long add-ons and indexers get to answer.
@@ -44,6 +44,10 @@ pub struct Target {
     pub imdb_id: Option<String>,
     /// Season and episode, for a series.
     pub episode: Option<(u32, u32)>,
+    /// For anime: the names and episode numbers its releases go by (see
+    /// [`crate::anime::release_numbering`]); empty for an anime film. `None`
+    /// for anything else.
+    pub anime: Option<Vec<(String, u32)>>,
 }
 
 impl Target {
@@ -65,11 +69,21 @@ impl Target {
             return Vec::new();
         }
         match (self.kind, self.episode) {
-            (TitleKind::Series, Some((season, episode))) => vec![
-                format!("{name} S{season:02}E{episode:02}"),
-                format!("{name} S{season:02}"),
-                format!("{name} Complete"),
-            ],
+            (TitleKind::Series, Some((season, episode))) => {
+                let mut queries = vec![
+                    format!("{name} S{season:02}E{episode:02}"),
+                    format!("{name} S{season:02}"),
+                    format!("{name} Complete"),
+                ];
+                // Anime releases go by a plain number: `[Group] Show - 05`.
+                for (alias, number) in self.anime.iter().flatten().take(MAX_ANIME_QUERIES) {
+                    let query = format!("{} {number:02}", alias.trim());
+                    if !queries.contains(&query) {
+                        queries.push(query);
+                    }
+                }
+                queries
+            }
             _ => vec![
                 self.year
                     .map_or_else(|| name.to_owned(), |y| format!("{name} {y}")),
@@ -77,10 +91,13 @@ impl Target {
         }
     }
 
-    const fn category(&self) -> Category {
+    /// The Torznab categories to search. Anime films are often filed under
+    /// TV/Anime, which a series search already covers through TV.
+    fn categories(&self) -> Vec<u32> {
         match self.kind {
-            TitleKind::Movie => Category::Movies,
-            TitleKind::Series => Category::Tv,
+            TitleKind::Movie if self.anime.is_some() => vec![indexer::MOVIES, indexer::ANIME],
+            TitleKind::Movie => Category::Movies.ids(),
+            TitleKind::Series => Category::Tv.ids(),
         }
     }
 }
@@ -92,6 +109,13 @@ pub enum Source {
     Http {
         /// The URL (http or https).
         url: String,
+    },
+    /// A Usenet release (an NZB link), played through `TorBox`.
+    Usenet {
+        /// The NZB link.
+        nzb: String,
+        /// A whole season rather than one episode.
+        season_pack: bool,
     },
     /// A torrent.
     Torrent {
@@ -140,13 +164,15 @@ pub struct Candidate {
     /// Why the release is blocked for this video (it stalled, or the viewer
     /// blocked it); set by [`mark_blocked`]. Auto-Play and failover pass it over.
     pub blocked: Option<String>,
+    /// Plain-English explanation of why this stream won first place, set by [`rank`].
+    pub why_won: Option<String>,
 }
 
 impl Candidate {
     fn infohash(&self) -> Option<&str> {
         match &self.source {
             Source::Torrent { infohash, .. } => infohash.as_deref(),
-            Source::Http { .. } => None,
+            Source::Http { .. } | Source::Usenet { .. } => None,
         }
     }
 
@@ -159,7 +185,7 @@ impl Candidate {
                 ..
             } => hash.to_ascii_lowercase(),
             Source::Torrent { link, .. } => link.clone(),
-            Source::Http { url } => url.clone(),
+            Source::Http { url } | Source::Usenet { nzb: url, .. } => url.clone(),
         }
     }
 
@@ -169,6 +195,9 @@ impl Candidate {
         matches!(
             self.source,
             Source::Torrent {
+                season_pack: true,
+                ..
+            } | Source::Usenet {
                 season_pack: true,
                 ..
             }
@@ -319,6 +348,7 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 binge_group: stream.behavior_hints.binge_group,
                 rejected: None,
                 blocked: None,
+                why_won: None,
             })
         })
         .collect()
@@ -350,6 +380,11 @@ fn seeders_in(text: &str) -> Option<u32> {
 /// series.
 #[must_use]
 pub fn fits(release: &str, target: &Target) -> Option<bool> {
+    if let Some(aliases) = &target.anime
+        && let Some(fit) = anime_fits(release, target, aliases)
+    {
+        return Some(fit);
+    }
     let name_words = aggregate::words(&target.name);
     let release_words = aggregate::words(release);
     if !name_words.iter().all(|w| release_words.contains(w)) {
@@ -372,6 +407,90 @@ pub fn fits(release: &str, target: &Target) -> Option<bool> {
         || span.as_ref().is_some_and(|r| r.contains(&season))
         || (span.is_none() && complete_series(release, &tags));
     pack.then_some(true)
+}
+
+/// At most this many extra searches by anime name and number.
+const MAX_ANIME_QUERIES: usize = 3;
+
+/// An anime release's episode number, or the run a batch holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnimeNumber {
+    Single(u32),
+    Batch(u32, u32),
+}
+
+/// A batch: `(01-12)`, `[01~28]`, `- 01-12`.
+static ANIME_BATCH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\s\[(])(\d{1,4})\s?[-~]\s?(\d{1,4})(?:[\s\])]|$)").ok());
+
+/// One episode: `- 05`, `- 05v2`, `Ep 05`, `E05`, `Episode 5`; not `05.5`.
+static ANIME_EPISODE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:\s-\s|\b(?:episode|ep|e)\s?)(\d{1,4})(?:v\d)?(?:[\s\[(_]|\.[a-z]|$)").ok()
+});
+
+/// A season marker: `S2`, `Season 2`, `2nd Season`.
+static SEASON_MARK: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:s(\d{1,2})|season\s?(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+season)\b").ok()
+});
+
+/// The episode number or batch run in an anime-style release name.
+fn anime_number(release: &str) -> Option<AnimeNumber> {
+    let name = LEADING_GROUP
+        .as_ref()
+        .map_or(std::borrow::Cow::Borrowed(release), |re| {
+            re.replace(release, "")
+        });
+    if let Some(caps) = ANIME_BATCH.as_ref().and_then(|re| re.captures(&name)) {
+        let first: u32 = caps.get(1)?.as_str().parse().ok()?;
+        let last: u32 = caps.get(2)?.as_str().parse().ok()?;
+        if first < last && last < 1900 {
+            return Some(AnimeNumber::Batch(first, last));
+        }
+    }
+    let caps = ANIME_EPISODE.as_ref()?.captures(&name)?;
+    caps.get(1)?.as_str().parse().ok().map(AnimeNumber::Single)
+}
+
+/// The season a name marks, if any.
+fn season_mark(text: &str) -> Option<u32> {
+    let caps = SEASON_MARK.as_ref()?.captures(text)?;
+    (1..=3)
+        .find_map(|i| caps.get(i))
+        .and_then(|m| m.as_str().parse().ok())
+}
+
+/// Whether every word of `name` is in `words`.
+fn names(words: &[String], name: &str) -> bool {
+    let wanted = aggregate::words(name);
+    !wanted.is_empty() && wanted.iter().all(|w| words.contains(w))
+}
+
+/// Whether an anime-style release (`[Group] Show - 05`) is the episode, or a
+/// batch holding it; `None` when it isn't numbered that way.
+///
+/// A name counts with its own number only when the release marks the same
+/// season it does, so `Show - 03` is not `Show 2nd Season - 03`. The TMDB name
+/// also counts with the episode within its season when the release marks it.
+fn anime_fits(release: &str, target: &Target, aliases: &[(String, u32)]) -> Option<bool> {
+    let (season, episode) = target.episode?;
+    let number = anime_number(release)?;
+    let words = aggregate::words(release);
+    let marked = season_mark(release);
+    let mut wanted: Vec<u32> = aliases
+        .iter()
+        .filter(|(name, _)| season_mark(name) == marked && names(&words, name))
+        .map(|&(_, number)| number)
+        .collect();
+    if marked == Some(season) && names(&words, &target.name) {
+        wanted.push(episode);
+    }
+    match number {
+        AnimeNumber::Single(n) => wanted.contains(&n).then_some(false),
+        AnimeNumber::Batch(first, last) => wanted
+            .iter()
+            .any(|n| (first..=last).contains(n))
+            .then_some(true),
+    }
 }
 
 /// An anime-style group tag at the start: `[SubsPlease] Show - 05 (1080p)`.
@@ -625,18 +744,26 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
             } else {
                 r.origins.iter().map(|o| o.indexer.clone()).collect()
             };
-            Some(Candidate {
-                quality: quality_of(&r.title),
-                title: r.title,
-                detail: String::new(),
-                sources,
-                source: Source::Torrent {
+            let source = if r.usenet {
+                Source::Usenet {
+                    nzb: r.link,
+                    season_pack,
+                }
+            } else {
+                Source::Torrent {
                     infohash,
                     link: r.link,
                     file_idx: None,
                     trackers: Vec::new(),
                     season_pack,
-                },
+                }
+            };
+            Some(Candidate {
+                quality: quality_of(&r.title),
+                title: r.title,
+                detail: String::new(),
+                sources,
+                source,
                 size: r.size,
                 seeders: r.seeders,
                 local: false,
@@ -645,6 +772,7 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
                 binge_group: None,
                 rejected: None,
                 blocked: None,
+                why_won: None,
             })
         })
         .collect()
@@ -732,28 +860,140 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
     merged
 }
 
+/// Deduplicates identical releases across add-ons and indexers by `infohash`
+/// (or `(size, normalized_title)` for HTTP streams), merging `sources`.
+pub fn dedupe(candidates: &mut Vec<Candidate>) {
+    let mut out: Vec<Candidate> = Vec::with_capacity(candidates.len());
+    for candidate in candidates.drain(..) {
+        let key_hash = candidate.infohash().map(str::to_ascii_lowercase);
+        let key_http = if key_hash.is_none() {
+            Some((candidate.size, candidate.title.trim().to_ascii_lowercase()))
+        } else {
+            None
+        };
+        if let Some(existing) = out.iter_mut().find(|existing| {
+            key_hash.as_ref().map_or_else(
+                || {
+                    key_http.as_ref().is_some_and(|(sz, name)| {
+                        existing.infohash().is_none()
+                            && existing.size == *sz
+                            && existing.title.trim().eq_ignore_ascii_case(name)
+                    })
+                },
+                |h| {
+                    existing
+                        .infohash()
+                        .is_some_and(|eh| eh.eq_ignore_ascii_case(h))
+                },
+            )
+        }) {
+            for src in candidate.sources {
+                if !existing.sources.contains(&src) {
+                    existing.sources.push(src);
+                }
+            }
+            existing.from_addon |= candidate.from_addon;
+            existing.from_indexer |= candidate.from_indexer;
+            existing.local |= candidate.local;
+            if existing.seeders.is_none() {
+                existing.seeders = candidate.seeders;
+            }
+            if existing.size.is_none() {
+                existing.size = candidate.size;
+            }
+        } else {
+            out.push(candidate);
+        }
+    }
+    *candidates = out;
+}
+
 /// Marks what `profile` rejects and sorts the candidates best first.
 ///
-/// The order is: downloaded already, then what the profile accepts, by its score (resolution, then preferred words),
-/// then seeders (direct links count as well seeded), then single episodes over
-/// packs, then smaller files. Copies already downloaded are never rejected.
+/// The order is: downloaded already, then what the profile accepts, by its score
+/// (and any `profile.rules.prefer` keys), then seeders (direct links count as
+/// well seeded), then single episodes over packs, then smaller files. Copies
+/// already downloaded are never rejected.
 pub fn rank(candidates: &mut [Candidate], profile: &QualityProfile) {
     for c in candidates.iter_mut() {
         c.rejected = verdict(c, profile).err();
+        c.why_won = None;
     }
     candidates.sort_by_cached_key(|c| {
         let (seeders, pack) = match &c.source {
             Source::Http { .. } => (u32::MAX, false),
-            Source::Torrent { season_pack, .. } => (c.seeders.unwrap_or(0), *season_pack),
+            Source::Torrent { season_pack, .. } | Source::Usenet { season_pack, .. } => {
+                (c.seeders.unwrap_or(0), *season_pack)
+            }
         };
+        let score = verdict(c, profile).ok();
+        let pref = prefer_key(c, profile, score);
         (
             std::cmp::Reverse(c.local),
-            std::cmp::Reverse(verdict(c, profile).ok()),
+            std::cmp::Reverse(score.is_some()),
+            std::cmp::Reverse(pref),
+            std::cmp::Reverse(score),
             std::cmp::Reverse(seeders.min(1000) / 10),
             pack,
             c.size.unwrap_or(u64::MAX),
         )
     });
+    if let Some(winner) = candidates
+        .iter_mut()
+        .find(|c| c.rejected.is_none() && c.blocked.is_none())
+    {
+        let cached = is_cached(winner);
+        let season_pack = matches!(
+            winner.source,
+            Source::Torrent {
+                season_pack: true,
+                ..
+            }
+        );
+        let release = Release {
+            name: &winner.title,
+            quality: winner.quality.as_deref(),
+            size: winner.size,
+            seeders: winner.seeders,
+            season_pack,
+        };
+        winner.why_won = Some(explain_winner(&release, cached, profile));
+    }
+}
+
+const fn is_cached(c: &Candidate) -> bool {
+    c.local || matches!(c.source, Source::Http { .. })
+}
+
+fn prefer_key(c: &Candidate, profile: &QualityProfile, score: Option<Score>) -> [u64; 8] {
+    let mut keys = [0_u64; 8];
+    if score.is_none() || profile.rules.prefer.is_empty() {
+        return keys;
+    }
+    let cached = is_cached(c);
+    let release = Release {
+        name: &c.title,
+        quality: c.quality.as_deref(),
+        size: c.size,
+        seeders: c.seeders,
+        season_pack: false,
+    };
+    for (slot, key) in keys.iter_mut().zip(profile.rules.prefer.iter()) {
+        *slot = match key {
+            SortKey::Cached => u64::from(cached),
+            SortKey::Resolution => score.map_or(0, |s| s.resolution as u64),
+            SortKey::Hdr => u64::from(Cond::Hdr.matches(&release, cached)),
+            SortKey::Size => u64::MAX - c.size.unwrap_or(u64::MAX),
+            SortKey::Seeders => match &c.source {
+                Source::Http { .. } => u64::from(u32::MAX),
+                Source::Torrent { .. } | Source::Usenet { .. } => u64::from(c.seeders.unwrap_or(0)),
+            },
+            SortKey::Codec => score.map_or(0, |s| s.preferred as u64),
+            SortKey::Language => u64::from(!release_languages(&c.title, "").is_empty()),
+            SortKey::Addon => u64::from(c.from_addon),
+        };
+    }
+    keys
 }
 
 /// What `profile` makes of `c`; a copy already downloaded always passes.
@@ -765,14 +1005,18 @@ fn verdict(c: &Candidate, profile: &QualityProfile) -> Result<Score, String> {
             ..
         }
     );
+    let cached = is_cached(c);
     profile
-        .assess(&Release {
-            name: &c.title,
-            quality: c.quality.as_deref(),
-            size: c.size,
-            seeders: c.seeders,
-            season_pack,
-        })
+        .assess_with_cached(
+            &Release {
+                name: &c.title,
+                quality: c.quality.as_deref(),
+                size: c.size,
+                seeders: c.seeders,
+                season_pack,
+            },
+            cached,
+        )
         .or_else(|why| {
             if c.local {
                 Ok(Score::default())
@@ -955,7 +1199,7 @@ pub async fn find(
                 let Ok(_permit) = sem.acquire_owned().await else {
                     return (Vec::new(), Vec::new());
                 };
-                let query = Query::new(&text, target.category().ids());
+                let query = Query::new(&text, target.categories());
                 let answers = indexer::search(indexers, &query, TIMEOUT).await;
                 let combined = aggregate::combine(answers, &text, 0, query.limit);
                 let candidates = from_indexers(combined.results, &target);
@@ -1021,7 +1265,124 @@ mod tests {
             year: Some(2011),
             imdb_id: Some("tt1632701".to_owned()),
             episode: Some((4, 2)),
+            anime: None,
         }
+    }
+
+    /// Frieren season 2, episode 3: absolute 31, the third of the 2nd entry.
+    fn anime_episode() -> Target {
+        Target {
+            kind: TitleKind::Series,
+            name: "Frieren: Beyond Journey's End".to_owned(),
+            year: Some(2023),
+            imdb_id: None,
+            episode: Some((2, 3)),
+            anime: Some(vec![
+                ("Frieren: Beyond Journey's End".to_owned(), 31),
+                ("Sousou no Frieren".to_owned(), 31),
+                ("Sousou no Frieren 2nd Season".to_owned(), 3),
+            ]),
+        }
+    }
+
+    #[test]
+    fn reads_anime_numbers() {
+        use AnimeNumber::{Batch, Single};
+        for (name, number) in [
+            (
+                "[SubsPlease] Sousou no Frieren - 05 (1080p) [A1B2C3D4].mkv",
+                Some(Single(5)),
+            ),
+            (
+                "[Erai-raws] Sousou no Frieren - 05v2 [1080p][HEVC]",
+                Some(Single(5)),
+            ),
+            ("One Piece - 1100 [1080p]", Some(Single(1100))),
+            ("Show Ep 07 [720p]", Some(Single(7))),
+            ("Show - 05.mkv", Some(Single(5))),
+            (
+                "[Judas] Sousou no Frieren (01-28) [BD 1080p][Batch]",
+                Some(Batch(1, 28)),
+            ),
+            ("Show - 01 ~ 12 [1080p]", Some(Batch(1, 12))),
+            ("Show - 05.5 [1080p]", None),
+            ("Show S01E05 1080p WEB-DL x264-10bit", None),
+            ("Show (2023-2024) [1080p]", None),
+        ] {
+            assert_eq!(anime_number(name), number, "{name}");
+        }
+        assert_eq!(season_mark("Sousou no Frieren 2nd Season - 03"), Some(2));
+        assert_eq!(season_mark("Show S2 - 03"), Some(2));
+        assert_eq!(season_mark("Show Season 3 - 03"), Some(3));
+        assert_eq!(season_mark("Show S02E03"), None);
+        assert_eq!(season_mark("Sousou no Frieren - 03"), None);
+    }
+
+    #[test]
+    fn keeps_anime_releases_of_the_episode() {
+        let target = anime_episode();
+        for (release, fit) in [
+            (
+                "[SubsPlease] Sousou no Frieren 2nd Season - 03 (1080p)",
+                Some(false),
+            ),
+            ("[Group] Sousou no Frieren - 31 [1080p]", Some(false)),
+            ("[Group] Frieren Beyond Journey's End - 31", Some(false)),
+            ("[Group] Frieren Beyond Journey's End S2 - 03", Some(false)),
+            (
+                "[Group] Sousou no Frieren 2nd Season (01-12) [Batch]",
+                Some(true),
+            ),
+            ("[Group] Sousou no Frieren (01-40) [Batch]", Some(true)),
+            ("[SubsPlease] Sousou no Frieren - 03 (1080p)", None),
+            (
+                "[SubsPlease] Sousou no Frieren 2nd Season - 04 (1080p)",
+                None,
+            ),
+            ("[Group] Sousou no Frieren (01-28) [Batch]", None),
+            ("[Group] Other Show - 31", None),
+        ] {
+            assert_eq!(fits(release, &target), fit, "{release}");
+        }
+        assert_eq!(
+            fits("Frieren Beyond Journey's End S02E03 1080p", &target),
+            Some(false),
+            "western names still fit"
+        );
+        let plain = Target {
+            anime: None,
+            ..anime_episode()
+        };
+        assert_eq!(
+            fits("[Group] Frieren Beyond Journey's End - 31", &plain),
+            None,
+            "only anime is matched by plain numbers"
+        );
+    }
+
+    #[test]
+    fn searches_anime_by_name_and_number() {
+        let target = anime_episode();
+        assert_eq!(
+            target.queries(),
+            [
+                "Frieren: Beyond Journey's End S02E03",
+                "Frieren: Beyond Journey's End S02",
+                "Frieren: Beyond Journey's End Complete",
+                "Frieren: Beyond Journey's End 31",
+                "Sousou no Frieren 31",
+                "Sousou no Frieren 2nd Season 03",
+            ]
+        );
+        assert_eq!(target.categories(), [indexer::TV]);
+        let film = Target {
+            kind: TitleKind::Movie,
+            episode: None,
+            anime: Some(Vec::new()),
+            ..anime_episode()
+        };
+        assert_eq!(film.categories(), [indexer::MOVIES, indexer::ANIME]);
+        assert_eq!(film.queries(), ["Frieren: Beyond Journey's End 2023"]);
     }
 
     #[test]
@@ -1038,6 +1399,7 @@ mod tests {
             year: Some(2010),
             imdb_id: None,
             episode: None,
+            anime: None,
         };
         assert_eq!(film.video_id(), None, "add-ons need an IMDb id");
         assert_eq!(film.queries(), ["Sintel 2010"]);
@@ -1210,6 +1572,7 @@ mod tests {
             binge_group: None,
             rejected: None,
             blocked: None,
+            why_won: None,
         };
         let profile = QualityProfile {
             resolutions: vec!["1080p".to_owned(), "720p".to_owned()],
@@ -1273,8 +1636,55 @@ mod tests {
             binge_group: None,
             rejected: None,
             blocked: None,
+            why_won: None,
         };
         assert_eq!(c.plain_summary(), "4K HDR · 5.4 GB · Fast · Add-on");
+    }
+
+    #[test]
+    fn dedupes_across_addons_and_explains_winner() {
+        let mut a = Candidate {
+            title: "Movie.2024.1080p.HDR.x265".to_owned(),
+            detail: String::new(),
+            sources: vec!["Addon A".to_owned()],
+            source: Source::Torrent {
+                infohash: Some("deadbeef".to_owned()),
+                link: "magnet:?xt=urn:btih:deadbeef".to_owned(),
+                file_idx: None,
+                trackers: Vec::new(),
+                season_pack: false,
+            },
+            quality: Some("1080p".to_owned()),
+            size: Some(2_400_000_000),
+            seeders: Some(80),
+            local: false,
+            from_addon: true,
+            from_indexer: false,
+            binge_group: None,
+            rejected: None,
+            blocked: None,
+            why_won: None,
+        };
+        let mut b = a.clone();
+        b.sources = vec!["Addon B".to_owned()];
+        let mut list = vec![a.clone(), b];
+        dedupe(&mut list);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].sources, vec!["Addon A", "Addon B"]);
+
+        let mut profile = QualityProfile::best_4k_hdr();
+        profile.rules.require.push(Cond::Hdr);
+        a.title = "Movie.2024.1080p.SDR.x264".to_owned();
+        let mut ranked = vec![a, list.remove(0)];
+        rank(&mut ranked, &profile);
+        assert!(ranked[0].rejected.is_none());
+        assert!(
+            ranked[0]
+                .why_won
+                .as_deref()
+                .is_some_and(|w| w.contains("HDR"))
+        );
+        assert!(ranked[1].rejected.is_some());
     }
 
     #[test]

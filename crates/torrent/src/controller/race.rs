@@ -42,6 +42,8 @@ pub(super) struct LoadingRace {
     pub peers: usize,
     pub speed_mbps: f64,
     pub buffer_pct: f32,
+    /// A `TorBox` Usenet answer is still to come; the race isn't lost until it is.
+    pub service_pending: bool,
 }
 
 impl LoadingRace {
@@ -111,6 +113,7 @@ impl Controller {
             peers: 0,
             speed_mbps: 0.0,
             buffer_pct: 0.0,
+            service_pending: false,
         });
     }
 
@@ -234,7 +237,16 @@ impl Controller {
         }
 
         let count = planner::race_candidate_count(viable.len());
-        let raced: Vec<Candidate> = viable.into_iter().take(count).collect();
+        // The best Usenet release races through TorBox alongside the torrents.
+        let usenet = viable
+            .iter()
+            .find(|c| matches!(c.source, Source::Usenet { .. }))
+            .cloned();
+        let raced: Vec<Candidate> = viable
+            .into_iter()
+            .filter(|c| !matches!(c.source, Source::Usenet { .. }))
+            .take(count)
+            .collect();
 
         self.cancel_race_handles();
         self.race_seq += 1;
@@ -245,7 +257,7 @@ impl Controller {
         for (index, candidate) in raced.into_iter().enumerate() {
             let link = match &candidate.source {
                 Source::Torrent { link, .. } => link.clone(),
-                Source::Http { .. } => continue,
+                Source::Http { .. } | Source::Usenet { .. } => continue,
             };
             entries.push(RaceEntry {
                 candidate,
@@ -262,6 +274,17 @@ impl Controller {
             tasks.push(task);
         }
 
+        // The debrid service races too, on the best-ranked release.
+        if let Some(entry) = entries.first()
+            && let Some(task) = self.spawn_debrid(race_id, &entry.candidate, &request.video_key)
+        {
+            tasks.push(task);
+        }
+        let usenet_task = usenet
+            .as_ref()
+            .and_then(|c| self.spawn_usenet(race_id, c, &request.video_key));
+        let service_pending = usenet_task.is_some();
+        tasks.extend(usenet_task);
         let source_name = entries
             .first()
             .map(|e| e.candidate.title.clone())
@@ -279,6 +302,7 @@ impl Controller {
             peers: 0,
             speed_mbps: 0.0,
             buffer_pct: 0.0,
+            service_pending,
         });
         Ok(())
     }
@@ -428,7 +452,7 @@ impl Controller {
             }
         }
 
-        let all_dropped = race.entries.iter().all(|e| e.dropped);
+        let all_dropped = race.entries.iter().all(|e| e.dropped) && !race.service_pending;
         for handle in discard {
             self.discard_handle(handle);
         }
@@ -584,7 +608,7 @@ async fn choose_race_file(
     };
     let file_idx = match &entry.candidate.source {
         Source::Torrent { file_idx, .. } => *file_idx,
-        Source::Http { .. } => None,
+        Source::Http { .. } | Source::Usenet { .. } => None,
     };
     let Some(video) = planner::pick_video(&videos, file_idx, video_key) else {
         if !videos.is_empty() {

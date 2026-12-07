@@ -54,6 +54,28 @@ impl Controller {
             title: Some(base.clone()),
             ..DetailView::default()
         };
+        if !self.library.settings.mdblist_api_key.trim().is_empty()
+            && let Some(tmdb_id) = crate::discovery::tmdb_id_of(&card.id)
+        {
+            let fresh = self.mdblist_cache.get(&card.id).is_some_and(|e| {
+                crate::mdblist::is_fresh(e.fetched_at, crate::library::now_secs())
+            });
+            if !fresh {
+                let api_key = self.library.settings.mdblist_api_key.clone();
+                let kind = card.kind;
+                let id_for_reply = card.id.clone();
+                let tx_mdb = self.catalog_tx.clone();
+                tokio::spawn(async move {
+                    if let Ok(ratings) =
+                        crate::mdblist::fetch_ratings(&api_key, kind, tmdb_id).await
+                    {
+                        let _ = tx_mdb
+                            .send(CatalogReply::MdblistRatings(id_for_reply, ratings))
+                            .await;
+                    }
+                });
+            }
+        }
         let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
         let (tx, addons, id) = (
             self.catalog_tx.clone(),
@@ -102,7 +124,11 @@ impl Controller {
                 .is_none_or(|s| m.episodes.len() >= s.episodes.len())
         });
         if richer {
-            saved.metadata.clone_from(&title.metadata);
+            let mut metadata = title.metadata.clone();
+            if let (Some(new), Some(old)) = (metadata.as_mut(), saved.metadata.as_ref()) {
+                crate::metadata::keep_airstamps(&mut new.episodes, &old.episodes);
+            }
+            saved.metadata = metadata;
         }
         if saved.imdb_id.is_none() {
             saved.imdb_id.clone_from(&title.imdb_id);
@@ -113,6 +139,9 @@ impl Controller {
     /// The open title, with the viewer's progress from the library.
     pub(super) fn detail_view(&self) -> DetailView {
         let mut view = self.detail.clone();
+        if let Some(entry) = self.mdblist_cache.get(&view.id) {
+            view.ratings.clone_from(&entry.ratings);
+        }
         if let (Some(title), Some(saved)) = (view.title.as_mut(), self.library.title(&view.id)) {
             title.progress.clone_from(&saved.progress);
             title.last_watched_at = saved.last_watched_at;
@@ -140,15 +169,47 @@ impl Controller {
                             show: download.id.clone(),
                             file_id,
                             deleted,
+                            file: false,
                         });
                     }
                 }
             }
         }
+        // The viewer's own files come first: no download, nothing to wait for.
+        for file in self.library.files.iter().filter(|f| f.title_id == view.id) {
+            view.local.retain(|v| v.key != file.key);
+            view.local.push(LocalVideo {
+                key: file.key.clone(),
+                show: String::new(),
+                file_id: 0,
+                deleted: false,
+                file: true,
+            });
+        }
         view
     }
 
     pub(super) fn load_addon_shelves(&mut self) {
+        if !self.library.settings.mdblist_api_key.trim().is_empty()
+            && !self.library.settings.mdblist_lists.is_empty()
+        {
+            let api_key = self.library.settings.mdblist_api_key.clone();
+            let lists = self.library.settings.mdblist_lists.clone();
+            let tx_mdb = self.catalog_tx.clone();
+            tokio::spawn(async move {
+                let mut rows = Vec::new();
+                for list in &lists {
+                    if let Ok(row) = crate::mdblist::fetch_list(&api_key, list).await
+                        && !row.1.is_empty()
+                    {
+                        rows.push(row);
+                    }
+                }
+                if !rows.is_empty() {
+                    let _ = tx_mdb.send(CatalogReply::MdblistLists(rows)).await;
+                }
+            });
+        }
         if self.addon_shelves_loading || !self.addon_shelves.is_empty() {
             return;
         }

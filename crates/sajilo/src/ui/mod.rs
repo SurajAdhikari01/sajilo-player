@@ -1,6 +1,7 @@
 //! The Sajilo window: a top bar, then either the home screen or a title page.
 
 mod access;
+mod calendar;
 mod carousel;
 mod charts;
 mod detail;
@@ -47,6 +48,26 @@ use torrent::subtitles::SubtitleQuery;
 
 use theme::{ACCENT, BG, ERROR, MARGIN, MUTED, TEXT};
 
+#[cfg(target_os = "macos")]
+const fn shortcut_search_chip() -> &'static str {
+    "⌘K"
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn shortcut_search_chip() -> &'static str {
+    "Ctrl K"
+}
+
+#[cfg(target_os = "macos")]
+const fn shortcut_paste_hint() -> &'static str {
+    "Paste with ⌘V, then press Enter."
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn shortcut_paste_hint() -> &'static str {
+    "Paste with Ctrl+V, then press Enter."
+}
+
 /// Something the viewer did this frame, applied after drawing.
 #[expect(
     dead_code,
@@ -73,8 +94,20 @@ pub enum Action {
     Open(String),
     /// Open a library title: its download's page, else its title page.
     OpenLibraryTitle(String),
+    /// Open a library title on one episode (its season, with it picked).
+    OpenEpisode {
+        title: String,
+        key: String,
+    },
     /// Resume or continue a library title from Home.
     ResumeTitle(String),
+    /// Play a random episode of a library title and keep shuffling.
+    Shuffle(String),
+    /// Play one of the viewer's own files: title id and video key.
+    PlayFile {
+        title: String,
+        key: String,
+    },
     /// Open the title page and start playing its next episode.
     OpenAndPlay(String),
     Video(PlayerAction),
@@ -98,6 +131,10 @@ pub enum Action {
         lookahead: Option<usize>,
     },
     UpdateSettings(Settings),
+    /// Refresh the list of local network interfaces for VPN Guard.
+    RefreshNetworkInterfaces,
+    /// Run an opt-in IP leak check against `api.ipify.org`.
+    CheckIpLeak,
     /// Clear the in-player loading overlay (after fade-out or choosing another stream).
     ClearLaunch,
 }
@@ -224,6 +261,7 @@ enum Screen {
     Watchlist,
     Favorites,
     Following,
+    Calendar,
     Title(String),
     /// A title found through search or an add-on, by id.
     Detail(String),
@@ -246,6 +284,7 @@ impl Screen {
             Self::Watchlist => "watchlist".to_owned(),
             Self::Favorites => "favorites".to_owned(),
             Self::Following => "following".to_owned(),
+            Self::Calendar => "calendar".to_owned(),
             Self::Title(id) => format!("title:{id}"),
             Self::Detail(id) => format!("detail:{id}"),
             Self::Tv => "tv".to_owned(),
@@ -309,6 +348,7 @@ pub struct SajiloApp {
     mpv_warning_dismissed: bool,
     last_error_seen: Option<String>,
     mpv: Option<&'static Mpv>,
+    player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
     video: Option<VideoSurface>,
     /// Pixel size the video was drawn at last frame; mpv renders at this size.
     render_px: [i32; 2],
@@ -350,6 +390,7 @@ impl SajiloApp {
         commands: mpsc::Sender<Command>,
         snapshot: watch::Receiver<Snapshot>,
         mpv: Option<&'static Mpv>,
+        player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
         video: Option<VideoSurface>,
         preview: Option<crate::preview::Preview>,
         inbox: Option<crate::single_instance::Inbox>,
@@ -389,6 +430,7 @@ impl SajiloApp {
             mpv_warning_dismissed: false,
             last_error_seen: None,
             mpv,
+            player_state,
             video,
             render_px: [1280, 720],
             fullscreen: false,
@@ -592,7 +634,13 @@ impl SajiloApp {
 
     /// Links from later launches, media keys, and what the system's
     /// now-playing controls show.
-    fn desktop_hooks(&mut self, ctx: &egui::Context, snap: &Snapshot, active: bool) -> Vec<Action> {
+    fn desktop_hooks(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &Snapshot,
+        active: bool,
+        player_state: &torrent::player::PlayerState,
+    ) -> Vec<Action> {
         use crate::media_controls::{PlayState, Remote};
         let launches = self
             .inbox
@@ -605,7 +653,7 @@ impl SajiloApp {
                 self.open_argument(arg);
             }
         }
-        self.follow_link_watch(snap);
+        self.follow_link_watch(snap, player_state);
         let mut actions = Vec::new();
         let Some(mpv) = self.mpv else {
             return actions;
@@ -648,9 +696,9 @@ impl SajiloApp {
             }
         }
         if let Some(media) = &mut self.media {
-            let paused = mpv.get_property::<bool>("pause").unwrap_or(true);
-            let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
-            let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+            let paused = player_state.paused;
+            let position = player_state.position;
+            let duration = player_state.duration;
             let playing = active.then(|| now_playing_info(snap, duration)).flatten();
             let state = match (&playing, paused) {
                 (None, _) => PlayState::Stopped,
@@ -669,6 +717,7 @@ impl SajiloApp {
         ctx: &egui::Context,
         snap: &Snapshot,
         active: bool,
+        player_state: &torrent::player::PlayerState,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some(mpv) = self.mpv.filter(|_| active) else {
@@ -694,8 +743,8 @@ impl SajiloApp {
         ) {
             let _ignored = mpv.set_property("pause", true);
         }
-        let position = mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
-        let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+        let position = player_state.position;
+        let duration = player_state.duration;
         let end = snap.marks.credits.unwrap_or(duration);
         match self.sleep.tick(now, position, end) {
             sleep::SleepTick::Nothing => {}
@@ -791,7 +840,7 @@ impl SajiloApp {
 
     /// Moves a `sajilo://watch` link along: plays its video once the title
     /// has loaded, then jumps to its moment once the video runs.
-    fn follow_link_watch(&mut self, snap: &Snapshot) {
+    fn follow_link_watch(&mut self, snap: &Snapshot, player_state: &torrent::player::PlayerState) {
         let Some(watch) = self.link_watch.as_mut() else {
             return;
         };
@@ -849,7 +898,7 @@ impl SajiloApp {
         let Some(mpv) = self.mpv.filter(|_| playing) else {
             return;
         };
-        if mpv.get_property::<f64>("duration").unwrap_or(0.0) > 0.0 {
+        if player_state.duration > 0.0 {
             if let Some(at) = watch.at {
                 let _ignored = mpv.set_property("time-pos", at);
             }
@@ -860,7 +909,7 @@ impl SajiloApp {
     fn send(&mut self, command: Command) {
         let starts_video = match &command {
             Command::FindStreams(request) => request.auto_play,
-            Command::PlayStream { .. } | Command::Play { .. } => true,
+            Command::PlayStream { .. } | Command::Play { .. } | Command::PlayFile { .. } => true,
             _ => false,
         };
         if starts_video {
@@ -976,6 +1025,12 @@ impl SajiloApp {
                 self.send(Command::SearchSubtitles(query.clone()));
                 self.subtitle_query = Some(query);
             }
+            Action::Video(PlayerAction::SyncSubtitles) => {
+                self.send(Command::SyncSubtitles);
+            }
+            Action::Video(PlayerAction::MakeSubtitles(output)) => {
+                self.send(Command::MakeSubtitles(output));
+            }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {
                 if let Some((show, _)) = &snap.now_playing {
                     self.send(Command::Play {
@@ -997,7 +1052,9 @@ impl SajiloApp {
                 self.send(Command::SetSubtitleStyle { title, style });
             }
             Action::Video(PlayerAction::NextEpisode) => {
-                if let Some((show, file_id)) = next_episode(snap) {
+                if let Some(title) = &snap.shuffling {
+                    self.send(Command::Shuffle(title.clone()));
+                } else if let Some((show, file_id)) = next_episode(snap) {
                     self.send(Command::Play { show, file_id });
                 }
             }
@@ -1087,11 +1144,41 @@ impl SajiloApp {
                 self.send(command);
             }
             Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
+            Action::OpenEpisode { title, key } => {
+                self.open_library_title(snap, &title, Some(key));
+            }
+            Action::PlayFile { title, key } => {
+                if let Some(video) = &mut self.video {
+                    video.clear();
+                }
+                self.awaiting_play = Some(Instant::now());
+                self.go(Screen::Title(title.clone()));
+                self.send(Command::PlayFile { title, key });
+            }
+            Action::Shuffle(id) => {
+                if let Some(video) = &mut self.video {
+                    video.clear();
+                }
+                self.send(Command::Shuffle(id.clone()));
+                if let Some(download) = snap
+                    .titles
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.download.clone())
+                {
+                    self.screen = Screen::Title(download);
+                    self.season = None;
+                }
+            }
             Action::ResumeTitle(id) => {
                 let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
                     return;
                 };
                 let key = view.up_next.as_ref().map(|n| n.key.clone());
+                if let Some(key) = key.clone().filter(|k| view.file_keys.contains(k)) {
+                    self.apply(ctx, snap, Action::PlayFile { title: id, key });
+                    return;
+                }
                 let local = key.as_deref().and_then(|key| {
                     let show = snap
                         .shows
@@ -1185,6 +1272,8 @@ impl SajiloApp {
                 self.send(Command::PlayStream { request, candidate });
             }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
+            Action::RefreshNetworkInterfaces => self.send(Command::RefreshNetworkInterfaces),
+            Action::CheckIpLeak => self.send(Command::CheckIpLeak),
             Action::RetryLaunch => self.retry_launch(snap),
             Action::ClearLaunch => {
                 self.launching = None;
@@ -1376,7 +1465,15 @@ impl SajiloApp {
                                 .align(Align2::LEFT_CENTER)
                                 .hint_text(RichText::new("Search").size(13.0).color(MUTED))
                                 .font(egui::FontId::proportional(13.0))
-                                .desired_width((ui.available_width() - 34.0).max(60.0)),
+                                .desired_width(
+                                    (ui.available_width()
+                                        - if cfg!(target_os = "macos") {
+                                            34.0
+                                        } else {
+                                            48.0
+                                        })
+                                    .max(60.0),
+                                ),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if self.title_search.query.is_empty() {
@@ -1386,7 +1483,10 @@ impl SajiloApp {
                                     .inner_margin(vec2(5.0, 2.0))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("⌘K").size(10.5).monospace().color(MUTED),
+                                            RichText::new(shortcut_search_chip())
+                                                .size(10.5)
+                                                .monospace()
+                                                .color(MUTED),
                                         );
                                     });
                             } else if ui
@@ -1397,6 +1497,7 @@ impl SajiloApp {
                                     .frame(false),
                                 )
                                 .on_hover_text("Clear search (Esc)")
+                                .pipe_name("Clear search (Esc)")
                                 .clicked()
                             {
                                 self.title_search.query.clear();
@@ -1458,10 +1559,12 @@ impl SajiloApp {
             let watchlist_count = snap.titles.iter().filter(|t| t.watchlist).count();
             let fav_count = snap.titles.iter().filter(|t| t.favorite).count();
             let follow_count = snap.titles.iter().filter(|t| t.follow).count();
+            let upcoming_count = snap.upcoming.iter().filter(|u| !u.watched).count();
             for (icon, label, count, screen) in [
                 (Icon::Star, "Watchlist", watchlist_count, Screen::Watchlist),
                 (Icon::Heart, "Favorites", fav_count, Screen::Favorites),
                 (Icon::Bell, "Following", follow_count, Screen::Following),
+                (Icon::Calendar, "Calendar", upcoming_count, Screen::Calendar),
             ] {
                 let active = self.screen == screen;
                 if sidebar_nav_item(ui, icon, label, Some(count), active).clicked() {
@@ -1628,6 +1731,7 @@ impl SajiloApp {
                         Screen::Watchlist => "Watchlist",
                         Screen::Favorites => "Favorites",
                         Screen::Following => "Following",
+                        Screen::Calendar => "Calendar",
                         Screen::Tv => "Live TV",
                         Screen::Library => "Library",
                         Screen::Search => "Search",
@@ -2035,9 +2139,7 @@ impl SajiloApp {
                     });
                 ui.add_space(6.0);
                 let hint = if looks_valid {
-                    RichText::new("Paste with ⌘V, then press Enter.")
-                        .size(12.0)
-                        .color(MUTED)
+                    RichText::new(shortcut_paste_hint()).size(12.0).color(MUTED)
                 } else {
                     RichText::new("That doesn't look like a magnet link or a torrent URL.")
                         .size(12.0)
@@ -2631,6 +2733,34 @@ impl SajiloApp {
 
     /// What the controller did for the viewer (failing over from a stalled
     /// stream), with Undo; it goes away after a while.
+    fn vpn_banner(&self, ctx: &egui::Context, snap: &Snapshot) {
+        if !snap.vpn_paused {
+            return;
+        }
+        let top_y = if self.fullscreen { 20.0 } else { 68.0 };
+        egui::Area::new(egui::Id::NULL.with("sajilo-vpn-banner"))
+            .anchor(Align2::CENTER_TOP, [0.0, top_y])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(14, 9))
+                    .stroke((1.0, theme::ERROR.linear_multiply(0.55)))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(icons::sized(Icon::Shield, 15.0).color(theme::ERROR));
+                            ui.label(
+                                RichText::new("VPN is off: downloads paused")
+                                    .size(13.0)
+                                    .color(TEXT),
+                            );
+                        });
+                    });
+            });
+    }
+
     fn notice(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let Some(notice) = &snap.notice else {
             return;
@@ -3042,12 +3172,31 @@ impl SajiloApp {
             }
             self.last_playing.clone_from(&snap.now_playing);
         }
-        // The video being started is playing: the player takes over.
-        let started = self.launching.as_ref().is_some_and(|l| {
-            snap.now_playing_direct
-                .as_ref()
-                .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
-        });
+        // Until the new video plays, any frame is the old video's last ones,
+        // drawn before the controller stopped it.
+        let nothing_playing = snap.now_playing.is_none()
+            && snap.now_playing_direct.is_none()
+            && snap.now_playing_live.is_none();
+        if self.launching.is_some()
+            && nothing_playing
+            && let Some(video) = &mut self.video
+            && video.has_fresh_frame()
+        {
+            video.clear();
+        }
+        // The video being started is playing and has drawn its first frame:
+        // the player takes over. Without a frame the player would show black or
+        // a frame left from the video before.
+        let has_frame = self
+            .video
+            .as_ref()
+            .is_none_or(VideoSurface::has_fresh_frame);
+        let started = has_frame
+            && self.launching.as_ref().is_some_and(|l| {
+                snap.now_playing_direct
+                    .as_ref()
+                    .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
+            });
         if started {
             self.launching = None;
         }
@@ -3074,7 +3223,7 @@ impl SajiloApp {
                 seeders: s.seeders,
             })
         });
-        let has_next = next_episode(&snap).is_some();
+        let has_next = snap.shuffling.is_some() || next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
         let fit = snap.settings.video_fit;
         let marks = snap.marks;
@@ -3099,9 +3248,14 @@ impl SajiloApp {
             (Some(video), true) => video.texture(frame, self.render_px),
             _ => None,
         };
+        let player_state = self
+            .player_state
+            .as_ref()
+            .map(|rx| rx.borrow().clone())
+            .unwrap_or_default();
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
             player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
-            let keys = player_view::handle_keys(&ctx, mpv);
+            let keys = player_view::handle_keys(&ctx, mpv, &player_state);
             if keys.toggle_fullscreen {
                 self.set_fullscreen(&ctx, !self.fullscreen);
             }
@@ -3120,8 +3274,8 @@ impl SajiloApp {
             {
                 self.send(Command::Play { show, file_id });
             }
-            let volume = mpv.get_property::<f64>("volume").unwrap_or(100.0);
-            let muted = mpv.get_property::<bool>("mute").unwrap_or(false);
+            let volume = player_state.volume;
+            let muted = player_state.muted;
             if let Some((volume, muted)) = self.volume.observe(
                 Instant::now(),
                 (volume, muted),
@@ -3183,9 +3337,9 @@ impl SajiloApp {
         let slot = std::cell::Cell::new(None);
 
         let mut mini_dock: Option<Rect> = None;
-        let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some());
+        let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some(), &player_state);
         access::paint_focus_ring(&ctx);
-        actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some()));
+        actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some(), &player_state));
         if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
@@ -3311,6 +3465,7 @@ impl SajiloApp {
                         if let Some(show) = show_view.as_ref() {
                             let mut video = mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                                 mpv,
+                                state: &player_state,
                                 texture,
                                 render_px: &mut *render_px,
                                 thumbnails,
@@ -3342,6 +3497,9 @@ impl SajiloApp {
                                     0
                                 },
                                 transfer: playing_transfer,
+                                subsync_busy: snap.subsync_busy,
+                                subsync_status: snap.subsync_status.as_deref(),
+                                whisper: &snap.whisper,
                             });
                             watch_view::show(
                                 ui,
@@ -3362,6 +3520,7 @@ impl SajiloApp {
                     if matches!(self.screen, Screen::Tv) {
                         let mut video = mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                             mpv,
+                            state: &player_state,
                             texture,
                             render_px: &mut *render_px,
                             thumbnails,
@@ -3393,6 +3552,9 @@ impl SajiloApp {
                                 0
                             },
                             transfer: playing_transfer,
+                            subsync_busy: snap.subsync_busy,
+                            subsync_status: snap.subsync_status.as_deref(),
+                            whisper: &snap.whisper,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3441,6 +3603,9 @@ impl SajiloApp {
                                     &mut actions,
                                 );
                             }
+                            Screen::Calendar => {
+                                calendar::show(ui, &snap, &mut actions);
+                            }
                             Screen::Search => {
                                 search::show(ui, &snap, title_search, &mut actions);
                             }
@@ -3464,6 +3629,7 @@ impl SajiloApp {
                                     let mut video =
                                         mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                                             mpv,
+                                            state: &player_state,
                                             texture,
                                             render_px: &mut *render_px,
                                             thumbnails,
@@ -3498,6 +3664,9 @@ impl SajiloApp {
                                                 0
                                             },
                                             transfer: playing_transfer,
+                                            subsync_busy: snap.subsync_busy,
+                                            subsync_status: snap.subsync_status.as_deref(),
+                                            whisper: &snap.whisper,
                                         });
                                     title_page::show(
                                         ui,
@@ -3537,6 +3706,7 @@ impl SajiloApp {
             let unused = std::cell::Cell::new(None);
             let mut video = VideoFrame {
                 mpv,
+                state: &player_state,
                 texture,
                 render_px: &mut self.render_px,
                 thumbnails: &self.thumbnails,
@@ -3568,6 +3738,9 @@ impl SajiloApp {
                     0
                 },
                 transfer: playing_transfer,
+                subsync_busy: snap.subsync_busy,
+                subsync_status: snap.subsync_status.as_deref(),
+                whisper: &snap.whisper,
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,
@@ -3621,6 +3794,7 @@ impl SajiloApp {
         self.remove_dialog(&ctx, &snap);
         self.subtitle_window(&ctx, &snap);
         self.toasts(&ctx, &snap);
+        self.vpn_banner(&ctx, &snap);
         self.notice(&ctx, &snap);
         self.profiles.start(&snap);
         let mut commands = Vec::new();

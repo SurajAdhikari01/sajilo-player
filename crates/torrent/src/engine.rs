@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session,
-    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ManagedTorrent,
+    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -46,6 +46,12 @@ pub struct TransferStats {
     pub seen: u32,
     /// Error reported by librqbit, if the torrent stopped on one.
     pub error: Option<String>,
+    /// Total bytes uploaded by this torrent.
+    pub uploaded_bytes: u64,
+    /// Total bytes downloaded and verified by this torrent.
+    pub downloaded_bytes: u64,
+    /// True when librqbit reports all selected files finished.
+    pub finished: bool,
 }
 
 /// Which pieces of one file are on disk, squeezed into a fixed number of cells.
@@ -138,6 +144,21 @@ impl Engine {
         state_dir: PathBuf,
         deleted: &HashMap<String, BTreeSet<usize>>,
     ) -> anyhow::Result<Self> {
+        Self::start_with_vpn(download_dir, state_dir, deleted, None, None).await
+    }
+
+    /// Starts a torrent session bound to an optional network interface and/or `socks5h://` proxy.
+    ///
+    /// # Errors
+    /// Fails when a folder cannot be created or the session cannot start (for
+    /// example when the bound device does not exist or no port can be bound).
+    pub async fn start_with_vpn(
+        download_dir: PathBuf,
+        state_dir: PathBuf,
+        deleted: &HashMap<String, BTreeSet<usize>>,
+        bind_device_name: Option<String>,
+        socks5_proxy: Option<String>,
+    ) -> anyhow::Result<Self> {
         for dir in [&download_dir, &state_dir] {
             tokio::fs::create_dir_all(dir)
                 .await
@@ -152,11 +173,22 @@ impl Engine {
                 );
             }
         }
+        let proxy_url = socks5_proxy
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let connect = proxy_url.map(|url| ConnectionOptions {
+            proxy_url: Some(url),
+            ..ConnectionOptions::default()
+        });
         let opts = SessionOptions {
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(state_dir.clone()),
             }),
+            bind_device_name: bind_device_name
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            connect,
             ..SessionOptions::default()
         };
         let session = Session::new_with_opts(download_dir, opts)
@@ -462,6 +494,41 @@ impl Engine {
         self.session.pause(handle).await
     }
 
+    /// Pauses every currently active (unpaused) torrent and returns their session IDs.
+    pub async fn pause_all(&self) -> Vec<usize> {
+        let active: Vec<(usize, TorrentHandle)> = self.session.with_torrents(|torrents| {
+            torrents
+                .filter(|(_, t)| !t.is_paused())
+                .map(|(id, t)| (id, t.clone()))
+                .collect()
+        });
+        let mut paused_ids = Vec::with_capacity(active.len());
+        for (id, handle) in active {
+            if let Err(e) = self.session.pause(&handle).await {
+                tracing::warn!(torrent_id = id, error = %e, "pausing torrent for VPN guard");
+            } else {
+                paused_ids.push(id);
+            }
+        }
+        paused_ids
+    }
+
+    /// Resumes torrents in `ids` that are still paused and have at least one selected file.
+    pub async fn resume_ids(&self, ids: &[usize]) {
+        for &id in ids {
+            let Some(handle) = self.get(id) else {
+                continue;
+            };
+            let has_files = handle.only_files().is_none_or(|files| !files.is_empty());
+            if handle.is_paused()
+                && has_files
+                && let Err(e) = self.session.unpause(&handle).await
+            {
+                tracing::warn!(torrent_id = id, error = %e, "resuming torrent after VPN return");
+            }
+        }
+    }
+
     /// Removes torrents the session restored from its saved state that `keep`
     /// (info hashes) doesn't list, such as ones only opened to look inside. Their
     /// files stay on disk.
@@ -494,6 +561,7 @@ impl Engine {
         handle: &TorrentHandle,
         files: &HashSet<usize>,
     ) -> anyhow::Result<()> {
+        let files = &with_rar_volumes(files, &Self::files(handle).unwrap_or_default());
         let current: HashSet<usize> = handle
             .only_files()
             .unwrap_or_default()
@@ -677,6 +745,9 @@ impl Engine {
         let mut out = TransferStats {
             file_progress: stats.file_progress,
             error: stats.error,
+            uploaded_bytes: stats.uploaded_bytes,
+            downloaded_bytes: stats.progress_bytes,
+            finished: stats.finished,
             ..TransferStats::default()
         };
         if let Some(live) = &stats.live {
@@ -859,6 +930,23 @@ fn bucketize(bits: &[u8], range: Range<u32>, cells: usize) -> Vec<u8> {
         .collect()
 }
 
+/// `files` plus the other volumes of any RAR set whose first volume is in it,
+/// so a stored set streams as one video.
+fn with_rar_volumes(files: &HashSet<usize>, all: &[(usize, String, u64)]) -> HashSet<usize> {
+    let paths: Vec<&str> = all.iter().map(|(_, p, _)| p.as_str()).collect();
+    let mut out = files.clone();
+    for (id, path, _) in all {
+        if files.contains(id) && crate::rar::is_first_volume(path) {
+            out.extend(
+                crate::rar::volume_set(&paths, path)
+                    .into_iter()
+                    .filter_map(|i| all.get(i).map(|(v, _, _)| *v)),
+            );
+        }
+    }
+    out
+}
+
 /// The byte ranges [`Engine::prime`] fetches from a file of `len` bytes: its first
 /// [`PRIME_HEAD`] and last [`PRIME_TAIL`] bytes, as one range when they meet.
 #[must_use]
@@ -922,6 +1010,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn selecting_a_rar_first_volume_selects_its_set() {
+        let all: Vec<(usize, String, u64)> = [
+            "Rel/rel.r00",
+            "Rel/rel.rar",
+            "Rel/rel.nfo",
+            "Rel/rel.r01",
+            "Other/x.mkv",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, (*p).to_owned(), 1))
+        .collect();
+        let picked = with_rar_volumes(&HashSet::from([1, 4]), &all);
+        assert_eq!(picked, HashSet::from([0, 1, 3, 4]));
+    }
 
     #[test]
     fn forgets_the_pieces_of_deleted_files() {

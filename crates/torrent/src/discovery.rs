@@ -768,6 +768,7 @@ struct TmdbDetails {
     videos: Option<TmdbVideos>,
     #[serde(default)]
     genres: Vec<TmdbGenre>,
+    original_language: Option<String>,
     /// Films' ratings, per country.
     release_dates: Option<TmdbResults<TmdbReleases>>,
     /// Series' ratings, per country.
@@ -917,7 +918,11 @@ pub(crate) fn tmdb_id_of(id: &str) -> Option<u64> {
     id.strip_prefix("tmdb:")?.split(':').nth(1)?.parse().ok()
 }
 
-async fn find_by_imdb(key: &str, imdb: &str, kind: TitleKind) -> anyhow::Result<Option<u64>> {
+pub(crate) async fn find_by_imdb(
+    key: &str,
+    imdb: &str,
+    kind: TitleKind,
+) -> anyhow::Result<Option<u64>> {
     let request = client()?
         .get(format!("{}/find/{imdb}", metadata::API))
         .query(&[("external_source", "imdb_id")]);
@@ -1008,6 +1013,7 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         trailer_key,
         certification,
         genres,
+        original_language: details.original_language.filter(|l| !l.is_empty()),
     });
     Ok(title)
 }
@@ -1091,6 +1097,13 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
                     .map(str::to_owned),
                 overview: v.overview.as_deref().unwrap_or_default().trim().to_owned(),
                 runtime: None,
+                // A time of midnight UTC is usually a date with no time known.
+                airstamp: v
+                    .released
+                    .as_deref()
+                    .filter(|d| !d.contains("T00:00:00"))
+                    .and_then(|d| d.parse::<jiff::Timestamp>().ok())
+                    .map(jiff::Timestamp::as_second),
             })
         })
         .filter(|e| e.season > 0)

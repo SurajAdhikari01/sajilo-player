@@ -176,6 +176,13 @@ fn render_script(progress_url: &str, stream_url: &str, start_secs: f64) -> Strin
       var progressUrl = {progress_url_js};
       var streamUrl = {stream_url_js};
       var startSecs = {start_secs:.3};
+      var qTime = new URLSearchParams(window.location.search).get('t');
+      if (qTime !== null) {{
+        var parsedTime = Number(qTime);
+        if (Number.isFinite(parsedTime) && parsedTime > 0.5) {{
+          startSecs = parsedTime;
+        }}
+      }}
       var initialSeekDone = false;
 
       v.addEventListener('loadedmetadata', function() {{
@@ -346,6 +353,7 @@ mod tests {
         assert!(html.contains("infuse://x-callback-url/play?url=http%3A%2F%2F192.168.1.10%3A8080%2Fstream%3Fid%3D1%26tok%3Dabc"));
         assert!(html.contains("Copy stream URL"));
         assert!(html.contains("setInterval(postProgress, 5000)"));
+        assert!(html.contains("URLSearchParams(window.location.search).get('t')"));
 
         let without_vtt = WebPlayerParams {
             vtt_url: None,

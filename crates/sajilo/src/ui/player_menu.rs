@@ -74,7 +74,7 @@ pub fn settings_menu(
             if header(ui, "Playback speed", true) {
                 go(ui, id, Page::Main);
             }
-            let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+            let speed = status.speed;
             menu_card(ui, |ui| {
                 for &option in &SPEEDS {
                     if menu_row(
@@ -110,7 +110,9 @@ pub fn settings_menu(
             if header(ui, "Audio sync", true) {
                 go(ui, id, Page::Main);
             }
-            menu_card(ui, |ui| adjust_delay(ui, mpv, "audio-delay", "Sound"));
+            menu_card(ui, |ui| {
+                adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, "Sound");
+            });
             hint(
                 ui,
                 "Move the sound if voices and lips don't match. Kept for this video and the rest of its release.",
@@ -146,7 +148,7 @@ pub fn settings_menu(
         Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
             header(ui, "Settings", false);
             menu_card(ui, |ui| {
-                let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
+                let speed = status.speed;
                 if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
                     go(ui, id, Page::Speed);
                 }
@@ -157,7 +159,7 @@ pub fn settings_menu(
                 if nav_row(ui, Icon::Scaling, "Picture", fit).clicked() {
                     go(ui, id, Page::Picture);
                 }
-                let delay = mpv.get_property::<f64>("audio-delay").unwrap_or(0.0);
+                let delay = video.state.audio_delay;
                 if nav_row(ui, Icon::AudioLines, "Audio sync", &delay_label(delay)).clicked() {
                     go(ui, id, Page::AudioSync);
                 }
@@ -212,7 +214,28 @@ pub fn subtitles_menu(
             if header(ui, "Subtitle timing", true) {
                 go(ui, id, Page::Main);
             }
-            menu_card(ui, |ui| adjust_delay(ui, mpv, "sub-delay", "Subtitles"));
+            menu_card(ui, |ui| {
+                adjust_delay(ui, mpv, "sub-delay", video.state.sub_delay, "Subtitles");
+                menu_divider(ui);
+                let sync_label = if video.subsync_busy {
+                    "Syncing to speech..."
+                } else {
+                    "Sync to speech"
+                };
+                if ui
+                    .add_enabled_ui(!video.subsync_busy, |ui| {
+                        action_row(ui, Icon::AudioLines, sync_label, &[])
+                    })
+                    .inner
+                    .clicked()
+                {
+                    actions.push(PlayerAction::SyncSubtitles);
+                }
+                if let Some(status) = video.subsync_status {
+                    hint(ui, status);
+                }
+                speech_rows(ui, video.whisper, actions);
+            });
             hint(
                 ui,
                 "Z shows them earlier, X later. Kept for this video and the rest of its release.",
@@ -228,7 +251,7 @@ pub fn subtitles_menu(
             if header(ui, "Second subtitle", true) {
                 go(ui, id, Page::Main);
             }
-            track_menu(ui, mpv, "sub", "secondary-sid");
+            track_menu(ui, mpv, video.state, "sub", "secondary-sid");
             hint(
                 ui,
                 "Shows at the top of the picture, with the first one at the bottom. Each title remembers it.",
@@ -237,13 +260,13 @@ pub fn subtitles_menu(
         _ => {
             header(ui, "Audio & subtitles", false);
             menu_heading(ui, "Audio");
-            track_menu(ui, mpv, "audio", "aid");
+            track_menu(ui, mpv, video.state, "audio", "aid");
             ui.add_space(6.0);
             menu_heading(ui, "Subtitles");
-            track_menu(ui, mpv, "sub", "sid");
+            track_menu(ui, mpv, video.state, "sub", "sid");
             ui.add_space(8.0);
             menu_card(ui, |ui| {
-                let second = showing_track(mpv, "sub", "secondary-sid");
+                let second = showing_track(video.state, "sub", "secondary-sid");
                 if nav_row(
                     ui,
                     Icon::Captions,
@@ -254,9 +277,23 @@ pub fn subtitles_menu(
                 {
                     go(ui, id, Page::SecondSubtitle);
                 }
-                let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
+                let delay = video.state.sub_delay;
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);
+                }
+                let sync_label = if video.subsync_busy {
+                    "Syncing to speech..."
+                } else {
+                    "Sync to speech"
+                };
+                if ui
+                    .add_enabled_ui(!video.subsync_busy, |ui| {
+                        action_row(ui, Icon::AudioLines, sync_label, &[])
+                    })
+                    .inner
+                    .clicked()
+                {
+                    actions.push(PlayerAction::SyncSubtitles);
                 }
                 let scope = if own { "This title" } else { "All titles" };
                 if nav_row(ui, Icon::Type, "Style", scope).clicked() {
@@ -534,6 +571,50 @@ fn intro_label(intro: Option<(f64, f64)>, source: Option<torrent::player::IntroS
             )
         }
         _ => "Not found".to_owned(),
+    }
+}
+
+/// Make subtitles from speech (`E5`), once a model is downloaded.
+fn speech_rows(
+    ui: &mut Ui,
+    whisper: &torrent::controller::WhisperView,
+    actions: &mut Vec<PlayerAction>,
+) {
+    use torrent::transcribe::Output;
+    if !whisper.available {
+        return;
+    }
+    menu_divider(ui);
+    if !whisper.models.iter().any(|m| m.downloaded) {
+        hint(
+            ui,
+            "Download a speech model in Settings to make subtitles from speech.",
+        );
+        return;
+    }
+    let mut rows = vec![
+        (Output::Spoken, "Make subtitles from speech".to_owned()),
+        (Output::English, "Make English subtitles".to_owned()),
+    ];
+    if whisper.translator_ready {
+        rows.push((
+            Output::Translated,
+            format!("Make subtitles in {}", whisper.translate_target),
+        ));
+    }
+    for (output, label) in rows {
+        if ui
+            .add_enabled_ui(!whisper.busy, |ui| {
+                action_row(ui, Icon::AudioLines, &label, &[])
+            })
+            .inner
+            .clicked()
+        {
+            actions.push(PlayerAction::MakeSubtitles(output));
+        }
+    }
+    if let Some(status) = &whisper.status {
+        hint(ui, status);
     }
 }
 
