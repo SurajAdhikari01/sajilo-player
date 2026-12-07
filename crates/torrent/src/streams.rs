@@ -44,6 +44,10 @@ pub struct Target {
     pub imdb_id: Option<String>,
     /// Season and episode, for a series.
     pub episode: Option<(u32, u32)>,
+    /// For anime: the names and episode numbers its releases go by (see
+    /// [`crate::anime::release_numbering`]); empty for an anime film. `None`
+    /// for anything else.
+    pub anime: Option<Vec<(String, u32)>>,
 }
 
 impl Target {
@@ -65,11 +69,21 @@ impl Target {
             return Vec::new();
         }
         match (self.kind, self.episode) {
-            (TitleKind::Series, Some((season, episode))) => vec![
-                format!("{name} S{season:02}E{episode:02}"),
-                format!("{name} S{season:02}"),
-                format!("{name} Complete"),
-            ],
+            (TitleKind::Series, Some((season, episode))) => {
+                let mut queries = vec![
+                    format!("{name} S{season:02}E{episode:02}"),
+                    format!("{name} S{season:02}"),
+                    format!("{name} Complete"),
+                ];
+                // Anime releases go by a plain number: `[Group] Show - 05`.
+                for (alias, number) in self.anime.iter().flatten().take(MAX_ANIME_QUERIES) {
+                    let query = format!("{} {number:02}", alias.trim());
+                    if !queries.contains(&query) {
+                        queries.push(query);
+                    }
+                }
+                queries
+            }
             _ => vec![
                 self.year
                     .map_or_else(|| name.to_owned(), |y| format!("{name} {y}")),
@@ -77,10 +91,13 @@ impl Target {
         }
     }
 
-    const fn category(&self) -> Category {
+    /// The Torznab categories to search. Anime films are often filed under
+    /// TV/Anime, which a series search already covers through TV.
+    fn categories(&self) -> Vec<u32> {
         match self.kind {
-            TitleKind::Movie => Category::Movies,
-            TitleKind::Series => Category::Tv,
+            TitleKind::Movie if self.anime.is_some() => vec![indexer::MOVIES, indexer::ANIME],
+            TitleKind::Movie => Category::Movies.ids(),
+            TitleKind::Series => Category::Tv.ids(),
         }
     }
 }
@@ -363,6 +380,11 @@ fn seeders_in(text: &str) -> Option<u32> {
 /// series.
 #[must_use]
 pub fn fits(release: &str, target: &Target) -> Option<bool> {
+    if let Some(aliases) = &target.anime
+        && let Some(fit) = anime_fits(release, target, aliases)
+    {
+        return Some(fit);
+    }
     let name_words = aggregate::words(&target.name);
     let release_words = aggregate::words(release);
     if !name_words.iter().all(|w| release_words.contains(w)) {
@@ -385,6 +407,90 @@ pub fn fits(release: &str, target: &Target) -> Option<bool> {
         || span.as_ref().is_some_and(|r| r.contains(&season))
         || (span.is_none() && complete_series(release, &tags));
     pack.then_some(true)
+}
+
+/// At most this many extra searches by anime name and number.
+const MAX_ANIME_QUERIES: usize = 3;
+
+/// An anime release's episode number, or the run a batch holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnimeNumber {
+    Single(u32),
+    Batch(u32, u32),
+}
+
+/// A batch: `(01-12)`, `[01~28]`, `- 01-12`.
+static ANIME_BATCH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\s\[(])(\d{1,4})\s?[-~]\s?(\d{1,4})(?:[\s\])]|$)").ok());
+
+/// One episode: `- 05`, `- 05v2`, `Ep 05`, `E05`, `Episode 5`; not `05.5`.
+static ANIME_EPISODE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:\s-\s|\b(?:episode|ep|e)\s?)(\d{1,4})(?:v\d)?(?:[\s\[(_]|\.[a-z]|$)").ok()
+});
+
+/// A season marker: `S2`, `Season 2`, `2nd Season`.
+static SEASON_MARK: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:s(\d{1,2})|season\s?(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+season)\b").ok()
+});
+
+/// The episode number or batch run in an anime-style release name.
+fn anime_number(release: &str) -> Option<AnimeNumber> {
+    let name = LEADING_GROUP
+        .as_ref()
+        .map_or(std::borrow::Cow::Borrowed(release), |re| {
+            re.replace(release, "")
+        });
+    if let Some(caps) = ANIME_BATCH.as_ref().and_then(|re| re.captures(&name)) {
+        let first: u32 = caps.get(1)?.as_str().parse().ok()?;
+        let last: u32 = caps.get(2)?.as_str().parse().ok()?;
+        if first < last && last < 1900 {
+            return Some(AnimeNumber::Batch(first, last));
+        }
+    }
+    let caps = ANIME_EPISODE.as_ref()?.captures(&name)?;
+    caps.get(1)?.as_str().parse().ok().map(AnimeNumber::Single)
+}
+
+/// The season a name marks, if any.
+fn season_mark(text: &str) -> Option<u32> {
+    let caps = SEASON_MARK.as_ref()?.captures(text)?;
+    (1..=3)
+        .find_map(|i| caps.get(i))
+        .and_then(|m| m.as_str().parse().ok())
+}
+
+/// Whether every word of `name` is in `words`.
+fn names(words: &[String], name: &str) -> bool {
+    let wanted = aggregate::words(name);
+    !wanted.is_empty() && wanted.iter().all(|w| words.contains(w))
+}
+
+/// Whether an anime-style release (`[Group] Show - 05`) is the episode, or a
+/// batch holding it; `None` when it isn't numbered that way.
+///
+/// A name counts with its own number only when the release marks the same
+/// season it does, so `Show - 03` is not `Show 2nd Season - 03`. The TMDB name
+/// also counts with the episode within its season when the release marks it.
+fn anime_fits(release: &str, target: &Target, aliases: &[(String, u32)]) -> Option<bool> {
+    let (season, episode) = target.episode?;
+    let number = anime_number(release)?;
+    let words = aggregate::words(release);
+    let marked = season_mark(release);
+    let mut wanted: Vec<u32> = aliases
+        .iter()
+        .filter(|(name, _)| season_mark(name) == marked && names(&words, name))
+        .map(|&(_, number)| number)
+        .collect();
+    if marked == Some(season) && names(&words, &target.name) {
+        wanted.push(episode);
+    }
+    match number {
+        AnimeNumber::Single(n) => wanted.contains(&n).then_some(false),
+        AnimeNumber::Batch(first, last) => wanted
+            .iter()
+            .any(|n| (first..=last).contains(n))
+            .then_some(true),
+    }
 }
 
 /// An anime-style group tag at the start: `[SubsPlease] Show - 05 (1080p)`.
@@ -1093,7 +1199,7 @@ pub async fn find(
                 let Ok(_permit) = sem.acquire_owned().await else {
                     return (Vec::new(), Vec::new());
                 };
-                let query = Query::new(&text, target.category().ids());
+                let query = Query::new(&text, target.categories());
                 let answers = indexer::search(indexers, &query, TIMEOUT).await;
                 let combined = aggregate::combine(answers, &text, 0, query.limit);
                 let candidates = from_indexers(combined.results, &target);
@@ -1159,7 +1265,124 @@ mod tests {
             year: Some(2011),
             imdb_id: Some("tt1632701".to_owned()),
             episode: Some((4, 2)),
+            anime: None,
         }
+    }
+
+    /// Frieren season 2, episode 3: absolute 31, the third of the 2nd entry.
+    fn anime_episode() -> Target {
+        Target {
+            kind: TitleKind::Series,
+            name: "Frieren: Beyond Journey's End".to_owned(),
+            year: Some(2023),
+            imdb_id: None,
+            episode: Some((2, 3)),
+            anime: Some(vec![
+                ("Frieren: Beyond Journey's End".to_owned(), 31),
+                ("Sousou no Frieren".to_owned(), 31),
+                ("Sousou no Frieren 2nd Season".to_owned(), 3),
+            ]),
+        }
+    }
+
+    #[test]
+    fn reads_anime_numbers() {
+        use AnimeNumber::{Batch, Single};
+        for (name, number) in [
+            (
+                "[SubsPlease] Sousou no Frieren - 05 (1080p) [A1B2C3D4].mkv",
+                Some(Single(5)),
+            ),
+            (
+                "[Erai-raws] Sousou no Frieren - 05v2 [1080p][HEVC]",
+                Some(Single(5)),
+            ),
+            ("One Piece - 1100 [1080p]", Some(Single(1100))),
+            ("Show Ep 07 [720p]", Some(Single(7))),
+            ("Show - 05.mkv", Some(Single(5))),
+            (
+                "[Judas] Sousou no Frieren (01-28) [BD 1080p][Batch]",
+                Some(Batch(1, 28)),
+            ),
+            ("Show - 01 ~ 12 [1080p]", Some(Batch(1, 12))),
+            ("Show - 05.5 [1080p]", None),
+            ("Show S01E05 1080p WEB-DL x264-10bit", None),
+            ("Show (2023-2024) [1080p]", None),
+        ] {
+            assert_eq!(anime_number(name), number, "{name}");
+        }
+        assert_eq!(season_mark("Sousou no Frieren 2nd Season - 03"), Some(2));
+        assert_eq!(season_mark("Show S2 - 03"), Some(2));
+        assert_eq!(season_mark("Show Season 3 - 03"), Some(3));
+        assert_eq!(season_mark("Show S02E03"), None);
+        assert_eq!(season_mark("Sousou no Frieren - 03"), None);
+    }
+
+    #[test]
+    fn keeps_anime_releases_of_the_episode() {
+        let target = anime_episode();
+        for (release, fit) in [
+            (
+                "[SubsPlease] Sousou no Frieren 2nd Season - 03 (1080p)",
+                Some(false),
+            ),
+            ("[Group] Sousou no Frieren - 31 [1080p]", Some(false)),
+            ("[Group] Frieren Beyond Journey's End - 31", Some(false)),
+            ("[Group] Frieren Beyond Journey's End S2 - 03", Some(false)),
+            (
+                "[Group] Sousou no Frieren 2nd Season (01-12) [Batch]",
+                Some(true),
+            ),
+            ("[Group] Sousou no Frieren (01-40) [Batch]", Some(true)),
+            ("[SubsPlease] Sousou no Frieren - 03 (1080p)", None),
+            (
+                "[SubsPlease] Sousou no Frieren 2nd Season - 04 (1080p)",
+                None,
+            ),
+            ("[Group] Sousou no Frieren (01-28) [Batch]", None),
+            ("[Group] Other Show - 31", None),
+        ] {
+            assert_eq!(fits(release, &target), fit, "{release}");
+        }
+        assert_eq!(
+            fits("Frieren Beyond Journey's End S02E03 1080p", &target),
+            Some(false),
+            "western names still fit"
+        );
+        let plain = Target {
+            anime: None,
+            ..anime_episode()
+        };
+        assert_eq!(
+            fits("[Group] Frieren Beyond Journey's End - 31", &plain),
+            None,
+            "only anime is matched by plain numbers"
+        );
+    }
+
+    #[test]
+    fn searches_anime_by_name_and_number() {
+        let target = anime_episode();
+        assert_eq!(
+            target.queries(),
+            [
+                "Frieren: Beyond Journey's End S02E03",
+                "Frieren: Beyond Journey's End S02",
+                "Frieren: Beyond Journey's End Complete",
+                "Frieren: Beyond Journey's End 31",
+                "Sousou no Frieren 31",
+                "Sousou no Frieren 2nd Season 03",
+            ]
+        );
+        assert_eq!(target.categories(), [indexer::TV]);
+        let film = Target {
+            kind: TitleKind::Movie,
+            episode: None,
+            anime: Some(Vec::new()),
+            ..anime_episode()
+        };
+        assert_eq!(film.categories(), [indexer::MOVIES, indexer::ANIME]);
+        assert_eq!(film.queries(), ["Frieren: Beyond Journey's End 2023"]);
     }
 
     #[test]
@@ -1176,6 +1399,7 @@ mod tests {
             year: Some(2010),
             imdb_id: None,
             episode: None,
+            anime: None,
         };
         assert_eq!(film.video_id(), None, "add-ons need an IMDb id");
         assert_eq!(film.queries(), ["Sintel 2010"]);

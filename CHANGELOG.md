@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Anime releases in the search (D4):** for anime, your indexers are also
+  searched by the show's Japanese and English names with a plain episode
+  number, and releases named like `[Group] Show - 05` or batch packs
+  (`01-12`) are recognised, including later seasons that restart their
+  numbering. No anime tracker is bundled.
 - **Subtitles from speech (E5):** in builds with the `whisper` feature, the
   player menu can make subtitles from a video's audio, in the spoken language
   or English. A speech model (574 MB or 488 MB) downloads only when you click,

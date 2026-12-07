@@ -25,7 +25,7 @@ const MAX_CHAIN: usize = 12;
 /// Formats that count as the main run (not films, OVAs or music videos).
 const SERIES_FORMATS: &[&str] = &["TV", "TV_SHORT", "ONA"];
 
-const MEDIA_FIELDS: &str = "id idMal episodes format \
+const MEDIA_FIELDS: &str = "id idMal episodes format title { romaji english } \
     relations { edges { relationType node { id idMal episodes format type } } }";
 
 /// Resolves the `AniList` client id: the viewer's own, else one built in.
@@ -223,7 +223,15 @@ struct Media {
     episodes: Option<u32>,
     format: Option<String>,
     #[serde(default)]
+    title: MediaTitle,
+    #[serde(default)]
     relations: Relations,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MediaTitle {
+    romaji: Option<String>,
+    english: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -248,11 +256,22 @@ struct Node {
 }
 
 impl Media {
-    const fn cour(&self) -> Cour {
+    fn cour(&self) -> Cour {
+        let mut names: Vec<String> = Vec::new();
+        for name in [&self.title.romaji, &self.title.english]
+            .into_iter()
+            .flatten()
+        {
+            let name = name.trim();
+            if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                names.push(name.to_owned());
+            }
+        }
         Cour {
             anilist_id: self.id,
             mal_id: self.id_mal,
             episodes: self.episodes,
+            names,
         }
     }
 
@@ -323,6 +342,7 @@ mod tests {
     fn reads_a_search_hit_and_its_sequel() -> anyhow::Result<()> {
         let body = json!({ "data": { "Page": { "media": [{
             "id": 16498, "idMal": 16498, "episodes": 25, "format": "TV",
+            "title": { "romaji": "Shingeki no Kyojin", "english": "Attack on Titan" },
             "relations": { "edges": [
                 { "relationType": "SIDE_STORY", "node": { "id": 1, "idMal": 2, "episodes": 1, "format": "OVA", "type": "ANIME" } },
                 { "relationType": "SEQUEL", "node": { "id": 99, "idMal": 98, "episodes": 1, "format": "MOVIE", "type": "ANIME" } },
@@ -337,7 +357,11 @@ mod tests {
             Cour {
                 anilist_id: 16498,
                 mal_id: Some(16498),
-                episodes: Some(25)
+                episodes: Some(25),
+                names: vec![
+                    "Shingeki no Kyojin".to_owned(),
+                    "Attack on Titan".to_owned()
+                ],
             }
         );
         assert_eq!(media.sequel(), Some(20958));

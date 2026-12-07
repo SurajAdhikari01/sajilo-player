@@ -195,6 +195,8 @@ impl Category {
 pub const MOVIES: u32 = 2000;
 /// Newznab's top-level TV category.
 pub const TV: u32 = 5000;
+/// Newznab's TV/Anime category, where anime trackers file films too.
+pub const ANIME: u32 = 5070;
 
 /// The top-level category of a Newznab id: 5040 → 5000.
 #[must_use]

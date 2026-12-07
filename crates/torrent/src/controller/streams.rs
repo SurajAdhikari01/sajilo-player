@@ -90,6 +90,7 @@ impl Controller {
             year: title.metadata.as_ref().and_then(|m| m.year),
             imdb_id,
             episode: crate::library::parse_episode_key(video_key),
+            anime: super::anime::release_aliases(title, video_key),
         };
         let video_id = target.video_id().unwrap_or_default();
         let addons = addon_targets(
@@ -119,6 +120,8 @@ impl Controller {
             .title(&request.title.id)
             .cloned()
             .unwrap_or(request.title);
+        // A link found now helps the next search (names releases go by).
+        self.ensure_anime_link_for(&title.id);
         let Search {
             target,
             addons,

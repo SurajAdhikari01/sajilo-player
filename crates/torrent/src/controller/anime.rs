@@ -35,6 +35,25 @@ fn season_sizes(title: &Title) -> Vec<(u32, u32)> {
     sizes
 }
 
+/// For an anime, the names and episode numbers releases of `key` go by;
+/// `None` for anything else.
+pub(super) fn release_aliases(title: &Title, key: &str) -> Option<Vec<(String, u32)>> {
+    if !title_is_anime(title) {
+        return None;
+    }
+    let Some((season, episode)) = parse_episode_key(key) else {
+        return Some(Vec::new());
+    };
+    let cours = title.anime.as_ref().map_or(&[][..], |l| &l.cours[..]);
+    Some(crate::anime::release_numbering(
+        &title.name,
+        cours,
+        &season_sizes(title),
+        season,
+        episode,
+    ))
+}
+
 /// Which `AniList` entry and episode a video of `title` is.
 fn cour_of(title: &Title, key: &str) -> Option<(Cour, u32)> {
     let cours = &title.anime.as_ref()?.cours;
@@ -195,10 +214,15 @@ impl Controller {
     /// Once an anime starts: looks up its `AniList` chain unless a recent one
     /// is stored or it is being looked up.
     pub(super) fn ensure_anime_link(&mut self) {
-        let Some(title) = self
-            .playing_title_id()
-            .and_then(|id| self.library.title(&id))
-        else {
+        if let Some(id) = self.playing_title_id() {
+            self.ensure_anime_link_for(&id);
+        }
+    }
+
+    /// Looks up the `AniList` chain of `title_id` unless a recent one is stored,
+    /// it is being looked up, or the title isn't anime.
+    pub(super) fn ensure_anime_link_for(&mut self, title_id: &str) {
+        let Some(title) = self.library.title(title_id) else {
             return;
         };
         if !title_is_anime(title)
@@ -443,11 +467,13 @@ mod tests {
                         anilist_id: 10,
                         mal_id: Some(100),
                         episodes: Some(12),
+                        names: vec!["Show".to_owned()],
                     },
                     Cour {
                         anilist_id: 20,
                         mal_id: Some(200),
                         episodes: Some(13),
+                        names: vec!["Show 2nd Season".to_owned()],
                     },
                 ],
                 resolved_at: 1,

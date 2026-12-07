@@ -30,6 +30,10 @@ pub struct Cour {
     /// Episodes in this entry; `None` while it is still airing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episodes: Option<u32>,
+    /// Its romaji and English names, which anime releases are named after
+    /// (`Sousou no Frieren 2nd Season - 03`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 /// A title's link to `AniList`, stored on the title once found.
@@ -46,10 +50,12 @@ pub struct AnimeLink {
 pub const LINK_FRESH_SECS: u64 = 14 * 24 * 60 * 60;
 
 impl AnimeLink {
-    /// Recent enough to use without asking again.
+    /// Recent enough to use without asking again. A link stored before names
+    /// were kept is looked up again, since searches need them.
     #[must_use]
-    pub const fn fresh(&self, now: u64) -> bool {
+    pub fn fresh(&self, now: u64) -> bool {
         now.saturating_sub(self.resolved_at) < LINK_FRESH_SECS
+            && (self.cours.is_empty() || self.cours.iter().any(|c| !c.names.is_empty()))
     }
 }
 
@@ -175,6 +181,44 @@ pub fn map_episode(
     cour_episode(cours, absolute_episode(season_sizes, season, episode)?)
 }
 
+/// The names and episode numbers anime releases of an episode go by (`D4`).
+///
+/// The TMDB name and the first entry's names come with the absolute number
+/// (`Frieren - 31`), and the names of the entry holding it with the number
+/// within that entry (`Sousou no Frieren 2nd Season - 03`). No duplicates.
+#[must_use]
+pub fn release_numbering(
+    tmdb_name: &str,
+    cours: &[Cour],
+    season_sizes: &[(u32, u32)],
+    season: u32,
+    episode: u32,
+) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let mut push = |name: &str, number: u32| {
+        let name = name.trim();
+        if !name.is_empty()
+            && !out
+                .iter()
+                .any(|(n, e)| *e == number && n.eq_ignore_ascii_case(name))
+        {
+            out.push((name.to_owned(), number));
+        }
+    };
+    if let Some(absolute) = absolute_episode(season_sizes, season, episode) {
+        push(tmdb_name, absolute);
+        for name in cours.first().iter().flat_map(|c| &c.names) {
+            push(name, absolute);
+        }
+    }
+    if let Some((index, number)) = map_episode(cours, season_sizes, season, episode) {
+        for name in cours.get(index).iter().flat_map(|c| &c.names) {
+            push(name, number);
+        }
+    }
+    out
+}
+
 /// What a tracker should do after an episode is finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListUpdate {
@@ -253,6 +297,7 @@ mod tests {
             anilist_id: id,
             mal_id: Some(id + 1000),
             episodes,
+            names: vec![format!("Show {id}")],
         }
     }
 
@@ -353,5 +398,32 @@ mod tests {
         let empty: AnimeLink = serde_json::from_str("{}").unwrap_or_default();
         assert_eq!(empty.cours.len(), 0);
         assert!(!empty.fresh(LINK_FRESH_SECS + 1));
+    }
+    #[test]
+    fn numbers_releases_by_absolute_and_entry_episode() {
+        let cours = [cour(1, Some(28)), cour(2, Some(12))];
+        let sizes = [(1, 28), (2, 12)];
+        assert_eq!(
+            release_numbering("Frieren", &cours, &sizes, 2, 3),
+            [
+                ("Frieren".to_owned(), 31),
+                ("Show 1".to_owned(), 31),
+                ("Show 2".to_owned(), 3),
+            ]
+        );
+        assert_eq!(
+            release_numbering("Frieren", &cours, &sizes, 1, 5),
+            [("Frieren".to_owned(), 5), ("Show 1".to_owned(), 5)],
+            "the first entry's names appear once"
+        );
+        assert_eq!(
+            release_numbering("Frieren", &[], &[], 1, 5),
+            [("Frieren".to_owned(), 5)],
+            "without a link, the TMDB name counts from the start"
+        );
+        assert!(
+            release_numbering("Show", &[], &[(1, 12)], 3, 1).is_empty(),
+            "a season of unknown size before it leaves no number"
+        );
     }
 }
