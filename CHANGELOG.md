@@ -61,6 +61,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Trakt & Simkl two-way sync:** connect Trakt (device OAuth with QR code,
   dynamic `/users/settings` limits, and HTTP 420/429 handling) and Simkl (PIN
   OAuth with `/sync/activities`-gated sync) in Settings → Sources.
+- **MDBList ratings & custom lists:** add a free MDBList API key in Settings →
+  Sources to show IMDb, Rotten Tomatoes, Metacritic, Letterboxd, and Trakt
+  rating pills (cached 7 days) and custom Home rows.
 
 ## [0.3.0] - 2026-12-07
 

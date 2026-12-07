@@ -118,6 +118,15 @@ pub fn show(
                         divider(ui);
                         key_row(
                             ui,
+                            "MDBList",
+                            "Aggregated IMDb, Rotten Tomatoes, Metacritic, Letterboxd and Trakt ratings (cached 7 days) plus custom Home lists.",
+                            &mut draft.mdblist_api_key,
+                            "https://mdblist.com/preferences/",
+                        );
+                        mdblist_lists_ui(ui, &mut draft.mdblist_lists);
+                        divider(ui);
+                        key_row(
+                            ui,
                             "TMDB",
                             "Posters, backdrops, episode names and pictures. Release builds include a key; add your own to use it instead.",
                             &mut draft.tmdb_api_key,
@@ -2767,6 +2776,55 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
         }
     }
     ui.add_space(12.0);
+}
+
+fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::MdblistList>) {
+    let id_key = egui::Id::NULL.with("mdblist-new-id");
+    let name_key = egui::Id::NULL.with("mdblist-new-name");
+    let mut new_id = ui.data_mut(|d| d.get_temp::<String>(id_key).unwrap_or_default());
+    let mut new_name = ui.data_mut(|d| d.get_temp::<String>(name_key).unwrap_or_default());
+
+    let mut remove = None;
+    for (idx, list) in lists.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&list.name).size(12.5).color(theme::TEXT));
+            ui.label(
+                RichText::new(format!("(#{})", list.id))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            if step_button(ui, Icon::X, true).clicked() {
+                remove = Some(idx);
+            }
+        });
+    }
+    if let Some(idx) = remove {
+        lists.remove(idx);
+    }
+    ui.horizontal_wrapped(|ui| {
+        sized_field(ui, &mut new_id, "List ID (e.g. 12345)", false, 150.0);
+        sized_field(ui, &mut new_name, "Row title on Home", false, 180.0);
+        if theme::Btn::new("Add list", theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .enabled(!new_id.trim().is_empty())
+            .show(ui)
+            .clicked()
+        {
+            let id = new_id.trim().to_owned();
+            let name = if new_name.trim().is_empty() {
+                format!("MDBList #{id}")
+            } else {
+                new_name.trim().to_owned()
+            };
+            lists.push(torrent::mdblist::MdblistList { id, name });
+            new_id.clear();
+            new_name.clear();
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(id_key, new_id);
+        d.insert_temp(name_key, new_name);
+    });
 }
 
 fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &str) {

@@ -100,6 +100,8 @@ enum CatalogReply {
     StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
     MediaServerSync(anyhow::Result<servers::ServerSyncOutcome>),
     Tracker(trackers::TrackerReply),
+    MdblistRatings(String, Vec<crate::mdblist::MdblistRating>),
+    MdblistLists(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
     /// the search's number, and what it found.
     Streams(String, String, u64, crate::streams::Found),
@@ -322,6 +324,7 @@ pub async fn run(
         simkl_pending: None,
         tracker_status: None,
         tracker_busy: false,
+        mdblist_cache: HashMap::new(),
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
@@ -463,6 +466,7 @@ struct Controller {
     simkl_pending: Option<crate::trackers::simkl::SimklPin>,
     tracker_status: Option<String>,
     tracker_busy: bool,
+    mdblist_cache: HashMap<String, crate::mdblist::MdblistCacheEntry>,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -1289,6 +1293,20 @@ impl Controller {
                 self.handle_tracker_reply(reply);
                 return Ok(());
             }
+            CatalogReply::MdblistRatings(id, ratings) => {
+                self.mdblist_cache.insert(
+                    id,
+                    crate::mdblist::MdblistCacheEntry {
+                        ratings,
+                        fetched_at: now_secs(),
+                    },
+                );
+                return Ok(());
+            }
+            CatalogReply::MdblistLists(rows) => {
+                self.addon_shelves.extend(rows);
+                return Ok(());
+            }
             _ => {}
         }
         self.handle_catalog_rest(reply).await
@@ -1336,6 +1354,8 @@ impl Controller {
             | CatalogReply::StremioImport(..)
             | CatalogReply::MediaServerSync(..)
             | CatalogReply::Tracker(..)
+            | CatalogReply::MdblistRatings(..)
+            | CatalogReply::MdblistLists(..)
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)

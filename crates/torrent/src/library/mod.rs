@@ -134,6 +134,12 @@ pub struct Settings {
     /// Simkl OAuth and sync state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simkl: Option<crate::trackers::SimklAuth>,
+    /// Optional `MDBList` API key (free tier: 1,000 requests/day).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mdblist_api_key: String,
+    /// Custom `MDBList` lists shown as Home/Discover rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mdblist_lists: Vec<crate::mdblist::MdblistList>,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
@@ -256,6 +262,8 @@ impl Default for Settings {
             webdav_shares: Vec::new(),
             trakt: None,
             simkl: None,
+            mdblist_api_key: String::new(),
+            mdblist_lists: Vec::new(),
             check_updates: true,
             indexers: Vec::new(),
             folders: Vec::new(),

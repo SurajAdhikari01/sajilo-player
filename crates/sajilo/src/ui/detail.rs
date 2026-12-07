@@ -581,7 +581,7 @@ fn header(
     });
     child.add_space(4.0);
     child.horizontal_wrapped(|ui| {
-        extras_row(ui, title, &meta, actions);
+        extras_row(ui, title, &meta, &detail.ratings, actions);
     });
     child.add_space(6.0);
     if !meta.overview.is_empty() {
@@ -1277,8 +1277,17 @@ fn extras_row(
     ui: &mut Ui,
     title: &Title,
     meta: &torrent::metadata::Metadata,
+    ratings: &[torrent::mdblist::MdblistRating],
     actions: &mut Vec<Action>,
 ) {
+    for rating in ratings {
+        if let Some(label) = rating.pill_label() {
+            let _ = theme::Btn::new(&label, theme::Kind::Chip)
+                .size(theme::Size::Chip)
+                .enabled(false)
+                .show(ui);
+        }
+    }
     for genre in &meta.genres {
         let known = torrent::genres::named(genre);
         let chip = theme::Btn::new(genre, theme::Kind::Chip)

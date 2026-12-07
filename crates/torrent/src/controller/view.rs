@@ -554,6 +554,8 @@ pub struct DetailView {
     pub error: Option<String>,
     /// Films and episodes of this title that its torrents hold, playable from disk.
     pub local: Vec<LocalVideo>,
+    /// Aggregated ratings from `MDBList` (cached 7 days).
+    pub ratings: Vec<crate::mdblist::MdblistRating>,
 }
 
 /// A film or episode of a title held by one of its torrents.
