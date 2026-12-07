@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Arch Linux package:** `packaging/aur/sajilo-bin` (PKGBUILD, desktop entry,
+  icon) for `yay -S sajilo-bin` once published to the AUR.
+
 ### Fixed
 
 - Windows CI: lint errors in Windows-only code (build script, sleep guard,
