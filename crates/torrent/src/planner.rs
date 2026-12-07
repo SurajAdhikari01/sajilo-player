@@ -908,6 +908,17 @@ pub fn pick_video<'a>(
 /// Seconds into a video below which playback starts from the beginning.
 pub const RESUME_MIN_SECS: f64 = 15.0;
 
+/// How long a release Sajilo added to a debrid account stays there: long
+/// enough to finish the episode, rewind or come back to it the same day.
+pub const DEBRID_KEEP_SECS: u64 = 12 * 3600;
+
+/// Whether a release added to a debrid account at `added_at` should be taken
+/// back out at `now`. The one playing (`playing`) always stays.
+#[must_use]
+pub const fn debrid_expired(added_at: u64, now: u64, playing: bool) -> bool {
+    !playing && now.saturating_sub(added_at) >= DEBRID_KEEP_SECS
+}
+
 /// Which of `count` episodes to shuffle to: any but the one playing
 /// (`current`), from a random `seed`. `None` when there is nothing else.
 #[must_use]
@@ -1379,6 +1390,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn debrid_releases_leave_the_account_after_half_a_day() {
+        let added = 1_000;
+        assert!(!debrid_expired(added, added + 3600, false));
+        assert!(debrid_expired(added, added + DEBRID_KEEP_SECS, false));
+        // Never while it plays, and a clock gone backwards keeps it.
+        assert!(!debrid_expired(added, added + DEBRID_KEEP_SECS * 3, true));
+        assert!(!debrid_expired(added, 0, false));
+    }
 
     #[test]
     fn shuffle_never_repeats_the_episode_playing() {

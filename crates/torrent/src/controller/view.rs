@@ -918,6 +918,8 @@ pub struct Snapshot {
     pub intro_source: Option<crate::player::IntroSource>,
     /// The title whose episodes play in random order, if any.
     pub shuffling: Option<String>,
+    /// The debrid account as checked: "Signed in as …", or what went wrong.
+    pub debrid_status: Option<String>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1124,6 +1126,28 @@ impl Controller {
         (active, all)
     }
 
+    /// What to skip in the video playing, where its opening came from, and the
+    /// viewer's own intro marker for its title.
+    fn playing_marks(
+        &self,
+        title: Option<&str>,
+    ) -> (
+        crate::player::Marks,
+        Option<crate::player::IntroSource>,
+        Option<(f64, f64)>,
+    ) {
+        let intro_marker = title
+            .and_then(|id| self.library.title(id))
+            .and_then(|t| t.intro_marker);
+        let (marks, source) = crate::skipdb::combine(
+            crate::player::marks(&self.file.chapters, self.file.duration),
+            self.playing_segments().as_ref(),
+            intro_marker,
+            self.file.duration,
+        );
+        (marks, source, intro_marker)
+    }
+
     pub(super) fn publish(&mut self) {
         self.last_publish = Instant::now();
         let shows = self
@@ -1141,16 +1165,7 @@ impl Controller {
         };
         let titles = self.title_views();
         let playing_title = self.playing_title_id();
-        let intro_marker = playing_title
-            .as_deref()
-            .and_then(|id| self.library.title(id))
-            .and_then(|t| t.intro_marker);
-        let (marks, intro_source) = crate::skipdb::combine(
-            crate::player::marks(&self.file.chapters, self.file.duration),
-            self.playing_segments().as_ref(),
-            intro_marker,
-            self.file.duration,
-        );
+        let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
         let addons = self.addons_view();
         let tv = self.tv_view();
         let (settings_arc, discover_arc, addons_arc, tv_arc) = {
@@ -1206,6 +1221,7 @@ impl Controller {
             intro_marker,
             private_session: self.private.is_some(),
             shuffling: self.shuffling.clone(),
+            debrid_status: self.debrid_status.clone(),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             tv: tv_arc,

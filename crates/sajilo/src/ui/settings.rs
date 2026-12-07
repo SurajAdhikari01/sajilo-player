@@ -98,6 +98,8 @@ pub fn show(
                         live_tv(ui, draft, snap, actions);
                         ui.add_space(12.0);
                         divider(ui);
+                        debrid(ui, draft, snap);
+                        divider(ui);
                         key_row(
                             ui,
                             "OpenSubtitles",
@@ -1986,6 +1988,70 @@ fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 }
 
 /// An API key row: a status chip, the key field and a link to get one.
+/// The debrid service: which one, its token, and whether the token works.
+fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
+    use torrent::debrid::Service;
+    row(
+        ui,
+        "Debrid",
+        "With a Real-Debrid, AllDebrid, Premiumize or TorBox account, releases the service already has start at once and seek instantly. Sajilo asks it alongside the torrent, and whichever is ready first plays.",
+        |ui| {
+            let name = draft.debrid_service.map_or("Off", Service::name);
+            egui::ComboBox::from_id_salt("debrid-service")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.debrid_service, None, "Off");
+                    for service in Service::ALL {
+                        ui.selectable_value(
+                            &mut draft.debrid_service,
+                            Some(service),
+                            service.name(),
+                        );
+                    }
+                });
+        },
+    );
+    let Some(service) = draft.debrid_service else {
+        ui.add_space(12.0);
+        return;
+    };
+    row(
+        ui,
+        &format!("{} token", service.name()),
+        "Kept on this computer. Releases Sajilo adds to your account are taken back out after half a day.",
+        |ui| {
+            field(ui, &mut draft.debrid_token, "Paste your API token", true);
+            ui.add_space(4.0);
+            let (text, color) = match snap.debrid_status.as_deref() {
+                _ if draft.debrid_token.trim().is_empty() => ("Not set", MUTED),
+                Some(status) if status.starts_with("Signed in as") || status == "Signed in" => {
+                    (status, GOOD)
+                }
+                Some(status) if status.starts_with("Checking") => (status, MUTED),
+                Some(_) => ("Not working", theme::WARN),
+                None => ("Saved", MUTED),
+            };
+            chip(ui, text, color);
+        },
+    );
+    if let Some(status) = snap.debrid_status.as_deref()
+        && !status.starts_with("Signed in as")
+        && status != "Signed in"
+        && !status.starts_with("Checking")
+        && !draft.debrid_token.trim().is_empty()
+    {
+        ui.label(RichText::new(status).size(12.0).color(theme::WARN));
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Where is my token?").size(12.0).color(MUTED));
+        ui.hyperlink_to(
+            RichText::new(format!("Open {}", service.name())).size(12.0),
+            service.token_page(),
+        );
+    });
+    ui.add_space(12.0);
+}
+
 fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &str) {
     row(ui, title, description, |ui| {
         field(ui, key, "Paste your API key", true);

@@ -18,6 +18,7 @@ pub mod addon;
 pub mod calendar;
 pub mod cast;
 pub mod controller;
+pub mod debrid;
 pub mod deeplink;
 pub mod discovery;
 pub mod engine;

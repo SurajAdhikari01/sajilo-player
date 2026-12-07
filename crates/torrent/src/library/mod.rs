@@ -77,6 +77,10 @@ pub struct Settings {
     pub audio_languages: String,
     /// Optional OpenSubtitles API key for subtitle search. Empty means off.
     pub opensubtitles_api_key: String,
+    /// The debrid service asked for each release started, if any.
+    pub debrid_service: Option<crate::debrid::Service>,
+    /// The viewer's API token for [`Self::debrid_service`].
+    pub debrid_token: String,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
@@ -187,6 +191,8 @@ impl Default for Settings {
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),
             opensubtitles_api_key: String::new(),
+            debrid_service: None,
+            debrid_token: String::new(),
             check_updates: true,
             indexers: Vec::new(),
             torznab_server: crate::torznab_server::ServerSettings::default(),
@@ -663,6 +669,20 @@ pub struct Library {
     /// Active household profile id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_profile: String,
+    /// Releases Sajilo added to a debrid account, to take back out later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debrid_added: Vec<DebridAdded>,
+}
+
+/// A release Sajilo added to the viewer's debrid account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebridAdded {
+    /// The service.
+    pub service: crate::debrid::Service,
+    /// The service's id for it.
+    pub id: String,
+    /// When it was added (Unix seconds).
+    pub added_at: u64,
 }
 
 impl Default for Library {
@@ -677,6 +697,7 @@ impl Default for Library {
             iptv_recent: Vec::new(),
             profiles: Vec::new(),
             active_profile: String::new(),
+            debrid_added: Vec::new(),
         }
     }
 }

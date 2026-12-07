@@ -10,6 +10,7 @@ mod auto_subtitles;
 mod browse;
 mod cast;
 mod catalog;
+mod debrid;
 mod downloads;
 mod failover;
 mod follow;
@@ -128,6 +129,14 @@ enum CatalogReply {
         index: usize,
         result: anyhow::Result<(String, TorrentHandle)>,
     },
+    /// A debrid service's answer for the release a race started with.
+    Debrid {
+        race_id: u64,
+        candidate: Box<crate::streams::Candidate>,
+        result: anyhow::Result<Option<crate::debrid::Ready>>,
+    },
+    /// The debrid account, after its token was checked.
+    DebridAccount(anyhow::Result<crate::debrid::Account>),
     PrewarmStreams {
         title_id: String,
         video_key: String,
@@ -219,6 +228,8 @@ pub async fn run(
         pending_play: None,
         private: None,
         shuffling: None,
+        debrid_status: None,
+        debrid_playing: None,
         dirty: false,
         save_task: None,
         last_save: Instant::now(),
@@ -303,6 +314,8 @@ pub async fn run(
     };
     controller.sync_server().await;
     controller.load_saved();
+    controller.check_debrid_account();
+    controller.tidy_debrid();
     controller
         .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
         .await;
@@ -444,6 +457,10 @@ struct Controller {
     private: Option<crate::library::WatchHistory>,
     /// The title whose episodes play in random order.
     shuffling: Option<String>,
+    /// What the debrid service said about the account, for Settings.
+    debrid_status: Option<String>,
+    /// The debrid release playing, which tidying leaves alone.
+    debrid_playing: Option<String>,
     pending_play: Option<(String, usize)>,
     dirty: bool,
     save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
@@ -687,6 +704,9 @@ impl Controller {
                 settings.volume = self.library.settings.volume;
                 settings.muted = self.library.settings.muted;
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
+                let debrid_changed = settings.debrid_service
+                    != self.library.settings.debrid_service
+                    || settings.debrid_token != self.library.settings.debrid_token;
                 if settings.level_loudness != self.library.settings.level_loudness {
                     self.apply_loudness(settings.level_loudness);
                 }
@@ -702,6 +722,9 @@ impl Controller {
                     for id in ids {
                         self.request_metadata(&id);
                     }
+                }
+                if debrid_changed {
+                    self.check_debrid_account();
                 }
                 self.dirty = true;
                 self.sync_server().await;
@@ -1173,11 +1196,9 @@ impl Controller {
                 self.on_skip_segments(&title, key, found);
             }
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
-            CatalogReply::RaceHandle {
-                race_id,
-                index,
-                result,
-            } => self.on_race_handle(race_id, index, result),
+            reply @ (CatalogReply::RaceHandle { .. }
+            | CatalogReply::Debrid { .. }
+            | CatalogReply::DebridAccount(_)) => self.on_race_reply(reply).await?,
             CatalogReply::PrewarmStreams {
                 title_id,
                 video_key,

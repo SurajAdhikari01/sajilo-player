@@ -262,6 +262,12 @@ impl Controller {
             tasks.push(task);
         }
 
+        // The debrid service races too, on the best-ranked release.
+        if let Some(entry) = entries.first()
+            && let Some(task) = self.spawn_debrid(race_id, &entry.candidate, &request.video_key)
+        {
+            tasks.push(task);
+        }
         let source_name = entries
             .first()
             .map(|e| e.candidate.title.clone())
