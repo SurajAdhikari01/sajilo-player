@@ -94,6 +94,11 @@ pub enum Action {
     Open(String),
     /// Open a library title: its download's page, else its title page.
     OpenLibraryTitle(String),
+    /// Open a library title on one episode (its season, with it picked).
+    OpenEpisode {
+        title: String,
+        key: String,
+    },
     /// Resume or continue a library title from Home.
     ResumeTitle(String),
     /// Play a random episode of a library title and keep shuffling.
@@ -1139,6 +1144,9 @@ impl SajiloApp {
                 self.send(command);
             }
             Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
+            Action::OpenEpisode { title, key } => {
+                self.open_library_title(snap, &title, Some(key));
+            }
             Action::PlayFile { title, key } => {
                 if let Some(video) = &mut self.video {
                     video.clear();
@@ -3164,12 +3172,31 @@ impl SajiloApp {
             }
             self.last_playing.clone_from(&snap.now_playing);
         }
-        // The video being started is playing: the player takes over.
-        let started = self.launching.as_ref().is_some_and(|l| {
-            snap.now_playing_direct
-                .as_ref()
-                .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
-        });
+        // Until the new video plays, any frame is the old video's last ones,
+        // drawn before the controller stopped it.
+        let nothing_playing = snap.now_playing.is_none()
+            && snap.now_playing_direct.is_none()
+            && snap.now_playing_live.is_none();
+        if self.launching.is_some()
+            && nothing_playing
+            && let Some(video) = &mut self.video
+            && video.has_fresh_frame()
+        {
+            video.clear();
+        }
+        // The video being started is playing and has drawn its first frame:
+        // the player takes over. Without a frame the player would show black or
+        // a frame left from the video before.
+        let has_frame = self
+            .video
+            .as_ref()
+            .is_none_or(VideoSurface::has_fresh_frame);
+        let started = has_frame
+            && self.launching.as_ref().is_some_and(|l| {
+                snap.now_playing_direct
+                    .as_ref()
+                    .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
+            });
         if started {
             self.launching = None;
         }

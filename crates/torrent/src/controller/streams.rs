@@ -147,6 +147,17 @@ impl Controller {
                 video_key: request.video_key.clone(),
                 auto_play: true,
             };
+            // Another video still playing would go on under the loading
+            // screen, sound and all, and its frames would end it early.
+            let other_playing = self.playing.is_some()
+                || self.playing_live.is_some()
+                || self
+                    .playing_direct
+                    .as_ref()
+                    .is_some_and(|(t, k)| *t != title.id || *k != request.video_key);
+            if other_playing {
+                self.stop_playing()?;
+            }
             self.begin_loading_state(&req);
             if self.try_promote_prewarm(&req).await? {
                 self.auto_play = None;

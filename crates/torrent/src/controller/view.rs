@@ -935,6 +935,8 @@ pub struct UpcomingView {
     pub day: i64,
     /// `Today`, `Tomorrow`, `Fri 12 Dec`.
     pub when: String,
+    /// The viewer's clock time it airs at (`9:00 PM`), when known.
+    pub time: Option<String>,
     /// Aired already.
     pub aired: bool,
     /// Downloaded, or on its way.

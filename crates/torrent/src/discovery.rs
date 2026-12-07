@@ -1097,6 +1097,13 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
                     .map(str::to_owned),
                 overview: v.overview.as_deref().unwrap_or_default().trim().to_owned(),
                 runtime: None,
+                // A time of midnight UTC is usually a date with no time known.
+                airstamp: v
+                    .released
+                    .as_deref()
+                    .filter(|d| !d.contains("T00:00:00"))
+                    .and_then(|d| d.parse::<jiff::Timestamp>().ok())
+                    .map(jiff::Timestamp::as_second),
             })
         })
         .filter(|e| e.season > 0)

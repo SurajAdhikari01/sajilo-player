@@ -28,6 +28,19 @@ pub fn show(
     arrow_y: f32,
     add: impl FnOnce(&mut Ui),
 ) {
+    show_from(ui, id, gap, arrow_y, MARGIN, add);
+}
+
+/// As [`show`], with the cards starting `lead` in from the row's left edge:
+/// for rows inside a column that already has its own margin.
+pub fn show_from(
+    ui: &mut Ui,
+    id: impl Hash + std::fmt::Debug,
+    gap: f32,
+    arrow_y: f32,
+    lead: f32,
+    add: impl FnOnce(&mut Ui),
+) {
     let id = ui.make_persistent_id(("carousel", id));
     let ctx = ui.ctx().clone();
     let glide = id.with("glide");
@@ -55,9 +68,9 @@ pub fn show(
             area.show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
-                    ui.add_space(MARGIN);
+                    ui.add_space(lead);
                     add(ui);
-                    ui.add_space(MARGIN - gap);
+                    ui.add_space((lead - gap).max(0.0));
                 });
             })
         })

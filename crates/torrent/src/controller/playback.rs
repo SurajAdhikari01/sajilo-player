@@ -376,6 +376,22 @@ impl Controller {
     }
 
     /// Starting `file_id` of `show` leaves whatever else was playing.
+    /// Saves where the viewer was and stops whatever plays.
+    pub(super) fn stop_playing(&mut self) -> anyhow::Result<()> {
+        self.leave_playing();
+        self.pending_seek_after_start = None;
+        self.mid_stall_since = None;
+        if let Some(player) = &self.player {
+            player.stop()?;
+        }
+        self.playing = None;
+        self.playing_direct = None;
+        self.playing_live = None;
+        self.playing_direct_url = None;
+        self.refresh_lan_watch();
+        Ok(())
+    }
+
     fn leave_playing_for(&mut self, show: &str, file_id: usize) {
         if self
             .playing

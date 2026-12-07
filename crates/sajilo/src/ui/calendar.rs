@@ -143,6 +143,8 @@ fn group_by_day(upcoming: &[UpcomingView]) -> BTreeMap<i64, Vec<&UpcomingView>> 
     map
 }
 
+/// The week as an agenda: a row per day, the date on the left and that day's
+/// episodes as cards beside it; days with nothing airing stay slim.
 fn week_grid(
     ui: &mut Ui,
     width: f32,
@@ -152,26 +154,158 @@ fn week_grid(
     actions: &mut Vec<Action>,
 ) {
     let start = week_start(today) + offset * 7;
-    let gap = 10.0_f32;
-    let cols = if width >= 980.0 { 7 } else { 2 };
-    #[expect(clippy::cast_precision_loss, reason = "column count is 2 or 7")]
-    let col_w = (gap.mul_add(-((cols - 1) as f32), width) / cols as f32).max(120.0);
-
-    for chunk in (0..7_i64).collect::<Vec<_>>().chunks(cols) {
+    for d in 0..7_i64 {
+        let day = start + d;
+        let items = by_day.get(&day).map_or(&[][..], Vec::as_slice);
         ui.horizontal_top(|ui| {
-            for (idx, &d) in chunk.iter().enumerate() {
-                if idx > 0 {
-                    ui.add_space(gap);
+            date_badge(ui, day, today);
+            ui.add_space(18.0);
+            ui.vertical(|ui| {
+                ui.set_width(width - DATE_WIDTH - 18.0);
+                if items.is_empty() {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Nothing airs").size(12.5).color(MUTED));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                        for ep in items {
+                            if episode_card(ui, ep).clicked() {
+                                actions.push(Action::OpenEpisode {
+                                    title: ep.title_id.clone(),
+                                    key: ep.key.clone(),
+                                });
+                            }
+                        }
+                    });
                 }
-                let day = start + d;
-                let items = by_day.get(&day).map_or(&[][..], Vec::as_slice);
-                day_cell(ui, col_w, 160.0, day, today, items, actions);
-            }
+            });
         });
-        ui.add_space(gap);
+        ui.add_space(10.0);
+        let (line, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+        ui.painter()
+            .rect_filled(line, 0.0, Color32::from_white_alpha(10));
+        ui.add_space(10.0);
     }
 }
 
+const DATE_WIDTH: f32 = 64.0;
+const CARD: egui::Vec2 = egui::vec2(280.0, 78.0);
+
+/// Weekday over a large day number; today in the accent colour.
+fn date_badge(ui: &mut Ui, day: i64, today: i64) {
+    let (rect, _) = ui.allocate_exact_size(vec2(DATE_WIDTH, 52.0), Sense::hover());
+    let is_today = day == today;
+    let (_, _, date) = calendar::ymd(day);
+    let weekday = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+        [usize::try_from((day + 3).rem_euclid(7)).unwrap_or(0)];
+    let painter = ui.painter();
+    painter.text(
+        rect.left_top(),
+        egui::Align2::LEFT_TOP,
+        if is_today { "TODAY" } else { weekday },
+        egui::FontId::proportional(11.5),
+        if is_today { ACCENT } else { MUTED },
+    );
+    let color = if is_today {
+        ACCENT
+    } else if day < today {
+        TEXT_SOFT
+    } else {
+        TEXT
+    };
+    painter.text(
+        egui::pos2(rect.left(), rect.top() + 16.0),
+        egui::Align2::LEFT_TOP,
+        date.to_string(),
+        egui::FontId::proportional(26.0),
+        color,
+    );
+}
+
+/// The colour and words for where an episode stands: here, out, or when it
+/// airs.
+fn status_of(ep: &UpcomingView) -> (Color32, String) {
+    let at = |word: &str| {
+        ep.time
+            .as_ref()
+            .map_or_else(|| word.to_owned(), |t| format!("{word} · {t}"))
+    };
+    if ep.have {
+        (GOOD, "In your library".to_owned())
+    } else if ep.aired {
+        (ACCENT, at("Out now"))
+    } else {
+        (
+            MUTED,
+            ep.time
+                .as_ref()
+                .map_or_else(|| "Airs this day".to_owned(), |t| format!("Airs at {t}")),
+        )
+    }
+}
+
+/// One episode: poster, series, episode and its status.
+fn episode_card(ui: &mut Ui, ep: &UpcomingView) -> egui::Response {
+    let size = vec2(CARD.x.min(ui.available_width()), CARD.y);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(ep.name.as_deref().unwrap_or(&ep.label));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hover = ui.ctx().animate_bool_with_time(
+        ui.scope_id().with(("calendar-ep", &ep.title_id, &ep.key)),
+        response.hovered(),
+        theme::HOVER_SECS,
+    );
+    ui.painter().rect_filled(
+        rect,
+        10.0,
+        SURFACE.lerp_to_gamma(theme::SURFACE_HIGHEST, hover),
+    );
+    let poster = egui::Rect::from_min_size(rect.min, vec2(CARD.y * 2.0 / 3.0, CARD.y));
+    if let Some(url) = &ep.poster_url {
+        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 10);
+    } else {
+        let (top, bottom) = theme::title_colors(&ep.title);
+        theme::vertical_gradient(ui, poster.shrink(4.0), top, bottom);
+    }
+    let left = poster.right() + 12.0;
+    let text_width = rect.right() - 12.0 - left;
+    let line = ep.name.as_ref().map_or_else(
+        || ep.label.clone(),
+        |name| format!("{}  ·  {name}", ep.label),
+    );
+    let mut y = rect.top() + 10.0;
+    for (text, size, tint) in [(ep.title.clone(), 14.0, TEXT), (line, 12.0, MUTED)] {
+        let galley = ui.fonts_mut(|f| {
+            let mut job = egui::text::LayoutJob::single_section(
+                text,
+                egui::TextFormat::simple(egui::FontId::proportional(size), tint),
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
+            f.layout_job(job)
+        });
+        let height = galley.size().y;
+        ui.painter().galley(egui::pos2(left, y), galley, tint);
+        y += height + 3.0;
+    }
+    let (color, word) = status_of(ep);
+    let dot = egui::pos2(left + 4.0, rect.bottom() - 15.0);
+    ui.painter().circle_filled(dot, 3.5, color);
+    ui.painter().text(
+        egui::pos2(left + 13.0, dot.y),
+        egui::Align2::LEFT_CENTER,
+        word,
+        egui::FontId::proportional(11.5),
+        color,
+    );
+    response
+}
+
+/// The month as a grid that always fits `width`: every cell is placed at an
+/// exact position, so nothing runs past the page on any window size.
 fn month_grid(
     ui: &mut Ui,
     width: f32,
@@ -182,54 +316,62 @@ fn month_grid(
 ) {
     let (year, month) = shifted_month(today, offset);
     let first_day = calendar::day_of(&format!("{year:04}-{month:02}-01")).unwrap_or(today);
-    let days_in_m = days_in_month(year, month);
+    let days_in_m = i64::from(days_in_month(year, month));
     // Monday = 0 .. Sunday = 6 (1970-01-01 was Thursday = 3).
     let lead = (first_day + 3).rem_euclid(7);
-    let total_cells = lead + i64::from(days_in_m);
-    let rows = (total_cells + 6) / 7;
-    let gap = 8.0_f32;
-    let col_w = (gap.mul_add(-6.0, width) / 7.0).max(95.0);
+    let rows = (lead + days_in_m + 6) / 7;
+    let gap: f32 = if width < 700.0 { 4.0 } else { 8.0 };
+    let col_w = gap.mul_add(-6.0, width) / 7.0;
+    let cell_h = (col_w * 0.7).clamp(72.0, 124.0);
+    let column_x = |left: f32, col: i64| {
+        #[expect(clippy::cast_precision_loss, reason = "a column index under 7")]
+        let col = col as f32;
+        col.mul_add(col_w + gap, left)
+    };
 
-    ui.horizontal(|ui| {
-        for (idx, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-            .iter()
-            .enumerate()
-        {
-            if idx > 0 {
-                ui.add_space(gap);
-            }
-            ui.allocate_ui(vec2(col_w, 22.0), |ui| {
-                ui.label(RichText::new(*name).size(12.0).strong().color(MUTED));
-            });
-        }
-    });
+    let (names, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+    let short = col_w < 60.0;
+    for (col, name) in (0_i64..).zip(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
+        ui.painter().text(
+            egui::pos2(column_x(names.left(), col) + 4.0, names.center().y),
+            egui::Align2::LEFT_CENTER,
+            if short { &name[..1] } else { name },
+            egui::FontId::proportional(12.0),
+            MUTED,
+        );
+    }
     ui.add_space(6.0);
 
+    #[expect(clippy::cast_precision_loss, reason = "at most 6 rows")]
+    let rows_f = rows as f32;
+    let (grid, _) = ui.allocate_exact_size(
+        vec2(width, rows_f.mul_add(cell_h + gap, -gap)),
+        Sense::hover(),
+    );
     for row in 0..rows {
-        ui.horizontal_top(|ui| {
-            for col in 0..7_i64 {
-                if col > 0 {
-                    ui.add_space(gap);
-                }
-                let cell_idx = row * 7 + col;
-                let day_num = cell_idx - lead + 1;
-                if day_num >= 1 && day_num <= i64::from(days_in_m) {
-                    let day = first_day + (day_num - 1);
-                    let items = by_day.get(&day).map_or(&[][..], Vec::as_slice);
-                    day_cell(ui, col_w, 108.0, day, today, items, actions);
-                } else {
-                    ui.allocate_exact_size(vec2(col_w, 108.0), Sense::hover());
-                }
+        for col in 0..7_i64 {
+            let day_num = row * 7 + col - lead + 1;
+            if day_num < 1 || day_num > days_in_m {
+                continue;
             }
-        });
-        ui.add_space(gap);
+            #[expect(clippy::cast_precision_loss, reason = "at most 6 rows")]
+            let top = (row as f32).mul_add(cell_h + gap, grid.top());
+            let cell = egui::Rect::from_min_size(
+                egui::pos2(column_x(grid.left(), col), top),
+                vec2(col_w, cell_h),
+            );
+            let day = first_day + day_num - 1;
+            let items = by_day.get(&day).map_or(&[][..], Vec::as_slice);
+            day_cell(ui, cell, day, today, items, actions);
+        }
     }
 }
 
+/// One day of the month in `rect`: its number, then its episodes as chips,
+/// with "+N more" when they don't all fit.
 fn day_cell(
     ui: &mut Ui,
-    width: f32,
-    min_h: f32,
+    rect: egui::Rect,
     day: i64,
     today: i64,
     items: &[&UpcomingView],
@@ -241,48 +383,92 @@ fn day_cell(
     } else {
         egui::Stroke::new(1.0, Color32::from_white_alpha(12))
     };
-    egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(stroke)
-        .corner_radius(10.0)
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_min_size(vec2(width - 20.0, min_h - 20.0));
-            ui.set_max_width(width - 20.0);
-            let (_, _, date) = calendar::ymd(day);
-            let header = if is_today {
-                format!("Today · {date}")
-            } else {
-                calendar::label(day, today)
-            };
-            ui.label(
-                RichText::new(header)
-                    .size(12.5)
-                    .strong()
-                    .color(if is_today { ACCENT } else { TEXT_SOFT }),
-            );
-            ui.add_space(6.0);
-            for ep in items {
-                let chip_color = if ep.have {
-                    GOOD
-                } else if ep.aired {
-                    ACCENT
-                } else {
-                    MUTED
-                };
-                let label = format!("{} · {}", ep.title, ep.label);
-                let resp = ui
-                    .add(
-                        egui::Button::new(RichText::new(label).size(11.5).color(TEXT))
-                            .fill(chip_color.gamma_multiply(0.18))
-                            .corner_radius(6.0),
+    ui.painter().rect_filled(rect, 10.0, SURFACE);
+    ui.painter()
+        .rect_stroke(rect, 10.0, stroke, egui::StrokeKind::Inside);
+    let pad = if rect.width() < 80.0 { 5.0 } else { 8.0 };
+    let inner = rect.shrink(pad);
+    let mut cell = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    cell.set_clip_rect(inner.intersect(ui.clip_rect()));
+    cell.spacing_mut().item_spacing.y = 4.0;
+    let (_, _, date) = calendar::ymd(day);
+    let color = if is_today {
+        ACCENT
+    } else if day < today {
+        MUTED
+    } else {
+        TEXT_SOFT
+    };
+    cell.label(
+        RichText::new(date.to_string())
+            .size(13.0)
+            .strong()
+            .color(color),
+    );
+    let chip_h = 20.0;
+    let room = cell.available_height();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small count of chips that fit"
+    )]
+    let fits = ((room + 4.0) / (chip_h + 4.0)).floor().max(0.0) as usize;
+    let shown = if items.len() > fits {
+        fits.saturating_sub(1)
+    } else {
+        items.len()
+    };
+    for ep in &items[..shown] {
+        let (chip_color, _) = status_of(ep);
+        let resp = cell
+            .add_sized(
+                vec2(inner.width(), chip_h),
+                egui::Button::new(
+                    RichText::new(
+                        ep.time
+                            .as_ref()
+                            .map_or_else(|| ep.title.clone(), |t| format!("{t}  {}", ep.title)),
                     )
-                    .on_hover_text(ep.name.as_deref().unwrap_or(&ep.label));
-                if resp.clicked() {
-                    actions.push(Action::OpenLibraryTitle(ep.title_id.clone()));
-                }
-            }
-        });
+                    .size(11.5)
+                    .color(TEXT),
+                )
+                .truncate()
+                .fill(chip_color.gamma_multiply(0.18))
+                .corner_radius(6.0),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{} · {}{}",
+                ep.title,
+                ep.label,
+                ep.name
+                    .as_ref()
+                    .map_or_else(String::new, |n| format!(" · {n}"))
+            ));
+        if resp.clicked() {
+            actions.push(Action::OpenEpisode {
+                title: ep.title_id.clone(),
+                key: ep.key.clone(),
+            });
+        }
+    }
+    let hidden = &items[shown..];
+    if !hidden.is_empty() {
+        let names: Vec<String> = hidden
+            .iter()
+            .map(|ep| format!("{} · {}", ep.title, ep.label))
+            .collect();
+        cell.label(
+            RichText::new(format!("+{} more", hidden.len()))
+                .size(11.5)
+                .color(MUTED),
+        )
+        .on_hover_text(names.join("\n"));
+    }
 }
 
 const fn week_start(day: i64) -> i64 {

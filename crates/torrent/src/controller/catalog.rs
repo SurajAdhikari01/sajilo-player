@@ -124,7 +124,11 @@ impl Controller {
                 .is_none_or(|s| m.episodes.len() >= s.episodes.len())
         });
         if richer {
-            saved.metadata.clone_from(&title.metadata);
+            let mut metadata = title.metadata.clone();
+            if let (Some(new), Some(old)) = (metadata.as_mut(), saved.metadata.as_ref()) {
+                crate::metadata::keep_airstamps(&mut new.episodes, &old.episodes);
+            }
+            saved.metadata = metadata;
         }
         if saved.imdb_id.is_none() {
             saved.imdb_id.clone_from(&title.imdb_id);

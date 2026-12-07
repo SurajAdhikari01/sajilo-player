@@ -344,6 +344,7 @@ pub async fn run(
         skip_asked: HashSet::new(),
         grab_tried: HashMap::new(),
         refreshing: None,
+        timed: HashSet::new(),
         last_grab_check: Instant::now(),
         planned: HashMap::new(),
         free_space: None,
@@ -497,6 +498,8 @@ struct Controller {
     grab_tried: HashMap<(String, String), Instant>,
     /// The followed series whose episode list is being refreshed.
     refreshing: Option<String>,
+    /// Followed series refreshed this session, so each gets its air times.
+    timed: HashSet<String>,
     /// When followed series were last checked for episodes to fetch.
     last_grab_check: Instant,
     /// Bytes fetched and wanted of what the planner picked, by download id.
@@ -824,18 +827,8 @@ impl Controller {
                 self.last_space_check = None;
             }
             Command::StopPlayback => {
-                self.leave_playing();
                 self.cancel_race();
-                self.pending_seek_after_start = None;
-                self.mid_stall_since = None;
-                if let Some(player) = &self.player {
-                    player.stop()?;
-                }
-                self.playing = None;
-                self.playing_direct = None;
-                self.playing_live = None;
-                self.playing_direct_url = None;
-                self.refresh_lan_watch();
+                self.stop_playing()?;
             }
             Command::SetShowLookahead { show, lookahead } => {
                 if let Some(title) = self.library.title_of_mut(&show) {

@@ -1980,7 +1980,7 @@ fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
         },
     );
     divider(ui);
-    row(
+    stacked_row(
         ui,
         "Stream rules",
         "Require or exclude streams matching these rules.",
@@ -2249,6 +2249,17 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
             ui.with_layout(Layout::right_to_left(Align::Center), control);
         },
     );
+}
+
+/// Title and explanation, then the controls on their own full-width line: for
+/// rows with more controls than fit beside the text.
+fn stacked_row(ui: &mut Ui, title: &str, description: &str, controls: impl FnOnce(&mut Ui)) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
+    ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(controls);
+    ui.add_space(12.0);
 }
 
 fn divider(ui: &Ui) {
@@ -2566,7 +2577,7 @@ fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
         },
     );
     divider(ui);
-    row(
+    stacked_row(
         ui,
         "Seeding policy",
         "Automatically pause seeding finished torrents after reaching a share ratio or time limit.",
@@ -2695,7 +2706,7 @@ fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
         "SOCKS5 proxy",
         "Optional socks5h:// proxy for torrent peers & trackers (no admin rights needed). Restart Sajilo after changing.",
         |ui| {
-            ui.vertical(|ui| {
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 let has_auth = draft.socks5_proxy.contains('@');
                 ui.add_sized(
                     [260.0, 28.0],
@@ -2720,7 +2731,7 @@ fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         "Check for IP leak",
         "Opt-in check: asks api.ipify.org for your visible public IP (and your SOCKS5 proxy IP if set).",
         |ui| {
-            ui.vertical(|ui| {
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 let busy = matches!(snap.ip_check, IpCheckStatus::Checking);
                 if theme::Btn::new(
                     &icons::with_label(
@@ -3141,7 +3152,7 @@ fn speech_ui(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
     }
     divider(ui);
     let t = &mut draft.translator;
-    row(
+    stacked_row(
         ui,
         "Translate subtitles",
         "Into other languages through a service you run or pay for: your own LibreTranslate \
@@ -3456,7 +3467,7 @@ fn cloud_sync_row(ui: &mut Ui, actions: &mut Vec<Action>) {
         )
     });
 
-    row(
+    stacked_row(
         ui,
         "Encrypted Cloud Sync (GitHub Gist)",
         "Encrypts your backup client-side with ChaCha20-Poly1305 and stores it in your own secret GitHub Gist.",
@@ -3519,7 +3530,7 @@ fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         )
     });
 
-    row(
+    stacked_row(
         ui,
         "LAN Device Sync (Wi-Fi)",
         "Share progress, watchlist, and follows directly with another Sajilo device on your local network.",

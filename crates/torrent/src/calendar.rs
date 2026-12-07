@@ -1,12 +1,26 @@
-//! Calendar days for air dates: whole days since 1970-01-01, in UTC.
+//! Calendar days for air dates: whole days since 1970-01-01, counted on the
+//! viewer's own calendar.
 
 /// Seconds in a day.
 const DAY: u64 = 86_400;
 
-/// The day it is now.
+/// The day it is now where the viewer is.
 #[must_use]
 pub fn today() -> i64 {
-    i64::try_from(crate::library::now_secs() / DAY).unwrap_or(i64::MAX)
+    day_of(&jiff::ZonedDateTime::now().date().to_string())
+        .unwrap_or_else(|| i64::try_from(crate::library::now_secs() / DAY).unwrap_or(i64::MAX))
+}
+
+/// The viewer's day and clock time (`9:00 PM`) at `stamp`, seconds since 1970.
+#[must_use]
+pub fn local_time(stamp: i64) -> Option<(i64, String)> {
+    let zoned = jiff::Timestamp::from_second(stamp)
+        .ok()?
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    Some((
+        day_of(&zoned.date().to_string())?,
+        zoned.strftime("%-I:%M %p").to_string(),
+    ))
 }
 
 /// The day `date` falls on: `2024-03-01`, or an ISO 8601 time that starts with
@@ -77,6 +91,16 @@ pub fn label(day: i64, today: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_the_local_clock_time() {
+        let (day, time) = local_time(1_752_195_600).unwrap_or_default();
+        assert!(
+            (day - 20_280).abs() <= 1,
+            "within a day of 2025-07-11: {day}"
+        );
+        assert!(time.ends_with("AM") || time.ends_with("PM"), "{time}");
+    }
 
     #[test]
     fn counts_days_both_ways() {

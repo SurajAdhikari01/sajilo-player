@@ -182,6 +182,83 @@ pub struct EpisodeMeta {
     /// Its length in minutes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime: Option<u32>,
+    /// When it airs to the minute, from TVmaze: seconds since 1970, UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub airstamp: Option<i64>,
+}
+
+/// Exact air times of a series' episodes from TVmaze, found by its `IMDb` id:
+/// `(season, episode, seconds since 1970)`.
+///
+/// # Errors
+/// Fails on network errors, or when TVmaze doesn't know the series.
+pub async fn tvmaze_airstamps(imdb_id: &str) -> anyhow::Result<Vec<(u32, u32, i64)>> {
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let show: serde_json::Value = client
+        .get("https://api.tvmaze.com/lookup/shows")
+        .query(&[("imdb", imdb_id)])
+        .send()
+        .await
+        .context("contacting TVmaze")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TVmaze show")?;
+    let Some(id) = show.get("id").and_then(serde_json::Value::as_u64) else {
+        return Ok(Vec::new());
+    };
+    let episodes: serde_json::Value = client
+        .get(format!("https://api.tvmaze.com/shows/{id}/episodes"))
+        .send()
+        .await
+        .context("contacting TVmaze")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TVmaze episodes")?;
+    Ok(parse_airstamps(&episodes))
+}
+
+/// `(season, episode, seconds since 1970)` of each episode in a TVmaze
+/// episode list that has an air time.
+fn parse_airstamps(body: &serde_json::Value) -> Vec<(u32, u32, i64)> {
+    body.as_array()
+        .map(|episodes| {
+            episodes
+                .iter()
+                .filter_map(|e| {
+                    let number = |field: &str| u32::try_from(e.get(field)?.as_u64()?).ok();
+                    let stamp: jiff::Timestamp = e.get("airstamp")?.as_str()?.parse().ok()?;
+                    Some((number("season")?, number("number")?, stamp.as_second()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Gives each of `episodes` its air time from `stamps`, where known.
+pub fn apply_airstamps(episodes: &mut [EpisodeMeta], stamps: &[(u32, u32, i64)]) {
+    for episode in episodes {
+        if let Some(&(_, _, stamp)) = stamps
+            .iter()
+            .find(|(s, e, _)| *s == episode.season && *e == episode.episode)
+        {
+            episode.airstamp = Some(stamp);
+        }
+    }
+}
+
+/// Keeps the air times `old` had for `new` episodes that came without one.
+pub fn keep_airstamps(new: &mut [EpisodeMeta], old: &[EpisodeMeta]) {
+    for episode in new.iter_mut().filter(|e| e.airstamp.is_none()) {
+        episode.airstamp = old
+            .iter()
+            .find(|o| o.season == episode.season && o.episode == episode.episode)
+            .and_then(|o| o.airstamp);
+    }
 }
 
 /// Whether to search movies or TV shows.
@@ -392,6 +469,7 @@ pub async fn lookup_episodes(
             aired: e.air_date.filter(|d| crate::calendar::day_of(d).is_some()),
             overview: e.overview.trim().to_owned(),
             runtime: e.runtime.filter(|&m| m > 0),
+            airstamp: None,
         }));
     }
     Ok(episodes)
@@ -619,6 +697,36 @@ mod tests {
         assert!(meta.episode(3, 8).is_none());
     }
     use serde_json::json;
+
+    #[test]
+    fn reads_tvmaze_air_times() {
+        let body = serde_json::json!([
+            {"season": 2, "number": 7, "airstamp": "2025-07-11T01:00:00+00:00"},
+            {"season": 2, "number": 8, "airstamp": null},
+        ]);
+        assert_eq!(parse_airstamps(&body), [(2, 7, 1_752_195_600)]);
+        let mut episodes = vec![
+            EpisodeMeta {
+                season: 2,
+                episode: 7,
+                ..EpisodeMeta::default()
+            },
+            EpisodeMeta {
+                season: 2,
+                episode: 8,
+                ..EpisodeMeta::default()
+            },
+        ];
+        apply_airstamps(&mut episodes, &parse_airstamps(&body));
+        assert_eq!(episodes[0].airstamp, Some(1_752_195_600));
+        let mut fresh = vec![EpisodeMeta {
+            season: 2,
+            episode: 7,
+            ..EpisodeMeta::default()
+        }];
+        keep_airstamps(&mut fresh, &episodes);
+        assert_eq!(fresh[0].airstamp, Some(1_752_195_600));
+    }
 
     #[test]
     fn reads_tvmaze_shows() {

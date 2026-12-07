@@ -1233,6 +1233,22 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
 /// Width of the episode list.
 const EPISODE_MENU_WIDTH: f32 = 400.0;
 
+/// The link the phone card shows: the one it had when it came on screen, kept
+/// while it stays there, so the QR code doesn't redraw as playback moves on.
+/// Shown again later, it picks up the position from then.
+fn steady_url(ui: &Ui, url: &str) -> String {
+    let id = egui::Id::NULL.with("phone-card-url");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let base = url.split(['?', '&']).next().unwrap_or(url).to_owned();
+    let kept = ui.data(|d| d.get_temp::<(u64, String, String)>(id));
+    let shown = match kept {
+        Some((last, kept_base, kept_url)) if last + 1 >= frame && kept_base == base => kept_url,
+        _ => url.to_owned(),
+    };
+    ui.data_mut(|d| d.insert_temp(id, (frame, base, shown.clone())));
+    shown
+}
+
 fn phone_handoff_url(base: &str, position_secs: f64) -> String {
     if position_secs.is_finite() && position_secs >= 1.0 {
         #[expect(
@@ -1369,6 +1385,8 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
 
 /// The phone card: a QR code beside how to use it, and a button to copy the link.
 fn phone_card(ui: &mut Ui, url: &str) {
+    let url = steady_url(ui, url);
+    let url = url.as_str();
     let copied_id = egui::Id::NULL.with("cast-link-copied");
     ui.horizontal(|ui| {
         ui.add_space(6.0);

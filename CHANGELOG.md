@@ -7,6 +7,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Continue watching ✕:** no longer flickers while the pointer is on it, and
+  shows a hand cursor.
+- **Starting another video:** the old one stops at once and the loading screen
+  shows, instead of its last frame freezing until the new one starts.
+- **Settings layout:** rows with several fields (stream rules, seeding,
+  Gist and LAN sync, translation) stack under their description, and the
+  VPN rows line up on the right.
+- **Search by person:** films in an actor's row no longer touch, so ratings
+  don't run into the next card's year.
+- **Calendar:** the month grid always fits the window, and the week is now an
+  agenda: a row per day with poster cards for its episodes.
+- **Downloads:** the progress bar no longer covers the speed line, and rows
+  are tall enough for their text.
+- **Live TV:** the channel filter matches the height of the tabs beside it,
+  with its text centred.
+- **Phone QR code:** stays the same while it's on screen instead of changing
+  every second.
+
 - **Playback start UI freeze:** `mpv-events` now publishes live `PlayerState`
   over a `watch` channel so the UI never blocks on synchronous
   `mpv.get_property` calls per frame, and hover previews run property updates
@@ -24,6 +42,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `file://` URIs so Windows drive paths load properly.
 
 ### Added
+
+- **Search filters:** All / Films / Series, with counts, and sorting by best
+  match, newest or top rated.
+- **Air times:** followed series get exact air times from TVmaze (no key
+  needed), shown in your own time zone on the Calendar and Home. Days follow
+  your local date. Clicking an upcoming episode opens it in its season.
+- **Upcoming on Home:** a card per episode with its poster and whether it's
+  out or already downloaded.
 
 - **Anime releases in the search (D4):** for anime, your indexers are also
   searched by the show's Japanese and English names with a plain episode
