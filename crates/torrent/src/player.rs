@@ -67,9 +67,20 @@ pub struct Marks {
     pub recap: Option<(f64, f64)>,
 }
 
+/// Where the opening's times came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntroSource {
+    /// The file's own chapters.
+    Chapters,
+    /// `IntroDB`'s times for this episode.
+    IntroDb,
+    /// The viewer marked it for the title.
+    Marker,
+}
+
 impl Marks {
-    /// Uses the viewer's own intro marker for a file whose chapters don't
-    /// mark the opening. A marker past the end of a shorter file is ignored.
+    /// Uses the viewer's own intro marker when nothing else found the
+    /// opening. A marker past the end of a shorter file is ignored.
     #[must_use]
     pub fn with_marker(self, marker: Option<(f64, f64)>, duration: f64) -> Self {
         let fits = |(start, end): (f64, f64)| {

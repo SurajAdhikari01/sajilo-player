@@ -121,7 +121,17 @@ pub fn apply(ctx: &egui::Context, compact: bool) {
         style.spacing.slider_rail_height = 4.0;
         style.spacing.slider_width = 160.0;
         // Thin bars that float over content and widen on hover, so lists keep their full width.
-        style.spacing.scroll = egui::style::ScrollStyle::floating();
+        // Kept soft: at full strength the hovered bar was a wide bright white slab.
+        style.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 6.0,
+            floating_width: 3.0,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            active_handle_opacity: 0.3,
+            interact_handle_opacity: 0.5,
+            ..egui::style::ScrollStyle::floating()
+        };
     });
 }
 
@@ -191,9 +201,12 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
     let Some(uri) = crate::artwork::uri(url) else {
         return;
     };
+    // No spinner while it decodes: egui sizes it to the image, so a full-screen
+    // backdrop showed a circle as big as the screen.
     Image::new(uri)
         .uv(uv)
         .corner_radius(radius)
+        .show_loading_spinner(false)
         .paint_at(ui, rect);
 }
 

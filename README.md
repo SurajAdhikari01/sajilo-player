@@ -38,7 +38,12 @@ release page instead.
 - Binge mode: downloads the next episodes from the same release while you
   watch and deletes watched ones (an optional disk limit does the rest).
 - Resumes where you stopped; remembers audio and subtitle tracks per title and
-  profile; skip intro and recap; sleep timer; "Still watching?".
+  profile; sleep timer; "Still watching?".
+- Skip intro, recap and credits for most series, from chapters, your own
+  marker or the community [IntroDB](https://introdb.app); optional automatic
+  skipping; a next-episode countdown during the credits.
+- Two subtitle languages at once; subtitle timing and audio sync remembered
+  per video and release; adjustable jump length.
 - Automatic subtitles (with your own OpenSubtitles key), per-profile styling.
 - Full keyboard control, media keys and system Now Playing, mini-player, float
   on top, choice of screen for full screen.
@@ -137,8 +142,9 @@ added (`MACOS_SIGNING` / `WINDOWS_SIGNING` in the workflow). Set the
 
 No accounts, analytics or telemetry. Your library, history and settings stay
 on your computer. Sajilo contacts only the services you use: metadata (TMDB,
-TVmaze, Wikipedia), subtitles (OpenSubtitles, with your key), the sources you
-add, and GitHub for update checks.
+TVmaze, Wikipedia), subtitles (OpenSubtitles, with your key), intro times
+(IntroDB, sent the episode's IMDb id; can be turned off in Settings), the
+sources you add, and GitHub for update checks.
 
 ## Legal
 

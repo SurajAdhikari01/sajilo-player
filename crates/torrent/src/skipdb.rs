@@ -143,6 +143,31 @@ pub fn merge(
     }
 }
 
+/// The marks to skip by, and where the opening came from.
+///
+/// The file's chapters come first, then `IntroDB`, which times each episode,
+/// and last the viewer's marker: one mark for a whole title, so it only fills
+/// in for episodes nothing else knows.
+#[must_use]
+pub fn combine(
+    chapters: crate::player::Marks,
+    db: Option<&Segments>,
+    marker: Option<(f64, f64)>,
+    duration: f64,
+) -> (crate::player::Marks, Option<crate::player::IntroSource>) {
+    use crate::player::IntroSource;
+    let merged = merge(chapters, db, duration);
+    let marks = merged.with_marker(marker, duration);
+    let source = if chapters.intro.is_some() {
+        Some(IntroSource::Chapters)
+    } else if merged.intro.is_some() {
+        Some(IntroSource::IntroDb)
+    } else {
+        marks.intro.map(|_| IntroSource::Marker)
+    };
+    (marks, source)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +182,42 @@ mod tests {
         "outro": {"start_sec": 2810.0, "end_sec": 2900.0},
         "post_credits": null, "no_intro": false, "no_recap": true, "no_outro": false
     }"#;
+
+    #[test]
+    fn introdb_comes_before_the_viewers_marker() {
+        use crate::player::IntroSource;
+        let db = Segments {
+            intro: Some((40.0, 90.0)),
+            ..Segments::default()
+        };
+        let marker = Some((10.0, 70.0));
+        let none = Marks::default();
+        let chaptered = Marks {
+            intro: Some((5.0, 60.0)),
+            ..Marks::default()
+        };
+        assert_eq!(
+            combine(chaptered, Some(&db), marker, 1400.0),
+            (chaptered, Some(IntroSource::Chapters))
+        );
+        let (marks, from) = combine(none, Some(&db), marker, 1400.0);
+        assert_eq!(
+            (marks.intro, from),
+            (Some((40.0, 90.0)), Some(IntroSource::IntroDb))
+        );
+        let (marks, from) = combine(none, None, marker, 1400.0);
+        assert_eq!(
+            (marks.intro, from),
+            (Some((10.0, 70.0)), Some(IntroSource::Marker))
+        );
+        // IntroDB's times for another cut don't fit: the marker fills in.
+        let (marks, from) = combine(none, Some(&db), marker, 80.0);
+        assert_eq!(
+            (marks.intro, from),
+            (Some((10.0, 70.0)), Some(IntroSource::Marker))
+        );
+        assert_eq!(combine(none, None, None, 1400.0).1, None);
+    }
 
     #[test]
     fn reads_segments() {

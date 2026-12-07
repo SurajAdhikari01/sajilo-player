@@ -649,6 +649,7 @@ impl Controller {
                 self.last_space_check = None;
             }
             Command::StopPlayback => {
+                self.leave_playing();
                 self.cancel_race();
                 self.pending_seek_after_start = None;
                 self.mid_stall_since = None;

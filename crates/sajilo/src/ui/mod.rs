@@ -507,8 +507,21 @@ impl SajiloApp {
         let Some(since) = self.pop_out_pending else {
             return;
         };
-        let left = ctx.input(|i| i.viewport().fullscreen) == Some(false);
-        if left || since.elapsed() >= Duration::from_millis(1500) {
+        // The window says it left full screen as soon as it is asked to, while
+        // macOS still animates out; resizing then strands it in an empty black
+        // full-screen space. Wait until it no longer covers its screen.
+        let left = ctx.input(|i| {
+            let v = i.viewport();
+            let covers_monitor = match (v.outer_rect, v.monitor_size) {
+                (Some(rect), Some(monitor)) => {
+                    rect.width() >= monitor.x - 2.0 && rect.height() >= monitor.y - 2.0
+                }
+                _ => false,
+            };
+            v.fullscreen == Some(false) && !covers_monitor
+        });
+        let waited = since.elapsed();
+        if (left && waited >= Duration::from_millis(300)) || waited >= Duration::from_millis(2500) {
             self.pop_out_pending = None;
             self.start_pop_out(ctx);
         } else {
@@ -1015,6 +1028,8 @@ impl SajiloApp {
             Action::Video(PlayerAction::StopCast) => {
                 self.send(Command::StopCast);
             }
+            // The watch page opens its own episode panel; nothing reaches here.
+            Action::Video(PlayerAction::ToggleEpisodePanel) => {}
             Action::Video(PlayerAction::SwitchSource) => {
                 if let Screen::Title(id) = &self.screen {
                     let open_id = egui::Id::NULL.with(("watch-drawer-open", id));
@@ -1513,6 +1528,22 @@ impl SajiloApp {
                 .clicked()
             {
                 self.go_forward();
+            }
+            // The player page hides the sidebar: give it a way home.
+            if player_page
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new(icons::icon(Icon::House)).size(15.0))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(6)
+                            .min_size(vec2(26.0, 26.0)),
+                    )
+                    .on_hover_text("Home")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                self.go(Screen::Home);
             }
             ui.add_space(8.0);
             match &self.screen {
@@ -3300,8 +3331,10 @@ impl SajiloApp {
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
                                 wheel_volume: snap.settings.wheel_volume,
+                                episode_panel: false,
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
+                                intro_source: snap.intro_source,
                                 auto_skip: snap.settings.auto_skip,
                                 next_countdown: if snap.settings.autoplay_next {
                                     snap.settings.next_countdown
@@ -3349,8 +3382,10 @@ impl SajiloApp {
                             loading_state: snap.loading_state.as_ref(),
                             stats_for_nerds: self.stats_for_nerds,
                             wheel_volume: snap.settings.wheel_volume,
+                            episode_panel: false,
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
+                            intro_source: snap.intro_source,
                             auto_skip: snap.settings.auto_skip,
                             next_countdown: if snap.settings.autoplay_next {
                                 snap.settings.next_countdown
@@ -3452,8 +3487,10 @@ impl SajiloApp {
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
                                             wheel_volume: snap.settings.wheel_volume,
+                                            episode_panel: false,
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
+                                            intro_source: snap.intro_source,
                                             auto_skip: snap.settings.auto_skip,
                                             next_countdown: if snap.settings.autoplay_next {
                                                 snap.settings.next_countdown
@@ -3520,8 +3557,10 @@ impl SajiloApp {
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
                 wheel_volume: snap.settings.wheel_volume,
+                episode_panel: false,
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,
+                intro_source: snap.intro_source,
                 auto_skip: snap.settings.auto_skip,
                 next_countdown: if snap.settings.autoplay_next {
                     snap.settings.next_countdown

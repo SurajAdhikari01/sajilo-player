@@ -53,6 +53,8 @@ pub enum PlayerAction {
     StopCast,
     /// Open the Streams drawer to switch to another source.
     SwitchSource,
+    /// Show or hide the episode panel beside the player.
+    ToggleEpisodePanel,
 }
 
 /// A sleep timer picked in the More menu.
@@ -105,10 +107,15 @@ pub struct VideoFrame<'a> {
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// The page beside the player has an episode panel: the Episodes button
+    /// toggles it instead of opening its own menu.
+    pub episode_panel: bool,
     /// The sleep timer as set.
     pub sleep: super::sleep::SleepTimer,
     /// The viewer's own intro marker for this title.
     pub intro_marker: Option<(f64, f64)>,
+    /// Where the opening being skipped came from.
+    pub intro_source: Option<torrent::player::IntroSource>,
     /// Skip intros and recaps without waiting for a click.
     pub auto_skip: bool,
     /// Seconds the Next episode card counts down from; 0 for no countdown.
@@ -854,17 +861,51 @@ fn full_controls(
         let list_rect = next_slot();
         let list = icon_button(ui, list_rect, Icon::ListVideo, "Episodes");
         next_download_ring(ui, list_rect, up_next(video.episodes));
-        let scrolled = list.id.with("scrolled");
-        let shown = popup(&list, EPISODE_MENU_WIDTH).show(|ui| {
-            episode_heading(ui, video.episodes);
-            let first = !ui.data(|d| d.get_temp::<bool>(scrolled).unwrap_or(false));
-            ui.data_mut(|d| d.insert_temp(scrolled, true));
-            menu_scroll(ui, menu_height)
-                .show(ui, |ui| episode_list(ui, video.episodes, first, actions));
-        });
-        menu_settled(ui.ctx(), shown.as_ref());
-        if shown.is_none() {
-            ui.data_mut(|d| d.remove::<bool>(scrolled));
+        if video.episode_panel {
+            if list.clicked() {
+                actions.push(PlayerAction::ToggleEpisodePanel);
+            }
+        } else {
+            let scrolled = list.id.with("scrolled");
+            let season_id = scrolled.with("season");
+            let shown = popup(&list, EPISODE_MENU_WIDTH).show(|ui| {
+                let mut season = ui
+                    .data(|d| d.get_temp::<Option<u32>>(season_id))
+                    .unwrap_or_else(|| default_season(video.episodes));
+                let first = !ui.data(|d| d.get_temp::<bool>(scrolled).unwrap_or(false));
+                ui.data_mut(|d| d.insert_temp(scrolled, true));
+                let changed = episode_heading(ui, video.episodes, &mut season);
+                ui.data_mut(|d| d.insert_temp(season_id, season));
+                // The list gets its own area under the heading, so rows never scroll
+                // beneath it.
+                let list_height = (menu_height - EPISODE_HEADING).max(120.0);
+                let width = ui.available_width();
+                ui.allocate_ui(vec2(width, list_height), |ui| {
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt(("episodes", season))
+                        .max_height(list_height);
+                    // Open on the episode playing, or the first one not watched, in the
+                    // middle of the list.
+                    if (first || changed)
+                        && let Some(index) = episode_scroll_index(video.episodes, season)
+                    {
+                        #[expect(clippy::cast_precision_loss, reason = "a season is short")]
+                        let top = index as f32 * (EPISODE_ROW + 2.0);
+                        let offset = top - (list_height - EPISODE_ROW) / 2.0;
+                        scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+                    }
+                    menu_card(ui, |ui| {
+                        scroll.show(ui, |ui| episode_list(ui, video.episodes, season, actions));
+                    });
+                });
+            });
+            menu_settled(ui.ctx(), shown.as_ref());
+            if shown.is_none() {
+                ui.data_mut(|d| {
+                    d.remove::<bool>(scrolled);
+                    d.remove::<Option<u32>>(season_id);
+                });
+            }
         }
     } else if let Some((current_ch, channels)) = video.live
         && !channels.is_empty()
@@ -1113,23 +1154,13 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
                 radius,
                 Stroke::new(2.0, Color32::from_white_alpha(28)),
             );
-            let steps = 40;
-            let points: Vec<egui::Pos2> = (0..=steps)
-                .map(|i| {
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "a few dozen points along an arc"
-                    )]
-                    let t = i as f32 / steps as f32;
-                    let angle =
-                        done.mul_add(t * std::f32::consts::TAU, -std::f32::consts::FRAC_PI_2);
-                    center + radius * vec2(angle.cos(), angle.sin())
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(
-                points,
+            progress_arc(
+                ui.painter(),
+                center,
+                radius,
+                done,
                 Stroke::new(2.0, theme::INFO.gamma_multiply(0.9)),
-            ));
+            );
         }
         Readiness::Streams => {}
     }
@@ -1140,29 +1171,10 @@ const EPISODE_MENU_WIDTH: f32 = 400.0;
 
 fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Vec<PlayerAction>) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    ui.horizontal(|ui| {
-        menu_heading(ui, "Cast to TV");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if cast.discovering {
-                ui.spinner();
-            } else if ui
-                .small_button(icons::with_label(Icon::RefreshCw, "Scan"))
-                .clicked()
-            {
-                actions.push(PlayerAction::DiscoverCastDevices);
-            }
-        });
-    });
-    if let Some(err) = &cast.error {
-        ui.colored_label(super::theme::ERROR, err);
+    if cast_header(ui, cast.discovering) {
+        actions.push(PlayerAction::DiscoverCastDevices);
     }
-    if cast.devices.is_empty() && !cast.discovering {
-        ui.label(
-            egui::RichText::new("No Chromecasts or DLNA TVs found on your network.")
-                .size(12.5)
-                .color(super::theme::MUTED),
-        );
-    } else {
+    menu_card(ui, |ui| {
         for dev in &cast.devices {
             let active = cast
                 .active_device
@@ -1178,29 +1190,120 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
                 ui.close();
             }
         }
+        if cast.devices.is_empty() {
+            let (title, detail) = if cast.discovering {
+                (
+                    "Looking for TVs…",
+                    "Chromecast and DLNA TVs on this network",
+                )
+            } else {
+                ("No TVs found", "Check the TV is on and on the same network")
+            };
+            cast_status_row(ui, cast.discovering, title, detail);
+        }
+    });
+    if let Some(err) = &cast.error {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(err).size(12.0).color(theme::ERROR));
+        });
     }
     if let Some(url) = &cast.watch_url {
-        menu_divider(ui);
+        ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
-        ui.label(
-            egui::RichText::new("Scan to open the web player on your phone:")
-                .size(12.0)
-                .color(super::theme::MUTED),
+        menu_card(ui, |ui| phone_card(ui, url));
+    }
+}
+
+/// The Cast title with a search-again button on the right, which turns into a
+/// spinner while it looks. Returns whether the button was clicked.
+fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Cast",
+        FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    let button =
+        Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
+    let clicked = if discovering {
+        // Painted, not placed: placing it moved everything below it down.
+        egui::Spinner::new().color(theme::MUTED).paint_at(
+            ui,
+            Rect::from_center_size(button.center(), vec2(18.0, 18.0)),
         );
+        false
+    } else {
+        season_button(ui, button, Icon::RefreshCw, "Search for TVs again", true).clicked()
+    };
+    ui.add_space(6.0);
+    clicked
+}
+
+/// A row in the TV card while there is no TV to pick: a spinner while looking,
+/// else a faint TV.
+fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+    let icon_box =
+        Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(32.0, 32.0));
+    ui.painter()
+        .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
+    if looking {
+        egui::Spinner::new().color(theme::MUTED).paint_at(
+            ui,
+            Rect::from_center_size(icon_box.center(), vec2(20.0, 20.0)),
+        );
+    } else {
+        ui.painter().text(
+            icon_box.center(),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Tv),
+            FontId::proportional(16.0),
+            theme::MUTED,
+        );
+    }
+    let left = icon_box.right() + 12.0;
+    ui.painter().text(
+        pos2(left, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(14.0),
+        theme::TEXT_SOFT,
+    );
+    ui.painter().text(
+        pos2(left, rect.center().y + 10.0),
+        Align2::LEFT_CENTER,
+        detail,
+        FontId::proportional(12.0),
+        theme::MUTED,
+    );
+}
+
+/// The phone card: a QR code beside how to use it, and a button to copy the link.
+fn phone_card(ui: &mut Ui, url: &str) {
+    let copied_id = egui::Id::NULL.with("cast-link-copied");
+    ui.horizontal(|ui| {
         ui.add_space(6.0);
         if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
             let side = code.width();
-            let cell = 4.0f32;
+            let cell = 3.0f32;
             #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
             let px = (side as f32).mul_add(cell, 12.0);
-            ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - px) / 2.0).max(0.0));
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
                 let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
                 ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
                 let origin = qr_rect.min + vec2(6.0, 6.0);
                 for y in 0..side {
                     for x in 0..side {
                         if code[(x, y)] == qrcode::Color::Dark {
+                            #[expect(
+                                clippy::cast_precision_loss,
+                                reason = "QR matrix side is small"
+                            )]
                             let r = Rect::from_min_size(
                                 origin + vec2((x as f32) * cell, (y as f32) * cell),
                                 vec2(cell, cell),
@@ -1209,26 +1312,46 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
                         }
                     }
                 }
+                ui.add_space(6.0);
             });
-            ui.add_space(6.0);
         }
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(url)
-                        .size(11.5)
-                        .color(super::theme::MUTED),
-                )
-                .truncate(),
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Watch on your phone")
+                    .size(14.0)
+                    .color(Color32::WHITE),
             );
-            if ui
-                .small_button(icons::with_label(Icon::Copy, "Copy"))
-                .clicked()
-            {
-                ui.ctx().copy_text(url.clone());
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("Scan with the camera. Your phone must be on the same Wi-Fi.")
+                    .size(12.0)
+                    .color(theme::MUTED),
+            );
+            ui.add_space(8.0);
+            let now = ui.input(|i| i.time);
+            let copied = ui
+                .data(|d| d.get_temp::<f64>(copied_id))
+                .is_some_and(|at| now - at < 1.5);
+            let label = if copied {
+                icons::with_label(Icon::Check, "Copied")
+            } else {
+                icons::with_label(Icon::Copy, "Copy link")
+            };
+            let button = egui::Button::new(egui::RichText::new(label).size(12.5))
+                .fill(Color32::from_white_alpha(14))
+                .corner_radius(theme::RADIUS_SM);
+            if ui.add(button).on_hover_text(url).clicked() {
+                ui.ctx().copy_text(url.to_owned());
+                ui.data_mut(|d| d.insert_temp(copied_id, now));
+            }
+            if copied {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(300));
             }
         });
-    }
+    });
 }
 
 fn cast_remote_controls(
@@ -1340,55 +1463,121 @@ fn cast_remote_controls(
 }
 
 /// "Episodes" with how many of them are watched.
-fn episode_heading(ui: &mut Ui, episodes: &[DrawerEpisode]) {
-    let watched = episodes.iter().filter(|e| e.watched).count();
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(
-            egui::RichText::new("Episodes")
-                .size(17.0)
-                .strong()
-                .color(Color32::WHITE),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.0);
-            ui.label(
-                egui::RichText::new(format!("{watched} of {} watched", episodes.len()))
-                    .size(12.0)
-                    .color(theme::MUTED),
-            );
-        });
-    });
+fn episode_heading(ui: &mut Ui, episodes: &[DrawerEpisode], season: &mut Option<u32>) -> bool {
+    let seasons = episode_seasons(episodes);
+    let shown: Vec<&DrawerEpisode> = episodes.iter().filter(|e| e.season == *season).collect();
+    let watched = shown.iter().filter(|e| e.watched).count();
+    let summary = match season {
+        Some(number) if seasons.len() > 1 => {
+            format!("Season {number}  ·  {watched} of {} watched", shown.len())
+        }
+        _ => format!("{watched} of {} watched", shown.len()),
+    };
+    // The same title row as every other player menu, buttons where Cast has its own.
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Episodes",
+        FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    let mut changed = false;
+    if seasons.len() > 1 {
+        let at = seasons.iter().position(|s| s == season).unwrap_or(0);
+        let next =
+            Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
+        let previous = next.translate(vec2(-34.0, 0.0));
+        for (button, icon, tip, to) in [
+            (
+                previous,
+                Icon::ChevronLeft,
+                "Previous season",
+                at.checked_sub(1),
+            ),
+            (
+                next,
+                Icon::ChevronRight,
+                "Next season",
+                Some(at + 1).filter(|&i| i < seasons.len()),
+            ),
+        ] {
+            if season_button(ui, button, icon, tip, to.is_some()).clicked()
+                && let Some(to) = to
+            {
+                *season = seasons[to];
+                changed = true;
+            }
+        }
+    }
     ui.add_space(6.0);
+    menu_heading(ui, &summary);
+    changed
 }
 
-/// The series' episodes, under a heading per season. The one playing stands out,
-/// watched ones fade back, and clicking another plays it. When `scroll` is set the
-/// list scrolls to the episode playing.
+/// A round chevron button in the episode heading; faint and inert when there is
+/// no season that way.
+fn season_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui
+        .interact(rect, ui.scope_id().with(tip), sense)
+        .on_hover_text(tip);
+    let response = access::button(response, tip);
+    let fill = if enabled && response.hovered() {
+        Color32::from_white_alpha(34)
+    } else {
+        Color32::from_white_alpha(14)
+    };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() / 2.0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(16.0),
+        Color32::from_white_alpha(if enabled { 235 } else { 60 }),
+    );
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// The seasons of a series in order; one `None` when episodes have no season.
+fn episode_seasons(episodes: &[DrawerEpisode]) -> Vec<Option<u32>> {
+    let mut seasons: Vec<Option<u32>> = episodes.iter().map(|e| e.season).collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+    seasons
+}
+
+/// The season the list opens on: the one playing, else the first.
+fn default_season(episodes: &[DrawerEpisode]) -> Option<u32> {
+    episodes
+        .iter()
+        .find(|e| e.playing)
+        .or_else(|| episodes.first())
+        .and_then(|e| e.season)
+}
+
+/// One season's episodes. The one playing stands out, watched ones fade back,
+/// and clicking another plays it. When `scroll` is set the list scrolls to the
+/// episode playing, or to the first unwatched one.
 fn episode_list(
     ui: &mut Ui,
     episodes: &[DrawerEpisode],
-    scroll: bool,
+    season: Option<u32>,
     actions: &mut Vec<PlayerAction>,
 ) {
-    let seasons = episodes
-        .iter()
-        .filter_map(|e| e.season)
-        .collect::<std::collections::BTreeSet<_>>();
     let next = up_next(episodes).map(|e| e.file_id);
-    let mut season = None;
-    for episode in episodes {
-        if seasons.len() > 1 && episode.season != season {
-            season = episode.season;
-            if let Some(number) = season {
-                menu_heading(ui, &format!("Season {number}"));
-            }
-        }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for episode in episodes.iter().filter(|e| e.season == season) {
         let row = episode_row(ui, episode, next == Some(episode.file_id));
-        if episode.playing && scroll {
-            row.scroll_to_me(Some(egui::Align::Center));
-        }
         if !episode.playing && row.clicked() {
             actions.push(PlayerAction::PlayEpisode(episode.file_id));
             ui.close();
@@ -1396,10 +1585,26 @@ fn episode_list(
     }
 }
 
-/// One episode: a number tile, the name, a status line, and a bar for how far it
-/// was watched (or, while it downloads, how much is on disk).
+/// Height of the episode menu above its list: the title row and the season line,
+/// with the card's margins.
+const EPISODE_HEADING: f32 = 84.0;
+
+/// Height of one row in the episode menu.
+const EPISODE_ROW: f32 = 54.0;
+
+/// Which row of `season` the episode menu opens on: the one playing, else the
+/// first not watched.
+fn episode_scroll_index(episodes: &[DrawerEpisode], season: Option<u32>) -> Option<usize> {
+    let mut shown = episodes.iter().filter(|e| e.season == season);
+    let playing = shown.clone().position(|e| e.playing);
+    playing.or_else(|| shown.position(|e| !e.watched))
+}
+
+/// One episode: its number, the name, a status line, and a thin bar for how far
+/// it was watched (or, while it downloads, how much is on disk).
 fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), EPISODE_ROW), Sense::click());
     let response = if episode.playing {
         response
     } else {
@@ -1410,109 +1615,164 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Res
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if episode.playing {
-        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.16));
+        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
+        let bar = Rect::from_min_size(
+            pos2(rect.left() + 2.0, rect.top() + 12.0),
+            vec2(3.0, rect.height() - 24.0),
+        );
+        painter.rect_filled(bar, 2, ACCENT);
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(16.0 * hover)));
+        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(14.0 * hover)));
     }
+    let state = readiness(episode);
     let faded = episode.watched && !episode.playing;
-    let strength = if faded { 0.55 } else { 1.0 };
+    let strength = if faded { 0.5 } else { 1.0 };
 
-    // Number tile.
-    let tile = Rect::from_center_size(pos2(rect.left() + 32.0, rect.center().y), vec2(40.0, 40.0));
-    let (tile_fill, tile_text, tile_color) = if episode.playing {
-        (ACCENT, icons::icon(Icon::AudioLines), Color32::WHITE)
+    // The number, or what a click does.
+    let number_at = pos2(rect.left() + 26.0, rect.center().y);
+    let (mark, size, color) = if episode.playing {
+        (icons::icon(Icon::AudioLines), 17.0, ACCENT)
     } else if hover > 0.5 {
-        (
-            Color32::from_white_alpha(30),
-            icons::icon(Icon::Play),
-            Color32::WHITE,
-        )
+        (icons::icon(Icon::Play), 15.0, Color32::WHITE)
     } else {
         let number = episode
             .episode
             .map_or_else(|| episode.label.clone(), |n| n.to_string());
         (
-            Color32::from_white_alpha(14),
             number,
-            Color32::from_white_alpha(alpha(225.0 * strength)),
+            15.0,
+            Color32::from_white_alpha(alpha(150.0 * strength)),
         )
     };
-    painter.rect_filled(tile, 8, tile_fill);
     painter.text(
-        tile.center(),
+        number_at,
         Align2::CENTER_CENTER,
-        tile_text,
-        FontId::proportional(if episode.episode.is_some() {
-            16.0
-        } else {
-            11.0
-        }),
-        tile_color,
+        mark,
+        FontId::proportional(size),
+        color,
     );
 
     // Name and status.
-    let left = tile.right() + 14.0;
-    let max_width = rect.right() - left - 40.0;
-    let name = episode.title.as_deref().map_or_else(
-        || episode.label.clone(),
-        |t| format!("{}  ·  {t}", episode.label),
-    );
+    let left = rect.left() + 50.0;
+    let right = rect.right() - 36.0;
+    let name = episode
+        .title
+        .clone()
+        .unwrap_or_else(|| episode.label.clone());
     let name_color = Color32::from_white_alpha(alpha(if episode.playing {
         255.0
     } else {
-        230.0 * strength
+        235.0 * strength
     }));
     let mut job =
         egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.5), name_color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
     let galley = painter.layout_job(job);
-    painter.galley(pos2(left, rect.top() + 11.0), galley, name_color);
-    let (status, status_color) = episode_status(episode, is_next);
-    painter.text(
-        pos2(left, rect.bottom() - 12.0),
-        Align2::LEFT_BOTTOM,
-        status,
+    painter.galley(pos2(left, rect.top() + 9.0), galley, name_color);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        episode_subline(episode),
         FontId::proportional(12.0),
-        status_color.gamma_multiply(strength),
+        theme::MUTED.gamma_multiply(strength.max(0.8)),
     );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
+    let galley = painter.layout_job(job);
+    painter.galley(pos2(left, rect.top() + 29.0), galley, Color32::WHITE);
 
-    // Right-hand mark.
-    if episode.watched && !episode.playing {
+    // Right-hand mark: watched, on disk, or how much is downloaded.
+    let mark = pos2(rect.right() - 18.0, rect.center().y);
+    if faded {
         painter.text(
-            pos2(rect.right() - 20.0, rect.center().y),
+            mark,
             Align2::CENTER_CENTER,
-            icons::icon(Icon::CircleCheck),
-            FontId::proportional(16.0),
-            theme::GOOD.gamma_multiply(0.8),
+            icons::icon(Icon::Check),
+            FontId::proportional(15.0),
+            theme::GOOD.gamma_multiply(0.7),
         );
+    } else if !episode.playing {
+        match state {
+            // A blue ring fills as it downloads and turns green once it is all there.
+            Readiness::Ready => {
+                painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::GOOD));
+            }
+            Readiness::Downloading(done) => {
+                painter.circle_stroke(
+                    mark,
+                    7.0,
+                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                );
+                progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::INFO));
+            }
+            Readiness::Streams => {
+                painter.circle_stroke(
+                    mark,
+                    7.0,
+                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                );
+            }
+        }
     }
 
-    // Progress bar along the bottom of the text.
-    // The next episode shows its download first: that decides whether it starts at once.
-    let downloading = matches!(readiness(episode), Readiness::Downloading(_));
-    let fraction = if episode.progress > 0.0 && !(is_next && downloading) {
-        Some((episode.progress, ACCENT))
-    } else if downloading {
-        Some((episode.downloaded, theme::INFO))
-    } else {
-        None
-    };
-    if let Some((fraction, color)) = fraction {
+    // How far it was watched, along the bottom of the text.
+    if episode.progress > 0.0 {
         let track = Rect::from_min_max(
-            pos2(left, rect.bottom() - 7.0),
-            pos2(rect.right() - 40.0, rect.bottom() - 4.0),
+            pos2(left, rect.bottom() - 6.0),
+            pos2(right, rect.bottom() - 4.0),
         );
-        painter.rect_filled(track, 2, Color32::from_white_alpha(20));
+        painter.rect_filled(track, 1, Color32::from_white_alpha(18));
         let mut done = track;
-        done.set_width(track.width() * fraction.clamp(0.0, 1.0));
-        painter.rect_filled(done, 2, color);
+        done.set_width(track.width() * episode.progress.clamp(0.0, 1.0));
+        painter.rect_filled(done, 1, ACCENT);
     }
-    response
+    if episode.playing {
+        response
+    } else {
+        response.on_hover_text(episode_status(episode, is_next))
+    }
 }
 
-/// The muted line under an episode's name, and its colour. The next episode
+/// The line under an episode's name: its code and length, or the time left.
+fn episode_subline(episode: &DrawerEpisode) -> String {
+    let code = episode.title.is_some().then_some(episode.label.as_str());
+    let length = if episode.progress > 0.0 && !episode.watched && episode.duration > 0.0 {
+        let left = episode.duration * (1.0 - f64::from(episode.progress));
+        Some(format!("{} left", format_minutes(left)))
+    } else {
+        (episode.duration > 0.0).then(|| format_minutes(episode.duration))
+    };
+    code.into_iter()
+        .chain(length.as_deref())
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+}
+
+/// A clockwise arc from the top, `done` (0 to 1) of the way round.
+pub(super) fn progress_arc(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    done: f32,
+    stroke: Stroke,
+) {
+    let steps = 40;
+    let points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a few dozen points along an arc"
+            )]
+            let t = i as f32 / steps as f32;
+            let angle = done
+                .clamp(0.0, 1.0)
+                .mul_add(t * std::f32::consts::TAU, -std::f32::consts::FRAC_PI_2);
+            center + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+/// What an episode's marks mean, in words, for its tooltip. The next episode
 /// says whether it is ready to start at once.
-fn episode_status(episode: &DrawerEpisode, is_next: bool) -> (String, Color32) {
+fn episode_status(episode: &DrawerEpisode, is_next: bool) -> String {
     let length = (episode.duration > 0.0).then(|| format_minutes(episode.duration));
     let with_length = |text: &str| {
         length
@@ -1520,30 +1780,24 @@ fn episode_status(episode: &DrawerEpisode, is_next: bool) -> (String, Color32) {
             .map_or_else(|| text.to_owned(), |l| format!("{text}  ·  {l}"))
     };
     if episode.playing {
-        return ("Now playing".to_owned(), ACCENT);
+        return "Now playing".to_owned();
     }
     if is_next {
         return match readiness(episode) {
-            Readiness::Ready => (with_length("Up next  ·  Ready"), theme::GOOD),
-            Readiness::Downloading(done) => (
-                format!("Up next  ·  {:.0}% downloaded", done * 100.0),
-                theme::INFO,
-            ),
-            Readiness::Streams => (with_length("Up next"), theme::TEXT_SOFT),
+            Readiness::Ready => "Up next  ·  Downloaded, starts at once".to_owned(),
+            Readiness::Downloading(done) => {
+                format!("Up next  ·  {:.0}% downloaded", done * 100.0)
+            }
+            Readiness::Streams => "Up next  ·  Streams when played".to_owned(),
         };
     }
-    if episode.progress > 0.0 {
-        let left = episode.duration * (1.0 - f64::from(episode.progress));
-        (format!("{} left", format_minutes(left)), theme::TEXT_SOFT)
-    } else if episode.watched {
-        (with_length("Watched"), theme::MUTED)
+    if episode.watched {
+        with_length("Watched")
     } else {
         match readiness(episode) {
-            Readiness::Ready => (with_length("Downloaded"), theme::GOOD),
-            Readiness::Downloading(done) => {
-                (format!("Downloading  {:.0}%", done * 100.0), theme::INFO)
-            }
-            Readiness::Streams => (with_length("Streams when played"), theme::MUTED),
+            Readiness::Ready => "Downloaded".to_owned(),
+            Readiness::Downloading(done) => format!("Downloading  {:.0}%", done * 100.0),
+            Readiness::Streams => "Streams when played".to_owned(),
         }
     }
 }
@@ -1574,7 +1828,7 @@ fn up_next(episodes: &[DrawerEpisode]) -> Option<&DrawerEpisode> {
 }
 
 /// `42 min`, or `1 h 5 min`.
-fn format_minutes(secs: f64) -> String {
+pub(super) fn format_minutes(secs: f64) -> String {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -3541,6 +3795,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_episode_list_opens_on_the_season_playing() {
+        let in_season = |file_id, season, playing| DrawerEpisode {
+            season,
+            ..episode(file_id, playing, false, 0.0)
+        };
+        let eps = [
+            in_season(0, Some(1), false),
+            in_season(1, Some(2), false),
+            in_season(2, Some(2), true),
+            in_season(3, Some(3), false),
+        ];
+        assert_eq!(episode_seasons(&eps), [Some(1), Some(2), Some(3)]);
+        assert_eq!(default_season(&eps), Some(2));
+        // Nothing playing: the first season.
+        assert_eq!(default_season(&eps[3..]), Some(3));
+        // No seasons at all: one unnamed group.
+        let loose = [in_season(0, None, false), in_season(1, None, true)];
+        assert_eq!(episode_seasons(&loose), [None]);
+        assert_eq!(default_season(&loose), None);
+    }
+
+    #[test]
     fn counts_down_from_the_credits_and_runs_out_once() {
         assert_eq!(countdown_left(100.0, 120.0, 10), None);
         assert_eq!(countdown_left(120.0, 120.0, 10), Some(10));
@@ -3645,10 +3921,7 @@ mod tests {
         let next = up_next(&list).map(|e| e.file_id);
         assert_eq!(next, Some(3));
         assert_eq!(readiness(&list[2]), Readiness::Downloading(0.62));
-        assert_eq!(
-            episode_status(&list[2], true).0,
-            "Up next  ·  62% downloaded"
-        );
+        assert_eq!(episode_status(&list[2], true), "Up next  ·  62% downloaded");
         assert_eq!(readiness(&list[0]), Readiness::Ready);
         assert_eq!(readiness(&list[3]), Readiness::Streams);
         // The last episode has nothing after it.

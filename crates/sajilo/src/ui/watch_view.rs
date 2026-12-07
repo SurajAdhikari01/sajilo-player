@@ -11,7 +11,7 @@ use super::Action;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
 use super::stream_picker;
-use super::theme::{self, ACCENT, BORDER, MUTED, SURFACE, SURFACE_HIGHEST, SURFACE_HOVER, TEXT};
+use super::theme::{self, ACCENT, BORDER, MUTED, SURFACE, SURFACE_HOVER, TEXT};
 
 const DRAWER_W: f32 = 356.0;
 const DETAILS_H: f32 = 96.0;
@@ -65,6 +65,8 @@ pub fn show(
                     drew_video = true;
                     ui.scope(|ui| {
                         ui.set_clip_rect(frame.intersect(ui.clip_rect()));
+                        // Wide enough for the panel: the player's Episodes button opens it.
+                        video.episode_panel = show.is_series && full.x > 760.0;
                         let player_actions = player_view::show(
                             ui,
                             video,
@@ -72,7 +74,14 @@ pub fn show(
                             player_view::Place::Page,
                         );
                         for act in player_actions {
-                            if matches!(act, player_view::PlayerAction::SwitchSource) {
+                            if matches!(act, player_view::PlayerAction::ToggleEpisodePanel) {
+                                let on_episodes =
+                                    show_drawer && effective_tab == DrawerTab::Episodes;
+                                ui.data_mut(|d| {
+                                    d.insert_temp(open_id, !on_episodes);
+                                    d.insert_temp(tab_id, DrawerTab::Episodes);
+                                });
+                            } else if matches!(act, player_view::PlayerAction::SwitchSource) {
                                 ui.data_mut(|d| {
                                     d.insert_temp(open_id, true);
                                     d.insert_temp(tab_id, DrawerTab::Streams);
@@ -360,65 +369,71 @@ fn episode_drawer(
             .max_rect(inner)
             .layout(Layout::top_down(Align::Min)),
     );
-    child.horizontal(|ui| {
-        let heading =
-            current_season.map_or_else(|| "Episodes".to_owned(), |s| format!("Season {s}"));
-        ui.label(RichText::new(heading).size(16.0).strong().color(TEXT));
-        if seasons.len() > 1
-            && let Some(cur) = current_season
-            && let Some(idx) = seasons.iter().position(|&s| s == cur)
-        {
-            ui.add_space(8.0);
-            let prev_pad = ui.spacing().button_padding;
-            ui.spacing_mut().button_padding = vec2(0.0, 0.0);
-            let nav_btn =
-                |icon: Icon, enabled: bool| {
-                    egui::Button::new(RichText::new(icons::icon(icon)).size(13.0).color(
-                        if enabled {
-                            TEXT
-                        } else {
-                            MUTED.gamma_multiply(0.5)
-                        },
-                    ))
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(6)
-                    .min_size(vec2(24.0, 24.0))
-                };
-            let prev = ui.add_enabled(idx > 0, nav_btn(Icon::ChevronLeft, idx > 0));
-            if idx > 0 {
-                prev.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                    .then(|| *season = Some(seasons[idx - 1]));
+    // Title and how much of the season is watched, the season arrows on the right.
+    let (head, _) = child.allocate_exact_size(vec2(inner.width(), 44.0), Sense::hover());
+    let heading = current_season.map_or_else(|| "Episodes".to_owned(), |s| format!("Season {s}"));
+    child.painter().text(
+        pos2(head.left() + 2.0, head.top() + 13.0),
+        egui::Align2::LEFT_CENTER,
+        heading,
+        FontId::proportional(18.0),
+        TEXT,
+    );
+    // How much of the season is watched: a short bar and the count beside it.
+    let track = Rect::from_min_size(pos2(head.left() + 2.0, head.top() + 33.0), vec2(96.0, 4.0));
+    child
+        .painter()
+        .rect_filled(track, 2, Color32::from_white_alpha(24));
+    #[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
+    let share = if visible.is_empty() {
+        0.0
+    } else {
+        watched as f32 / visible.len() as f32
+    };
+    if share > 0.0 {
+        let mut done = track;
+        done.set_width(track.width() * share);
+        child.painter().rect_filled(done, 2, ACCENT);
+    }
+    child.painter().text(
+        pos2(track.right() + 10.0, track.center().y),
+        egui::Align2::LEFT_CENTER,
+        format!("{watched} of {} watched", visible.len()),
+        FontId::proportional(12.0),
+        MUTED,
+    );
+    if seasons.len() > 1
+        && let Some(idx) = current_season.and_then(|cur| seasons.iter().position(|&s| s == cur))
+    {
+        let next =
+            Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(30.0, 30.0));
+        let previous = next.translate(vec2(-36.0, 0.0));
+        let to_previous = idx.checked_sub(1);
+        let to_next = Some(idx + 1).filter(|&i| i < seasons.len());
+        for (button, icon, tip, to) in [
+            (previous, Icon::ChevronLeft, "Previous season", to_previous),
+            (next, Icon::ChevronRight, "Next season", to_next),
+        ] {
+            if round_arrow(&child, button, icon, tip, to.is_some()).clicked()
+                && let Some(to) = to
+            {
+                *season = Some(seasons[to]);
             }
-            ui.add_space(4.0);
-            let has_next = idx + 1 < seasons.len();
-            let next = ui.add_enabled(has_next, nav_btn(Icon::ChevronRight, has_next));
-            if has_next {
-                next.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                    .then(|| *season = Some(seasons[idx + 1]));
-            }
-            ui.spacing_mut().button_padding = prev_pad;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{watched} of {} watched", visible.len()))
-                    .font(FontId::monospace(11.5))
-                    .color(MUTED),
-            );
-        });
-    });
+    }
     child.add_space(10.0);
 
     egui::ScrollArea::vertical()
         .id_salt(("watch-drawer-scroll", &show.id))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
-            for (idx, ep) in visible.iter().enumerate() {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // Leave a gutter on the right for the scroll bar, clear of the marks.
+            let row_w = inner.width() - 14.0;
+            for ep in &visible {
                 if ep.file_id == usize::MAX {
                     let mut row_actions = Vec::new();
-                    drawer_row(ui, show, ep, inner.width(), &mut row_actions);
+                    drawer_row(ui, show, ep, row_w, &mut row_actions);
                     if !row_actions.is_empty()
                         && let Some(title) = title
                     {
@@ -434,15 +449,7 @@ fn episode_drawer(
                         ))));
                     }
                 } else {
-                    drawer_row(ui, show, ep, inner.width(), actions);
-                }
-                if idx + 1 < visible.len() {
-                    let (line, _) =
-                        ui.allocate_exact_size(vec2(inner.width(), 1.0), Sense::hover());
-                    ui.painter().line_segment(
-                        [line.left_center(), line.right_center()],
-                        Stroke::new(1.0, BORDER.gamma_multiply(0.6)),
-                    );
+                    drawer_row(ui, show, ep, row_w, actions);
                 }
             }
         });
@@ -543,25 +550,31 @@ fn drawer_row(
     width: f32,
     actions: &mut Vec<Action>,
 ) {
-    const ROW_H: f32 = 70.0;
-    const THUMB_W: f32 = 96.0;
-    const THUMB_H: f32 = 54.0;
+    const ROW_H: f32 = 80.0;
+    const THUMB_W: f32 = 112.0;
+    const THUMB_H: f32 = 63.0;
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = if ep.playing {
+        response
+    } else {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
 
     if ep.playing {
-        painter.rect_filled(rect, 8, SURFACE_HIGHEST);
+        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 8, SURFACE_HOVER.gamma_multiply(hover));
+        painter.rect_filled(rect, 10, SURFACE_HOVER.gamma_multiply(hover));
     }
+    let faded = ep.watched && !ep.playing;
 
+    // The still, dimmed once watched; what playing it means sits on top of it.
     let thumb = Rect::from_min_size(
-        pos2(rect.left() + 6.0, rect.center().y - THUMB_H / 2.0),
+        pos2(rect.left() + 8.0, rect.center().y - THUMB_H / 2.0),
         vec2(THUMB_W, THUMB_H),
     );
     let (top, bottom) = theme::title_colors(&format!("{}{}", show.title, ep.label));
@@ -570,71 +583,164 @@ fn drawer_row(
         Some(url) => theme::paint_cover(ui, url, thumb, 16.0 / 9.0, 6),
         None => theme::vertical_gradient(ui, thumb.shrink(6.0), top, bottom),
     }
-
-    let fill_frac = if ep.watched {
-        1.0
+    let shade = if ep.playing || hover > 0.5 {
+        110
+    } else if faded {
+        120
     } else {
-        theme::episode_fraction(ep)
+        0
     };
-    if fill_frac > 0.0 {
-        let bar = Rect::from_min_max(
-            pos2(thumb.left(), thumb.bottom() - 3.0),
-            pos2(thumb.right(), thumb.bottom()),
+    if shade > 0 {
+        painter.rect_filled(thumb, 6, Color32::from_black_alpha(shade));
+    }
+    let middle_icon = if ep.playing {
+        Some((Icon::AudioLines, ACCENT))
+    } else if hover > 0.5 {
+        Some((Icon::Play, Color32::WHITE))
+    } else {
+        None
+    };
+    if let Some((icon, color)) = middle_icon {
+        painter.text(
+            thumb.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(icon),
+            FontId::proportional(22.0),
+            color,
         );
-        painter.rect_filled(bar, 0, Color32::from_white_alpha(45));
+    }
+    // How far it was watched, only while part-way through.
+    let fraction = theme::episode_fraction(ep);
+    if !ep.watched && fraction > 0.0 {
+        let bar = Rect::from_min_max(
+            pos2(thumb.left() + 6.0, thumb.bottom() - 7.0),
+            pos2(thumb.right() - 6.0, thumb.bottom() - 4.0),
+        );
+        painter.rect_filled(bar, 2, Color32::from_white_alpha(60));
         painter.rect_filled(
-            Rect::from_min_size(bar.min, vec2(bar.width() * fill_frac, bar.height())),
-            0,
+            Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+            2,
             ACCENT,
         );
     }
 
+    // The name alone, wrapping to a second line in its own column, and under it
+    // the episode number with its length (or what is left). Room is kept for the
+    // mark on the right, so a long name never runs into it.
+    let mark_w = 44.0;
     let text_left = thumb.right() + 12.0;
-    let text_w = (rect.right() - 8.0 - text_left).max(60.0);
-    // "1. Name" on one line, the number dimmed; it wraps to a second line
-    // rather than cutting a long name short.
-    let number = ep
-        .episode
-        .map_or_else(|| ep.label.clone(), |n| format!("{n}."));
+    let text_w = (rect.right() - mark_w - text_left).max(60.0);
+    let strength = if faded { 0.6 } else { 1.0 };
     let name = ep.title.as_deref().unwrap_or(&ep.file_name);
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &number,
-        0.0,
-        egui::TextFormat::simple(FontId::proportional(13.5), MUTED),
-    );
-    job.append(
-        name,
-        6.0,
-        egui::TextFormat::simple(FontId::proportional(13.5), TEXT),
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_owned(),
+        egui::TextFormat::simple(FontId::proportional(14.0), TEXT.gamma_multiply(strength)),
     );
     job.wrap.max_width = text_w;
     job.wrap.max_rows = 2;
-    painter.galley(
-        pos2(text_left, thumb.top() + 2.0),
-        painter.layout_job(job),
-        TEXT,
-    );
+    let title = painter.layout_job(job);
+    let title_h = title.size().y;
+    let meta = painter.layout_job(drawer_meta(ep, strength));
+    let block_h = title_h + 4.0 + meta.size().y;
+    let title_top = rect.center().y - block_h / 2.0;
+    painter.galley(pos2(text_left, title_top), title, TEXT);
+    painter.galley(pos2(text_left, title_top + title_h + 4.0), meta, MUTED);
 
-    let duration = (ep.duration_secs > 0.0).then(|| theme::format_time(ep.duration_secs));
-    let meta = match (ep.playing, duration) {
-        (true, Some(d)) => format!("Playing · {d}"),
-        (true, None) => "Playing".to_owned(),
-        (false, Some(d)) => d,
-        (false, None) => String::new(),
-    };
-    painter.text(
-        pos2(text_left, thumb.bottom() - 2.0),
-        egui::Align2::LEFT_BOTTOM,
-        meta,
-        FontId::proportional(11.5),
-        if ep.playing { ACCENT } else { MUTED },
-    );
+    // Watched, on disk, or how much is downloaded: the same marks as the player's menu.
+    let mark = pos2(rect.right() - 16.0, rect.center().y);
+    if faded {
+        painter.text(
+            mark,
+            egui::Align2::CENTER_CENTER,
+            icons::icon(Icon::Check),
+            FontId::proportional(15.0),
+            theme::GOOD.gamma_multiply(0.7),
+        );
+    } else if !ep.playing {
+        let faint = Stroke::new(2.0, theme::INFO.gamma_multiply(0.35));
+        if ep.size > 0 && ep.downloaded >= ep.size && !ep.deleted {
+            painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::GOOD));
+        } else {
+            painter.circle_stroke(mark, 7.0, faint);
+            if ep.size > 0 && ep.downloaded > 0 && !ep.deleted {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "a share of a file size"
+                )]
+                let done = (ep.downloaded as f64 / ep.size as f64) as f32;
+                player_view::progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::INFO));
+            }
+        }
+    }
 
     if response.clicked() && !ep.playing {
         actions.push(Action::Play {
             show: show.id.clone(),
             file_id: ep.file_id,
         });
+    }
+}
+
+/// The line under an episode's name in the panel: "Episode 6 · 42 min", with
+/// what is left once started, and "Now playing" for the one on screen.
+fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
+    let length = if ep.duration_secs > 0.0 {
+        Some(ep.duration_secs)
+    } else {
+        ep.runtime_mins.map(|m| f64::from(m) * 60.0)
+    };
+    let left = (!ep.watched && ep.position_secs > 0.0 && ep.duration_secs > 0.0).then(|| {
+        format!(
+            "{} left",
+            player_view::format_minutes(ep.duration_secs - ep.position_secs)
+        )
+    });
+    let time = left.or_else(|| length.map(player_view::format_minutes));
+    let number = ep
+        .episode
+        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
+    let font = FontId::proportional(12.0);
+    let muted = egui::TextFormat::simple(font.clone(), MUTED.gamma_multiply(strength.max(0.8)));
+    let mut job = egui::text::LayoutJob::default();
+    if ep.playing {
+        job.append("Now playing", 0.0, egui::TextFormat::simple(font, TEXT));
+    } else {
+        job.append(&number, 0.0, muted.clone());
+    }
+    if let Some(time) = time {
+        job.append(&format!("·  {time}"), 6.0, muted);
+    }
+    job
+}
+
+/// A round arrow button for changing season; faint and inert at either end.
+fn round_arrow(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui
+        .interact(rect, ui.scope_id().with(tip), sense)
+        .on_hover_text(tip);
+    let fill = if enabled && response.hovered() {
+        Color32::from_white_alpha(34)
+    } else {
+        Color32::from_white_alpha(14)
+    };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() / 2.0, fill);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(16.0),
+        Color32::from_white_alpha(if enabled { 235 } else { 60 }),
+    );
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
     }
 }

@@ -314,17 +314,11 @@ pub fn sync_for(
 }
 
 impl Progress {
-    /// Records a playback position, marking it watched once it passes `threshold`
-    /// (a fraction such as 0.9) of the length; returns true when that just happened.
-    pub fn record_position(&mut self, secs: f64, threshold: f64, now: u64) -> bool {
+    /// Records a playback position. It never marks the video watched: that
+    /// happens as the viewer leaves it (see [`crate::planner::watched_on_leaving`]).
+    pub const fn record_position(&mut self, secs: f64, now: u64) {
         self.position_secs = secs;
         self.last_watched_at = now;
-        let crossed =
-            !self.watched && self.duration_secs > 0.0 && secs >= self.duration_secs * threshold;
-        if crossed {
-            self.watched = true;
-        }
-        crossed
     }
 
     /// Where playback picks up again: 5 seconds before where the viewer left
@@ -1322,17 +1316,17 @@ mod tests {
     }
 
     #[test]
-    fn marks_watched_near_the_end_and_tracks_time() {
+    fn tracks_time_without_marking_watched() {
         let mut progress = Progress {
             duration_secs: 100.0,
             ..Progress::default()
         };
-        assert!(!progress.record_position(50.0, 0.9, 7));
+        progress.record_position(50.0, 7);
         assert!(progress.in_progress());
         assert_eq!(progress.last_watched_at, 7);
-        assert!(progress.record_position(91.0, 0.9, 8));
-        assert!(progress.watched && !progress.in_progress());
-        assert!(!progress.record_position(95.0, 0.9, 9), "only once");
+        // Playing on never marks it watched: leaving it in the credits does.
+        progress.record_position(97.0, 8);
+        assert!(!progress.watched && !progress.in_progress());
     }
 
     #[test]

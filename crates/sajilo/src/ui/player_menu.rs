@@ -167,12 +167,7 @@ pub fn settings_menu(
                     go(ui, id, Page::Sleep);
                 }
                 if video.live.is_none() {
-                    let intro = video.intro_marker.map_or_else(
-                        || "Not marked".to_owned(),
-                        |(from, to)| {
-                            format!("{} – {}", theme::format_time(from), theme::format_time(to))
-                        },
-                    );
+                    let intro = intro_label(video.marks.intro, video.intro_source);
                     if nav_row(ui, Icon::SkipForward, "Intro", &intro).clicked() {
                         go(ui, id, Page::Intro);
                     }
@@ -519,6 +514,26 @@ const fn sleep_choice_index(sleep: SleepTimer) -> Option<usize> {
         SleepTimer::Off => Some(0),
         SleepTimer::EndOfVideo => Some(CHOICES.len() + 1),
         SleepTimer::At(_) => None,
+    }
+}
+
+/// The Intro row's detail: where the opening's times came from.
+fn intro_label(intro: Option<(f64, f64)>, source: Option<torrent::player::IntroSource>) -> String {
+    use torrent::player::IntroSource;
+    match (intro, source) {
+        (Some((from, to)), Some(source)) => {
+            let by = match source {
+                IntroSource::Chapters => "Chapters",
+                IntroSource::IntroDb => "IntroDB",
+                IntroSource::Marker => "Yours",
+            };
+            format!(
+                "{by} · {} – {}",
+                theme::format_time(from),
+                theme::format_time(to)
+            )
+        }
+        _ => "Not found".to_owned(),
     }
 }
 

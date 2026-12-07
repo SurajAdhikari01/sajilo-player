@@ -907,6 +907,27 @@ pub fn pick_video<'a>(
 
 /// Seconds into a video below which playback starts from the beginning.
 pub const RESUME_MIN_SECS: f64 = 15.0;
+
+/// Share of a video after which, with no credits mark, what is left counts as
+/// the end credits.
+pub const CREDITS_SHARE: f64 = 0.95;
+
+/// Whether leaving a video at `position` means it was watched.
+///
+/// It was left in its end credits, from the marks when known, else its last
+/// 5%. Like the streaming services, a video is only marked watched as the viewer moves on
+/// (the next episode, Stop, closing the player) or when it runs to its end,
+/// never while it is still playing.
+#[must_use]
+pub fn watched_on_leaving(position: f64, duration: f64, credits: Option<f64>) -> bool {
+    if duration <= 0.0 || position <= 0.0 {
+        return false;
+    }
+    let credits = credits
+        .filter(|&c| c > duration * 0.5 && c < duration)
+        .unwrap_or(duration * CREDITS_SHARE);
+    position >= credits
+}
 /// Bytes fetched before a resume point: mpv starts at the keyframe before it.
 const RESUME_BEFORE: u64 = 4 * 1024 * 1024;
 /// Bytes fetched after a resume point: the first seconds of playback.
@@ -1012,6 +1033,29 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_in_the_credits_counts_as_watched() {
+        use super::watched_on_leaving;
+        // A 43 minute episode whose credits start at 41:30.
+        let length = 2580.0;
+        assert!(watched_on_leaving(2500.0, length, Some(2490.0)));
+        assert!(
+            !watched_on_leaving(2400.0, length, Some(2490.0)),
+            "before the credits"
+        );
+        // Without a mark, the last 5%.
+        assert!(watched_on_leaving(2460.0, length, None));
+        assert!(
+            !watched_on_leaving(2300.0, length, None),
+            "90% is not enough"
+        );
+        // A mark in the first half is no credits mark.
+        assert!(!watched_on_leaving(1000.0, length, Some(900.0)));
+        // Nothing known, or never started.
+        assert!(!watched_on_leaving(2500.0, 0.0, None));
+        assert!(!watched_on_leaving(0.0, length, None));
+    }
+
     fn release(name: &str) -> Release<'_> {
         Release {
             name,

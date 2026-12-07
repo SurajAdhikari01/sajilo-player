@@ -515,14 +515,13 @@ impl Controller {
         if !worth_recording(secs) {
             return;
         }
-        let threshold = self.library.settings.watched_threshold;
         let now = now_secs();
         if let Some((show_id, file_id)) = self.playing.clone() {
             if let Ok(progress) = self.progress_mut(&show_id, file_id) {
                 if duration_secs > 0.0 {
                     progress.duration_secs = duration_secs;
                 }
-                progress.record_position(secs, threshold, now);
+                progress.record_position(secs, now);
                 self.dirty = true;
             }
             return;
@@ -534,7 +533,7 @@ impl Controller {
             if duration_secs > 0.0 {
                 progress.duration_secs = duration_secs;
             }
-            progress.record_position(secs, threshold, now);
+            progress.record_position(secs, now);
             title.last_watched_at = now;
             self.dirty = true;
         }

@@ -99,7 +99,6 @@ impl Controller {
             self.settle_tracks();
             return;
         }
-        let threshold = self.library.settings.watched_threshold;
         let trusted = self.position_trusted;
         let Some(title) = self.library.title_mut(&title_id) else {
             return;
@@ -107,7 +106,7 @@ impl Controller {
         let progress = title.progress.entry(key).or_default();
         match *event {
             PlayerEvent::Position { secs } if trusted => {
-                progress.record_position(secs, threshold, now_secs());
+                progress.record_position(secs, now_secs());
                 self.dirty = true;
             }
             PlayerEvent::Duration { secs } => {
@@ -149,13 +148,15 @@ impl Controller {
             }
             other => other,
         };
+        if matches!(event, PlayerEvent::Closed) {
+            self.leave_playing();
+        }
         let Some((show, file_id)) = self.playing.clone() else {
             if !self.handle_live_player(&event) {
                 self.handle_direct_player(&event);
             }
             return Ok(());
         };
-        let threshold = self.library.settings.watched_threshold;
         if let Some((m_show, m_file, m)) = self.measurement.as_mut()
             && *m_show == show
             && *m_file == file_id
@@ -194,14 +195,10 @@ impl Controller {
             | PlayerEvent::AudioDelay(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
-                let crossed =
-                    self.progress_mut(&show, file_id)?
-                        .record_position(secs, threshold, now_secs());
+                self.progress_mut(&show, file_id)?
+                    .record_position(secs, now_secs());
                 // Saved on the next tick (at most once a second), so the spot survives restarts.
                 self.dirty = true;
-                if crossed {
-                    self.apply_plan(&show).await?;
-                }
             }
             PlayerEvent::Duration { secs } => {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;
@@ -245,6 +242,47 @@ impl Controller {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Leaving what is playing (another video, Stop, or the player closing): it
+    /// counts as watched when it was left in its end credits.
+    pub(super) fn leave_playing(&mut self) {
+        let credits = crate::skipdb::merge(
+            crate::player::marks(&self.file.chapters, self.file.duration),
+            self.playing_segments().as_ref(),
+            self.file.duration,
+        )
+        .credits;
+        let now = now_secs();
+        let progress = if let Some((show, file_id)) = self.playing.clone() {
+            self.progress_mut(&show, file_id).ok()
+        } else if let Some((title_id, key)) = self.playing_direct.clone() {
+            self.library
+                .title_mut(&title_id)
+                .and_then(|t| t.progress.get_mut(&key))
+        } else {
+            None
+        };
+        if let Some(p) = progress
+            && !p.watched
+            && crate::planner::watched_on_leaving(p.position_secs, p.duration_secs, credits)
+        {
+            p.watched = true;
+            p.position_secs = 0.0;
+            p.last_watched_at = now;
+            self.dirty = true;
+        }
+    }
+
+    /// Starting `file_id` of `show` leaves whatever else was playing.
+    fn leave_playing_for(&mut self, show: &str, file_id: usize) {
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|(s, f)| s != show || *f != file_id)
+        {
+            self.leave_playing();
+        }
     }
 
     /// The episode playing ran to its end: marks it watched and plays the next
@@ -472,6 +510,7 @@ impl Controller {
             );
         }
         self.unwatch_unless(show, file_id);
+        self.leave_playing_for(show, file_id);
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
