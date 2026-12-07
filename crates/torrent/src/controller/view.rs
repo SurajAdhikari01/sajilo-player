@@ -148,6 +148,30 @@ pub enum Command {
     HideFromContinue(String),
     /// Play a random episode of a title, and keep shuffling after it.
     Shuffle(String),
+    /// Add a folder of the viewer's own videos, and look through it.
+    AddFolder(crate::local::Folder),
+    /// Take a folder out; its files leave the library, nothing is deleted.
+    RemoveFolder(std::path::PathBuf),
+    /// Look through the folders again now.
+    ScanFolders,
+    /// Fix match: a title made from files is really this TMDB title.
+    FixMatch {
+        /// The title as it is now.
+        title: String,
+        /// The TMDB title id it is (`tmdb:tv:1399`).
+        to: String,
+        /// Its name on TMDB.
+        name: String,
+        /// Its year on TMDB.
+        year: Option<u16>,
+    },
+    /// Play one of the viewer's own files.
+    PlayFile {
+        /// Title id.
+        title: String,
+        /// Video key (`1:2`, `movie`).
+        key: String,
+    },
     /// Stop shuffling; the next episode is the following one again.
     StopShuffle,
     /// Mark where a title's opening runs, for files whose chapters don't say;
@@ -483,6 +507,8 @@ pub struct LocalVideo {
     pub file_id: usize,
     /// Deleted after watching: playing it downloads it again from the torrent.
     pub deleted: bool,
+    /// One of the viewer's own files (`show` and `file_id` unused).
+    pub file: bool,
 }
 
 /// A film or episode to find streams for.
@@ -833,6 +859,25 @@ pub struct TitleView {
     pub hidden_from_continue: bool,
     /// Rated (or, unrated, a genre) for children: a Kids profile shows it.
     pub kids_ok: bool,
+    /// Video keys the viewer's own folders have a file for.
+    pub file_keys: Vec<String>,
+    /// Made from the viewer's files and not clearly matched: Fix match.
+    pub needs_match: bool,
+}
+
+/// A folder of the viewer's own videos, for Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderView {
+    /// Where it is.
+    pub path: std::path::PathBuf,
+    /// What it holds.
+    pub kind: crate::local::FolderKind,
+    /// Videos found in it.
+    pub videos: usize,
+    /// Titles they make.
+    pub titles: usize,
+    /// It could be read at the last scan.
+    pub connected: bool,
 }
 
 /// Everything the window draws.
@@ -920,6 +965,10 @@ pub struct Snapshot {
     pub shuffling: Option<String>,
     /// The debrid account as checked: "Signed in as …", or what went wrong.
     pub debrid_status: Option<String>,
+    /// Folders of the viewer's own videos.
+    pub folders: Vec<FolderView>,
+    /// The folders are being looked through.
+    pub scanning: bool,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1037,6 +1086,33 @@ pub struct Notice {
 }
 
 impl Controller {
+    /// The viewer's folders with what was found in each.
+    fn folder_views(&self) -> Vec<FolderView> {
+        self.library
+            .settings
+            .folders
+            .iter()
+            .map(|folder| {
+                let files: Vec<_> = self
+                    .library
+                    .files
+                    .iter()
+                    .filter(|f| f.root == folder.path)
+                    .collect();
+                let mut titles: Vec<&str> = files.iter().map(|f| f.title_id.as_str()).collect();
+                titles.sort_unstable();
+                titles.dedup();
+                FolderView {
+                    path: folder.path.clone(),
+                    kind: folder.kind,
+                    videos: files.len(),
+                    titles: titles.len(),
+                    connected: !self.offline_roots.contains(&folder.path),
+                }
+            })
+            .collect()
+    }
+
     /// Library titles for Home and the Library page.
     pub(super) fn title_views(&self) -> Vec<TitleView> {
         self.library
@@ -1094,7 +1170,17 @@ impl Controller {
                         .max_by_key(|d| d.added_at)
                         .map(|d| d.id.clone()),
                     downloads: downloads.len(),
-                    bytes_on_disk: downloads.iter().map(|d| self.bytes_on_disk(&d.id)).sum(),
+                    bytes_on_disk: downloads
+                        .iter()
+                        .map(|d| self.bytes_on_disk(&d.id))
+                        .sum::<u64>()
+                        + self
+                            .library
+                            .files
+                            .iter()
+                            .filter(|f| f.title_id == title.id)
+                            .map(|f| f.size)
+                            .sum::<u64>(),
                     up_next,
                     watched: titles::watched_count(title, &order),
                     total: order.len(),
@@ -1103,6 +1189,14 @@ impl Controller {
                         meta.certification.as_deref(),
                         &meta.genres,
                     ),
+                    file_keys: self
+                        .library
+                        .files
+                        .iter()
+                        .filter(|f| f.title_id == title.id)
+                        .map(|f| f.key.clone())
+                        .collect(),
+                    needs_match: title.needs_match,
                 }
             })
             .collect()
@@ -1222,6 +1316,8 @@ impl Controller {
             private_session: self.private.is_some(),
             shuffling: self.shuffling.clone(),
             debrid_status: self.debrid_status.clone(),
+            folders: self.folder_views(),
+            scanning: self.scanning,
             lab,
             subtitle_search: self.subtitle_search.clone(),
             tv: tv_arc,

@@ -252,10 +252,17 @@ fn downloaded(snap: &Snapshot, video: &LocalVideo) -> Option<f32> {
 }
 
 /// Plays a video from disk; the page with the player opens once it starts.
-fn play_local(video: &LocalVideo, actions: &mut Vec<Action>) {
-    actions.push(Action::Play {
-        show: video.show.clone(),
-        file_id: video.file_id,
+fn play_local(title: &Title, video: &LocalVideo, actions: &mut Vec<Action>) {
+    actions.push(if video.file {
+        Action::PlayFile {
+            title: title.id.clone(),
+            key: video.key.clone(),
+        }
+    } else {
+        Action::Play {
+            show: video.show.clone(),
+            file_id: video.file_id,
+        }
     });
 }
 
@@ -314,7 +321,7 @@ fn up_next(
         ui.add_space(MARGIN);
         if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
             if let Some(video) = on_disk {
-                play_local(video, actions);
+                play_local(title, video, actions);
             } else {
                 *selected = Some(next.key.clone());
                 actions.push(find(title, &next.key, true));
@@ -888,7 +895,7 @@ fn episodes(
         match clicked {
             episode_tile::Clicked::Play => {
                 if let Some(video) = on_disk {
-                    play_local(video, actions);
+                    play_local(title, video, actions);
                 } else {
                     *selected = Some(key.clone());
                     actions.push(find(title, &key, true));

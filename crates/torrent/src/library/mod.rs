@@ -85,6 +85,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
     pub indexers: Vec<crate::indexer::Indexer>,
+    /// Folders of the viewer's own videos.
+    pub folders: Vec<crate::local::Folder>,
     /// Sajilo's own Torznab API for other apps; off by default.
     pub torznab_server: crate::torznab_server::ServerSettings,
     /// Most space downloads may take, in GB; 0 for no limit. Past it, the least
@@ -195,6 +197,7 @@ impl Default for Settings {
             debrid_token: String::new(),
             check_updates: true,
             indexers: Vec::new(),
+            folders: Vec::new(),
             torznab_server: crate::torznab_server::ServerSettings::default(),
             cache_limit_gb: 0,
             ui_scale: 1.0,
@@ -354,7 +357,7 @@ impl Progress {
     }
 
     /// Keeps whichever of the two was played more recently.
-    const fn merge(&mut self, other: Self) {
+    pub const fn merge(&mut self, other: Self) {
         if other.last_watched_at > self.last_watched_at
             || (other.last_watched_at == self.last_watched_at && other.watched && !self.watched)
         {
@@ -431,6 +434,10 @@ pub struct Title {
     /// something in it is played again. 0 if never.
     #[serde(skip_serializing_if = "is_zero")]
     pub continue_hidden_at: u64,
+    /// Made from the viewer's own files, and TMDB's best answer wasn't
+    /// clearly the same title: it waits for Fix match.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_match: bool,
     /// The opening, as (start, end) seconds, marked by the viewer for files
     /// whose chapters don't say. Used for each episode.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -672,6 +679,25 @@ pub struct Library {
     /// Releases Sajilo added to a debrid account, to take back out later.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub debrid_added: Vec<DebridAdded>,
+    /// The viewer's own video files, from the folders in Settings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<LocalFile>,
+}
+
+/// One of the viewer's own video files, indexed from a folder. Sajilo never
+/// changes or deletes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalFile {
+    /// The folder from Settings it was found in.
+    pub root: std::path::PathBuf,
+    /// Where it is.
+    pub path: std::path::PathBuf,
+    /// The title it belongs to.
+    pub title_id: String,
+    /// Its video key (`1:2`, `movie`).
+    pub key: String,
+    /// Size in bytes.
+    pub size: u64,
 }
 
 /// A release Sajilo added to the viewer's debrid account.
@@ -698,6 +724,7 @@ impl Default for Library {
             profiles: Vec::new(),
             active_profile: String::new(),
             debrid_added: Vec::new(),
+            files: Vec::new(),
         }
     }
 }

@@ -140,10 +140,22 @@ impl Controller {
                             show: download.id.clone(),
                             file_id,
                             deleted,
+                            file: false,
                         });
                     }
                 }
             }
+        }
+        // The viewer's own files come first: no download, nothing to wait for.
+        for file in self.library.files.iter().filter(|f| f.title_id == view.id) {
+            view.local.retain(|v| v.key != file.key);
+            view.local.push(LocalVideo {
+                key: file.key.clone(),
+                show: String::new(),
+                file_id: 0,
+                deleted: false,
+                file: true,
+            });
         }
         view
     }

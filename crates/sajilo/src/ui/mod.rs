@@ -77,6 +77,11 @@ pub enum Action {
     ResumeTitle(String),
     /// Play a random episode of a library title and keep shuffling.
     Shuffle(String),
+    /// Play one of the viewer's own files: title id and video key.
+    PlayFile {
+        title: String,
+        key: String,
+    },
     /// Open the title page and start playing its next episode.
     OpenAndPlay(String),
     Video(PlayerAction),
@@ -862,7 +867,7 @@ impl SajiloApp {
     fn send(&mut self, command: Command) {
         let starts_video = match &command {
             Command::FindStreams(request) => request.auto_play,
-            Command::PlayStream { .. } | Command::Play { .. } => true,
+            Command::PlayStream { .. } | Command::Play { .. } | Command::PlayFile { .. } => true,
             _ => false,
         };
         if starts_video {
@@ -1091,6 +1096,14 @@ impl SajiloApp {
                 self.send(command);
             }
             Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
+            Action::PlayFile { title, key } => {
+                if let Some(video) = &mut self.video {
+                    video.clear();
+                }
+                self.awaiting_play = Some(Instant::now());
+                self.go(Screen::Title(title.clone()));
+                self.send(Command::PlayFile { title, key });
+            }
             Action::Shuffle(id) => {
                 if let Some(video) = &mut self.video {
                     video.clear();
@@ -1111,6 +1124,10 @@ impl SajiloApp {
                     return;
                 };
                 let key = view.up_next.as_ref().map(|n| n.key.clone());
+                if let Some(key) = key.clone().filter(|k| view.file_keys.contains(k)) {
+                    self.apply(ctx, snap, Action::PlayFile { title: id, key });
+                    return;
+                }
                 let local = key.as_deref().and_then(|key| {
                     let show = snap
                         .shows

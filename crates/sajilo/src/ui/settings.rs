@@ -92,6 +92,8 @@ pub fn show(
             match tab {
                 SettingsTab::Sources => {
                     section(ui, width, Icon::Puzzle, "Sources", |ui| {
+                        folders(ui, snap, actions);
+                        divider(ui);
                         addons(ui, &snap.addons, actions);
                         ui.add_space(12.0);
                         divider(ui);
@@ -1988,6 +1990,83 @@ fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 }
 
 /// An API key row: a status chip, the key field and a link to get one.
+/// Folders of the viewer's own videos: what each holds, and adding more.
+fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::local::{Folder, FolderKind};
+    row(
+        ui,
+        "Your folders",
+        "Videos on this computer, a drive or a mounted network share (SMB, NFS) show up in your library with posters, like everything else. Sajilo never changes or deletes them.",
+        |ui| {
+            let label = if snap.scanning {
+                "Looking…"
+            } else {
+                "Scan now"
+            };
+            let scan = theme::Btn::new(label, theme::Kind::Secondary)
+                .size(theme::Size::Small)
+                .show(ui);
+            if scan.clicked() && !snap.scanning {
+                actions.push(Action::Send(Command::ScanFolders));
+            }
+        },
+    );
+    for folder in &snap.folders {
+        let name = folder.path.file_name().map_or_else(
+            || folder.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let detail = if folder.connected {
+            format!(
+                "{} · {} videos in {} titles · {}",
+                folder.kind.name(),
+                folder.videos,
+                folder.titles,
+                folder.path.display()
+            )
+        } else {
+            format!(
+                "Not connected: its titles stay until it is back · {}",
+                folder.path.display()
+            )
+        };
+        row(ui, &name, &detail, |ui| {
+            let remove = theme::Btn::new("Remove", theme::Kind::Quiet)
+                .size(theme::Size::Small)
+                .show(ui)
+                .on_hover_text("Its videos leave the library; the files stay where they are");
+            if remove.clicked() {
+                actions.push(Action::Send(Command::RemoveFolder(folder.path.clone())));
+            }
+        });
+    }
+    let kind_id = egui::Id::NULL.with("new-folder-kind");
+    let mut kind: FolderKind = ui.data(|d| d.get_temp(kind_id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Holds").size(12.5).color(MUTED));
+        egui::ComboBox::from_id_salt("new-folder-kind")
+            .selected_text(kind.name())
+            .show_ui(ui, |ui| {
+                for option in [FolderKind::Mixed, FolderKind::Series, FolderKind::Films] {
+                    ui.selectable_value(&mut kind, option, option.name());
+                }
+            });
+        let add = theme::Btn::new(
+            &icons::with_label(Icon::FolderOpen, "Add a folder…"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui);
+        if add.clicked()
+            && let Some(path) = rfd::FileDialog::new().pick_folder()
+        {
+            actions.push(Action::Send(Command::AddFolder(Folder { path, kind })));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(kind_id, kind));
+    ui.add_space(12.0);
+}
+
 /// The debrid service: which one, its token, and whether the token works.
 fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
     use torrent::debrid::Service;

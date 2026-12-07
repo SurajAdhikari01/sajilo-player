@@ -47,6 +47,18 @@ impl Controller {
         crate::indexer::guard::check(&parsed, allow_local)
             .await
             .map_err(|e| anyhow::anyhow!("won't open that stream: {e}"))?;
+        self.load_direct(title, video_key, url)
+    }
+
+    /// Plays `target` (a checked link, or one of the viewer's own files) as
+    /// `video_key` of `title`, from where it was left.
+    pub(super) fn load_direct(
+        &mut self,
+        title: &crate::library::Title,
+        video_key: &str,
+        target: &str,
+    ) -> anyhow::Result<()> {
+        let url = target;
         let Some(player) = &self.player else {
             anyhow::bail!("the video player didn't start; check that mpv is installed");
         };
@@ -152,8 +164,19 @@ impl Controller {
             self.leave_playing();
         }
         let Some((show, file_id)) = self.playing.clone() else {
+            let ended = self
+                .playing_direct
+                .clone()
+                .filter(|_| matches!(event, PlayerEvent::Finished));
             if !self.handle_live_player(&event) {
                 self.handle_direct_player(&event);
+            }
+            // One of the viewer's own episodes ended: the next one plays too.
+            if let Some((title, key)) = ended
+                && self.library.settings.autoplay_next
+                && let Some(next) = self.next_file(&title, &key)
+            {
+                self.play_file(&title, &next)?;
             }
             return Ok(());
         };

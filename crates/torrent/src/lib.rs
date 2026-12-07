@@ -28,6 +28,7 @@ pub mod indexer;
 pub mod iptv;
 pub mod lab;
 pub mod library;
+pub mod local;
 pub mod metadata;
 pub mod planner;
 pub mod player;

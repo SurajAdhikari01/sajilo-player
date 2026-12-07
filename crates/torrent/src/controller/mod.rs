@@ -16,6 +16,7 @@ mod failover;
 mod follow;
 mod iptv;
 mod library;
+mod local;
 mod playback;
 mod prewarm;
 mod race;
@@ -137,6 +138,10 @@ enum CatalogReply {
     },
     /// The debrid account, after its token was checked.
     DebridAccount(anyhow::Result<crate::debrid::Account>),
+    /// The viewer's folders, looked through.
+    Scanned(Vec<local::Scanned>),
+    /// What TMDB says a title made from files is.
+    LocalMetadata(Box<local::LocalMatch>),
     PrewarmStreams {
         title_id: String,
         video_key: String,
@@ -230,6 +235,9 @@ pub async fn run(
         shuffling: None,
         debrid_status: None,
         debrid_playing: None,
+        scanning: false,
+        last_scan: Instant::now(),
+        offline_roots: HashSet::new(),
         dirty: false,
         save_task: None,
         last_save: Instant::now(),
@@ -316,6 +324,7 @@ pub async fn run(
     controller.load_saved();
     controller.check_debrid_account();
     controller.tidy_debrid();
+    controller.scan_folders();
     controller
         .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
         .await;
@@ -461,6 +470,12 @@ struct Controller {
     debrid_status: Option<String>,
     /// The debrid release playing, which tidying leaves alone.
     debrid_playing: Option<String>,
+    /// The folders are being looked through.
+    scanning: bool,
+    /// When they were last looked through.
+    last_scan: Instant,
+    /// Folders that couldn't be read at the last scan.
+    offline_roots: HashSet<std::path::PathBuf>,
     pending_play: Option<(String, usize)>,
     dirty: bool,
     save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
@@ -859,6 +874,27 @@ impl Controller {
                 }
             }
             Command::Shuffle(title) => self.shuffle(&title).await?,
+            Command::AddFolder(folder) => {
+                let folders = &mut self.library.settings.folders;
+                if !folders.iter().any(|f| f.path == folder.path) {
+                    folders.push(folder);
+                }
+                self.dirty = true;
+                self.scan_folders();
+            }
+            Command::RemoveFolder(path) => {
+                self.library.settings.folders.retain(|f| f.path != path);
+                self.dirty = true;
+                self.scan_folders();
+            }
+            Command::ScanFolders => self.scan_folders(),
+            Command::FixMatch {
+                title,
+                to,
+                name,
+                year,
+            } => self.fix_match(&title, &to, &name, year),
+            Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
                 if let Some(title) = self.library.title_mut(&id) {
@@ -1199,6 +1235,8 @@ impl Controller {
             reply @ (CatalogReply::RaceHandle { .. }
             | CatalogReply::Debrid { .. }
             | CatalogReply::DebridAccount(_)) => self.on_race_reply(reply).await?,
+            CatalogReply::Scanned(scanned) => self.on_scanned(scanned),
+            CatalogReply::LocalMetadata(reply) => self.on_local_metadata(*reply),
             CatalogReply::PrewarmStreams {
                 title_id,
                 video_key,
@@ -1236,6 +1274,7 @@ impl Controller {
         self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_follows();
+        self.rescan_when_due();
         self.update_prefetch_yield();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
