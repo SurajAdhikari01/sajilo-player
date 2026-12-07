@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Share on a title:** clicking it no longer freezes and crashes the app.
 - **Continue watching ✕:** no longer flickers while the pointer is on it, and
   shows a hand cursor.
 - **Starting another video:** the old one stops at once and the loading screen

@@ -1356,7 +1356,10 @@ fn extras_row(
     if share.clicked() {
         ui.ctx()
             .copy_text(share_text(&title.name, meta.year, &title.id, title.kind));
-        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), ui.input(|i| i.time)));
+        // Read the clock first: `input` inside `data_mut` locks the context
+        // twice and deadlocks the app.
+        let now = ui.input(|i| i.time);
+        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), now));
     }
     let copied: Option<f64> = ui.data(|d| d.get_temp(egui::Id::NULL.with("share-copied")));
     if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {
