@@ -908,6 +908,22 @@ pub fn pick_video<'a>(
 /// Seconds into a video below which playback starts from the beginning.
 pub const RESUME_MIN_SECS: f64 = 15.0;
 
+/// Which of `count` episodes to shuffle to: any but the one playing
+/// (`current`), from a random `seed`. `None` when there is nothing else.
+#[must_use]
+pub fn shuffle_pick(count: usize, current: Option<usize>, seed: u64) -> Option<usize> {
+    let others = count - usize::from(current.is_some_and(|c| c < count));
+    if others == 0 {
+        return None;
+    }
+    let pick = usize::try_from(seed % others as u64).unwrap_or(0);
+    // Step over the one playing.
+    Some(match current {
+        Some(c) if pick >= c => pick + 1,
+        _ => pick,
+    })
+}
+
 /// Share of a video after which, with no credits mark, what is left counts as
 /// the end credits.
 pub const CREDITS_SHARE: f64 = 0.95;
@@ -1363,6 +1379,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn shuffle_never_repeats_the_episode_playing() {
+        for seed in 0..50 {
+            let pick = shuffle_pick(5, Some(2), seed);
+            assert!(pick.is_some_and(|p| p < 5 && p != 2), "{pick:?}");
+        }
+        assert_eq!(shuffle_pick(1, Some(0), 7), None);
+        assert_eq!(shuffle_pick(0, None, 7), None);
+        assert_eq!(shuffle_pick(3, None, 4), Some(1));
+        // Every other episode can come up.
+        let seen: std::collections::BTreeSet<_> = (0..20)
+            .filter_map(|s| shuffle_pick(4, Some(0), s))
+            .collect();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
 
     const POLICY: Policy = Policy {
         lookahead: 2,

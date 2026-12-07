@@ -75,6 +75,8 @@ pub enum Action {
     OpenLibraryTitle(String),
     /// Resume or continue a library title from Home.
     ResumeTitle(String),
+    /// Play a random episode of a library title and keep shuffling.
+    Shuffle(String),
     /// Open the title page and start playing its next episode.
     OpenAndPlay(String),
     Video(PlayerAction),
@@ -997,7 +999,9 @@ impl SajiloApp {
                 self.send(Command::SetSubtitleStyle { title, style });
             }
             Action::Video(PlayerAction::NextEpisode) => {
-                if let Some((show, file_id)) = next_episode(snap) {
+                if let Some(title) = &snap.shuffling {
+                    self.send(Command::Shuffle(title.clone()));
+                } else if let Some((show, file_id)) = next_episode(snap) {
                     self.send(Command::Play { show, file_id });
                 }
             }
@@ -1087,6 +1091,21 @@ impl SajiloApp {
                 self.send(command);
             }
             Action::OpenLibraryTitle(id) => self.open_library_title(snap, &id, None),
+            Action::Shuffle(id) => {
+                if let Some(video) = &mut self.video {
+                    video.clear();
+                }
+                self.send(Command::Shuffle(id.clone()));
+                if let Some(download) = snap
+                    .titles
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.download.clone())
+                {
+                    self.screen = Screen::Title(download);
+                    self.season = None;
+                }
+            }
             Action::ResumeTitle(id) => {
                 let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
                     return;
@@ -3074,7 +3093,7 @@ impl SajiloApp {
                 seeders: s.seeders,
             })
         });
-        let has_next = next_episode(&snap).is_some();
+        let has_next = snap.shuffling.is_some() || next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
         let fit = snap.settings.video_fit;
         let marks = snap.marks;

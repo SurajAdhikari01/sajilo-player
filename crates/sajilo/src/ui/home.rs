@@ -494,6 +494,20 @@ fn continue_card(ui: &mut Ui, title: &TitleView, width: f32, actions: &mut Vec<A
             ui.close();
         }
         if ui
+            .button(icons::with_label(Icon::Check, "Mark as watched"))
+            .on_hover_text("Counts this one as watched and moves on to the next")
+            .clicked()
+        {
+            actions.push(Action::Send(
+                torrent::controller::Command::SetVideoWatched {
+                    title: title.id.clone(),
+                    video_key: Some(next.key.clone()),
+                    watched: true,
+                },
+            ));
+            ui.close();
+        }
+        if ui
             .button(icons::with_label(Icon::Info, "Go to show"))
             .clicked()
         {

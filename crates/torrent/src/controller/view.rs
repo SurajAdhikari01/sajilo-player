@@ -146,6 +146,10 @@ pub enum Command {
     DeleteProfile(String),
     /// Take a title off Continue watching until something in it is played again.
     HideFromContinue(String),
+    /// Play a random episode of a title, and keep shuffling after it.
+    Shuffle(String),
+    /// Stop shuffling; the next episode is the following one again.
+    StopShuffle,
     /// Mark where a title's opening runs, for files whose chapters don't say;
     /// `None` forgets it.
     SetIntroMarker {
@@ -912,6 +916,8 @@ pub struct Snapshot {
     pub intro_marker: Option<(f64, f64)>,
     /// Where the opening in `marks` came from.
     pub intro_source: Option<crate::player::IntroSource>,
+    /// The title whose episodes play in random order, if any.
+    pub shuffling: Option<String>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1199,6 +1205,7 @@ impl Controller {
             intro_source,
             intro_marker,
             private_session: self.private.is_some(),
+            shuffling: self.shuffling.clone(),
             lab,
             subtitle_search: self.subtitle_search.clone(),
             tv: tv_arc,

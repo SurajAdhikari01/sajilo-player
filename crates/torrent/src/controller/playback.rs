@@ -294,6 +294,11 @@ impl Controller {
         entry.position_secs = 0.0;
         entry.last_watched_at = now_secs();
         self.dirty = true;
+        if self.library.settings.autoplay_next
+            && let Some(title) = self.shuffling_show(show)
+        {
+            return self.shuffle(&title).await;
+        }
         let next = self
             .loaded
             .get(show)
@@ -511,6 +516,8 @@ impl Controller {
         }
         self.unwatch_unless(show, file_id);
         self.leave_playing_for(show, file_id);
+        // Playing another title ends a shuffle; shuffle() sets it again after.
+        self.shuffling = None;
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());

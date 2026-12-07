@@ -28,7 +28,15 @@ pub fn show(
         loading_skeleton(ui);
         return;
     };
-    header(ui, title, detail, &snap.settings.profiles, actions);
+    let shuffling = snap.shuffling.as_deref() == Some(title.id.as_str());
+    header(
+        ui,
+        title,
+        detail,
+        &snap.settings.profiles,
+        shuffling,
+        actions,
+    );
     let meta = title.metadata.as_ref();
     if snap.active_profile.kids_safe
         && !meta
@@ -424,6 +432,7 @@ fn header(
     title: &Title,
     detail: &torrent::controller::DetailView,
     profiles: &[QualityProfile],
+    shuffling: bool,
     actions: &mut Vec<Action>,
 ) {
     let (in_library, loading) = (detail.in_library, detail.loading);
@@ -511,6 +520,27 @@ fn header(
                     list,
                     on: !on,
                 }));
+            }
+        }
+        if in_library && title.kind == TitleKind::Series {
+            let text = icons::with_label(
+                Icon::Shuffle,
+                if shuffling { "Shuffling" } else { "Shuffle" },
+            );
+            let tip = if shuffling {
+                "Episodes play in random order. Click to play them in order again."
+            } else {
+                "Play a random episode, then keep picking at random"
+            };
+            if theme::pill(ui, &text, shuffling)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                actions.push(if shuffling {
+                    Action::Send(Command::StopShuffle)
+                } else {
+                    Action::Shuffle(title.id.clone())
+                });
             }
         }
         if in_library {

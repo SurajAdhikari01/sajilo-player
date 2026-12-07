@@ -18,6 +18,7 @@ mod library;
 mod playback;
 mod prewarm;
 mod race;
+mod shuffle;
 mod skip;
 mod streams;
 mod sync;
@@ -217,6 +218,7 @@ pub async fn run(
         playing: None,
         pending_play: None,
         private: None,
+        shuffling: None,
         dirty: false,
         save_task: None,
         last_save: Instant::now(),
@@ -440,6 +442,8 @@ struct Controller {
     /// A private session's starting watch history, put back when it ends and
     /// in every save meanwhile.
     private: Option<crate::library::WatchHistory>,
+    /// The title whose episodes play in random order.
+    shuffling: Option<String>,
     pending_play: Option<(String, usize)>,
     dirty: bool,
     save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
@@ -831,6 +835,8 @@ impl Controller {
                     }
                 }
             }
+            Command::Shuffle(title) => self.shuffle(&title).await?,
+            Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
                 if let Some(title) = self.library.title_mut(&id) {
                     title.continue_hidden_at = now_secs().max(title.last_watched_at);
