@@ -512,6 +512,9 @@ impl Controller {
 
     /// Writes synced cast progress straight back into `library.json` v2.
     fn record_cast_progress(&mut self, secs: f64, duration_secs: f64) {
+        if !worth_recording(secs) {
+            return;
+        }
         let threshold = self.library.settings.watched_threshold;
         let now = now_secs();
         if let Some((show_id, file_id)) = self.playing.clone() {
@@ -538,9 +541,24 @@ impl Controller {
     }
 }
 
+/// Whether a position the cast device reported is a real one: TVs report
+/// 0:00 while loading and once stopped, which would wipe where the viewer was.
+fn worth_recording(secs: f64) -> bool {
+    secs.is_finite() && secs >= 1.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tv_reporting_zero_does_not_wipe_the_position() {
+        assert!(!worth_recording(0.0));
+        assert!(!worth_recording(0.4));
+        assert!(!worth_recording(f64::NAN));
+        assert!(worth_recording(1.0));
+        assert!(worth_recording(1_234.5));
+    }
 
     #[test]
     fn lists_chromecasts_first_with_their_own_ids() {

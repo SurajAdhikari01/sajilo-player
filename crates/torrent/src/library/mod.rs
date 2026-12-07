@@ -327,10 +327,30 @@ impl Progress {
         crossed
     }
 
+    /// Where playback picks up again: 5 seconds before where the viewer left
+    /// off, or `None` (the start) when it was finished, barely begun, or left
+    /// in its last stretch: past `threshold` of the length, and always within
+    /// the last 5%, so a video is never resumed in its credits.
+    #[must_use]
+    pub fn resume_from(&self, threshold: f64) -> Option<f64> {
+        let near_end = self.duration_secs > 0.0
+            && self.position_secs >= self.duration_secs * threshold.min(0.95);
+        (!self.watched && !near_end && self.position_secs >= crate::planner::RESUME_MIN_SECS)
+            .then_some(self.position_secs - 5.0)
+    }
+
+    /// Watched, or stopped in the last 5% (the credits): either way, what
+    /// comes next is the next video.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.watched
+            || (self.duration_secs > 0.0 && self.position_secs >= self.duration_secs * 0.95)
+    }
+
     /// Started but not finished: what "Continue watching" shows.
     #[must_use]
     pub fn in_progress(&self) -> bool {
-        !self.watched && self.position_secs >= 15.0
+        !self.finished() && self.position_secs >= 15.0
     }
 
     /// Keeps whichever of the two was played more recently.
@@ -1052,6 +1072,29 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumes_a_little_before_the_stop_but_never_in_the_credits() {
+        let at = |position_secs: f64, watched: bool| Progress {
+            watched,
+            position_secs,
+            duration_secs: 1_000.0,
+            ..Progress::default()
+        };
+        assert_eq!(at(400.0, false).resume_from(0.9), Some(395.0));
+        assert_eq!(at(10.0, false).resume_from(0.9), None);
+        assert_eq!(at(400.0, true).resume_from(0.9), None);
+        assert_eq!(at(905.0, false).resume_from(0.9), None);
+        // A high threshold still never resumes in the last 5%.
+        assert_eq!(at(960.0, false).resume_from(0.99), None);
+        assert_eq!(at(940.0, false).resume_from(0.99), Some(935.0));
+        // Length unknown: trust the position.
+        let unknown = Progress {
+            position_secs: 400.0,
+            ..Progress::default()
+        };
+        assert_eq!(unknown.resume_from(0.9), Some(395.0));
+    }
 
     #[test]
     fn sync_offsets_come_from_the_video_then_the_same_release() {

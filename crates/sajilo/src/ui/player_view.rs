@@ -145,6 +145,10 @@ pub struct DrawerEpisode {
 }
 
 /// Playback state read from mpv each frame.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent mpv flags read each frame"
+)]
 pub(super) struct Status {
     paused: bool,
     pub(super) position: f64,
@@ -156,6 +160,8 @@ pub(super) struct Status {
     buffering_pct: i64,
     /// Playback speed, 1.0 normally.
     speed: f64,
+    /// A seek is still finding its spot (fetching it, for a torrent).
+    seeking: bool,
 }
 
 impl Status {
@@ -177,8 +183,69 @@ impl Status {
             buffering_pct: mpv
                 .get_property::<i64>("cache-buffering-state")
                 .unwrap_or(0),
+            seeking: mpv.get_property("seeking").unwrap_or(false),
         }
     }
+}
+
+/// How long a seek runs before "Loading…" shows, in seconds: quick seeks
+/// within what is downloaded don't flash it.
+const SLOW_SEEK_SECS: f64 = 0.4;
+
+/// Whether a seek that started at `since` (if one is running) has taken long
+/// enough to say so.
+fn seek_is_slow(since: Option<f64>, now: f64) -> bool {
+    since.is_some_and(|started| now - started >= SLOW_SEEK_SECS)
+}
+
+/// Tracks when the running seek began; true once it is slow.
+fn slow_seek(ui: &Ui, seeking: bool) -> bool {
+    let id = egui::Id::NULL.with("player-seek-started");
+    let now = ui.input(|i| i.time);
+    let since = ui.ctx().data_mut(|d| {
+        if seeking {
+            Some(*d.get_temp_mut_or_insert_with(id, || now))
+        } else {
+            d.remove::<f64>(id);
+            None
+        }
+    });
+    if since.is_some() {
+        // No new frames arrive while seeking: keep checking.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    seek_is_slow(since, now)
+}
+
+/// "Loading…" over the last frame while a seek fetches its spot.
+fn loading_pill(ui: &mut Ui, rect: Rect, compact: bool) {
+    ui.painter()
+        .rect_filled(rect, 0, Color32::from_black_alpha(51));
+    if compact {
+        let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
+        ui.place(
+            spinner,
+            egui::Spinner::new().size(44.0).color(Color32::WHITE),
+        );
+        return;
+    }
+    let pill = Rect::from_center_size(rect.center(), vec2(132.0, 36.0));
+    ui.painter()
+        .rect_filled(pill, 18, Color32::from_black_alpha(200));
+    let spinner =
+        Rect::from_center_size(pos2(pill.left() + 24.0, pill.center().y), vec2(16.0, 16.0));
+    ui.place(
+        spinner,
+        egui::Spinner::new().size(16.0).color(Color32::WHITE),
+    );
+    ui.painter().text(
+        pos2(pill.left() + 42.0, pill.center().y),
+        Align2::LEFT_CENTER,
+        "Loading…",
+        FontId::proportional(13.0),
+        Color32::WHITE,
+    );
 }
 
 /// Draws the video in `size` and its controls. `compact` is the corner mini player.
@@ -272,6 +339,9 @@ pub fn show(
                 d.insert_temp(rebuf_id, (false, times));
             }
         });
+    }
+    if !status.waiting && slow_seek(ui, status.seeking) && video.texture.is_some() {
+        loading_pill(ui, rect, compact);
     }
     if video.stats_for_nerds && !compact {
         if let Some(state) = video.loading_state {
@@ -3412,6 +3482,13 @@ mod tests {
         assert!((step_speed(2.0, true) - 2.0).abs() < 1e-9);
         assert!((step_speed(0.5, false) - 0.5).abs() < 1e-9);
         assert!((step_speed(3.0, false) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn says_loading_only_for_slow_seeks() {
+        assert!(!seek_is_slow(None, 10.0));
+        assert!(!seek_is_slow(Some(10.0), 10.2));
+        assert!(seek_is_slow(Some(10.0), 10.5));
     }
 
     #[test]

@@ -50,13 +50,12 @@ impl Controller {
         let Some(player) = &self.player else {
             anyhow::bail!("the video player didn't start; check that mpv is installed");
         };
-        let start = title.progress.get(video_key).map_or(0.0, |p| {
-            if p.watched || p.position_secs < 15.0 {
-                0.0
-            } else {
-                p.position_secs - 5.0
-            }
-        });
+        let threshold = self.library.settings.watched_threshold;
+        let start = title
+            .progress
+            .get(video_key)
+            .and_then(|p| p.resume_from(threshold))
+            .unwrap_or(0.0);
         let label = format!("{} — {}", title.name, episode_label(video_key));
         let (subtitles, audio) = self.languages_for(Some(title));
         player.load(
@@ -313,15 +312,11 @@ impl Controller {
     /// Where to start `file_id` of `show`: a little before where the viewer left
     /// off, or the start when it was finished or barely begun.
     fn resume_at(&self, show: &str, file_id: usize) -> f64 {
-        self.library.progress(show, file_id).map_or(0.0, |p| {
-            let near_end = p.duration_secs > 0.0
-                && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
-            if p.watched || near_end || p.position_secs < 15.0 {
-                0.0
-            } else {
-                p.position_secs - 5.0
-            }
-        })
+        let threshold = self.library.settings.watched_threshold;
+        self.library
+            .progress(show, file_id)
+            .and_then(|p| p.resume_from(threshold))
+            .unwrap_or(0.0)
     }
 
     /// Where `video_key` of `title_id` resumes, with its known length: the
@@ -332,14 +327,8 @@ impl Controller {
         video_key: &str,
     ) -> Option<(f64, Option<f64>)> {
         let p = self.library.title(title_id)?.progress.get(video_key)?;
-        let near_end = p.duration_secs > 0.0
-            && p.position_secs >= p.duration_secs * self.library.settings.watched_threshold;
-        (!p.watched && !near_end && p.position_secs >= crate::planner::RESUME_MIN_SECS).then(|| {
-            (
-                p.position_secs - 5.0,
-                (p.duration_secs > 0.0).then_some(p.duration_secs),
-            )
-        })
+        let at = p.resume_from(self.library.settings.watched_threshold)?;
+        Some((at, (p.duration_secs > 0.0).then_some(p.duration_secs)))
     }
 
     /// The episode after `file_id` of `show` when another of the title's loaded

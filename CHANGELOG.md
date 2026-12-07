@@ -39,6 +39,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   round jump buttons in Settings → Playback. The number on the buttons and the
   shortcuts list follow it. The arrow keys still move 5 seconds.
 
+### Fixed
+
+Resume and seek audit. Each path was checked; these were wrong:
+
+- A film or episode played from an add-on link and left in its credits
+  resumed in the credits. All three ways of starting a video now share one
+  resume rule, and none resumes in the last 5%.
+- A video stopped in its last 5% without being marked watched (possible with
+  a high "watched at" setting) dropped the title from Continue watching. It
+  now offers the next episode.
+- Seeking into a part not downloaded yet froze the picture with no sign of
+  progress. A "Loading…" pill now shows once a seek takes longer than 0.4 s.
+- While casting, a TV reporting 0:00 (loading, or after it stops) wiped the
+  saved position.
+
+Already correct and left alone: progress is saved every 2 seconds while
+playing and once more on quit, so a crash or sleep loses at most 2 seconds.
+Switching source and failing over resume from the saved position, and the
+mini-player uses the same playback as the full player.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
