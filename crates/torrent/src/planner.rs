@@ -54,10 +54,12 @@ pub struct Plan {
 /// first unwatched one when nothing is playing, so the next episode is always ready.
 /// The anchor plus the next `lookahead` unwatched episodes are downloaded. With
 /// `delete_watched`, every watched episode that is not playing and still on disk is
-/// deleted, except one that shares a torrent piece with an episode being
-/// downloaded: deleting it would make that piece fail its check, so the next
-/// episode's first (or last) megabytes would have to be fetched again just as
-/// it starts. It goes once its neighbour is done with too.
+/// deleted, except one that shares a torrent piece with an episode still needed:
+/// playing, downloading, or not watched yet (even if it finished downloading).
+/// Deleting it would make that piece fail its check, so the next episode's first
+/// (or last) megabytes would be fetched again just as it starts, and on a disk
+/// without sparse files writing them refills the deleted file with zeros first.
+/// It goes once its neighbour is watched too.
 #[must_use]
 pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -> Plan {
     let anchor = playing
@@ -84,9 +86,12 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
                     && !e.deleted
                     && Some(e.file_id) != playing
                     && !download.contains(&e.file_id)
-                    && !episodes
-                        .iter()
-                        .any(|n| download.contains(&n.file_id) && e.shares_a_piece(n))
+                    && !episodes.iter().any(|n| {
+                        let needed = download.contains(&n.file_id)
+                            || Some(n.file_id) == playing
+                            || (!n.watched && !n.deleted);
+                        n.file_id != e.file_id && needed && e.shares_a_piece(n)
+                    })
             })
             .map(|e| e.file_id)
             .collect()
@@ -1361,6 +1366,22 @@ mod tests {
         assert_eq!(plan(&eps, Some(2), POLICY).delete, set(&[0, 1]));
     }
 
+    #[test]
+    fn keeps_a_watched_file_while_a_downloaded_next_one_is_unwatched() {
+        // Nothing plays; 0 and 1 are watched and 2, unwatched, is already on disk
+        // but nothing is downloading ahead of it: 1 still stays for 2.
+        let policy = Policy {
+            lookahead: 0,
+            delete_watched: true,
+        };
+        let p = plan(&show_sharing(&[0, 1], 10), None, policy);
+        assert_eq!(p.download, set(&[2]));
+        assert_eq!(p.delete, set(&[0]));
+        // Watched out of order: 5 is watched but 4 and 6 are not, so 5 stays.
+        let p = plan(&show_sharing(&[5], 10), Some(1), POLICY);
+        assert!(!p.delete.contains(&5));
+    }
+
     fn set(ids: &[usize]) -> BTreeSet<usize> {
         ids.iter().copied().collect()
     }
@@ -1450,10 +1471,12 @@ mod tests {
                 .collect();
             let p = plan(&eps, playing, Policy { lookahead, delete_watched: true });
             proptest::prop_assert!(p.download.is_disjoint(&p.delete));
-            // Nothing deleted shares a piece with something downloading.
+            // Nothing deleted shares a piece with something downloading or unwatched.
             for d in &p.delete {
-                for w in &p.download {
-                    proptest::prop_assert!(!eps[*d].shares_a_piece(&eps[*w]));
+                for n in &eps {
+                    if p.download.contains(&n.file_id) || !n.watched {
+                        proptest::prop_assert!(!eps[*d].shares_a_piece(n));
+                    }
                 }
             }
             if let Some(id) = playing {
