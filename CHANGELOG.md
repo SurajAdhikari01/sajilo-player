@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Fixed
 
 - **Share on a title:** clicking it no longer freezes and crashes the app.
@@ -441,7 +443,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SurajAdhikari01/sajilo-player/releases/tag/v0.1.0

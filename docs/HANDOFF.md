@@ -37,7 +37,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A7 | Storage meter on Home + "keep X GB free" | 0.4 | done |
 | A8 | Backup and move (export/import) | 0.4 | done |
 | A9 | Remove the ~2 s freeze at playback start | 0.4 | done |
-| A10 | Release 0.4.0 | 0.4 | todo |
+| A10 | Release 0.4.0 | 0.4 | done (v0.4.0) |
 | B1 | Watch-history log (start recording now) | 0.5 | done |
 | B2 | Trakt | 0.5 | done |
 | B3 | Simkl | 0.5 | done |
