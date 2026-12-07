@@ -47,6 +47,26 @@ use torrent::subtitles::SubtitleQuery;
 
 use theme::{ACCENT, BG, ERROR, MARGIN, MUTED, TEXT};
 
+#[cfg(target_os = "macos")]
+const fn shortcut_search_chip() -> &'static str {
+    "⌘K"
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn shortcut_search_chip() -> &'static str {
+    "Ctrl K"
+}
+
+#[cfg(target_os = "macos")]
+const fn shortcut_paste_hint() -> &'static str {
+    "Paste with ⌘V, then press Enter."
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn shortcut_paste_hint() -> &'static str {
+    "Paste with Ctrl+V, then press Enter."
+}
+
 /// Something the viewer did this frame, applied after drawing.
 #[expect(
     dead_code,
@@ -1412,7 +1432,15 @@ impl SajiloApp {
                                 .align(Align2::LEFT_CENTER)
                                 .hint_text(RichText::new("Search").size(13.0).color(MUTED))
                                 .font(egui::FontId::proportional(13.0))
-                                .desired_width((ui.available_width() - 34.0).max(60.0)),
+                                .desired_width(
+                                    (ui.available_width()
+                                        - if cfg!(target_os = "macos") {
+                                            34.0
+                                        } else {
+                                            48.0
+                                        })
+                                    .max(60.0),
+                                ),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if self.title_search.query.is_empty() {
@@ -1422,7 +1450,10 @@ impl SajiloApp {
                                     .inner_margin(vec2(5.0, 2.0))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("⌘K").size(10.5).monospace().color(MUTED),
+                                            RichText::new(shortcut_search_chip())
+                                                .size(10.5)
+                                                .monospace()
+                                                .color(MUTED),
                                         );
                                     });
                             } else if ui
@@ -1433,6 +1464,7 @@ impl SajiloApp {
                                     .frame(false),
                                 )
                                 .on_hover_text("Clear search (Esc)")
+                                .pipe_name("Clear search (Esc)")
                                 .clicked()
                             {
                                 self.title_search.query.clear();
@@ -2071,9 +2103,7 @@ impl SajiloApp {
                     });
                 ui.add_space(6.0);
                 let hint = if looks_valid {
-                    RichText::new("Paste with ⌘V, then press Enter.")
-                        .size(12.0)
-                        .color(MUTED)
+                    RichText::new(shortcut_paste_hint()).size(12.0).color(MUTED)
                 } else {
                     RichText::new("That doesn't look like a magnet link or a torrent URL.")
                         .size(12.0)

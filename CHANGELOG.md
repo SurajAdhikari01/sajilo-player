@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Windows top-bar hover & shortcut chips:** show `Ctrl K` / `Ctrl+V` on
+  Windows and Linux instead of `⌘K` / `⌘V`, and give the clear-search `✕`
+  button an explicit accessibility label so hovering it doesn't expose a raw
+  icon glyph to `accesskit`.
 - **Windows ghost player controls:** `video.rs` now saves and restores OpenGL
   state around `mpv` rendering, disables `GL_SCISSOR_TEST` before clearing the
   FBO alpha channel, and calls `report_swap()` after rendering.
