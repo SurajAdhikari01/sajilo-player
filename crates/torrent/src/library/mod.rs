@@ -193,6 +193,15 @@ pub struct Settings {
     pub compact: bool,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
+    /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
+    #[serde(default)]
+    pub shader_preset: crate::player::ShaderPreset,
+    /// Smooth Motion (`video-sync=display-resample`) (`E3`).
+    #[serde(default)]
+    pub smooth_motion: bool,
+    /// Frame interpolation (`interpolation=yes`) when Smooth Motion is on (`E3`).
+    #[serde(default)]
+    pub smooth_motion_interpolation: bool,
     /// Play a muted clip in a card while the pointer rests on it.
     pub hover_previews: bool,
     /// Configured Live TV (IPTV) sources.
@@ -317,6 +326,9 @@ impl Default for Settings {
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,
+            shader_preset: crate::player::ShaderPreset::Off,
+            smooth_motion: false,
+            smooth_motion_interpolation: false,
             hover_previews: false,
             iptv_sources: Vec::new(),
             iptv_show_nsfw: false,

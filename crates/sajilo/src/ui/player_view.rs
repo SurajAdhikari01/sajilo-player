@@ -177,6 +177,8 @@ pub(super) struct Status {
     pub(super) speed: f64,
     /// A seek is still finding its spot (fetching it, for a torrent).
     seeking: bool,
+    /// HDR format of the video, for the badge.
+    hdr: torrent::player::HdrKind,
 }
 
 impl Status {
@@ -192,6 +194,7 @@ impl Status {
             waiting: state.paused_for_cache || !state.position_known,
             buffering_pct: state.buffering_pct,
             seeking: state.seeking,
+            hdr: state.hdr,
         }
     }
 }
@@ -602,6 +605,9 @@ fn full_controls(
     if round_button(ui, close, Icon::X, "Close video").clicked() {
         actions.push(PlayerAction::Close);
     }
+    if let Some(badge) = status.hdr.badge() {
+        hdr_badge(ui, pos2(close.left() - 10.0, close.center().y), badge);
+    }
 
     // Layout: a full-width seek bar, then a row of dark capsules: play on its own,
     // then volume and time on the left, and every other control grouped on the right.
@@ -969,6 +975,28 @@ const PLAY_GROUP: f32 = 136.0;
 
 /// A circular-arrow button with the jump length inside it, for jumping back or
 /// forward.
+/// A small outlined format badge (HDR, HLG, DV), right-aligned to `right_center`.
+fn hdr_badge(ui: &Ui, right_center: egui::Pos2, text: &str) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
+    let size = galley.size() + vec2(14.0, 6.0);
+    let rect = Rect::from_min_size(
+        pos2(right_center.x - size.x, right_center.y - size.y / 2.0),
+        size,
+    );
+    ui.painter()
+        .rect_filled(rect, 4.0, Color32::from_black_alpha(140));
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, Color32::from_white_alpha(170)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
 fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(tip), Sense::click())

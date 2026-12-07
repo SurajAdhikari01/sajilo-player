@@ -207,6 +207,24 @@ pub fn show(
                             theme::switch(ui, &mut draft.level_loudness);
                         });
                         divider(ui);
+                        row(ui, "Picture enhancement", "Sharp upscales with AMD FSR, Light sharpens with less GPU, Anime uses Anime4K for drawn shows.", |ui| {
+                            for preset in torrent::player::ShaderPreset::ALL {
+                                if theme::pill(ui, preset.label(), draft.shader_preset == preset).clicked() {
+                                    draft.shader_preset = preset;
+                                }
+                            }
+                        });
+                        divider(ui);
+                        row(ui, "Smooth motion", "Match the video to your screen's refresh rate so pans don't judder.", |ui| {
+                            theme::switch(ui, &mut draft.smooth_motion);
+                        });
+                        if draft.smooth_motion {
+                            divider(ui);
+                            row(ui, "Blend frames", "Interpolate between frames for even smoother motion. Uses more GPU.", |ui| {
+                                theme::switch(ui, &mut draft.smooth_motion_interpolation);
+                            });
+                        }
+                        divider(ui);
                         row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
                             theme::switch(ui, &mut draft.lan_streaming);
                         });

@@ -25,6 +25,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Picture enhancement (E1):** Settings → Playback offers Off / Sharp (AMD
+  FSR) / Light (AMD CAS) / Anime (Anime4K v4 Mode A). The shaders are the
+  unmodified upstream MIT/Unlicense files, applied live through mpv
+  `glsl-shaders`.
+- **HDR (E2):** HDR→SDR tone-mapping (`bt.2446a`, `hdr-compute-peak`,
+  perceptual gamut mapping), set best-effort so older libmpv still plays, and
+  an HDR / HLG / DV badge in the player's top bar.
+- **Smooth motion (E3):** `video-sync=display-resample`, with optional frame
+  blending (`interpolation`).
+
 - **Crash & rolling file logging:** panics now write a sanitized report with
   backtrace to `crash.log`, runtime logs rotate at ~5 MB in `sajilo.log`, and
   Settings → Advanced → About includes **Open log folder** and **Report crash on

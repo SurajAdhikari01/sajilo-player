@@ -425,6 +425,24 @@ impl Controller {
         }
     }
 
+    /// Applies the active MIT shader preset and Smooth Motion settings to `mpv`.
+    pub(super) fn apply_video_settings(&self) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        if let Err(e) =
+            player.set_shader_preset(self.library.settings.shader_preset, &self.shaders_dir)
+        {
+            tracing::warn!(error = format!("{e:#}"), "applying shader preset");
+        }
+        if let Err(e) = player.set_smooth_motion(
+            self.library.settings.smooth_motion,
+            self.library.settings.smooth_motion_interpolation,
+        ) {
+            tracing::warn!(error = format!("{e:#}"), "applying smooth motion");
+        }
+    }
+
     /// Gives the player the volume and mute saved last time.
     pub(super) fn apply_volume(&self) {
         let settings = &self.library.settings;

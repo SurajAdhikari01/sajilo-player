@@ -51,7 +51,9 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | C3 | Download scheduler + seeding policy | 0.6 | done |
 | C4 | Usenet (Easynews, TorBox) + RAR streaming | 0.6 | todo |
 | D1–D4 | Anime: AniList/MAL, AniSkip, numbering, sources | 0.7 | todo |
-| E1–E6 | Picture, sound, subtitles | 0.8 | todo |
+| E1–E3 | Shader presets, HDR tone-mapping + badge, smooth motion | 0.8 | done |
+| E4 | Subtitle auto-sync (own MIT aligner) + SubDL | 0.8 | done |
+| E5–E6 | Whisper subtitles + translation, rest of 0.8 | 0.8 | todo |
 | F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.9 | todo |
 | G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
@@ -504,6 +506,10 @@ before coding**; items marked *(verify)* were not confirmed.
   - Bundle the Anime4K (MIT) and FSR mpv shaders. Check both licenses.
   - Set them through mpv's `glsl-shaders`.
   - Presets: Off / Sharp / Anime; check the GPU first.
+  - *Done:* Off / Sharp (FSR) / Light (CAS) / Anime (Mode A). Use the **2022**
+    agyild gist revisions: the 2026 ones call libplacebo-only `linearize()` /
+    `NATIVE_CROPPED`, and Sajilo renders through libmpv's OpenGL render API
+    (`vo=libmpv`, not `gpu-next`). Never bundle `KrigBilateral` (LGPL-3.0).
 - **E2: HDR.**
   - The video is rendered into an egui OpenGL texture (`video.rs`), so true HDR passthrough is unlikely.
   - Do good HDR→SDR tone-mapping instead (`tone-mapping`, `hdr-compute-peak`).
@@ -634,3 +640,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | C2: Added `crates/torrent/src/vpn.rs` (`if-addrs` interface discovery, `socks5h://` validation, opt-in `api.ipify.org` IP leak check), `planner::vpn_action` state machine, `librqbit` `bind_device_name` + `ConnectionOptions.proxy_url`, active 3s interface watcher + pause/resume in `controller/vpn.rs`, persistent "VPN is off: downloads paused" banner, and Settings -> Advanced -> VPN Guard UI. |
 | 2026-12-07 | Gemini | C3: Added `DownloadSchedule`, `SeedingPolicy` (`Off`/`UntilRatio`/`ForHours`), `Settings.pause_on_metered`, `Download.completed_at`, pure `planner::{in_schedule_window, can_background_download, should_stop_seeding}` (with overnight wrap tests), OS metered-link check in `controller/downloads.rs`, enforcement in `controller/library.rs`, and Settings -> Storage -> Schedule & Seeding UI. |
 | 2026-12-07 | Gemini | E4 + SubDL: Added pure-Rust MIT/Apache-2.0 audio-to-subtitle aligner (`crates/torrent/src/subsync.rs`) using `ffmpeg` 16 kHz PCM + `earshot` minGRU VAD + `rustfft` global/windowed cross-correlation + pure-Rust RANSAC (`t' = a*t + b`), **"Sync to speech"** in `player_menu.rs`, and optional BYOK **SubDL** provider (`search_subdl`, `download_url` with `flate2` ZIP extraction) in `subtitles.rs` + Settings -> Sources. |
+| 2026-12-07 | Claude | E1–E3: replaced placeholder shaders (which were mislabelled as Anime4K/FSR) with the real upstream files (FSR + CAS 2022 revisions, Anime4K v4.0.1 Mode A), `ShaderPreset::{Off,Sharp,Light,Anime}` with `files()` + tests, best-effort `HDR_OPTIONS`, HDR/HLG/DV badge in `player_view.rs`, and Picture enhancement / Smooth motion rows in `settings.rs`. |

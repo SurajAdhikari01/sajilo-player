@@ -440,6 +440,15 @@ pub enum Command {
     CheckIpLeak,
     /// Align the active subtitle track to the video's speech (`earshot` + `rustfft`).
     SyncSubtitles,
+    /// Set the active MIT shader preset live (`E1`).
+    SetShaderPreset(crate::player::ShaderPreset),
+    /// Toggle Smooth Motion (`video-sync=display-resample` + optional interpolation) live (`E3`).
+    SetSmoothMotion {
+        /// Enable `display-resample`.
+        enabled: bool,
+        /// Enable frame interpolation (`interpolation=yes`).
+        interpolation: bool,
+    },
 }
 
 /// Transport action sent to an active DLNA renderer.

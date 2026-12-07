@@ -306,6 +306,7 @@ pub async fn run(
         last_cleanup: Instant::now(),
         last_revive: HashMap::new(),
         subtitles_dir: data_dir.join("subtitles"),
+        shaders_dir: data_dir.join("shaders"),
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
         file: FileState::default(),
@@ -580,6 +581,7 @@ struct Controller {
     lab_records: Vec<PlayRecord>,
     measurement: Option<(String, usize, Measurement)>,
     subtitles_dir: PathBuf,
+    shaders_dir: PathBuf,
     subtitle_search: SubtitleSearchView,
     last_publish: Instant,
     /// When the download cache was last trimmed to its size limit.
@@ -651,6 +653,7 @@ impl Controller {
             let _ = self.ensure_lan_server().await;
         }
         self.apply_subtitle_style();
+        self.apply_video_settings();
         if self.vpn_state == crate::planner::VpnState::PausedByVpn {
             self.vpn_paused_ids = self.engine.pause_all().await;
         }
@@ -827,9 +830,16 @@ impl Controller {
                     self.apply_loudness(settings.level_loudness);
                 }
                 let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
+                let video_changed = settings.shader_preset != self.library.settings.shader_preset
+                    || settings.smooth_motion != self.library.settings.smooth_motion
+                    || settings.smooth_motion_interpolation
+                        != self.library.settings.smooth_motion_interpolation;
                 self.library.settings = settings;
                 if restyle {
                     self.apply_subtitle_style();
+                }
+                if video_changed {
+                    self.apply_video_settings();
                 }
                 if key_changed {
                     self.discover = DiscoverView::default();
@@ -1161,6 +1171,20 @@ impl Controller {
             Command::RefreshNetworkInterfaces => self.refresh_network_interfaces(),
             Command::CheckIpLeak => self.start_ip_leak_check(),
             Command::SyncSubtitles => self.start_subsync(),
+            Command::SetShaderPreset(preset) => {
+                self.library.settings.shader_preset = preset;
+                self.dirty = true;
+                self.apply_video_settings();
+            }
+            Command::SetSmoothMotion {
+                enabled,
+                interpolation,
+            } => {
+                self.library.settings.smooth_motion = enabled;
+                self.library.settings.smooth_motion_interpolation = interpolation;
+                self.dirty = true;
+                self.apply_video_settings();
+            }
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
