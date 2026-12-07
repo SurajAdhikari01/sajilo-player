@@ -53,7 +53,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | D1–D4 | Anime: AniList/MAL, AniSkip, numbering, sources | 0.7 | todo |
 | E1–E6 | Picture, sound, subtitles | 0.8 | todo |
 | F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.9 | todo |
-| G1 | Phone handoff | 0.10 | todo |
+| G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
 | G3–G4 | Clips, 10-foot mode | 0.10 | todo |
 
@@ -627,3 +627,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | B2 & B3: Added `crates/torrent/src/trackers/{mod,trakt,simkl}.rs` (pure `merge_progress`, Trakt device OAuth + `/users/settings` limits + 420/429 handling + scrobble, Simkl PIN OAuth + mandatory `/sync/activities`-gated sync), `controller/trackers.rs`, and Settings -> Sources UI with QR code. |
 | 2026-12-07 | Gemini | B4: Added `crates/torrent/src/mdblist.rs` (aggregated ratings cached 7 days + custom Home lists), controller wiring in `catalog.rs`/`view.rs`, rating pills in `detail.rs`, and MDBList key + list manager in `settings.rs`. |
 | 2026-12-07 | Gemini | A8 & G2: Added `crates/torrent/src/sync_bundle.rs` (`.sajilo-backup` export/merge stripping secrets by default, client-side `ChaCha20-Poly1305` + `PBKDF2` encrypted GitHub Gist sync, and `mDNS` + `axum` 6-digit PIN LAN sync), `controller/backup.rs`, and Settings -> Advanced -> Backup & Sync UI. |
+| 2026-12-07 | Gemini | G1: Added a dedicated "Continue on phone" QR handoff button in `player_view.rs` passing `?t=<secs>` to `web_player.rs`, and auto-paused local `mpv` in `controller/cast.rs` when the phone starts playing. |

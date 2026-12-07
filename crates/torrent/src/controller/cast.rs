@@ -507,6 +507,11 @@ impl Controller {
             self.cast.duration_secs = update.duration_secs;
         }
         self.cast.paused = update.paused;
+        if !update.paused
+            && let Some(player) = &self.player
+        {
+            let _ = player.set_paused(true);
+        }
         self.record_cast_progress(update.position_secs, update.duration_secs);
     }
 

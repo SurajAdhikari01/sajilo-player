@@ -636,7 +636,7 @@ fn full_controls(
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        5.0 + list_slots,
+        6.0 + list_slots,
         4.0 + list_slots,
         &time_widths,
     );
@@ -762,7 +762,7 @@ fn full_controls(
     // Right group, laid out from the right edge: full screen, Settings, the
     // mini-player (folded into Settings when narrow), Audio & subtitles, cast,
     // then the episodes or channels.
-    let slots = if fit.fold { 4.0 } else { 5.0 } + list_slots;
+    let slots = if fit.fold { 4.0 } else { 6.0 } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -845,11 +845,42 @@ fn full_controls(
                 ui.data_mut(|d| d.insert_temp(cast_open_id, true));
                 actions.push(PlayerAction::DiscoverCastDevices);
             }
-            cast_menu(ui, video.cast, actions);
+            cast_menu(ui, video.cast, status.position, actions);
         });
     menu_settled(ui.ctx(), cast_shown.as_ref());
     if cast_shown.is_none() {
         ui.data_mut(|d| d.remove::<bool>(cast_open_id));
+    }
+
+    if !fit.fold {
+        let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
+        let phone_open_id = phone_btn.id.with("phone-open");
+        let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
+                if !was_open {
+                    ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                    actions.push(PlayerAction::DiscoverCastDevices);
+                }
+                if let Some(url) = &video.cast.watch_url {
+                    let handoff = phone_handoff_url(url, status.position);
+                    menu_card(ui, |ui| phone_card(ui, &handoff));
+                } else {
+                    menu_card(ui, |ui| {
+                        cast_status_row(
+                            ui,
+                            true,
+                            "Preparing phone handoff…",
+                            "Starting local stream on this Wi-Fi",
+                        );
+                    });
+                }
+            });
+        menu_settled(ui.ctx(), phone_shown.as_ref());
+        if phone_shown.is_none() {
+            ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+        }
     }
 
     if has_episodes {
@@ -1164,7 +1195,27 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
 /// Width of the episode list.
 const EPISODE_MENU_WIDTH: f32 = 400.0;
 
-fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Vec<PlayerAction>) {
+fn phone_handoff_url(base: &str, position_secs: f64) -> String {
+    if position_secs.is_finite() && position_secs >= 1.0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped positive playback seconds"
+        )]
+        let secs = position_secs.floor() as u64;
+        let sep = if base.contains('?') { '&' } else { '?' };
+        format!("{base}{sep}t={secs}")
+    } else {
+        base.to_owned()
+    }
+}
+
+fn cast_menu(
+    ui: &mut Ui,
+    cast: &torrent::controller::CastView,
+    position_secs: f64,
+    actions: &mut Vec<PlayerAction>,
+) {
     ui.spacing_mut().item_spacing.y = 2.0;
     if cast_header(ui, cast.discovering) {
         actions.push(PlayerAction::DiscoverCastDevices);
@@ -1205,9 +1256,10 @@ fn cast_menu(ui: &mut Ui, cast: &torrent::controller::CastView, actions: &mut Ve
         });
     }
     if let Some(url) = &cast.watch_url {
+        let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
-        menu_card(ui, |ui| phone_card(ui, url));
+        menu_card(ui, |ui| phone_card(ui, &handoff));
     }
 }
 

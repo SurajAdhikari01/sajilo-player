@@ -68,6 +68,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bundles (secrets stripped by default), sync client-side
   `ChaCha20-Poly1305`-encrypted backups to your own secret GitHub Gist, or pair
   devices on Wi-Fi with a 6-digit PIN in Settings → Advanced → Backup & Sync.
+- **Continue on phone QR handoff:** player bar now includes a **Continue on
+  phone** button with a `?t=<secs>` QR code pointing to the LAN web player,
+  and automatically pauses local `mpv` once playback starts on the phone.
 
 ## [0.3.0] - 2026-12-07
 
