@@ -25,7 +25,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 |---|---|---|---|
 | W0 | Crash log file for release builds (needed to diagnose W3) | 0.4.1 | done |
 | W1 | Windows: posters and thumbnails never load | 0.4.1 | done |
-| W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | todo |
+| W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | done |
 | W3 | Windows: hovering ✕ at top of Home/Library crashes | 0.4.1 | todo |
 | W4 | Windows CI job | 0.4.1 | todo |
 | A1 | Fix match UI + "Needs a match" list | 0.4 | todo (backend done) |
@@ -609,3 +609,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Claude Opus 5.5 | Wrote this handoff: inventory, architecture, Windows bug leads, specs for 0.4–0.11. Verified that alass is GPL-3.0; librqbit interface binding is unconfirmed. |
 | 2026-12-07 | Gemini | W0: Added `logging.rs` (panic hook -> `crash.log` with secret redaction, rolling 5 MB `sajilo.log`, Settings -> Advanced -> About buttons). |
 | 2026-12-07 | Gemini | W1: Fixed Windows artwork/thumbnail loading (added `webp` feature to `image`, switched `artwork.rs` to shared `reqwest::Client` on Tokio with `warn!` logging and remote-URL fallback on failure, Windows-safe `.part` rename, shared `artwork::file_uri` normalizing `file://C:/...` across `artwork.rs`, `player_view.rs`, and `title_page.rs`). |
+| 2026-12-07 | Gemini | W2: Wrapped `mpv` OpenGL rendering and FBO clears in `GlStateGuard` (FBO, viewport, scissor test/box, blend, active texture), disabled `GL_SCISSOR_TEST` before opaque alpha clear, and called `render.report_swap()`. Verified `player_view::show` early-returns on `video.floating` so controls never draw twice. |

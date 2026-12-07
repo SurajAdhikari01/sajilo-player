@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Windows ghost player controls:** `video.rs` now saves and restores OpenGL
+  state around `mpv` rendering, disables `GL_SCISSOR_TEST` before clearing the
+  FBO alpha channel, and calls `report_swap()` after rendering.
 - **Windows artwork & thumbnails:** enabled `webp` image decoding, switched
   artwork caching to `reqwest` on the Tokio runtime with remote-URL fallback on
   failure, made `.part` file replacement Windows-safe, and normalized local
