@@ -724,7 +724,8 @@ impl Controller {
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
                 let debrid_changed = settings.debrid_service
                     != self.library.settings.debrid_service
-                    || settings.debrid_token != self.library.settings.debrid_token;
+                    || settings.debrid_token != self.library.settings.debrid_token
+                    || settings.debrid_accounts != self.library.settings.debrid_accounts;
                 if settings.level_loudness != self.library.settings.level_loudness {
                     self.apply_loudness(settings.level_loudness);
                 }

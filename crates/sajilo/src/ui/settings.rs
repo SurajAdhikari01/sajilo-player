@@ -1852,6 +1852,8 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
             field(ui, &mut profile.prefer_words, "x265, HDR", false);
         },
     );
+    divider(ui);
+    rules_editor(ui, profile);
     if built_in {
         return false;
     }
@@ -1870,6 +1872,123 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
         },
     );
     delete
+}
+
+fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
+    use torrent::planner::Cond;
+
+    row(
+        ui,
+        "Deduplicate across add-ons",
+        "Merge identical torrents and streams found in multiple add-ons into one row.",
+        |ui| {
+            theme::switch(ui, &mut profile.rules.dedupe);
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Stream rules",
+        "Require or exclude streams matching these rules.",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut toggle_req = |label: &str, cond: Cond| {
+                    let on = profile.rules.require.contains(&cond);
+                    if theme::pill(ui, label, on).clicked() {
+                        if on {
+                            profile.rules.require.retain(|c| *c != cond);
+                        } else {
+                            profile.rules.require.push(cond);
+                        }
+                    }
+                };
+                toggle_req("Require HDR / DV", Cond::Hdr);
+                toggle_req("Require Cached", Cond::Cached);
+                toggle_req("Require 1080p+", Cond::MinResolution("1080p".to_owned()));
+
+                let cam = Cond::Regex("^(.*\\b(CAM|HDCAM|TS|TELESYNC)\\b.*)$".to_owned());
+                let exc_cam = profile.rules.exclude.contains(&cam);
+                if theme::pill(ui, "Exclude CAM / TS", exc_cam).clicked() {
+                    if exc_cam {
+                        profile.rules.exclude.retain(|c| *c != cam);
+                    } else {
+                        profile.rules.exclude.push(cam);
+                    }
+                }
+            });
+        },
+    );
+    egui::CollapsingHeader::new("Advanced (Regex rules)")
+        .id_salt(("profile-regex", &profile.id))
+        .show(ui, |ui| {
+            let pat_id = egui::Id::NULL.with(("profile-regex-input", &profile.id));
+            let mut pat = ui.data_mut(|d| d.get_temp::<String>(pat_id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                sized_field(ui, &mut pat, "Case-insensitive regex…", false, 240.0);
+                let has_pat = !pat.trim().is_empty();
+                if theme::Btn::new("Require", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(has_pat)
+                    .show(ui)
+                    .clicked()
+                {
+                    profile
+                        .rules
+                        .require
+                        .push(Cond::Regex(pat.trim().to_owned()));
+                    pat.clear();
+                }
+                if theme::Btn::new("Exclude", theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .enabled(has_pat)
+                    .show(ui)
+                    .clicked()
+                {
+                    profile
+                        .rules
+                        .exclude
+                        .push(Cond::Regex(pat.trim().to_owned()));
+                    pat.clear();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(pat_id, pat));
+            let mut drop_req = None;
+            for (idx, cond) in profile.rules.require.iter().enumerate() {
+                if let Cond::Regex(p) = cond {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Require /{p}/"))
+                                .size(12.0)
+                                .color(GOOD),
+                        );
+                        if step_button(ui, Icon::X, true).clicked() {
+                            drop_req = Some(idx);
+                        }
+                    });
+                }
+            }
+            if let Some(idx) = drop_req {
+                profile.rules.require.remove(idx);
+            }
+            let mut drop_exc = None;
+            for (idx, cond) in profile.rules.exclude.iter().enumerate() {
+                if let Cond::Regex(p) = cond {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Exclude /{p}/"))
+                                .size(12.0)
+                                .color(theme::WARN),
+                        );
+                        if step_button(ui, Icon::X, true).clicked() {
+                            drop_exc = Some(idx);
+                        }
+                    });
+                }
+            }
+            if let Some(idx) = drop_exc {
+                profile.rules.exclude.remove(idx);
+            }
+        });
 }
 
 fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -2274,6 +2393,59 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
             service.token_page(),
         );
     });
+    if !draft.debrid_token.trim().is_empty() {
+        // Keep `debrid_accounts[0]` synced with the primary account, and allow adding
+        // backup accounts for automatic failover.
+        if draft.debrid_accounts.is_empty() {
+            draft.debrid_accounts.push(torrent::library::DebridAccount {
+                service,
+                token: draft.debrid_token.clone(),
+            });
+        } else {
+            draft.debrid_accounts[0].service = service;
+            draft.debrid_accounts[0]
+                .token
+                .clone_from(&draft.debrid_token);
+        }
+        let mut remove_idx = None;
+        for (idx, account) in draft.debrid_accounts.iter_mut().enumerate().skip(1) {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Backup #{idx}"))
+                        .size(12.5)
+                        .color(MUTED),
+                );
+                egui::ComboBox::from_id_salt(("debrid-backup-svc", idx))
+                    .selected_text(account.service.name())
+                    .show_ui(ui, |ui| {
+                        for svc in Service::ALL {
+                            ui.selectable_value(&mut account.service, svc, svc.name());
+                        }
+                    });
+                sized_field(ui, &mut account.token, "Backup API token", true, 220.0);
+                if step_button(ui, Icon::X, true).clicked() {
+                    remove_idx = Some(idx);
+                }
+            });
+        }
+        if let Some(idx) = remove_idx {
+            draft.debrid_accounts.remove(idx);
+        }
+        ui.add_space(6.0);
+        if theme::Btn::new(
+            &icons::with_label(Icon::Plus, "Add backup debrid account"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui)
+        .clicked()
+        {
+            draft
+                .debrid_accounts
+                .push(torrent::library::DebridAccount::default());
+        }
+    }
     ui.add_space(12.0);
 }
 

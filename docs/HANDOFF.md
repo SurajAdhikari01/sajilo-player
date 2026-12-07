@@ -46,7 +46,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | B6 | Spoiler shield | 0.5 | todo |
 | B7 | "Previously on" card | 0.5 | todo |
 | B8 | Discord presence | 0.5 | todo |
-| C1 | Stream rules engine | 0.6 | todo |
+| C1 | Stream rules engine | 0.6 | done |
 | C2 | VPN guard | 0.6 | todo |
 | C3 | Download scheduler + seeding policy | 0.6 | todo |
 | C4 | Usenet (Easynews, TorBox) + RAR streaming | 0.6 | todo |
@@ -616,3 +616,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | A1: Added "Fix match" pill and TMDB search modal in `ui/detail.rs` (with debounced `SearchTitles` and `pending_open` redirect after `FixMatch`), plus `Shelf::NeedsMatch` and a "Needs a match" filter chip in `ui/library.rs`. |
 | 2026-12-07 | Gemini | A6: Added `crates/torrent/src/stremio_import.rs` (Stremio login + `addonCollectionGet` + `datastoreGet`, IMDb->TMDB mapping, `Progress::merge`, immediate `authKey` drop, plus exported JSON URLs), controller commands/snapshot status, and UI in `welcome.rs` and `settings.rs`. |
 | 2026-12-07 | Gemini | A7: Added `Library.bytes_freed`, `Settings.min_free_gb`, `planner::has_free_space` guard in `controller/library.rs`, Home storage meter strip in `ui/home.rs`, and `min_free_gb` / "Free up space now" in `ui/settings.rs`. |
+| 2026-12-07 | Gemini | C1: Added `Settings.debrid_accounts` with automatic multi-debrid failover in `controller/debrid.rs`, extended `QualityProfile` with `Rules { require, exclude, prefer, dedupe }` and 4 presets (`Best quality`, `Balanced`, `Small and fast`, `Data saver`), added `streams::dedupe` and `Candidate.why_won`, "Top pick" tooltip in `stream_picker.rs`, and rules/backup-debrid UI in `settings.rs`. |

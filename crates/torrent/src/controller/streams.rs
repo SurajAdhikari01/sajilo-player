@@ -245,20 +245,26 @@ impl Controller {
                     binge_group: None,
                     rejected: None,
                     blocked: None,
+                    why_won: None,
                 })
             })
             .collect()
     }
 
     /// Sorts `candidates` for `video_key` of title `title_id` by the title's
-    /// quality profile, with its blocked releases last.
+    /// quality profile, deduplicating when `rules.dedupe` is enabled, with
+    /// blocked releases last.
     pub(super) fn rank_streams(
         &self,
         title_id: &str,
         video_key: &str,
-        candidates: &mut [crate::streams::Candidate],
+        candidates: &mut Vec<crate::streams::Candidate>,
     ) {
-        crate::streams::rank(candidates, &self.library.profile_for(title_id));
+        let profile = self.library.profile_for(title_id);
+        if profile.rules.dedupe {
+            crate::streams::dedupe(candidates);
+        }
+        crate::streams::rank(candidates, &profile);
         crate::streams::mark_blocked(candidates, |c| {
             self.library
                 .blocked(title_id, video_key, &c.key())

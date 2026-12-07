@@ -25,7 +25,7 @@ use regex::Regex;
 use crate::addon::Stream;
 use crate::indexer::{self, Category, Query, SearchResult, aggregate};
 use crate::library::TitleKind;
-use crate::planner::{QualityProfile, Release, Score};
+use crate::planner::{Cond, QualityProfile, Release, Score, SortKey, explain_winner};
 use crate::title::parse_release_name;
 
 /// How long add-ons and indexers get to answer.
@@ -140,6 +140,8 @@ pub struct Candidate {
     /// Why the release is blocked for this video (it stalled, or the viewer
     /// blocked it); set by [`mark_blocked`]. Auto-Play and failover pass it over.
     pub blocked: Option<String>,
+    /// Plain-English explanation of why this stream won first place, set by [`rank`].
+    pub why_won: Option<String>,
 }
 
 impl Candidate {
@@ -319,6 +321,7 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 binge_group: stream.behavior_hints.binge_group,
                 rejected: None,
                 blocked: None,
+                why_won: None,
             })
         })
         .collect()
@@ -645,6 +648,7 @@ pub fn from_indexers(results: Vec<SearchResult>, target: &Target) -> Vec<Candida
                 binge_group: None,
                 rejected: None,
                 blocked: None,
+                why_won: None,
             })
         })
         .collect()
@@ -732,28 +736,138 @@ pub fn merge(candidates: Vec<Candidate>) -> Vec<Candidate> {
     merged
 }
 
+/// Deduplicates identical releases across add-ons and indexers by `infohash`
+/// (or `(size, normalized_title)` for HTTP streams), merging `sources`.
+pub fn dedupe(candidates: &mut Vec<Candidate>) {
+    let mut out: Vec<Candidate> = Vec::with_capacity(candidates.len());
+    for candidate in candidates.drain(..) {
+        let key_hash = candidate.infohash().map(str::to_ascii_lowercase);
+        let key_http = if key_hash.is_none() {
+            Some((candidate.size, candidate.title.trim().to_ascii_lowercase()))
+        } else {
+            None
+        };
+        if let Some(existing) = out.iter_mut().find(|existing| {
+            key_hash.as_ref().map_or_else(
+                || {
+                    key_http.as_ref().is_some_and(|(sz, name)| {
+                        existing.infohash().is_none()
+                            && existing.size == *sz
+                            && existing.title.trim().eq_ignore_ascii_case(name)
+                    })
+                },
+                |h| {
+                    existing
+                        .infohash()
+                        .is_some_and(|eh| eh.eq_ignore_ascii_case(h))
+                },
+            )
+        }) {
+            for src in candidate.sources {
+                if !existing.sources.contains(&src) {
+                    existing.sources.push(src);
+                }
+            }
+            existing.from_addon |= candidate.from_addon;
+            existing.from_indexer |= candidate.from_indexer;
+            existing.local |= candidate.local;
+            if existing.seeders.is_none() {
+                existing.seeders = candidate.seeders;
+            }
+            if existing.size.is_none() {
+                existing.size = candidate.size;
+            }
+        } else {
+            out.push(candidate);
+        }
+    }
+    *candidates = out;
+}
+
 /// Marks what `profile` rejects and sorts the candidates best first.
 ///
-/// The order is: downloaded already, then what the profile accepts, by its score (resolution, then preferred words),
-/// then seeders (direct links count as well seeded), then single episodes over
-/// packs, then smaller files. Copies already downloaded are never rejected.
+/// The order is: downloaded already, then what the profile accepts, by its score
+/// (and any `profile.rules.prefer` keys), then seeders (direct links count as
+/// well seeded), then single episodes over packs, then smaller files. Copies
+/// already downloaded are never rejected.
 pub fn rank(candidates: &mut [Candidate], profile: &QualityProfile) {
     for c in candidates.iter_mut() {
         c.rejected = verdict(c, profile).err();
+        c.why_won = None;
     }
     candidates.sort_by_cached_key(|c| {
         let (seeders, pack) = match &c.source {
             Source::Http { .. } => (u32::MAX, false),
             Source::Torrent { season_pack, .. } => (c.seeders.unwrap_or(0), *season_pack),
         };
+        let score = verdict(c, profile).ok();
+        let pref = prefer_key(c, profile, score);
         (
             std::cmp::Reverse(c.local),
-            std::cmp::Reverse(verdict(c, profile).ok()),
+            std::cmp::Reverse(score.is_some()),
+            std::cmp::Reverse(pref),
+            std::cmp::Reverse(score),
             std::cmp::Reverse(seeders.min(1000) / 10),
             pack,
             c.size.unwrap_or(u64::MAX),
         )
     });
+    if let Some(winner) = candidates
+        .iter_mut()
+        .find(|c| c.rejected.is_none() && c.blocked.is_none())
+    {
+        let cached = is_cached(winner);
+        let season_pack = matches!(
+            winner.source,
+            Source::Torrent {
+                season_pack: true,
+                ..
+            }
+        );
+        let release = Release {
+            name: &winner.title,
+            quality: winner.quality.as_deref(),
+            size: winner.size,
+            seeders: winner.seeders,
+            season_pack,
+        };
+        winner.why_won = Some(explain_winner(&release, cached, profile));
+    }
+}
+
+const fn is_cached(c: &Candidate) -> bool {
+    c.local || matches!(c.source, Source::Http { .. })
+}
+
+fn prefer_key(c: &Candidate, profile: &QualityProfile, score: Option<Score>) -> [u64; 8] {
+    let mut keys = [0_u64; 8];
+    if score.is_none() || profile.rules.prefer.is_empty() {
+        return keys;
+    }
+    let cached = is_cached(c);
+    let release = Release {
+        name: &c.title,
+        quality: c.quality.as_deref(),
+        size: c.size,
+        seeders: c.seeders,
+        season_pack: false,
+    };
+    for (slot, key) in keys.iter_mut().zip(profile.rules.prefer.iter()) {
+        *slot = match key {
+            SortKey::Cached => u64::from(cached),
+            SortKey::Resolution => score.map_or(0, |s| s.resolution as u64),
+            SortKey::Hdr => u64::from(Cond::Hdr.matches(&release, cached)),
+            SortKey::Size => u64::MAX - c.size.unwrap_or(u64::MAX),
+            SortKey::Seeders => match &c.source {
+                Source::Http { .. } => u64::from(u32::MAX),
+                Source::Torrent { .. } => u64::from(c.seeders.unwrap_or(0)),
+            },
+            SortKey::Codec => score.map_or(0, |s| s.preferred as u64),
+            SortKey::Language => u64::from(!release_languages(&c.title, "").is_empty()),
+            SortKey::Addon => u64::from(c.from_addon),
+        };
+    }
+    keys
 }
 
 /// What `profile` makes of `c`; a copy already downloaded always passes.
@@ -765,14 +879,18 @@ fn verdict(c: &Candidate, profile: &QualityProfile) -> Result<Score, String> {
             ..
         }
     );
+    let cached = is_cached(c);
     profile
-        .assess(&Release {
-            name: &c.title,
-            quality: c.quality.as_deref(),
-            size: c.size,
-            seeders: c.seeders,
-            season_pack,
-        })
+        .assess_with_cached(
+            &Release {
+                name: &c.title,
+                quality: c.quality.as_deref(),
+                size: c.size,
+                seeders: c.seeders,
+                season_pack,
+            },
+            cached,
+        )
         .or_else(|why| {
             if c.local {
                 Ok(Score::default())
@@ -1210,6 +1328,7 @@ mod tests {
             binge_group: None,
             rejected: None,
             blocked: None,
+            why_won: None,
         };
         let profile = QualityProfile {
             resolutions: vec!["1080p".to_owned(), "720p".to_owned()],
@@ -1273,8 +1392,55 @@ mod tests {
             binge_group: None,
             rejected: None,
             blocked: None,
+            why_won: None,
         };
         assert_eq!(c.plain_summary(), "4K HDR · 5.4 GB · Fast · Add-on");
+    }
+
+    #[test]
+    fn dedupes_across_addons_and_explains_winner() {
+        let mut a = Candidate {
+            title: "Movie.2024.1080p.HDR.x265".to_owned(),
+            detail: String::new(),
+            sources: vec!["Addon A".to_owned()],
+            source: Source::Torrent {
+                infohash: Some("deadbeef".to_owned()),
+                link: "magnet:?xt=urn:btih:deadbeef".to_owned(),
+                file_idx: None,
+                trackers: Vec::new(),
+                season_pack: false,
+            },
+            quality: Some("1080p".to_owned()),
+            size: Some(2_400_000_000),
+            seeders: Some(80),
+            local: false,
+            from_addon: true,
+            from_indexer: false,
+            binge_group: None,
+            rejected: None,
+            blocked: None,
+            why_won: None,
+        };
+        let mut b = a.clone();
+        b.sources = vec!["Addon B".to_owned()];
+        let mut list = vec![a.clone(), b];
+        dedupe(&mut list);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].sources, vec!["Addon A", "Addon B"]);
+
+        let mut profile = QualityProfile::best_4k_hdr();
+        profile.rules.require.push(Cond::Hdr);
+        a.title = "Movie.2024.1080p.SDR.x264".to_owned();
+        let mut ranked = vec![a, list.remove(0)];
+        rank(&mut ranked, &profile);
+        assert!(ranked[0].rejected.is_none());
+        assert!(
+            ranked[0]
+                .why_won
+                .as_deref()
+                .is_some_and(|w| w.contains("HDR"))
+        );
+        assert!(ranked[1].rejected.is_some());
     }
 
     #[test]

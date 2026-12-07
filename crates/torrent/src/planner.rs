@@ -569,6 +569,154 @@ pub fn due_reminders<'a>(reminders: &[(&'a str, Option<i64>)], today: i64) -> Ve
         .collect()
 }
 
+/// A condition in a profile's stream rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cond {
+    /// Minimum resolution (`2160p`, `1080p`, `720p`, `480p`).
+    MinResolution(String),
+    /// Maximum resolution (`2160p`, `1080p`, `720p`, `480p`).
+    MaxResolution(String),
+    /// Release must be HDR or Dolby Vision.
+    Hdr,
+    /// Release name contains codec (`x265`, `AV1`, `x264`).
+    Codec(String),
+    /// Release name contains audio tag (`Atmos`, `DTS`, `5.1`, `7.1`).
+    Audio(String),
+    /// Release name contains language tag.
+    Language(String),
+    /// Minimum size in MB.
+    MinSizeMb(u64),
+    /// Maximum size in MB.
+    MaxSizeMb(u64),
+    /// Release group name.
+    ReleaseGroup(String),
+    /// Cached / instant-play (HTTP, debrid, or already downloaded).
+    Cached,
+    /// Minimum torrent seeders.
+    MinSeeders(u32),
+    /// Case-insensitive regex on the release name.
+    Regex(String),
+}
+
+impl Cond {
+    /// Plain-English label for UI chips and rejection reasons.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::MinResolution(r) => format!("Resolution ≥ {r}"),
+            Self::MaxResolution(r) => format!("Resolution ≤ {r}"),
+            Self::Hdr => "HDR / DV".to_owned(),
+            Self::Codec(c) => format!("Codec {c}"),
+            Self::Audio(a) => format!("Audio {a}"),
+            Self::Language(l) => format!("Language {l}"),
+            Self::MinSizeMb(mb) => format!("Size ≥ {mb} MB"),
+            Self::MaxSizeMb(mb) => format!("Size ≤ {mb} MB"),
+            Self::ReleaseGroup(g) => format!("Group {g}"),
+            Self::Cached => "Cached / instant".to_owned(),
+            Self::MinSeeders(n) => format!("Seeders ≥ {n}"),
+            Self::Regex(pat) => format!("Matches /{pat}/"),
+        }
+    }
+
+    /// Whether `release` (and `cached` status) satisfies this condition.
+    #[must_use]
+    pub fn matches(&self, release: &Release<'_>, cached: bool) -> bool {
+        let tokens = words(release.name);
+        match self {
+            Self::MinResolution(min) => {
+                let Some(got) = release.quality.and_then(cond_resolution_rank) else {
+                    return false;
+                };
+                cond_resolution_rank(min).is_some_and(|req| got >= req)
+            }
+            Self::MaxResolution(max) => {
+                let Some(got) = release.quality.and_then(cond_resolution_rank) else {
+                    return true;
+                };
+                cond_resolution_rank(max).is_some_and(|cap| got <= cap)
+            }
+            Self::Hdr => ["hdr", "hdr10", "hdr10+", "dv", "dolby"]
+                .iter()
+                .any(|w| contains_words(&tokens, w)),
+            Self::Codec(c) => contains_words(&tokens, c),
+            Self::Audio(a) => contains_words(&tokens, a),
+            Self::Language(l) => contains_words(&tokens, l),
+            Self::MinSizeMb(mb) => {
+                release.season_pack
+                    || release
+                        .size
+                        .is_none_or(|b| b >= mb.saturating_mul(1024 * 1024))
+            }
+            Self::MaxSizeMb(mb) => {
+                release.season_pack
+                    || release
+                        .size
+                        .is_none_or(|b| b <= mb.saturating_mul(1024 * 1024))
+            }
+            Self::ReleaseGroup(g) => contains_words(&tokens, g),
+            Self::Cached => cached,
+            Self::MinSeeders(n) => release.seeders.is_none_or(|s| s >= *n),
+            Self::Regex(pat) => regex::RegexBuilder::new(pat)
+                .case_insensitive(true)
+                .build()
+                .is_ok_and(|re| re.is_match(release.name)),
+        }
+    }
+}
+
+/// Ordered tie-breaker keys for stream ranking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortKey {
+    /// Cached / instant streams first.
+    Cached,
+    /// Higher profile-preferred resolution first.
+    Resolution,
+    /// HDR / Dolby Vision first.
+    Hdr,
+    /// Smaller file size first.
+    Size,
+    /// More seeders first.
+    Seeders,
+    /// Preferred codec / release words first.
+    Codec,
+    /// Preferred language first.
+    Language,
+    /// Add-on streams before raw indexers.
+    Addon,
+}
+
+/// Declarative stream rules extending a [`QualityProfile`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    /// Conditions every accepted stream must satisfy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require: Vec<Cond>,
+    /// Conditions that immediately reject a stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<Cond>,
+    /// Ordered preference keys for ranking accepted streams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefer: Vec<SortKey>,
+    /// Deduplicate identical releases across add-ons and indexers.
+    #[serde(default)]
+    pub dedupe: bool,
+}
+
+fn cond_resolution_rank(res: &str) -> Option<u8> {
+    if res.eq_ignore_ascii_case("2160p") || res.eq_ignore_ascii_case("4k") {
+        Some(4)
+    } else if res.eq_ignore_ascii_case("1080p") {
+        Some(3)
+    } else if res.eq_ignore_ascii_case("720p") {
+        Some(2)
+    } else if res.eq_ignore_ascii_case("480p") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 /// The id of the built-in profile, used when a title has none of its own.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -599,6 +747,9 @@ pub struct QualityProfile {
     /// Words that put a release first among those of the same resolution, comma
     /// separated: codecs, HDR, release groups (`x265, HDR, NTb`).
     pub prefer_words: String,
+    /// Declarative stream rules (require, exclude, prefer, dedupe).
+    #[serde(default)]
+    pub rules: Rules,
 }
 
 impl Default for QualityProfile {
@@ -615,56 +766,97 @@ impl Default for QualityProfile {
             min_seeders: 0,
             reject_words: String::new(),
             prefer_words: String::new(),
+            rules: Rules::default(),
         }
     }
 }
 
 impl QualityProfile {
-    /// Built-in "Balanced 1080p" preset.
+    /// Built-in "Balanced" preset.
     #[must_use]
     pub fn balanced_1080p() -> Self {
         Self {
             id: "balanced-1080p".to_owned(),
-            name: "Balanced 1080p".to_owned(),
+            name: "Balanced".to_owned(),
             resolutions: ["1080p", "720p", "2160p"].map(str::to_owned).to_vec(),
             max_size_mb: 8_000,
             reject_words: "CAM, TS, HDCAM".to_owned(),
+            rules: Rules {
+                prefer: vec![SortKey::Cached, SortKey::Resolution, SortKey::Seeders],
+                dedupe: true,
+                ..Rules::default()
+            },
             ..Self::default()
         }
     }
 
-    /// Built-in "Best 4K HDR" preset.
+    /// Built-in "Best quality" preset.
     #[must_use]
     pub fn best_4k_hdr() -> Self {
         Self {
             id: "best-4k-hdr".to_owned(),
-            name: "Best 4K HDR".to_owned(),
+            name: "Best quality".to_owned(),
             resolutions: ["2160p", "1080p", "720p"].map(str::to_owned).to_vec(),
             prefer_words: "HDR, DV, Atmos, x265".to_owned(),
             reject_words: "CAM, TS, HDCAM".to_owned(),
+            rules: Rules {
+                prefer: vec![
+                    SortKey::Resolution,
+                    SortKey::Hdr,
+                    SortKey::Codec,
+                    SortKey::Seeders,
+                ],
+                dedupe: true,
+                ..Rules::default()
+            },
             ..Self::default()
         }
     }
 
-    /// Built-in "Data Saver 720p" preset.
+    /// Built-in "Small and fast" preset.
+    #[must_use]
+    pub fn small_and_fast() -> Self {
+        Self {
+            id: "small-and-fast".to_owned(),
+            name: "Small and fast".to_owned(),
+            resolutions: ["1080p", "720p", "480p"].map(str::to_owned).to_vec(),
+            max_size_mb: 4_000,
+            reject_words: "CAM, TS, HDCAM, REMUX".to_owned(),
+            prefer_words: "x265, HEVC".to_owned(),
+            rules: Rules {
+                prefer: vec![SortKey::Cached, SortKey::Size, SortKey::Seeders],
+                dedupe: true,
+                ..Rules::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Built-in "Data saver" preset.
     #[must_use]
     pub fn data_saver_720p() -> Self {
         Self {
             id: "data-saver-720p".to_owned(),
-            name: "Data Saver 720p".to_owned(),
+            name: "Data saver".to_owned(),
             resolutions: ["720p", "480p", "1080p"].map(str::to_owned).to_vec(),
             max_size_mb: 2_500,
             reject_words: "CAM, TS, HDCAM, REMUX".to_owned(),
+            rules: Rules {
+                prefer: vec![SortKey::Size, SortKey::Cached, SortKey::Seeders],
+                dedupe: true,
+                ..Rules::default()
+            },
             ..Self::default()
         }
     }
 
-    /// The three built-in plain-English presets.
+    /// The four built-in plain-English presets.
     #[must_use]
-    pub fn presets() -> [Self; 3] {
+    pub fn presets() -> [Self; 4] {
         [
-            Self::balanced_1080p(),
             Self::best_4k_hdr(),
+            Self::balanced_1080p(),
+            Self::small_and_fast(),
             Self::data_saver_720p(),
         ]
     }
@@ -736,6 +928,15 @@ impl QualityProfile {
     /// # Errors
     /// The reason, when the profile rejects it.
     pub fn assess(&self, release: &Release<'_>) -> Result<Score, String> {
+        self.assess_with_cached(release, true)
+    }
+
+    /// Accepts `release` (knowing whether it is `cached`) with its score, or
+    /// rejects it with a plain-English reason.
+    ///
+    /// # Errors
+    /// The reason, when the profile or its [`Rules`] rejects it.
+    pub fn assess_with_cached(&self, release: &Release<'_>, cached: bool) -> Result<Score, String> {
         let listed = release.quality.and_then(|q| {
             self.resolutions
                 .iter()
@@ -768,12 +969,54 @@ impl QualityProfile {
                 self.min_seeders
             ));
         }
+        for cond in &self.rules.require {
+            if !cond.matches(release, cached) {
+                return Err(format!("Missing rule: {}", cond.label()));
+            }
+        }
+        for cond in &self.rules.exclude {
+            if cond.matches(release, cached) {
+                return Err(format!("Excluded: {}", cond.label()));
+            }
+        }
         Ok(Score {
             resolution: listed.map_or(0, |i| self.resolutions.len() - i),
             preferred: word_list(&self.prefer_words)
                 .filter(|w| contains_words(&tokens, w))
                 .count(),
         })
+    }
+}
+
+/// Plain-English explanation of why the winning release was picked first.
+#[must_use]
+pub fn explain_winner(release: &Release<'_>, cached: bool, profile: &QualityProfile) -> String {
+    let mut reasons = Vec::new();
+    if cached {
+        reasons.push("cached / instant".to_owned());
+    }
+    if let Some(q) = release.quality {
+        reasons.push(q.to_owned());
+    }
+    if Cond::Hdr.matches(release, cached) {
+        reasons.push("HDR".to_owned());
+    }
+    if let Some(size) = release.size {
+        #[expect(clippy::cast_precision_loss, reason = "display-only GB formatting")]
+        let gb = size as f64 / 1_000_000_000.0;
+        if gb >= 1.0 {
+            reasons.push(format!("{gb:.1} GB"));
+        } else {
+            reasons.push(format!("{} MB", size / 1_000_000));
+        }
+    }
+    if let Some(seeders) = release.seeders {
+        reasons.push(format!("{seeders} seeders"));
+    }
+    if reasons.is_empty() {
+        format!("Best match for “{}”", profile.name)
+    } else {
+        format!("Won for “{}”: {}", profile.name, reasons.join(" · "))
     }
 }
 

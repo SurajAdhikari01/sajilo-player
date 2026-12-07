@@ -9,25 +9,34 @@ use super::view::LoadingPhase;
 use super::{CatalogReply, Controller};
 
 impl Controller {
-    /// The service and token, when the viewer set both.
-    fn debrid(&self) -> Option<(Service, String)> {
-        let settings = &self.library.settings;
-        let token = settings.debrid_token.trim();
-        settings
-            .debrid_service
-            .filter(|_| !token.is_empty())
-            .map(|s| (s, token.to_owned()))
+    /// Ordered `(Service, token)` pairs, with legacy single-account fallback.
+    fn debrid_accounts(&self) -> Vec<(Service, String)> {
+        self.library
+            .settings
+            .active_debrid_accounts()
+            .into_iter()
+            .map(|a| (a.service, a.token))
+            .collect()
     }
 
-    /// Asks the debrid service for `candidate` while P2P starts on it too; the
-    /// answer comes back as [`CatalogReply::Debrid`].
+    /// The primary service and token, when at least one account is configured.
+    fn debrid(&self) -> Option<(Service, String)> {
+        self.debrid_accounts().into_iter().next()
+    }
+
+    /// Asks configured debrid accounts in order for `candidate` while P2P starts
+    /// on it too, failing over automatically if an account errors; the answer
+    /// comes back as [`CatalogReply::Debrid`].
     pub(super) fn spawn_debrid(
         &self,
         race_id: u64,
         candidate: &Candidate,
         video_key: &str,
     ) -> Option<tokio::task::AbortHandle> {
-        let (service, token) = self.debrid()?;
+        let accounts = self.debrid_accounts();
+        if accounts.is_empty() {
+            return None;
+        }
         let Source::Torrent {
             infohash,
             link,
@@ -44,8 +53,30 @@ impl Controller {
         let tx = self.catalog_tx.clone();
         Some(
             tokio::spawn(async move {
-                let result =
-                    debrid::resolve(service, &token, &magnet, &hash, file_idx, &video_key).await;
+                let mut last_err = None;
+                let mut resolved = None;
+                for (service, token) in &accounts {
+                    match debrid::resolve(*service, token, &magnet, &hash, file_idx, &video_key)
+                        .await
+                    {
+                        Ok(res) => {
+                            resolved = Some(Ok(res));
+                            break;
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                service = service.name(),
+                                error = %err,
+                                "debrid resolve failed; trying next account"
+                            );
+                            last_err = Some(err);
+                        }
+                    }
+                }
+                let result = resolved.unwrap_or_else(|| {
+                    Err(last_err
+                        .unwrap_or_else(|| anyhow::anyhow!("no debrid accounts configured")))
+                });
                 let _closed_receiver_is_fine = tx
                     .send(CatalogReply::Debrid {
                         race_id,
@@ -199,13 +230,11 @@ impl Controller {
             return;
         }
         self.dirty = true;
-        let tokens = self.library.settings.debrid_token.trim().to_owned();
-        let current = self.library.settings.debrid_service;
+        let accounts = self.debrid_accounts();
         tokio::spawn(async move {
             for added in old {
-                // Only the service signed in now can be asked.
-                if Some(added.service) == current
-                    && let Err(e) = debrid::remove(added.service, &tokens, &added.id).await
+                if let Some((_, token)) = accounts.iter().find(|(s, _)| *s == added.service)
+                    && let Err(e) = debrid::remove(added.service, token, &added.id).await
                 {
                     tracing::debug!(error = format!("{e:#}"), "taking a release out of debrid");
                 }

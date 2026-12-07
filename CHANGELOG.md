@@ -42,6 +42,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (used space, total GB saved by deleting watched episodes, and free disk
   space), and Settings → Storage adds a **Keep free on disk** guard to pause
   background downloads before disk space gets low.
+- **Stream rules engine & multi-debrid failover:** Quality profiles now support
+  declarative `require`, `exclude`, `prefer`, and cross-addon deduplication
+  rules, 4 built-in presets, a **Top pick** tooltip explaining why a stream won
+  in the stream picker, and backup debrid accounts with automatic failover.
 
 ## [0.3.0] - 2026-12-07
 

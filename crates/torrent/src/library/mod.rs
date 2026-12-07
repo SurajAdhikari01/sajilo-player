@@ -33,6 +33,25 @@ use crate::metadata::Metadata;
 /// The format version this build writes.
 pub const VERSION: u32 = 2;
 
+/// One configured debrid account for automatic stream resolution and failover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebridAccount {
+    /// Debrid provider (`Real-Debrid`, `AllDebrid`, `Premiumize`, `TorBox`).
+    pub service: crate::debrid::Service,
+    /// API token for [`Self::service`].
+    pub token: String,
+}
+
+impl Default for DebridAccount {
+    fn default() -> Self {
+        Self {
+            service: crate::debrid::Service::RealDebrid,
+            token: String::new(),
+        }
+    }
+}
+
 /// User-adjustable behaviour.
 #[expect(
     clippy::struct_excessive_bools,
@@ -81,6 +100,9 @@ pub struct Settings {
     pub debrid_service: Option<crate::debrid::Service>,
     /// The viewer's API token for [`Self::debrid_service`].
     pub debrid_token: String,
+    /// Ordered list of debrid accounts tried in turn for automatic failover.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debrid_accounts: Vec<DebridAccount>,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
@@ -198,6 +220,7 @@ impl Default for Settings {
             opensubtitles_api_key: String::new(),
             debrid_service: None,
             debrid_token: String::new(),
+            debrid_accounts: Vec::new(),
             check_updates: true,
             indexers: Vec::new(),
             folders: Vec::new(),
@@ -228,6 +251,31 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Ordered debrid accounts with non-empty tokens, falling back to the legacy
+    /// single `debrid_service` / `debrid_token` fields when `debrid_accounts` is empty.
+    #[must_use]
+    pub fn active_debrid_accounts(&self) -> Vec<DebridAccount> {
+        let mut out: Vec<DebridAccount> = self
+            .debrid_accounts
+            .iter()
+            .filter(|a| !a.token.trim().is_empty())
+            .map(|a| DebridAccount {
+                service: a.service,
+                token: a.token.trim().to_owned(),
+            })
+            .collect();
+        if out.is_empty()
+            && let Some(service) = self.debrid_service
+            && !self.debrid_token.trim().is_empty()
+        {
+            out.push(DebridAccount {
+                service,
+                token: self.debrid_token.trim().to_owned(),
+            });
+        }
+        out
+    }
+
     /// The quality profile `id`, else the default one (built in when missing).
     #[must_use]
     pub fn profile(&self, id: Option<&str>) -> crate::planner::QualityProfile {
