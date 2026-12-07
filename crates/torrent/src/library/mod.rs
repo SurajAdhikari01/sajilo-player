@@ -265,6 +265,49 @@ pub struct Progress {
     pub duration_secs: f64,
     /// When it was last played, in seconds since the Unix epoch; 0 if never.
     pub last_watched_at: u64,
+    /// Subtitle timing and audio sync set while watching it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<SyncOffsets>,
+}
+
+/// Subtitle timing and audio sync, in seconds (mpv's `sub-delay` and
+/// `audio-delay`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncOffsets {
+    /// Positive shows subtitles later.
+    pub subtitle: f64,
+    /// Positive plays the sound later.
+    pub audio: f64,
+}
+
+/// The offsets last set for a title, and the release (download) they were set
+/// in: other episodes of the same release usually need the same.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReleaseSync {
+    /// The download's id.
+    pub source: String,
+    /// The offsets.
+    pub offsets: SyncOffsets,
+}
+
+/// The offsets to start a video with: its own if it has any, else the title's
+/// last ones when they were set in the same release (`source`), else none.
+#[must_use]
+pub fn sync_for(
+    progress: Option<&Progress>,
+    release: Option<&ReleaseSync>,
+    source: Option<&str>,
+) -> SyncOffsets {
+    progress
+        .and_then(|p| p.sync)
+        .or_else(|| {
+            release
+                .filter(|r| source.is_some_and(|s| s == r.source))
+                .map(|r| r.offsets)
+        })
+        .unwrap_or_default()
 }
 
 impl Progress {
@@ -372,6 +415,9 @@ pub struct Title {
     /// Intro, recap and credits times looked up online, by video key.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub skip_segments: BTreeMap<String, crate::skipdb::Segments>,
+    /// The subtitle timing and audio sync last set, for the rest of its release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_sync: Option<ReleaseSync>,
 }
 
 impl Title {
@@ -1003,6 +1049,41 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_offsets_come_from_the_video_then_the_same_release() {
+        let own = Progress {
+            sync: Some(SyncOffsets {
+                subtitle: 1.5,
+                audio: 0.0,
+            }),
+            ..Progress::default()
+        };
+        let release = ReleaseSync {
+            source: "abc".to_owned(),
+            offsets: SyncOffsets {
+                subtitle: -0.4,
+                audio: 0.2,
+            },
+        };
+        assert_eq!(
+            sync_for(Some(&own), Some(&release), Some("abc")).subtitle,
+            1.5
+        );
+        let fresh = Progress::default();
+        assert_eq!(
+            sync_for(Some(&fresh), Some(&release), Some("abc")),
+            release.offsets
+        );
+        assert_eq!(sync_for(None, Some(&release), Some("abc")), release.offsets);
+        // Another release, or a direct stream, starts at zero.
+        assert_eq!(
+            sync_for(None, Some(&release), Some("xyz")),
+            SyncOffsets::default()
+        );
+        assert_eq!(sync_for(None, Some(&release), None), SyncOffsets::default());
+        assert_eq!(sync_for(None, None, Some("abc")), SyncOffsets::default());
+    }
 
     #[test]
     fn downloads_move_in_the_queue_and_old_files_load() {

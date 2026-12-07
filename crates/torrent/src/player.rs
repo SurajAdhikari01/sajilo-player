@@ -41,6 +41,10 @@ pub enum PlayerEvent {
     Tracks(Vec<Track>),
     /// The file's chapters became known.
     Chapters(Vec<Chapter>),
+    /// Subtitle timing changed, in seconds.
+    SubtitleDelay(f64),
+    /// Audio sync changed, in seconds.
+    AudioDelay(f64),
 }
 
 /// A chapter of the file.
@@ -674,6 +678,8 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     // Node properties arrive as JSON when observed as strings.
     ("track-list", Format::String, 6),
     ("chapter-list", Format::String, 7),
+    ("sub-delay", Format::Double, 8),
+    ("audio-delay", Format::Double, 9),
 ];
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
@@ -860,6 +866,19 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("setting loudness leveling: {e}"))
     }
 
+    /// Sets subtitle timing and audio sync.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects a property.
+    pub fn set_sync(&self, subtitle: f64, audio: f64) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("sub-delay", subtitle)
+            .map_err(|e| anyhow::anyhow!("setting subtitle timing: {e}"))?;
+        self.mpv
+            .set_property("audio-delay", audio)
+            .map_err(|e| anyhow::anyhow!("setting audio sync: {e}"))
+    }
+
     /// Sets the volume (0–130) and mute.
     ///
     /// # Errors
@@ -964,6 +983,8 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
             ("chapter-list", PropertyData::Str(json)) => {
                 Some(PlayerEvent::Chapters(parse_chapters(json)))
             }
+            ("sub-delay", PropertyData::Double(secs)) => Some(PlayerEvent::SubtitleDelay(*secs)),
+            ("audio-delay", PropertyData::Double(secs)) => Some(PlayerEvent::AudioDelay(*secs)),
             _ => None,
         },
         _ => None,
@@ -997,6 +1018,14 @@ mod tests {
             Some(PlayerEvent::Buffering { stalled: true })
         );
         assert_eq!(map_event(&change("time-pos", PropertyData::None)), None);
+        assert_eq!(
+            map_event(&change("sub-delay", PropertyData::Double(-0.5))),
+            Some(PlayerEvent::SubtitleDelay(-0.5))
+        );
+        assert_eq!(
+            map_event(&change("audio-delay", PropertyData::Double(0.2))),
+            Some(PlayerEvent::AudioDelay(0.2))
+        );
     }
 
     #[test]

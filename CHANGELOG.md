@@ -32,6 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Second subtitle:** show two subtitle languages at once, one at the top and
   one at the bottom (Audio & subtitles → Second subtitle). Each title remembers
   it for its next episodes, like the first track.
+- **Remembered sync:** subtitle timing and audio sync are kept for each video,
+  and carry on to the other episodes of the same release. Other videos start
+  at zero instead of inheriting the last video's offsets.
 
 ## [0.2.0] - 2026-12-06
 

@@ -136,6 +136,14 @@ impl Controller {
                 self.file.chapters = chapters;
                 return Ok(());
             }
+            PlayerEvent::SubtitleDelay(secs) => {
+                self.on_sync(|s| &mut s.subtitle, secs);
+                return Ok(());
+            }
+            PlayerEvent::AudioDelay(secs) => {
+                self.on_sync(|s| &mut s.audio, secs);
+                return Ok(());
+            }
             PlayerEvent::Duration { secs } => {
                 self.file.duration = secs;
                 event
@@ -181,7 +189,10 @@ impl Controller {
                     }
                 }
             }
-            PlayerEvent::Tracks(_) | PlayerEvent::Chapters(_) => {}
+            PlayerEvent::Tracks(_)
+            | PlayerEvent::Chapters(_)
+            | PlayerEvent::SubtitleDelay(_)
+            | PlayerEvent::AudioDelay(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
                 let crossed =
@@ -387,6 +398,7 @@ impl Controller {
             return;
         }
         self.file.settled = true;
+        self.apply_sync();
         // Tracks of every kind are in now, so it's clear whether subtitles are missing.
         self.fetch_missing_subtitles();
         self.fetch_skip_segments();

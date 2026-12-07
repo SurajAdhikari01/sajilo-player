@@ -113,7 +113,7 @@ pub fn settings_menu(
             menu_card(ui, |ui| adjust_delay(ui, mpv, "audio-delay", "Sound"));
             hint(
                 ui,
-                "Move the sound if voices and lips don't match. Resets for each video.",
+                "Move the sound if voices and lips don't match. Kept for this video and the rest of its release.",
             );
         }
         Page::Sleep => {
@@ -218,7 +218,10 @@ pub fn subtitles_menu(
                 go(ui, id, Page::Main);
             }
             menu_card(ui, |ui| adjust_delay(ui, mpv, "sub-delay", "Subtitles"));
-            hint(ui, "Z shows them earlier, X later. Resets for each video.");
+            hint(
+                ui,
+                "Z shows them earlier, X later. Kept for this video and the rest of its release.",
+            );
         }
         Page::SubtitleStyle => {
             if header(ui, "Subtitle style", true) {

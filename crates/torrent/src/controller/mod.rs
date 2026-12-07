@@ -20,6 +20,7 @@ mod prewarm;
 mod race;
 mod skip;
 mod streams;
+mod sync;
 mod view;
 
 use std::collections::{HashMap, HashSet, VecDeque};
