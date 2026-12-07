@@ -2349,6 +2349,56 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
         d.insert_temp(pass_id, password);
     });
     ui.add_space(10.0);
+    row(
+        ui,
+        "WebDAV / network shares",
+        "SMB or NFS shares mounted by your OS already work as local folders above. Add a WebDAV URL below to stream directly over HTTPS.",
+        |_| {},
+    );
+    let wd_url_id = egui::Id::NULL.with("wd-url");
+    let wd_user_id = egui::Id::NULL.with("wd-user");
+    let wd_pass_id = egui::Id::NULL.with("wd-pass");
+    let mut wd_url = ui.data_mut(|d| d.get_temp::<String>(wd_url_id).unwrap_or_default());
+    let mut wd_user = ui.data_mut(|d| d.get_temp::<String>(wd_user_id).unwrap_or_default());
+    let mut wd_pass = ui.data_mut(|d| d.get_temp::<String>(wd_pass_id).unwrap_or_default());
+    for share in &draft.webdav_shares {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icons::with_label(Icon::FolderOpen, &share.name))
+                    .size(13.0)
+                    .color(theme::TEXT),
+            );
+            ui.label(RichText::new(&share.url).size(12.0).color(MUTED));
+            if step_button(ui, Icon::X, true).clicked() {
+                actions.push(Action::Send(Command::RemoveWebDavShare(share.id.clone())));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        sized_field(ui, &mut wd_url, "https://nas.local/media", false, 220.0);
+        sized_field(ui, &mut wd_user, "Username (optional)", false, 130.0);
+        sized_field(ui, &mut wd_pass, "Password", true, 120.0);
+        if theme::Btn::new("Add WebDAV", theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .enabled(!snap.servers_busy && !wd_url.trim().is_empty())
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::AddWebDavShare {
+                name: String::new(),
+                url: wd_url.trim().to_owned(),
+                username: wd_user.trim().to_owned(),
+                password: std::mem::take(&mut wd_pass),
+            }));
+            wd_url.clear();
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(wd_url_id, wd_url);
+        d.insert_temp(wd_user_id, wd_user);
+        d.insert_temp(wd_pass_id, wd_pass);
+    });
+    ui.add_space(10.0);
 }
 
 fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {

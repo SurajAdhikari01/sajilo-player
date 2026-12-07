@@ -916,6 +916,13 @@ impl Controller {
             } => self.add_media_server(kind, url, username, password),
             Command::RemoveMediaServer(id) => self.remove_media_server(&id),
             Command::SyncMediaServers => self.sync_media_servers(),
+            Command::AddWebDavShare {
+                name,
+                url,
+                username,
+                password,
+            } => self.add_webdav_share(&name, &url, &username, password),
+            Command::RemoveWebDavShare(id) => self.remove_webdav_share(&id),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {

@@ -106,6 +106,9 @@ pub struct Settings {
     /// Connected Jellyfin / Emby media servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<crate::mediaserver::MediaServer>,
+    /// Configured `WebDAV` network shares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webdav_shares: Vec<crate::webdav::WebDavShare>,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
@@ -225,6 +228,7 @@ impl Default for Settings {
             debrid_token: String::new(),
             debrid_accounts: Vec::new(),
             servers: Vec::new(),
+            webdav_shares: Vec::new(),
             check_updates: true,
             indexers: Vec::new(),
             folders: Vec::new(),

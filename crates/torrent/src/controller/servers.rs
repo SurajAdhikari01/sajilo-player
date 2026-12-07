@@ -56,6 +56,52 @@ impl Controller {
         self.dirty = true;
     }
 
+    pub(super) fn add_webdav_share(
+        &mut self,
+        name: &str,
+        url: &str,
+        username: &str,
+        password: String,
+    ) {
+        if self.servers_busy {
+            return;
+        }
+        let clean_url = url.trim().trim_end_matches('/').to_owned();
+        let share = crate::webdav::WebDavShare {
+            id: format!("webdav:{clean_url}"),
+            name: if name.trim().is_empty() {
+                clean_url.clone()
+            } else {
+                name.trim().to_owned()
+            },
+            url: clean_url,
+            username: username.trim().to_owned(),
+            password,
+        };
+        self.library
+            .settings
+            .webdav_shares
+            .retain(|s| s.id != share.id);
+        self.library.settings.webdav_shares.push(share.clone());
+        self.dirty = true;
+        self.servers_busy = true;
+        self.servers_message = Some(format!("Scanning {}…", share.name));
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let res = sync_webdav(&share).await;
+            let _ = tx.send(CatalogReply::MediaServerSync(res)).await;
+        });
+    }
+
+    pub(super) fn remove_webdav_share(&mut self, id: &str) {
+        self.library.settings.webdav_shares.retain(|s| s.id != id);
+        self.library
+            .files
+            .retain(|f| f.server_id.as_deref() != Some(id));
+        self.servers_message = None;
+        self.dirty = true;
+    }
+
     pub(super) fn sync_media_servers(&mut self) {
         if self.servers_busy || self.library.settings.servers.is_empty() {
             return;
@@ -203,4 +249,65 @@ async fn sync_one(server: &MediaServer, include_server: bool) -> anyhow::Result<
         files,
         titles,
     })
+}
+
+async fn sync_webdav(share: &crate::webdav::WebDavShare) -> anyhow::Result<ServerSyncOutcome> {
+    let videos = crate::webdav::list_videos(share).await?;
+    let found: Vec<crate::local::Found> = videos
+        .iter()
+        .map(|(path, size, _)| crate::local::Found {
+            relative: path.to_string_lossy().into_owned(),
+            size: *size,
+        })
+        .collect();
+    let url_by_rel: std::collections::HashMap<String, String> = videos
+        .into_iter()
+        .map(|(path, _, url)| (path.to_string_lossy().into_owned(), url))
+        .collect();
+    let groups = crate::local::group(crate::local::FolderKind::Mixed, &found);
+    let mut files = Vec::new();
+    let mut titles = Vec::new();
+    for group in groups {
+        let title_id = format!("folder:{}:{}", group.kind.tmdb(), slug_of(&group.name));
+        for (key, rel, size) in group.videos {
+            if let Some(url) = url_by_rel.get(&rel) {
+                files.push(LocalFile {
+                    root: PathBuf::from(&share.id),
+                    path: PathBuf::from(&rel),
+                    location: Some(Location::Url(url.clone())),
+                    server_id: Some(share.id.clone()),
+                    item_id: None,
+                    title_id: title_id.clone(),
+                    key,
+                    size,
+                });
+            }
+        }
+        titles.push(ServerSyncTitle {
+            id: title_id,
+            kind: group.kind,
+            name: group.name,
+            imdb_id: group.imdb_id,
+            progress: Vec::new(),
+        });
+    }
+    Ok(ServerSyncOutcome {
+        server: None,
+        files,
+        titles,
+    })
+}
+
+fn slug_of(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned()
 }

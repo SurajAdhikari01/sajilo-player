@@ -49,6 +49,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Jellyfin & Emby media servers:** connect Jellyfin or Emby servers in
   Settings → Sources to sync titles and watch state and direct-play streams
   alongside local files.
+- **WebDAV & network shares:** connect WebDAV shares in Settings → Sources
+  (`PROPFIND` listing and direct HTTPS streaming), alongside OS-mounted SMB/NFS
+  folders.
 
 ## [0.3.0] - 2026-12-07
 

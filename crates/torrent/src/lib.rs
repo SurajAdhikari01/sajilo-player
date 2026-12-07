@@ -41,4 +41,5 @@ pub mod subtitles;
 pub mod title;
 pub mod torznab_server;
 pub mod update;
+pub mod webdav;
 pub mod webseed;

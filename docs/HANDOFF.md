@@ -31,7 +31,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A1 | Fix match UI + "Needs a match" list | 0.4 | done |
 | A2 | Jellyfin / Emby servers | 0.4 | done |
 | A3 | Plex server | 0.4 | todo |
-| A4 | WebDAV / network shares | 0.4 | todo |
+| A4 | WebDAV / network shares | 0.4 | done |
 | A5 | One library: source badges, filter, best copy | 0.4 | todo |
 | A6 | Switch from Stremio (import addons, library, progress) | 0.4 | done |
 | A7 | Storage meter on Home + "keep X GB free" | 0.4 | done |
@@ -618,3 +618,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | A7: Added `Library.bytes_freed`, `Settings.min_free_gb`, `planner::has_free_space` guard in `controller/library.rs`, Home storage meter strip in `ui/home.rs`, and `min_free_gb` / "Free up space now" in `ui/settings.rs`. |
 | 2026-12-07 | Gemini | C1: Added `Settings.debrid_accounts` with automatic multi-debrid failover in `controller/debrid.rs`, extended `QualityProfile` with `Rules { require, exclude, prefer, dedupe }` and 4 presets (`Best quality`, `Balanced`, `Small and fast`, `Data saver`), added `streams::dedupe` and `Candidate.why_won`, "Top pick" tooltip in `stream_picker.rs`, and rules/backup-debrid UI in `settings.rs`. |
 | 2026-12-07 | Gemini | A2: Added `crates/torrent/src/mediaserver/{mod,jellyfin}.rs` (auth, library/episode listing, TMDB `ProviderIds` mapping, ticks conversion, direct play URLs), generalized `LocalFile` with `Location::{Path, Url}`, added `controller/servers.rs` and Media servers UI in `settings.rs`. |
+| 2026-12-07 | Gemini | A4: Added `crates/torrent/src/webdav.rs` (`PROPFIND` XML parser via `quick-xml`, authenticated direct-play URLs), `Settings.webdav_shares`, `controller/servers.rs` sync, and WebDAV UI in `settings.rs`. |

@@ -190,6 +190,19 @@ pub enum Command {
     RemoveMediaServer(String),
     /// Re-sync all connected media servers now.
     SyncMediaServers,
+    /// Connect and sync a `WebDAV` network share.
+    AddWebDavShare {
+        /// Display name.
+        name: String,
+        /// Base `WebDAV` URL.
+        url: String,
+        /// Optional username.
+        username: String,
+        /// Optional password.
+        password: String,
+    },
+    /// Remove a `WebDAV` share by id.
+    RemoveWebDavShare(String),
     /// Play one of the viewer's own files.
     PlayFile {
         /// Title id.
