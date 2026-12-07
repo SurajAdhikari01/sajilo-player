@@ -389,6 +389,7 @@ impl Controller {
         self.file.settled = true;
         // Tracks of every kind are in now, so it's clear whether subtitles are missing.
         self.fetch_missing_subtitles();
+        self.fetch_skip_segments();
         let Some(title) = self
             .playing_title_id()
             .and_then(|id| self.library.title(&id))

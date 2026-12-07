@@ -30,6 +30,7 @@ pub mod library;
 pub mod metadata;
 pub mod planner;
 pub mod player;
+pub mod skipdb;
 pub mod stream_server;
 pub mod streams;
 pub mod subtitles;

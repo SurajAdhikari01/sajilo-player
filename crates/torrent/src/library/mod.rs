@@ -123,6 +123,11 @@ pub struct Settings {
     /// How many downloads transfer at once, first in the Downloads queue
     /// first; 0 for all of them.
     pub downloads_at_once: usize,
+    /// Look up intro, recap and credits times online (`IntroDB`) for files
+    /// whose chapters don't mark them.
+    pub skip_lookup: bool,
+    /// Skip intros and recaps without asking; otherwise a Skip button shows.
+    pub auto_skip: bool,
 }
 
 /// Which screen video full screen fills.
@@ -196,6 +201,8 @@ impl Default for Settings {
             fullscreen_screen: FullscreenScreen::Current,
             still_there_after: 3,
             downloads_at_once: 0,
+            skip_lookup: true,
+            auto_skip: false,
         }
     }
 }
@@ -358,6 +365,9 @@ pub struct Title {
     /// whose chapters don't say. Used for each episode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intro_marker: Option<(f64, f64)>,
+    /// Intro, recap and credits times looked up online, by video key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skip_segments: BTreeMap<String, crate::skipdb::Segments>,
 }
 
 impl Title {

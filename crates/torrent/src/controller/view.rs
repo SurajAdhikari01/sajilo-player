@@ -1187,8 +1187,12 @@ impl Controller {
                 self.addon_shelves.clone()
             },
             now_playing_direct: self.playing_direct.clone(),
-            marks: crate::player::marks(&self.file.chapters, self.file.duration)
-                .with_marker(intro_marker, self.file.duration),
+            marks: crate::skipdb::merge(
+                crate::player::marks(&self.file.chapters, self.file.duration)
+                    .with_marker(intro_marker, self.file.duration),
+                self.playing_segments().as_ref(),
+                self.file.duration,
+            ),
             intro_marker,
             private_session: self.private.is_some(),
             lab,

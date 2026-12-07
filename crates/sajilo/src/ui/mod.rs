@@ -3267,6 +3267,7 @@ impl SajiloApp {
                                 wheel_volume: snap.settings.wheel_volume,
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
+                                auto_skip: snap.settings.auto_skip,
                                 transfer: playing_transfer,
                             });
                             watch_view::show(
@@ -3310,6 +3311,7 @@ impl SajiloApp {
                             wheel_volume: snap.settings.wheel_volume,
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
+                            auto_skip: snap.settings.auto_skip,
                             transfer: playing_transfer,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
@@ -3407,6 +3409,7 @@ impl SajiloApp {
                                             wheel_volume: snap.settings.wheel_volume,
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
+                                            auto_skip: snap.settings.auto_skip,
                                             transfer: playing_transfer,
                                         });
                                     title_page::show(
@@ -3469,6 +3472,7 @@ impl SajiloApp {
                 wheel_volume: snap.settings.wheel_volume,
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,
+                auto_skip: snap.settings.auto_skip,
                 transfer: playing_transfer,
             };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))

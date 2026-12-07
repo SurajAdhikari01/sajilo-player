@@ -121,6 +121,14 @@ pub fn show(
                             theme::switch(ui, &mut draft.autoplay_next);
                         });
                         divider(ui);
+                        row(ui, "Look up intros online", "Find intro, recap and credits times on IntroDB, a free community database, for files that don't mark them. Sends the episode's IMDb id.", |ui| {
+                            theme::switch(ui, &mut draft.skip_lookup);
+                        });
+                        divider(ui);
+                        row(ui, "Skip intros automatically", "Jump past intros and recaps without waiting for a click. Off shows a Skip button instead.", |ui| {
+                            theme::switch(ui, &mut draft.auto_skip);
+                        });
+                        divider(ui);
                         row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
                             let mut episodes = draft.still_there_after as usize;
                             stepper(ui, &mut episodes, 0, 10);

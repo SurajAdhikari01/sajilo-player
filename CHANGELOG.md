@@ -17,6 +17,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Audio sync (audio delay) in Settings, and 0.25× speed.
+- **Skip intro for most episodes:** when a file's chapters don't mark the
+  intro, recap or credits, Sajilo looks them up on
+  [IntroDB](https://introdb.app) by IMDb id and episode. The file's chapters
+  and your own intro marker still come first, and times that don't fit the
+  file are ignored. Answers are cached for 30 days. You can turn this off with
+  Settings → Playback → "Look up intros online".
+- "Skip intros automatically" (off by default) jumps past intros and recaps
+  without a click.
 
 ## [0.2.0] - 2026-12-06
 

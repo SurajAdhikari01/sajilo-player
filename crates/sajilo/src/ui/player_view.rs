@@ -109,6 +109,8 @@ pub struct VideoFrame<'a> {
     pub sleep: super::sleep::SleepTimer,
     /// The viewer's own intro marker for this title.
     pub intro_marker: Option<(f64, f64)>,
+    /// Skip intros and recaps without waiting for a click.
+    pub auto_skip: bool,
     /// How the playing torrent is doing, for Stats for nerds.
     pub transfer: Option<super::stats::Transfer>,
 }
@@ -309,6 +311,12 @@ pub fn show(
     }
     if !compact && video.has_next && !video.moving {
         next_episode_prompt(ui, rect, video.marks, &status, opacity, &mut actions);
+    }
+    if video.auto_skip
+        && !video.moving
+        && let Some(end) = auto_skip_target(video.marks, status.position)
+    {
+        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
     if !compact && !video.moving {
         ui.ctx().data_mut(|d| {
@@ -2152,6 +2160,23 @@ fn skip_target(marks: torrent::player::Marks, position: f64) -> Option<f64> {
 }
 
 /// A "Skip intro" or "Skip recap" button while that part plays.
+/// How far into a recap or intro playback may be for it to be skipped by
+/// itself: starting in the middle of one (resuming, seeking back) leaves the
+/// Skip button instead.
+const AUTO_SKIP_WINDOW: f64 = 2.0;
+
+/// Where to jump when skipping automatically: the end of the recap or intro
+/// that playback has just entered.
+fn auto_skip_target(marks: torrent::player::Marks, position: f64) -> Option<f64> {
+    [marks.recap, marks.intro]
+        .into_iter()
+        .flatten()
+        .find(|(start, end)| {
+            position >= *start && position < start + AUTO_SKIP_WINDOW && position < end - 1.0
+        })
+        .map(|(_, end)| end)
+}
+
 fn skip_prompt(
     ui: &Ui,
     rect: Rect,
@@ -3130,6 +3155,24 @@ fn ends_at(remaining: f64, speed: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_by_itself_only_when_entering_an_intro_or_recap() {
+        let marks = torrent::player::Marks {
+            intro: Some((60.0, 120.0)),
+            recap: Some((0.0, 30.0)),
+            credits: None,
+        };
+        assert_eq!(auto_skip_target(marks, 0.2), Some(30.0));
+        assert_eq!(auto_skip_target(marks, 60.5), Some(120.0));
+        // Resumed or sought into the middle: the button is left to the viewer.
+        assert_eq!(auto_skip_target(marks, 90.0), None);
+        assert_eq!(auto_skip_target(marks, 45.0), None);
+        assert_eq!(
+            auto_skip_target(torrent::player::Marks::default(), 1.0),
+            None
+        );
+    }
 
     fn track(lang: &str, title: &str, external: bool) -> Track {
         Track {
