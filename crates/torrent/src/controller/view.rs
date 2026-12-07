@@ -175,6 +175,21 @@ pub enum Command {
     },
     /// Import add-ons from an exported Stremio JSON list of `transportUrl`s.
     ImportStremioAddonsJson(String),
+    /// Connect and sync a Jellyfin or Emby media server.
+    AddMediaServer {
+        /// Server kind (`Jellyfin` or `Emby`).
+        kind: crate::mediaserver::ServerKind,
+        /// Base URL (`https://media.example.com`).
+        url: String,
+        /// Username (used once to authenticate; never stored).
+        username: String,
+        /// Password (used once to authenticate; never stored).
+        password: String,
+    },
+    /// Disconnect and remove a media server by id.
+    RemoveMediaServer(String),
+    /// Re-sync all connected media servers now.
+    SyncMediaServers,
     /// Play one of the viewer's own files.
     PlayFile {
         /// Title id.
@@ -994,6 +1009,10 @@ pub struct Snapshot {
     pub scanning: bool,
     /// One-click Stremio migration status.
     pub stremio_import: StremioImportView,
+    /// True while connecting or syncing a media server.
+    pub servers_busy: bool,
+    /// Status message from the last media server connect/sync.
+    pub servers_message: Option<String>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1364,6 +1383,8 @@ impl Controller {
             active_profile,
             loading_state: self.loading_snapshot(),
             stremio_import: self.stremio_import.clone(),
+            servers_busy: self.servers_busy,
+            servers_message: self.servers_message.clone(),
         });
     }
 

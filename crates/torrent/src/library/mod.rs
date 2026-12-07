@@ -103,6 +103,9 @@ pub struct Settings {
     /// Ordered list of debrid accounts tried in turn for automatic failover.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub debrid_accounts: Vec<DebridAccount>,
+    /// Connected Jellyfin / Emby media servers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<crate::mediaserver::MediaServer>,
     /// Look for a new version on start and offer to install it.
     pub check_updates: bool,
     /// The viewer's own indexers for the Search page. None by default.
@@ -221,6 +224,7 @@ impl Default for Settings {
             debrid_service: None,
             debrid_token: String::new(),
             debrid_accounts: Vec::new(),
+            servers: Vec::new(),
             check_updates: true,
             indexers: Vec::new(),
             folders: Vec::new(),
@@ -739,20 +743,48 @@ pub struct Library {
     pub files: Vec<LocalFile>,
 }
 
-/// One of the viewer's own video files, indexed from a folder. Sajilo never
-/// changes or deletes it.
+/// Where a [`LocalFile`] lives: on disk or on a media server / `WebDAV` share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Location {
+    /// A file on the local filesystem.
+    Path(std::path::PathBuf),
+    /// A direct-play HTTP(S) URL.
+    Url(String),
+}
+
+/// One of the viewer's own video files, indexed from a folder or media server.
+/// Sajilo never changes or deletes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalFile {
     /// The folder from Settings it was found in.
     pub root: std::path::PathBuf,
-    /// Where it is.
+    /// Where it is (local path).
     pub path: std::path::PathBuf,
+    /// Generalized location (`Path` or `Url`), overriding `path` when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    /// Media server id if this file came from a Jellyfin/Emby/WebDAV source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    /// Media server item id for progress sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
     /// The title it belongs to.
     pub title_id: String,
     /// Its video key (`1:2`, `movie`).
     pub key: String,
     /// Size in bytes.
     pub size: u64,
+}
+
+impl LocalFile {
+    /// Returns the file's location (`Path` or `Url`).
+    #[must_use]
+    pub fn location(&self) -> Location {
+        self.location
+            .clone()
+            .unwrap_or_else(|| Location::Path(self.path.clone()))
+    }
 }
 
 /// A release Sajilo added to the viewer's debrid account.

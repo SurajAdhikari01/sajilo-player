@@ -122,6 +122,9 @@ impl Controller {
                     self.library.files.push(LocalFile {
                         root: folder.path.clone(),
                         path: folder.path.join(relative),
+                        location: None,
+                        server_id: None,
+                        item_id: None,
                         title_id: id.clone(),
                         key: key.clone(),
                         size: *size,
@@ -361,16 +364,26 @@ impl Controller {
         else {
             anyhow::bail!("that video isn't in your folders any more");
         };
-        if !file.path.exists() {
-            anyhow::bail!(
-                "can't reach {}; is the drive or share connected?",
-                file.root.display()
-            );
+        match file.location() {
+            crate::library::Location::Path(path) => {
+                if !path.exists() {
+                    anyhow::bail!(
+                        "can't reach {}; is the drive or share connected?",
+                        file.root.display()
+                    );
+                }
+                let Some(title) = self.library.title(title_id).cloned() else {
+                    anyhow::bail!("that title isn't in the library");
+                };
+                self.load_direct(&title, key, &path.to_string_lossy())
+            }
+            crate::library::Location::Url(url) => {
+                let Some(title) = self.library.title(title_id).cloned() else {
+                    anyhow::bail!("that title isn't in the library");
+                };
+                self.load_direct(&title, key, &url)
+            }
         }
-        let Some(title) = self.library.title(title_id).cloned() else {
-            anyhow::bail!("that title isn't in the library");
-        };
-        self.load_direct(&title, key, &file.path.to_string_lossy())
     }
 
     /// Whether a title has a file of `key` in the viewer's folders.

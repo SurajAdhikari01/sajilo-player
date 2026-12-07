@@ -20,6 +20,7 @@ mod local;
 mod playback;
 mod prewarm;
 mod race;
+mod servers;
 mod shuffle;
 mod skip;
 mod streams;
@@ -95,6 +96,7 @@ enum CatalogReply {
     },
     AddonTested(String, Result<String, String>),
     StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
+    MediaServerSync(anyhow::Result<servers::ServerSyncOutcome>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
     /// the search's number, and what it found.
     Streams(String, String, u64, crate::streams::Found),
@@ -310,6 +312,8 @@ pub async fn run(
         addon_message: None,
         addon_tests: HashMap::new(),
         stremio_import: StremioImportView::default(),
+        servers_busy: false,
+        servers_message: None,
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
@@ -445,6 +449,8 @@ struct Controller {
     addon_message: Option<(bool, String)>,
     addon_tests: HashMap<String, Result<String, String>>,
     stremio_import: StremioImportView,
+    servers_busy: bool,
+    servers_message: Option<String>,
     /// Sajilo's Torznab API while it runs.
     server: Option<crate::torznab_server::Running>,
     /// What the API searches with; follows Settings.
@@ -902,6 +908,14 @@ impl Controller {
                 self.start_stremio_import(email, password);
             }
             Command::ImportStremioAddonsJson(json) => self.start_stremio_addons_json(json),
+            Command::AddMediaServer {
+                kind,
+                url,
+                username,
+                password,
+            } => self.add_media_server(kind, url, username, password),
+            Command::RemoveMediaServer(id) => self.remove_media_server(&id),
+            Command::SyncMediaServers => self.sync_media_servers(),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
@@ -1227,6 +1241,10 @@ impl Controller {
                 self.finish_stremio_import(result);
                 return Ok(());
             }
+            CatalogReply::MediaServerSync(result) => {
+                self.finish_media_server_sync(result);
+                return Ok(());
+            }
             _ => {}
         }
         self.handle_catalog_rest(reply).await
@@ -1272,6 +1290,7 @@ impl Controller {
             CatalogReply::AddonManifest { .. }
             | CatalogReply::AddonTested(..)
             | CatalogReply::StremioImport(..)
+            | CatalogReply::MediaServerSync(..)
             | CatalogReply::Streams(..)
             | CatalogReply::Titles(..)
             | CatalogReply::TitleDetails(..)

@@ -46,6 +46,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   declarative `require`, `exclude`, `prefer`, and cross-addon deduplication
   rules, 4 built-in presets, a **Top pick** tooltip explaining why a stream won
   in the stream picker, and backup debrid accounts with automatic failover.
+- **Jellyfin & Emby media servers:** connect Jellyfin or Emby servers in
+  Settings → Sources to sync titles and watch state and direct-play streams
+  alongside local files.
 
 ## [0.3.0] - 2026-12-07
 

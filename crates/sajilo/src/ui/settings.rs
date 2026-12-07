@@ -94,6 +94,8 @@ pub fn show(
                     section(ui, width, Icon::Puzzle, "Sources", |ui| {
                         folders(ui, snap, actions);
                         divider(ui);
+                        media_servers(ui, draft, snap, actions);
+                        divider(ui);
                         addons(ui, &snap.addons, actions);
                         ui.add_space(12.0);
                         stremio_import_block(ui, snap, actions);
@@ -2256,6 +2258,99 @@ fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 
 /// An API key row: a status chip, the key field and a link to get one.
 /// Folders of the viewer's own videos: what each holds, and adding more.
+fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::mediaserver::ServerKind;
+
+    let kind_id = egui::Id::NULL.with("ms-kind");
+    let url_id = egui::Id::NULL.with("ms-url");
+    let user_id = egui::Id::NULL.with("ms-user");
+    let pass_id = egui::Id::NULL.with("ms-pass");
+
+    let mut kind = ui.data_mut(|d| d.get_temp::<ServerKind>(kind_id).unwrap_or_default());
+    let mut url = ui.data_mut(|d| d.get_temp::<String>(url_id).unwrap_or_default());
+    let mut username = ui.data_mut(|d| d.get_temp::<String>(user_id).unwrap_or_default());
+    let mut password = ui.data_mut(|d| d.get_temp::<String>(pass_id).unwrap_or_default());
+
+    row(
+        ui,
+        "Media servers",
+        "Connect a Jellyfin or Emby server to browse and direct-play its library alongside your own files.",
+        |ui| {
+            if !draft.servers.is_empty()
+                && theme::Btn::new(
+                    &icons::with_label(Icon::RefreshCw, "Sync now"),
+                    theme::Kind::Secondary,
+                )
+                .size(theme::Size::Small)
+                .enabled(!snap.servers_busy)
+                .show(ui)
+                .clicked()
+            {
+                actions.push(Action::Send(Command::SyncMediaServers));
+            }
+        },
+    );
+    for server in &draft.servers {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icons::with_label(Icon::ServerCog, &server.name))
+                    .size(13.0)
+                    .color(theme::TEXT),
+            );
+            ui.label(RichText::new(&server.url).size(12.0).color(MUTED));
+            if step_button(ui, Icon::X, true).clicked() {
+                actions.push(Action::Send(Command::RemoveMediaServer(server.id.clone())));
+            }
+        });
+    }
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("ms-kind-combo")
+            .selected_text(kind.name())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut kind, ServerKind::Jellyfin, ServerKind::Jellyfin.name());
+                ui.selectable_value(&mut kind, ServerKind::Emby, ServerKind::Emby.name());
+            });
+        sized_field(ui, &mut url, "https://media.example.com", false, 210.0);
+        sized_field(ui, &mut username, "Username", false, 120.0);
+        sized_field(ui, &mut password, "Password", true, 120.0);
+        let ready = !snap.servers_busy && !url.trim().is_empty() && !username.trim().is_empty();
+        if theme::Btn::new("Connect", theme::Kind::Primary)
+            .size(theme::Size::Small)
+            .enabled(ready)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::AddMediaServer {
+                kind,
+                url: url.trim().to_owned(),
+                username: username.trim().to_owned(),
+                password: std::mem::take(&mut password),
+            }));
+        }
+        if snap.servers_busy {
+            ui.spinner();
+        }
+    });
+    if let Some(msg) = &snap.servers_message {
+        ui.add_space(4.0);
+        let color = if msg.starts_with("Media server error") {
+            theme::ERROR
+        } else {
+            GOOD
+        };
+        ui.label(RichText::new(msg).size(12.5).color(color));
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(kind_id, kind);
+        d.insert_temp(url_id, url);
+        d.insert_temp(user_id, username);
+        d.insert_temp(pass_id, password);
+    });
+    ui.add_space(10.0);
+}
+
 fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     use torrent::local::{Folder, FolderKind};
     row(
