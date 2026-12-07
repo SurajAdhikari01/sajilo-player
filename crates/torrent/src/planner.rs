@@ -1361,6 +1361,45 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
     (watch.idle_for >= STALL_TIMEOUT).then_some(Stall::NoData)
 }
 
+/// Current VPN guard state for torrent downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VpnState {
+    /// Downloads are allowed to run normally.
+    #[default]
+    Running,
+    /// Downloads were paused because the required VPN interface went down.
+    PausedByVpn,
+}
+
+/// Action the controller should take when the VPN interface status changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpnAction {
+    /// Pause all active torrent downloads immediately.
+    Pause,
+    /// Resume torrent downloads that were paused by the VPN guard.
+    Resume,
+    /// Leave torrent downloads in their current state.
+    None,
+}
+
+/// Pure state machine deciding whether to pause or resume torrents for the VPN guard (`C2`).
+///
+/// When `guard_enabled` is false, any session paused by the guard is resumed.
+#[must_use]
+pub const fn vpn_action(state: VpnState, guard_enabled: bool, iface_up: bool) -> VpnAction {
+    if !guard_enabled {
+        return match state {
+            VpnState::PausedByVpn => VpnAction::Resume,
+            VpnState::Running => VpnAction::None,
+        };
+    }
+    match (state, iface_up) {
+        (VpnState::Running, false) => VpnAction::Pause,
+        (VpnState::PausedByVpn, true) => VpnAction::Resume,
+        (VpnState::Running, true) | (VpnState::PausedByVpn, false) => VpnAction::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2174,5 +2213,27 @@ mod download_tests {
         assert!(!show_previously(0, week * 2));
         assert!(!show_previously(100, 100 + week));
         assert!(show_previously(100, 100 + week + 1));
+    }
+
+    #[test]
+    fn vpn_guard_state_machine_pauses_and_resumes_cleanly() {
+        use super::{VpnAction, VpnState, vpn_action};
+
+        assert_eq!(vpn_action(VpnState::Running, true, true), VpnAction::None);
+        assert_eq!(vpn_action(VpnState::Running, true, false), VpnAction::Pause);
+        assert_eq!(
+            vpn_action(VpnState::PausedByVpn, true, false),
+            VpnAction::None
+        );
+        assert_eq!(
+            vpn_action(VpnState::PausedByVpn, true, true),
+            VpnAction::Resume
+        );
+        // Disabling the guard while paused resumes downloads.
+        assert_eq!(
+            vpn_action(VpnState::PausedByVpn, false, false),
+            VpnAction::Resume
+        );
+        assert_eq!(vpn_action(VpnState::Running, false, false), VpnAction::None);
     }
 }

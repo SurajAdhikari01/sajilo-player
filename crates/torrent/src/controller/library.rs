@@ -271,6 +271,9 @@ impl Controller {
     }
 
     pub(super) async fn apply_all_plans(&mut self) -> anyhow::Result<()> {
+        if self.vpn_state == crate::planner::VpnState::PausedByVpn {
+            return Ok(());
+        }
         let ids: Vec<String> = self.loaded.keys().cloned().collect();
         let mut first_error = None;
         for id in ids {

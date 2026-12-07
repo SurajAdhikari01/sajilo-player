@@ -45,5 +45,6 @@ pub mod title;
 pub mod torznab_server;
 pub mod trackers;
 pub mod update;
+pub mod vpn;
 pub mod webdav;
 pub mod webseed;

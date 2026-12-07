@@ -82,6 +82,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Plex Media Server:** connect Plex servers via `plex.tv` PIN sign-in or
   direct `X-Plex-Token` in Settings → Sources to sync movies, shows, and watch
   state and direct-play streams alongside local files.
+- **VPN Guard:** bind torrent traffic to a specific VPN interface (`utun*`,
+  `wg*`, `tun*`, TAP/Wintun) and/or a `socks5h://` proxy in Settings →
+  Advanced → VPN Guard, automatically pause all torrent sessions when the chosen
+  interface drops (with a persistent **"VPN is off: downloads paused"** banner),
+  and run an opt-in IP leak check via `api.ipify.org`.
 
 ## [0.3.0] - 2026-12-07
 

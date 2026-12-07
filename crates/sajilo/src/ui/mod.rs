@@ -126,6 +126,10 @@ pub enum Action {
         lookahead: Option<usize>,
     },
     UpdateSettings(Settings),
+    /// Refresh the list of local network interfaces for VPN Guard.
+    RefreshNetworkInterfaces,
+    /// Run an opt-in IP leak check against `api.ipify.org`.
+    CheckIpLeak,
     /// Clear the in-player loading overlay (after fade-out or choosing another stream).
     ClearLaunch,
 }
@@ -1254,6 +1258,8 @@ impl SajiloApp {
                 self.send(Command::PlayStream { request, candidate });
             }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
+            Action::RefreshNetworkInterfaces => self.send(Command::RefreshNetworkInterfaces),
+            Action::CheckIpLeak => self.send(Command::CheckIpLeak),
             Action::RetryLaunch => self.retry_launch(snap),
             Action::ClearLaunch => {
                 self.launching = None;
@@ -2713,6 +2719,34 @@ impl SajiloApp {
 
     /// What the controller did for the viewer (failing over from a stalled
     /// stream), with Undo; it goes away after a while.
+    fn vpn_banner(&self, ctx: &egui::Context, snap: &Snapshot) {
+        if !snap.vpn_paused {
+            return;
+        }
+        let top_y = if self.fullscreen { 20.0 } else { 68.0 };
+        egui::Area::new(egui::Id::NULL.with("sajilo-vpn-banner"))
+            .anchor(Align2::CENTER_TOP, [0.0, top_y])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(14, 9))
+                    .stroke((1.0, theme::ERROR.linear_multiply(0.55)))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(icons::sized(Icon::Shield, 15.0).color(theme::ERROR));
+                            ui.label(
+                                RichText::new("VPN is off: downloads paused")
+                                    .size(13.0)
+                                    .color(TEXT),
+                            );
+                        });
+                    });
+            });
+    }
+
     fn notice(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let Some(notice) = &snap.notice else {
             return;
@@ -3715,6 +3749,7 @@ impl SajiloApp {
         self.remove_dialog(&ctx, &snap);
         self.subtitle_window(&ctx, &snap);
         self.toasts(&ctx, &snap);
+        self.vpn_banner(&ctx, &snap);
         self.notice(&ctx, &snap);
         self.profiles.start(&snap);
         let mut commands = Vec::new();

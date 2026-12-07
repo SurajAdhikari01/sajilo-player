@@ -317,6 +317,9 @@ pub fn show(
                     });
                 }
                 SettingsTab::Advanced => {
+                    section(ui, width, Icon::Shield, "VPN Guard", |ui| {
+                        vpn_guard(ui, draft, snap, actions);
+                    });
                     section(ui, width, Icon::ServerCog, "Indexers & JSON templates", |ui| {
                         indexers(ui, &mut draft.indexers);
                     });
@@ -2491,6 +2494,123 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
         d.insert_temp(wd_pass_id, wd_pass);
     });
     ui.add_space(10.0);
+}
+
+fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec<Action>) {
+    row(
+        ui,
+        "Only download over",
+        "Pause all torrent downloads automatically if this VPN interface goes down.",
+        |ui| {
+            let selected_label = draft
+                .vpn_interface
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Any interface (off)");
+            egui::ComboBox::from_id_salt("vpn-interface-select")
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(draft.vpn_interface.is_none(), "Any interface (off)")
+                        .clicked()
+                    {
+                        draft.vpn_interface = None;
+                    }
+                    for iface in &snap.vpn_interfaces {
+                        let tag = match (iface.is_vpn, iface.up) {
+                            (true, true) => " (VPN, up)",
+                            (true, false) => " (VPN, down)",
+                            (false, true) => " (up)",
+                            (false, false) => " (down)",
+                        };
+                        let label = format!("{}{tag}", iface.name);
+                        let is_selected = draft.vpn_interface.as_deref() == Some(&iface.name);
+                        if ui.selectable_label(is_selected, label).clicked() {
+                            draft.vpn_interface = Some(iface.name.clone());
+                        }
+                    }
+                });
+            if theme::Btn::new(
+                &icons::with_label(Icon::RefreshCw, "Refresh"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                actions.push(Action::RefreshNetworkInterfaces);
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "SOCKS5 proxy",
+        "Optional socks5h:// proxy for torrent peers & trackers (no admin rights needed). Restart Sajilo after changing.",
+        |ui| {
+            ui.vertical(|ui| {
+                let has_auth = draft.socks5_proxy.contains('@');
+                ui.add_sized(
+                    [260.0, 28.0],
+                    egui::TextEdit::singleline(&mut draft.socks5_proxy)
+                        .hint_text("socks5h://127.0.0.1:1080")
+                        .password(has_auth),
+                );
+                if let Err(err) = torrent::vpn::validate_socks5_url(&draft.socks5_proxy) {
+                    ui.label(RichText::new(err).size(11.5).color(theme::ERROR));
+                }
+            });
+        },
+    );
+    divider(ui);
+    vpn_ip_leak_row(ui, snap, actions);
+}
+
+fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use torrent::vpn::IpCheckStatus;
+    row(
+        ui,
+        "Check for IP leak",
+        "Opt-in check: asks api.ipify.org for your visible public IP (and your SOCKS5 proxy IP if set).",
+        |ui| {
+            ui.vertical(|ui| {
+                let busy = matches!(snap.ip_check, IpCheckStatus::Checking);
+                if theme::Btn::new(
+                    &icons::with_label(
+                        Icon::Shield,
+                        if busy {
+                            "Checking..."
+                        } else {
+                            "Check for IP leak"
+                        },
+                    ),
+                    theme::Kind::Secondary,
+                )
+                .size(theme::Size::Small)
+                .enabled(!busy)
+                .show(ui)
+                .clicked()
+                {
+                    actions.push(Action::CheckIpLeak);
+                }
+                match &snap.ip_check {
+                    IpCheckStatus::Idle | IpCheckStatus::Checking => {}
+                    IpCheckStatus::Done(res) => {
+                        let summary = match (&res.direct_ip, &res.proxy_ip) {
+                            (Some(d), Some(p)) => format!("Direct IP: {d}  |  SOCKS5 IP: {p}"),
+                            (Some(d), None) => format!("Visible public IP: {d}"),
+                            (None, Some(p)) => format!("SOCKS5 proxy IP: {p}"),
+                            (None, None) => "No IP returned".to_owned(),
+                        };
+                        ui.label(RichText::new(summary).size(12.0).color(GOOD));
+                    }
+                    IpCheckStatus::Error(err) => {
+                        ui.label(RichText::new(err).size(12.0).color(theme::ERROR));
+                    }
+                }
+            });
+        },
+    );
 }
 
 fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {

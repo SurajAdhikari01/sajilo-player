@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session,
-    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ManagedTorrent,
+    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -138,6 +138,21 @@ impl Engine {
         state_dir: PathBuf,
         deleted: &HashMap<String, BTreeSet<usize>>,
     ) -> anyhow::Result<Self> {
+        Self::start_with_vpn(download_dir, state_dir, deleted, None, None).await
+    }
+
+    /// Starts a torrent session bound to an optional network interface and/or `socks5h://` proxy.
+    ///
+    /// # Errors
+    /// Fails when a folder cannot be created or the session cannot start (for
+    /// example when the bound device does not exist or no port can be bound).
+    pub async fn start_with_vpn(
+        download_dir: PathBuf,
+        state_dir: PathBuf,
+        deleted: &HashMap<String, BTreeSet<usize>>,
+        bind_device_name: Option<String>,
+        socks5_proxy: Option<String>,
+    ) -> anyhow::Result<Self> {
         for dir in [&download_dir, &state_dir] {
             tokio::fs::create_dir_all(dir)
                 .await
@@ -152,11 +167,22 @@ impl Engine {
                 );
             }
         }
+        let proxy_url = socks5_proxy
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let connect = proxy_url.map(|url| ConnectionOptions {
+            proxy_url: Some(url),
+            ..ConnectionOptions::default()
+        });
         let opts = SessionOptions {
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(state_dir.clone()),
             }),
+            bind_device_name: bind_device_name
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            connect,
             ..SessionOptions::default()
         };
         let session = Session::new_with_opts(download_dir, opts)
@@ -460,6 +486,41 @@ impl Engine {
     /// Fails when librqbit cannot pause it.
     pub async fn pause(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
         self.session.pause(handle).await
+    }
+
+    /// Pauses every currently active (unpaused) torrent and returns their session IDs.
+    pub async fn pause_all(&self) -> Vec<usize> {
+        let active: Vec<(usize, TorrentHandle)> = self.session.with_torrents(|torrents| {
+            torrents
+                .filter(|(_, t)| !t.is_paused())
+                .map(|(id, t)| (id, t.clone()))
+                .collect()
+        });
+        let mut paused_ids = Vec::with_capacity(active.len());
+        for (id, handle) in active {
+            if let Err(e) = self.session.pause(&handle).await {
+                tracing::warn!(torrent_id = id, error = %e, "pausing torrent for VPN guard");
+            } else {
+                paused_ids.push(id);
+            }
+        }
+        paused_ids
+    }
+
+    /// Resumes torrents in `ids` that are still paused and have at least one selected file.
+    pub async fn resume_ids(&self, ids: &[usize]) {
+        for &id in ids {
+            let Some(handle) = self.get(id) else {
+                continue;
+            };
+            let has_files = handle.only_files().is_none_or(|files| !files.is_empty());
+            if handle.is_paused()
+                && has_files
+                && let Err(e) = self.session.unpause(&handle).await
+            {
+                tracing::warn!(torrent_id = id, error = %e, "resuming torrent after VPN return");
+            }
+        }
     }
 
     /// Removes torrents the session restored from its saved state that `keep`

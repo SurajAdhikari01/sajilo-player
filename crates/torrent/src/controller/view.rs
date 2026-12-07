@@ -434,6 +434,10 @@ pub enum Command {
     CastControl(CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Refresh the list of local network interfaces for VPN Guard.
+    RefreshNetworkInterfaces,
+    /// Run an opt-in IP leak check against `api.ipify.org`.
+    CheckIpLeak,
 }
 
 /// Transport action sent to an active DLNA renderer.
@@ -1121,6 +1125,12 @@ pub struct Snapshot {
     pub sync_status: Option<String>,
     /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
     pub lan_sync: Option<(String, u16)>,
+    /// True when the VPN Guard paused torrent downloads because the chosen interface is down.
+    pub vpn_paused: bool,
+    /// Local network interfaces discovered for the VPN Guard dropdown.
+    pub vpn_interfaces: Vec<crate::vpn::VpnInterface>,
+    /// Status of the opt-in IP leak check.
+    pub ip_check: crate::vpn::IpCheckStatus,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1517,6 +1527,9 @@ impl Controller {
             trackers: self.trackers_view(),
             sync_status: self.sync_status.clone(),
             lan_sync: self.lan_sync.clone(),
+            vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,
+            vpn_interfaces: self.vpn_interfaces.clone(),
+            ip_check: self.ip_check.clone(),
         });
     }
 

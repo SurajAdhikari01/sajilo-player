@@ -169,6 +169,12 @@ pub struct Settings {
     /// Send an OS notification when an episode reminder comes due.
     #[serde(default)]
     pub notify_reminders: bool,
+    /// Network interface to bind torrent traffic to and watch (e.g. `utun4`, `wg0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_interface: Option<String>,
+    /// Optional `socks5://` or `socks5h://` proxy URL for torrent peer & tracker traffic.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub socks5_proxy: String,
     /// Size of everything on screen, 0.75–1.75.
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
@@ -290,6 +296,8 @@ impl Default for Settings {
             notify_new_episode: false,
             notify_ready_download: false,
             notify_reminders: false,
+            vpn_interface: None,
+            socks5_proxy: String::new(),
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,

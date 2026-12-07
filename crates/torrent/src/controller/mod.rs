@@ -28,6 +28,7 @@ mod streams;
 mod sync;
 mod trackers;
 mod view;
+mod vpn;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -164,6 +165,9 @@ enum CatalogReply {
         result: anyhow::Result<(String, TorrentHandle)>,
     },
     BackupSync(Box<backup::BackupReply>),
+    VpnStatus(bool),
+    VpnInterfaces(Vec<crate::vpn::VpnInterface>),
+    IpCheck(Result<crate::vpn::IpCheckResult, String>),
 }
 
 struct Loaded {
@@ -202,12 +206,42 @@ pub async fn run(
         tracing::info!("library migrated to version 2:\n{report}");
     }
     let library = loaded.library;
-    let engine = Engine::start(
+    let deleted = deleted_files(&library);
+    let bind_device = library
+        .settings
+        .vpn_interface
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+    let socks5_proxy = (!library.settings.socks5_proxy.trim().is_empty())
+        .then(|| library.settings.socks5_proxy.clone());
+    let (engine, initial_vpn_state) = match Engine::start_with_vpn(
         library.settings.download_dir.clone(),
         data_dir.join("session"),
-        &deleted_files(&library),
+        &deleted,
+        bind_device.clone(),
+        socks5_proxy.clone(),
     )
-    .await?;
+    .await
+    {
+        Ok(engine) => (engine, crate::planner::VpnState::Running),
+        Err(err) if bind_device.is_some() => {
+            tracing::warn!(
+                error = format!("{err:#}"),
+                interface = ?bind_device,
+                "VPN interface unavailable at startup; starting paused"
+            );
+            let engine = Engine::start_with_vpn(
+                library.settings.download_dir.clone(),
+                data_dir.join("session"),
+                &deleted,
+                None,
+                socks5_proxy,
+            )
+            .await?;
+            (engine, crate::planner::VpnState::PausedByVpn)
+        }
+        Err(err) => return Err(err),
+    };
     engine
         .forget_others(&library.downloads.iter().map(|d| d.id.clone()).collect())
         .await;
@@ -338,6 +372,11 @@ pub async fn run(
         server_status: ServerStatus::default(),
         auto_offline: false,
         loading_race: None,
+        vpn_state: initial_vpn_state,
+        vpn_paused_ids: Vec::new(),
+        last_vpn_poll: Instant::now(),
+        vpn_interfaces: crate::vpn::list_interfaces(),
+        ip_check: crate::vpn::IpCheckStatus::Idle,
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
@@ -557,6 +596,11 @@ struct Controller {
     /// Downloads ahead are paused so the playing episode gets the bandwidth.
     prefetch_yield: bool,
     prewarms: Vec<prewarm::PrewarmEntry>,
+    vpn_state: crate::planner::VpnState,
+    vpn_paused_ids: Vec<usize>,
+    last_vpn_poll: Instant,
+    vpn_interfaces: Vec<crate::vpn::VpnInterface>,
+    ip_check: crate::vpn::IpCheckStatus,
 }
 
 /// What mpv told about the playing file.
@@ -594,6 +638,10 @@ impl Controller {
             let _ = self.ensure_lan_server().await;
         }
         self.apply_subtitle_style();
+        if self.vpn_state == crate::planner::VpnState::PausedByVpn {
+            self.vpn_paused_ids = self.engine.pause_all().await;
+        }
+        self.maybe_poll_vpn();
         self.publish();
         loop {
             let result = tokio::select! {
@@ -761,6 +809,7 @@ impl Controller {
                     != self.library.settings.debrid_service
                     || settings.debrid_token != self.library.settings.debrid_token
                     || settings.debrid_accounts != self.library.settings.debrid_accounts;
+                let vpn_changed = settings.vpn_interface != self.library.settings.vpn_interface;
                 if settings.level_loudness != self.library.settings.level_loudness {
                     self.apply_loudness(settings.level_loudness);
                 }
@@ -779,6 +828,17 @@ impl Controller {
                 }
                 if debrid_changed {
                     self.check_debrid_account();
+                }
+                if vpn_changed {
+                    let iface = self
+                        .library
+                        .settings
+                        .vpn_interface
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    self.poll_vpn_now(iface);
                 }
                 self.dirty = true;
                 self.sync_server().await;
@@ -1085,6 +1145,8 @@ impl Controller {
             Command::CastToDevice(udn) => self.cast_to_device(&udn).await?,
             Command::CastControl(action) => self.cast_control(action),
             Command::StopCast => self.stop_cast_and_resume_local(),
+            Command::RefreshNetworkInterfaces => self.refresh_network_interfaces(),
+            Command::CheckIpLeak => self.start_ip_leak_check(),
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
                     addon.enabled = enabled;
@@ -1358,6 +1420,14 @@ impl Controller {
 
     async fn handle_catalog_rest(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
+            CatalogReply::VpnStatus(up) => self.on_vpn_status(up).await,
+            CatalogReply::VpnInterfaces(list) => self.vpn_interfaces = list,
+            CatalogReply::IpCheck(result) => {
+                self.ip_check = match result {
+                    Ok(res) => crate::vpn::IpCheckStatus::Done(res),
+                    Err(err) => crate::vpn::IpCheckStatus::Error(err),
+                };
+            }
             CatalogReply::TmdbShelves(Ok(shelves)) => {
                 self.discover.loading = false;
                 self.discover.shelves = shelves;
@@ -1423,6 +1493,7 @@ impl Controller {
         self.check_failover().await?;
         self.check_follows();
         self.rescan_when_due();
+        self.maybe_poll_vpn();
         self.update_prefetch_yield();
         self.apply_all_plans().await?;
         self.revive_failed(false).await;
