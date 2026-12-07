@@ -901,6 +901,10 @@ pub struct TitleView {
     pub file_keys: Vec<String>,
     /// Made from the viewer's files and not clearly matched: Fix match.
     pub needs_match: bool,
+    /// At least one file exists in the viewer's local folders.
+    pub has_local_file: bool,
+    /// At least one file is available from a connected media server or `WebDAV` share.
+    pub has_server: bool,
 }
 
 /// A folder of the viewer's own videos, for Settings.
@@ -1254,6 +1258,14 @@ impl Controller {
                         .map(|f| f.key.clone())
                         .collect(),
                     needs_match: title.needs_match,
+                    has_local_file: self.library.files.iter().any(|f| {
+                        f.title_id == title.id
+                            && matches!(f.location(), crate::library::Location::Path(_))
+                    }),
+                    has_server: self.library.files.iter().any(|f| {
+                        f.title_id == title.id
+                            && matches!(f.location(), crate::library::Location::Url(_))
+                    }),
                 }
             })
             .collect()

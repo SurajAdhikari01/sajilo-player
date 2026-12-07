@@ -52,6 +52,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **WebDAV & network shares:** connect WebDAV shares in Settings → Sources
   (`PROPFIND` listing and direct HTTPS streaming), alongside OS-mounted SMB/NFS
   folders.
+- **Unified Library:** filter your library by source (`All sources`,
+  `Your files`, `Servers`, `Downloaded`, `Streaming`), see `File` and `Server`
+  badges on cards, and rank copies via `planner::best_copy`.
 
 ## [0.3.0] - 2026-12-07
 

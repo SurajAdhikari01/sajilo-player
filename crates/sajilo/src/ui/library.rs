@@ -52,6 +52,49 @@ impl Shelf {
     }
 }
 
+/// Which source kind the grid shows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SourceFilter {
+    #[default]
+    All,
+    YourFiles,
+    Servers,
+    Downloaded,
+    Streaming,
+}
+
+impl SourceFilter {
+    const ALL: [(Self, &'static str); 5] = [
+        (Self::All, "All sources"),
+        (Self::YourFiles, "Your files"),
+        (Self::Servers, "Servers"),
+        (Self::Downloaded, "Downloaded"),
+        (Self::Streaming, "Streaming"),
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All sources",
+            Self::YourFiles => "Your files",
+            Self::Servers => "Servers",
+            Self::Downloaded => "Downloaded",
+            Self::Streaming => "Streaming",
+        }
+    }
+
+    const fn keeps(self, title: &TitleView) -> bool {
+        match self {
+            Self::All => true,
+            Self::YourFiles => title.has_local_file,
+            Self::Servers => title.has_server,
+            Self::Downloaded => title.bytes_on_disk > 0 || title.keep_downloaded,
+            Self::Streaming => {
+                !title.has_local_file && !title.has_server && title.bytes_on_disk == 0
+            }
+        }
+    }
+}
+
 /// How the grid is ordered.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Sort {
@@ -144,14 +187,19 @@ fn show_with_default(
     let shelf_id = id.with("shelf");
     let mut shelf: Shelf =
         forced_shelf.unwrap_or_else(|| ui.data_mut(|d| d.get_temp(shelf_id)).unwrap_or_default());
+    let dedicated = forced_shelf.is_some() || forced_sort.is_some();
+    let src_id = id.with("source-filter");
+    let mut source_filter: SourceFilter = if dedicated {
+        SourceFilter::All
+    } else {
+        ui.data_mut(|d| d.get_temp(src_id)).unwrap_or_default()
+    };
     let offline = snap.settings.offline_mode || snap.auto_offline;
     let mut titles: Vec<&TitleView> = snap
         .titles
         .iter()
-        .filter(|t| shelf.keeps(t) && (!offline || t.bytes_on_disk > 0))
+        .filter(|t| shelf.keeps(t) && source_filter.keeps(t) && (!offline || t.bytes_on_disk > 0))
         .collect();
-
-    let dedicated = forced_shelf.is_some() || forced_sort.is_some();
     sort.apply(&mut titles);
 
     if dedicated && titles.is_empty() {
@@ -189,6 +237,14 @@ fn show_with_default(
                 .show_ui(ui, |ui| {
                     for (option, name) in Sort::ALL {
                         ui.selectable_value(&mut sort, option, name);
+                    }
+                });
+            ui.add_space(6.0);
+            egui::ComboBox::from_id_salt(src_id.with("combo"))
+                .selected_text(source_filter.label())
+                .show_ui(ui, |ui| {
+                    for (option, name) in SourceFilter::ALL {
+                        ui.selectable_value(&mut source_filter, option, name);
                     }
                 });
             let needs_match_count = snap.titles.iter().filter(|t| t.needs_match).count();
@@ -240,6 +296,9 @@ fn show_with_default(
         if forced_shelf.is_none() {
             d.insert_temp(shelf_id, shelf);
         }
+        if !dedicated {
+            d.insert_temp(src_id, source_filter);
+        }
     });
     ui.add_space(20.0);
 
@@ -289,6 +348,10 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
     }
     let chip = if title.keep_downloaded {
         Some((icons::with_label(Icon::Pin, "Kept"), GOOD))
+    } else if title.has_local_file {
+        Some((icons::with_label(Icon::FolderOpen, "File"), GOOD))
+    } else if title.has_server {
+        Some((icons::with_label(Icon::ServerCog, "Server"), ACCENT))
     } else if title.bytes_on_disk > 0 {
         Some((
             icons::with_label(Icon::HardDrive, &theme::format_bytes(title.bytes_on_disk)),

@@ -450,6 +450,45 @@ pub fn estimate_bytes(known: &[u64], runtime_mins: Option<u32>, count: usize) ->
     each.saturating_mul(count)
 }
 
+/// Source kind of an available copy for a film or episode, ordered from best
+/// to lowest priority for one-click playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKind {
+    /// Local file from the viewer's folders.
+    LocalFile,
+    /// Direct-play stream from a connected Jellyfin / Emby / `WebDAV` server.
+    Server,
+    /// Already-downloaded torrent file in Sajilo's cache.
+    DownloadedTorrent,
+    /// Instant debrid stream.
+    Debrid,
+    /// New P2P or add-on stream.
+    Stream,
+}
+
+impl CopyKind {
+    const fn priority(self) -> u8 {
+        match self {
+            Self::LocalFile => 0,
+            Self::Server => 1,
+            Self::DownloadedTorrent => 2,
+            Self::Debrid => 3,
+            Self::Stream => 4,
+        }
+    }
+}
+
+/// Picks the index of the best copy to play:
+/// local file > server > downloaded torrent > debrid > new stream.
+#[must_use]
+pub fn best_copy(copies: &[CopyKind]) -> Option<usize> {
+    copies
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, kind)| kind.priority())
+        .map(|(idx, _)| idx)
+}
+
 /// Whether `needed` more bytes fit on a drive with `free` bytes, keeping
 /// [`DISK_RESERVE`] free. Unknown free space never warns.
 #[must_use]
@@ -2056,6 +2095,20 @@ mod download_tests {
         assert!(has_free_space(Some(12_000_000_000), 10, 2_000_000_000));
         assert!(!has_free_space(Some(11_000_000_000), 10, 2_000_000_000));
         assert!(has_free_space(None, 100, u64::MAX));
+        assert_eq!(best_copy(&[]), None);
+        assert_eq!(
+            best_copy(&[
+                CopyKind::Stream,
+                CopyKind::Debrid,
+                CopyKind::DownloadedTorrent,
+                CopyKind::Server,
+            ]),
+            Some(3)
+        );
+        assert_eq!(
+            best_copy(&[CopyKind::Server, CopyKind::LocalFile, CopyKind::Debrid]),
+            Some(1)
+        );
     }
 
     #[test]
