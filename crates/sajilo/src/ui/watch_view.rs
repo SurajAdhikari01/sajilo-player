@@ -65,8 +65,12 @@ pub fn show(
                     drew_video = true;
                     ui.scope(|ui| {
                         ui.set_clip_rect(frame.intersect(ui.clip_rect()));
-                        let player_actions =
-                            player_view::show(ui, video, vec2(video_w, stage_h), false, false);
+                        let player_actions = player_view::show(
+                            ui,
+                            video,
+                            vec2(video_w, stage_h),
+                            player_view::Place::Page,
+                        );
                         for act in player_actions {
                             if matches!(act, player_view::PlayerAction::SwitchSource) {
                                 ui.data_mut(|d| {

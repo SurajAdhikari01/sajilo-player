@@ -325,6 +325,8 @@ pub struct SajiloApp {
     window_made_fullscreen: bool,
     /// The window floats small on top of others, showing only the video.
     popped: Option<PopOut>,
+    /// Float on top was asked for in full screen: waiting for the window to leave it.
+    pop_out_pending: Option<Instant>,
     /// A `sajilo://watch` link waiting for its title to load, then to play.
     link_watch: Option<LinkWatch>,
     sleep: sleep::SleepTimer,
@@ -397,6 +399,7 @@ impl SajiloApp {
             motion: Motion::default(),
             window_made_fullscreen: false,
             popped: None,
+            pop_out_pending: None,
             link_watch: None,
             sleep: sleep::SleepTimer::Off,
             still_there: sleep::StillThere::default(),
@@ -479,11 +482,41 @@ impl SajiloApp {
     /// Floats the window small above other windows with just the video, or
     /// puts it back as it was.
     fn toggle_pop_out(&mut self, ctx: &egui::Context) {
-        if self.popped.is_some() {
+        if self.popped.is_some() || self.pop_out_pending.is_some() {
+            self.pop_out_pending = None;
             self.end_pop_out(ctx);
             return;
         }
+        let window_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         self.set_fullscreen(ctx, false);
+        if window_fullscreen {
+            // macOS animates out of full screen and ignores a resize meanwhile, which
+            // left a full-screen window with the video in one corner. Leave full
+            // screen first; the window floats once it has.
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.window_made_fullscreen = false;
+            self.pop_out_pending = Some(Instant::now());
+            return;
+        }
+        self.start_pop_out(ctx);
+    }
+
+    /// Floats the window once it has left full screen (or after a moment, if the
+    /// system never says so).
+    fn finish_pending_pop_out(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.pop_out_pending else {
+            return;
+        };
+        let left = ctx.input(|i| i.viewport().fullscreen) == Some(false);
+        if left || since.elapsed() >= Duration::from_millis(1500) {
+            self.pop_out_pending = None;
+            self.start_pop_out(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    fn start_pop_out(&mut self, ctx: &egui::Context) {
         let (outer, inner, maximized) = ctx.input(|i| {
             let v = i.viewport();
             (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false))
@@ -3076,6 +3109,7 @@ impl SajiloApp {
             self.end_pop_out(&ctx);
         }
         self.return_from_main_screen(&ctx);
+        self.finish_pending_pop_out(&ctx);
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open {
             if self.popped.is_some() {
                 self.end_pop_out(&ctx);
@@ -3496,6 +3530,12 @@ impl SajiloApp {
                 },
                 transfer: playing_transfer,
             };
+            let place = match mode {
+                _ if self.popped.is_some() => player_view::Place::Floating,
+                VideoMode::Full => player_view::Place::Full,
+                VideoMode::Mini => player_view::Place::Mini,
+                VideoMode::Page => player_view::Place::Page,
+            };
             let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
                 .fixed_pos(rect.min)
                 .constrain(false)
@@ -3509,13 +3549,7 @@ impl SajiloApp {
                         );
                     }
                     ui.multiply_opacity(opacity);
-                    player_view::show(
-                        ui,
-                        &mut video,
-                        rect.size(),
-                        mode == VideoMode::Mini,
-                        mode == VideoMode::Full,
-                    )
+                    player_view::show(ui, &mut video, rect.size(), place)
                 });
             actions.extend(shown.inner.into_iter().map(Action::Video));
         }

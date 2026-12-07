@@ -589,6 +589,18 @@ impl Engine {
         }
     }
 
+    /// The pieces holding `file_id`, as a half-open range.
+    #[must_use]
+    pub fn piece_range(handle: &TorrentHandle, file_id: usize) -> Option<(u32, u32)> {
+        handle
+            .with_metadata(|meta| {
+                let range = meta.file_infos.get(file_id)?.piece_range.clone();
+                Some((range.start, range.end))
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Where the player last read in a file, in bytes from its start.
     #[must_use]
     pub fn read_head(&self, torrent_id: usize, file_id: usize) -> Option<u64> {

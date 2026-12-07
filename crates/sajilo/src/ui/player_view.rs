@@ -248,16 +248,41 @@ fn loading_pill(ui: &mut Ui, rect: Rect, compact: bool) {
     );
 }
 
-/// Draws the video in `size` and its controls. `compact` is the corner mini player.
+/// Where the video is drawn, which decides its controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// On the title or TV page.
+    Page,
+    /// The corner mini player.
+    Mini,
+    /// Full screen.
+    Full,
+    /// The small window floating on top of other windows.
+    Floating,
+}
+
+/// Draws the video in `size` and its controls.
 pub fn show(
     ui: &mut Ui,
     video: &mut VideoFrame<'_>,
     size: Vec2,
-    compact: bool,
-    fullscreen: bool,
+    place: Place,
 ) -> Vec<PlayerAction> {
+    let compact = place == Place::Mini;
+    let fullscreen = place == Place::Full;
+    // The floating window is small: it gets its own controls and no prompts.
+    let small = compact || place == Place::Floating;
     let mut actions = Vec::new();
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let sense = if place == Place::Floating {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if place == Place::Floating && response.drag_started() {
+        // The floating window has no room for a title bar: drag the video to move it.
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
     video.slot.set(Some(rect));
     if video.floating {
         return actions;
@@ -352,10 +377,10 @@ pub fn show(
     }
 
     if response.double_clicked() {
-        actions.push(if compact {
-            PlayerAction::Expand
-        } else {
-            PlayerAction::ToggleFullscreen
+        actions.push(match place {
+            Place::Mini => PlayerAction::Expand,
+            Place::Floating => PlayerAction::TogglePopOut,
+            Place::Page | Place::Full => PlayerAction::ToggleFullscreen,
         });
     } else if response.clicked() && !compact {
         toggle_pause(mpv, status.paused);
@@ -372,7 +397,12 @@ pub fn show(
     let opacity =
         ui.ctx()
             .animate_bool_with_time(ui.scope_id().with("controls"), show_controls, 0.2);
-    lift_subtitles(ui, mpv, rect, if compact { 0.0 } else { opacity });
+    let lift = match place {
+        Place::Mini => 0.0,
+        Place::Floating => FLOAT_BAR,
+        Place::Page | Place::Full => 110.0,
+    };
+    lift_subtitles(ui, mpv, rect, lift * opacity);
     // What N and S may do this frame; the prompts below fill in the intro.
     ui.ctx().data_mut(|d| {
         d.insert_temp(next_available_id(), video.has_next && !compact);
@@ -381,7 +411,7 @@ pub fn show(
     if !compact && video.wheel_volume && response.hovered() && !egui::Popup::is_any_open(ui.ctx()) {
         wheel_volume(ui, mpv, &status);
     }
-    if !compact && video.has_next && !video.moving {
+    if !small && video.has_next && !video.moving {
         let prompt = NextPrompt {
             marks: video.marks,
             countdown: video.next_countdown,
@@ -394,7 +424,7 @@ pub fn show(
     {
         let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
-    if !compact && !video.moving {
+    if !small && !video.moving {
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 intro_available_id(),
@@ -433,6 +463,8 @@ pub fn show(
     controls.multiply_opacity(opacity);
     if compact {
         compact_controls(&controls, rect, mpv, &status, &mut actions);
+    } else if place == Place::Floating {
+        float_controls(&controls, rect, video, &status, &mut actions);
     } else {
         full_controls(
             &mut controls,
@@ -761,12 +793,11 @@ fn full_controls(
     let shown = popup(&settings, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| {
-                    player_menu::settings_menu(ui, settings_page, video, status, fit.fold, actions);
-                });
+            menu_scroll(ui, menu_height).show(ui, |ui| {
+                player_menu::settings_menu(ui, settings_page, video, status, fit.fold, actions);
+            });
         });
+    menu_settled(ui.ctx(), shown.as_ref());
     if shown.is_none() {
         player_menu::reset(ui, settings_page);
     }
@@ -793,12 +824,11 @@ fn full_controls(
     let shown = popup(&subs, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| {
-                    player_menu::subtitles_menu(ui, subs_page, video, actions);
-                });
+            menu_scroll(ui, menu_height).show(ui, |ui| {
+                player_menu::subtitles_menu(ui, subs_page, video, actions);
+            });
         });
+    menu_settled(ui.ctx(), shown.as_ref());
     if shown.is_none() {
         player_menu::reset(ui, subs_page);
     }
@@ -815,6 +845,7 @@ fn full_controls(
             }
             cast_menu(ui, video.cast, actions);
         });
+    menu_settled(ui.ctx(), cast_shown.as_ref());
     if cast_shown.is_none() {
         ui.data_mut(|d| d.remove::<bool>(cast_open_id));
     }
@@ -828,10 +859,10 @@ fn full_controls(
             episode_heading(ui, video.episodes);
             let first = !ui.data(|d| d.get_temp::<bool>(scrolled).unwrap_or(false));
             ui.data_mut(|d| d.insert_temp(scrolled, true));
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
+            menu_scroll(ui, menu_height)
                 .show(ui, |ui| episode_list(ui, video.episodes, first, actions));
         });
+        menu_settled(ui.ctx(), shown.as_ref());
         if shown.is_none() {
             ui.data_mut(|d| d.remove::<bool>(scrolled));
         }
@@ -841,25 +872,21 @@ fn full_controls(
         let ch_btn = icon_button(ui, next_slot(), Icon::Tv, "Switch channel");
         popup(&ch_btn, player_menu::PANEL_WIDTH).show(|ui| {
             player_menu::header(ui, "Channels", false);
-            egui::ScrollArea::vertical()
-                .max_height(menu_height)
-                .show(ui, |ui| {
-                    menu_card(ui, |ui| {
-                        for ch in channels.iter().filter(|c| !c.offline).take(100) {
-                            let detail = if ch.country_code.is_empty() {
-                                ch.categories.first().cloned().unwrap_or_default()
-                            } else {
-                                ch.country_code.clone()
-                            };
-                            if menu_row(ui, ch.id == current_ch.id, None, &ch.name, &detail)
-                                .clicked()
-                            {
-                                actions.push(PlayerAction::PlayChannel(ch.id.clone()));
-                                ui.close();
-                            }
+            menu_scroll(ui, menu_height).show(ui, |ui| {
+                menu_card(ui, |ui| {
+                    for ch in channels.iter().filter(|c| !c.offline).take(100) {
+                        let detail = if ch.country_code.is_empty() {
+                            ch.categories.first().cloned().unwrap_or_default()
+                        } else {
+                            ch.country_code.clone()
+                        };
+                        if menu_row(ui, ch.id == current_ch.id, None, &ch.name, &detail).clicked() {
+                            actions.push(PlayerAction::PlayChannel(ch.id.clone()));
+                            ui.close();
                         }
-                    });
+                    }
                 });
+            });
         });
     }
 }
@@ -1025,10 +1052,38 @@ pub(super) fn intro_marker_rows(
     });
 }
 
-/// Every player menu opens above its button in the same panel.
+/// A menu's scrolling body, up to `height` tall.
+///
+/// The popup lends its content only last frame's size, so after a short page
+/// the menu stayed short, and a longer page then spilled down over the control
+/// bar. The body claims its full height every frame instead, and when the menu
+/// changes size the frame is drawn again, placed for the new size.
+fn menu_scroll(ui: &mut Ui, height: f32) -> egui::ScrollArea {
+    ui.set_max_height(height);
+    egui::ScrollArea::vertical().max_height(height)
+}
+
+/// Draws a frame again when a menu `shown` changed size, so it is placed above
+/// its button at its new size instead of last frame's.
+fn menu_settled<T>(ctx: &egui::Context, shown: Option<&egui::InnerResponse<T>>) {
+    let Some(shown) = shown else {
+        return;
+    };
+    let id = shown.response.id.with("menu-size");
+    let size = shown.response.rect.size();
+    let last = ctx.data(|d| d.get_temp::<Vec2>(id));
+    ctx.data_mut(|d| d.insert_temp(id, size));
+    if last.is_some_and(|last| (last - size).length() > 0.5) {
+        ctx.request_discard("player menu changed size");
+    }
+}
+
+/// Every player menu opens above its button in the same panel, and stays above
+/// it (it never flips down over the control bar).
 fn popup(button: &egui::Response, width: f32) -> egui::Popup<'static> {
     egui::Popup::menu(button)
         .align(egui::RectAlign::TOP_END)
+        .align_alternatives(&[])
         .gap(10.0)
         .width(width)
         .frame(player_menu::panel_frame())
@@ -2112,6 +2167,114 @@ fn compact_controls(
     theme::progress_line(ui, line, fraction(status.position, status.duration), ACCENT);
 }
 
+/// Height of the floating window's bottom controls.
+const FLOAT_BAR: f32 = 64.0;
+
+/// The floating window's controls: back to the window and close at the top,
+/// jump back, play and jump forward in the middle, the seek bar and times at the
+/// bottom. Everything else is a click away in the full window.
+fn float_controls(
+    ui: &Ui,
+    rect: Rect,
+    video: &VideoFrame<'_>,
+    status: &Status,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let mpv = video.mpv;
+    ui.painter()
+        .rect_filled(rect, 0, Color32::from_black_alpha(70));
+    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 56.0));
+    theme::vertical_gradient(
+        ui,
+        top,
+        Color32::from_black_alpha(150),
+        Color32::TRANSPARENT,
+    );
+    let bottom = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - FLOAT_BAR - 16.0),
+        rect.max,
+    );
+    theme::vertical_gradient(
+        ui,
+        bottom,
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(200),
+    );
+
+    let back = Rect::from_min_size(rect.left_top() + vec2(10.0, 10.0), vec2(32.0, 32.0));
+    if round_button(ui, back, Icon::Maximize2, "Back to the window (Shift P)").clicked() {
+        actions.push(PlayerAction::TogglePopOut);
+    }
+    let close = Rect::from_min_size(rect.right_top() + vec2(-42.0, 10.0), vec2(32.0, 32.0));
+    if round_button(ui, close, Icon::X, "Close video").clicked() {
+        actions.push(PlayerAction::Close);
+    }
+
+    // Jump back, play and jump forward across the middle.
+    let middle = rect.center() - vec2(0.0, 8.0);
+    let jump = jump_secs(ui.ctx());
+    let now = ui.input(|i| i.time);
+    for (offset, icon, tip, secs) in [
+        (
+            -64.0,
+            Icon::RotateCcw,
+            format!("Back {jump} seconds (J)"),
+            -jump,
+        ),
+        (
+            64.0,
+            Icon::RotateCw,
+            format!("Forward {jump} seconds (L)"),
+            jump,
+        ),
+    ] {
+        let at = Rect::from_center_size(middle + vec2(offset, 0.0), vec2(40.0, 40.0));
+        if jump_button(ui, at, icon, &tip, jump).clicked() {
+            seek_relative(mpv, secs);
+            note_skip(ui.ctx(), secs > 0.0, secs.abs(), now);
+        }
+    }
+    let play_icon = if status.paused {
+        Icon::Play
+    } else {
+        Icon::Pause
+    };
+    let play = Rect::from_center_size(middle, vec2(52.0, 52.0));
+    if round_button(ui, play, play_icon, "Play / pause (Space)").clicked() {
+        toggle_pause(mpv, status.paused);
+    }
+
+    // Seek bar with the time on either side above it.
+    let track = Rect::from_min_max(
+        pos2(rect.left() + 14.0, rect.bottom() - 18.0),
+        pos2(rect.right() - 14.0, rect.bottom() - 14.0),
+    );
+    if video.live.is_none() {
+        seek_bar(ui, track, video, status);
+        let font = FontId::proportional(12.5);
+        let y = track.top() - 14.0;
+        ui.painter().text(
+            pos2(track.left(), y),
+            Align2::LEFT_CENTER,
+            theme::format_time(status.position),
+            font.clone(),
+            Color32::WHITE,
+        );
+        if status.duration > 0.0 {
+            ui.painter().text(
+                pos2(track.right(), y),
+                Align2::RIGHT_CENTER,
+                format!(
+                    "-{}",
+                    theme::format_time((status.duration - status.position).max(0.0))
+                ),
+                font,
+                Color32::from_white_alpha(200),
+            );
+        }
+    }
+}
+
 /// Saves the current frame (without subtitles) to `~/Pictures/Sajilo`.
 pub(super) fn screenshot(mpv: &Mpv) {
     let dir = torrent::library::home_dir().join("Pictures").join("Sajilo");
@@ -2413,6 +2576,28 @@ fn is_loaded(fraction: f32, at: f64, status: &Status, pieces: &[u8]) -> bool {
     cached || on_disk
 }
 
+/// How a seek-bar seek is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrubSeek {
+    /// To the nearest keyframe: cheap, for following a drag.
+    Fast,
+    /// To the exact spot: for a click or letting go.
+    Exact,
+}
+
+/// Fewest seconds between seeks while dragging.
+const SCRUB_EVERY_SECS: f64 = 0.1;
+
+/// Whether to seek this frame: exactly on a click or when a drag ends; while
+/// dragging, a fast seek at most every [`SCRUB_EVERY_SECS`] and only once the
+/// previous one has landed, so seeks never pile up behind the pointer.
+fn scrub_seek(settle: bool, dragging: bool, seeking: bool, since_last: f64) -> Option<ScrubSeek> {
+    if settle {
+        return Some(ScrubSeek::Exact);
+    }
+    (dragging && !seeking && since_last >= SCRUB_EVERY_SECS).then_some(ScrubSeek::Fast)
+}
+
 fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
     let mpv = video.mpv;
     let hit = track.expand2(vec2(0.0, 10.0));
@@ -2474,14 +2659,31 @@ fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &Status) {
         2.0f32.mul_add(active, 6.0),
         ACCENT,
     );
+    let last_id = response.id.with("last-scrub-seek");
+    let now = ui.input(|i| i.time);
+    let since_last = now
+        - ui.ctx()
+            .data(|d| d.get_temp::<f64>(last_id))
+            .unwrap_or(f64::MIN);
     if let Some(pointer) = response
         .interact_pointer_pos()
-        .filter(|_| response.clicked() || response.dragged())
+        .or_else(|| response.hover_pos())
         && status.duration > 0.0
+        && let Some(kind) = scrub_seek(
+            response.clicked() || response.drag_stopped(),
+            response.dragged(),
+            status.seeking,
+            since_last,
+        )
     {
         let target = f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
             * status.duration;
-        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), "absolute"]);
+        let flags = match kind {
+            ScrubSeek::Fast => "absolute+keyframes",
+            ScrubSeek::Exact => "absolute+exact",
+        };
+        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), flags]);
+        ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
     }
 
     let chapters = if status.duration > 0.0 {
@@ -3305,10 +3507,10 @@ fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
 /// script units (mpv's own default of 22 left a visible gap).
 const SUB_MARGIN: f32 = 12.0;
 
-/// Raises subtitles above the control bar while it shows (`amount` 0–1), so they
-/// never sit under the seek bar.
-fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, amount: f32) {
-    let lift = amount * 110.0 / rect.height().max(1.0) * 720.0;
+/// Raises subtitles by `lift` points above the bottom while the control bar
+/// shows, so they never sit under the seek bar.
+fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, lift: f32) {
+    let lift = lift / rect.height().max(1.0) * 720.0;
     let margin = (SUB_MARGIN + lift).round();
     let id = egui::Id::NULL.with("sajilo-sub-margin");
     let last = ui.ctx().data(|d| d.get_temp::<f32>(id));
@@ -3482,6 +3684,17 @@ mod tests {
         assert!((step_speed(2.0, true) - 2.0).abs() < 1e-9);
         assert!((step_speed(0.5, false) - 0.5).abs() < 1e-9);
         assert!((step_speed(3.0, false) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scrubbing_follows_with_cheap_seeks_and_lands_exactly() {
+        assert_eq!(scrub_seek(true, false, true, 0.0), Some(ScrubSeek::Exact));
+        assert_eq!(scrub_seek(false, true, false, 0.2), Some(ScrubSeek::Fast));
+        // Too soon, or the last one hasn't landed: wait.
+        assert_eq!(scrub_seek(false, true, false, 0.05), None);
+        assert_eq!(scrub_seek(false, true, true, 1.0), None);
+        // Just hovering never seeks.
+        assert_eq!(scrub_seek(false, false, false, 9.0), None);
     }
 
     #[test]

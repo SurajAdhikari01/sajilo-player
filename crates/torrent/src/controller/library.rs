@@ -298,6 +298,7 @@ impl Controller {
                     .progress(show_id, v.file_id)
                     .is_some_and(|p| p.watched),
                 deleted: self.library.is_deleted(show_id, v.file_id),
+                pieces: Engine::piece_range(&loaded.handle, v.file_id).unwrap_or((0, 0)),
             })
             .collect();
         // An episode waiting to play (its torrent is reloading) counts as playing, so

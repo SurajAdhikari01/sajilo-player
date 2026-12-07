@@ -17,6 +17,17 @@ pub struct EpisodeState {
     pub watched: bool,
     /// Its file was already removed from disk.
     pub deleted: bool,
+    /// The torrent pieces holding it, as a half-open range; empty when unknown.
+    /// Neighbouring files usually share the piece where one ends and the next
+    /// begins.
+    pub pieces: (u32, u32),
+}
+
+impl EpisodeState {
+    /// Whether the two files have a torrent piece in common.
+    const fn shares_a_piece(&self, other: &Self) -> bool {
+        self.pieces.0 < other.pieces.1 && other.pieces.0 < self.pieces.1
+    }
 }
 
 /// How far ahead to download and whether to clean up.
@@ -43,7 +54,10 @@ pub struct Plan {
 /// first unwatched one when nothing is playing, so the next episode is always ready.
 /// The anchor plus the next `lookahead` unwatched episodes are downloaded. With
 /// `delete_watched`, every watched episode that is not playing and still on disk is
-/// deleted.
+/// deleted, except one that shares a torrent piece with an episode being
+/// downloaded: deleting it would make that piece fail its check, so the next
+/// episode's first (or last) megabytes would have to be fetched again just as
+/// it starts. It goes once its neighbour is done with too.
 #[must_use]
 pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -> Plan {
     let anchor = playing
@@ -70,6 +84,9 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
                     && !e.deleted
                     && Some(e.file_id) != playing
                     && !download.contains(&e.file_id)
+                    && !episodes
+                        .iter()
+                        .any(|n| download.contains(&n.file_id) && e.shares_a_piece(n))
             })
             .map(|e| e.file_id)
             .collect()
@@ -1309,8 +1326,39 @@ mod tests {
                 file_id,
                 watched: watched.contains(&file_id),
                 deleted: false,
+                pieces: aligned(file_id),
             })
             .collect()
+    }
+
+    /// Ten pieces per file, none shared.
+    fn aligned(file_id: usize) -> (u32, u32) {
+        let start = u32::try_from(file_id).unwrap_or(0) * 10;
+        (start, start + 10)
+    }
+
+    /// Like `show`, but each file's last piece is the next one's first.
+    fn show_sharing(watched: &[usize], count: usize) -> Vec<EpisodeState> {
+        let mut eps = show(watched, count);
+        for e in &mut eps {
+            e.pieces.1 += 1;
+        }
+        eps
+    }
+
+    #[test]
+    fn keeps_a_watched_file_while_the_next_one_needs_their_shared_piece() {
+        // Watching 2; 0 and 1 are watched. 1 shares a piece with 2, 0 with 1 only.
+        let p = plan(&show_sharing(&[0, 1], 10), Some(2), POLICY);
+        assert_eq!(p.download, set(&[2, 3, 4]));
+        assert_eq!(p.delete, set(&[0]));
+        // Once 2 is watched and 3 plays, 1 goes and 2 stays for 3.
+        let p = plan(&show_sharing(&[0, 1, 2], 10), Some(3), POLICY);
+        assert_eq!(p.delete, set(&[0, 1]));
+        // Unknown pieces share nothing.
+        let mut eps = show_sharing(&[0, 1], 10);
+        eps[1].pieces = (0, 0);
+        assert_eq!(plan(&eps, Some(2), POLICY).delete, set(&[0, 1]));
     }
 
     fn set(ids: &[usize]) -> BTreeSet<usize> {
@@ -1395,10 +1443,19 @@ mod tests {
             let eps: Vec<EpisodeState> = watched
                 .iter()
                 .enumerate()
-                .map(|(file_id, &watched)| EpisodeState { file_id, watched, deleted: false })
+                .map(|(file_id, &watched)| {
+                    let start = u32::try_from(file_id).unwrap_or(0) * 10;
+                    EpisodeState { file_id, watched, deleted: false, pieces: (start, start + 11) }
+                })
                 .collect();
             let p = plan(&eps, playing, Policy { lookahead, delete_watched: true });
             proptest::prop_assert!(p.download.is_disjoint(&p.delete));
+            // Nothing deleted shares a piece with something downloading.
+            for d in &p.delete {
+                for w in &p.download {
+                    proptest::prop_assert!(!eps[*d].shares_a_piece(&eps[*w]));
+                }
+            }
             if let Some(id) = playing {
                 proptest::prop_assert!(!p.delete.contains(&id));
             }
