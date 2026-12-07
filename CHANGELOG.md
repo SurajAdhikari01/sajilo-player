@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows CI: lint errors in Windows-only code (build script, sleep guard,
+  link handler).
+
 ## [0.4.0] - 2026-12-07
 
 ### Fixed
