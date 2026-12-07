@@ -956,6 +956,8 @@ pub struct Snapshot {
     pub choosing: Vec<FileChoice>,
     /// Free bytes on the download drive, when known.
     pub free_space: Option<u64>,
+    /// Total bytes freed by automatic cleanup and watched-episode deletion.
+    pub bytes_freed: u64,
     /// The genre page.
     pub genre: GenreView,
     /// The opening and end credits of what is playing, from its chapters.
@@ -1348,6 +1350,7 @@ impl Controller {
             cast: self.cast.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             free_space: self.free_space,
+            bytes_freed: self.library.bytes_freed,
             genre: self.genre.clone(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),

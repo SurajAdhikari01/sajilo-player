@@ -454,8 +454,20 @@ pub fn estimate_bytes(known: &[u64], runtime_mins: Option<u32>, count: usize) ->
 /// [`DISK_RESERVE`] free. Unknown free space never warns.
 #[must_use]
 pub const fn fits_on_disk(free: Option<u64>, needed: u64) -> bool {
+    has_free_space(free, 0, needed)
+}
+
+/// Whether `needed` more bytes can be downloaded without dropping free disk
+/// space below `min_free_gb` (or [`DISK_RESERVE`] when `min_free_gb == 0`).
+#[must_use]
+pub const fn has_free_space(free: Option<u64>, min_free_gb: u32, needed: u64) -> bool {
+    let reserve = if min_free_gb > 0 {
+        (min_free_gb as u64).saturating_mul(1_000_000_000)
+    } else {
+        DISK_RESERVE
+    };
     match free {
-        Some(free) => needed.saturating_add(DISK_RESERVE) <= free,
+        Some(free) => needed.saturating_add(reserve) <= free,
         None => true,
     }
 }
@@ -1798,6 +1810,9 @@ mod download_tests {
         assert!(fits_on_disk(None, u64::MAX));
         assert!(fits_on_disk(Some(DISK_RESERVE + 10), 10));
         assert!(!fits_on_disk(Some(DISK_RESERVE + 10), 11));
+        assert!(has_free_space(Some(12_000_000_000), 10, 2_000_000_000));
+        assert!(!has_free_space(Some(11_000_000_000), 10, 2_000_000_000));
+        assert!(has_free_space(None, 100, u64::MAX));
     }
 
     #[test]

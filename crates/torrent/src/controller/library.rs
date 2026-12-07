@@ -360,17 +360,28 @@ impl Controller {
                 (done + have.min(v.len), total + v.len)
             });
         self.planned.insert(show_id.to_owned(), planned);
-        // Paused by the viewer, or waiting its turn in the queue.
-        if !self.queue_runs(show_id) {
+        // Paused by the viewer, or waiting its turn in the queue, or blocked by
+        // the free-space guard.
+        let remaining = planned.1.saturating_sub(planned.0);
+        if !self.queue_runs(show_id)
+            || (playing.is_none()
+                && !planner::has_free_space(
+                    self.free_space,
+                    self.library.settings.min_free_gb,
+                    remaining,
+                ))
+        {
             download.clear();
         }
         self.engine.select_files(&handle, &download).await?;
         for file_id in plan.delete {
+            let freed = transfer.file_progress.get(file_id).copied().unwrap_or(0);
             Engine::delete_file(&handle, file_id).await?;
-            tracing::info!(show = show_id, file_id, "deleted watched episode");
+            tracing::info!(show = show_id, file_id, freed, "deleted watched episode");
             if let Some(download) = self.library.download_mut(show_id) {
                 download.deleted.insert(file_id);
             }
+            self.library.bytes_freed = self.library.bytes_freed.saturating_add(freed);
             self.dirty = true;
         }
         Ok(())
@@ -580,7 +591,8 @@ impl Controller {
             .map(str::to_owned)
             .collect();
         for id in gone {
-            tracing::info!(download = %id, "cache over its limit; deleting the least recently used download");
+            let freed = self.bytes_on_disk(&id);
+            tracing::info!(download = %id, freed, "cache over its limit; deleting the least recently used download");
             if let Some(loaded) = self.loaded.remove(&id) {
                 self.engine.remove(&loaded.handle, true).await?;
             }
@@ -589,6 +601,7 @@ impl Controller {
             {
                 remove_saved_torrent(&download.source).await;
             }
+            self.library.bytes_freed = self.library.bytes_freed.saturating_add(freed);
             self.dirty = true;
         }
         Ok(())

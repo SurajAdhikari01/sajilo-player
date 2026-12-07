@@ -34,7 +34,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | A4 | WebDAV / network shares | 0.4 | todo |
 | A5 | One library: source badges, filter, best copy | 0.4 | todo |
 | A6 | Switch from Stremio (import addons, library, progress) | 0.4 | done |
-| A7 | Storage meter on Home + "keep X GB free" | 0.4 | todo |
+| A7 | Storage meter on Home + "keep X GB free" | 0.4 | done |
 | A8 | Backup and move (export/import) | 0.4 | todo |
 | A9 | Remove the ~2 s freeze at playback start | 0.4 | done |
 | A10 | Release 0.4.0 | 0.4 | todo |
@@ -615,3 +615,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | W4: Added `windows-latest` CI job (libmpv + clippy + test + `--self-test`) to `.github/workflows/ci.yml` and implemented `--self-test` in `main.rs`. |
 | 2026-12-07 | Gemini | A1: Added "Fix match" pill and TMDB search modal in `ui/detail.rs` (with debounced `SearchTitles` and `pending_open` redirect after `FixMatch`), plus `Shelf::NeedsMatch` and a "Needs a match" filter chip in `ui/library.rs`. |
 | 2026-12-07 | Gemini | A6: Added `crates/torrent/src/stremio_import.rs` (Stremio login + `addonCollectionGet` + `datastoreGet`, IMDb->TMDB mapping, `Progress::merge`, immediate `authKey` drop, plus exported JSON URLs), controller commands/snapshot status, and UI in `welcome.rs` and `settings.rs`. |
+| 2026-12-07 | Gemini | A7: Added `Library.bytes_freed`, `Settings.min_free_gb`, `planner::has_free_space` guard in `controller/library.rs`, Home storage meter strip in `ui/home.rs`, and `min_free_gb` / "Free up space now" in `ui/settings.rs`. |

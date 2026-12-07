@@ -250,6 +250,25 @@ pub fn show(
                             }
                         });
                         divider(ui);
+                        row(
+                            ui,
+                            "Keep free on disk",
+                            "Pause background downloads if free disk space would drop below this.",
+                            |ui| {
+                                for (label, gb) in [
+                                    ("Off", 0_u32),
+                                    ("5 GB", 5),
+                                    ("10 GB", 10),
+                                    ("20 GB", 20),
+                                    ("50 GB", 50),
+                                ] {
+                                    if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
+                                        draft.min_free_gb = gb;
+                                    }
+                                }
+                            },
+                        );
+                        divider(ui);
                         row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
                             if theme::Btn::new(&icons::with_label(Icon::FolderOpen, "Change…"), theme::Kind::Secondary).size(theme::Size::Small).show(ui).clicked()
                                 && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
@@ -421,14 +440,28 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
     let used_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
     let used_text = theme::format_bytes(used_bytes);
     let limit_bytes = u64::from(draft.cache_limit_gb) * 1_000_000_000;
-    let subtitle = if limit_bytes > 0 {
-        format!("{used_text} used of {} GB limit", draft.cache_limit_gb)
+    let mut parts = Vec::new();
+    if limit_bytes > 0 {
+        parts.push(format!(
+            "{used_text} used of {} GB limit",
+            draft.cache_limit_gb
+        ));
     } else {
-        format!("{used_text} used (no limit)")
-    };
+        parts.push(format!("{used_text} used (no limit)"));
+    }
+    if snap.bytes_freed > 0 {
+        parts.push(format!(
+            "saved {} total",
+            theme::format_bytes(snap.bytes_freed)
+        ));
+    }
+    if let Some(free) = snap.free_space {
+        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+    }
+    let subtitle = parts.join(" · ");
     row(ui, "Watch cache", &subtitle, |ui| {
         if theme::Btn::new(
-            &icons::with_label(Icon::Trash2, "Clear watch cache"),
+            &icons::with_label(Icon::Trash2, "Free up space now"),
             theme::Kind::Secondary,
         )
         .enabled(used_bytes > 0)

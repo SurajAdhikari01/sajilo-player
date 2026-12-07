@@ -38,6 +38,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **One-click Stremio migration:** import your Stremio add-ons, library, and
   watch progress from the Welcome wizard or Settings → Sources (credentials are
   used once and discarded immediately), or import an exported add-ons JSON list.
+- **Storage meter & free-space guard:** Home now shows a calm storage summary
+  (used space, total GB saved by deleting watched episodes, and free disk
+  space), and Settings → Storage adds a **Keep free on disk** guard to pause
+  background downloads before disk space gets low.
 
 ## [0.3.0] - 2026-12-07
 

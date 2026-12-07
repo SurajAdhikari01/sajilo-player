@@ -92,6 +92,9 @@ pub struct Settings {
     /// Most space downloads may take, in GB; 0 for no limit. Past it, the least
     /// recently used downloads are deleted, except titles marked Keep downloaded.
     pub cache_limit_gb: u32,
+    /// Minimum free disk space to preserve, in GB; 0 uses the built-in reserve.
+    #[serde(default)]
+    pub min_free_gb: u32,
     /// Size of everything on screen, 0.75–1.75.
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
@@ -200,6 +203,7 @@ impl Default for Settings {
             folders: Vec::new(),
             torznab_server: crate::torznab_server::ServerSettings::default(),
             cache_limit_gb: 0,
+            min_free_gb: 0,
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,
@@ -673,6 +677,9 @@ pub struct Library {
     /// Local household profiles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<profiles::HouseholdProfile>,
+    /// Total bytes freed by automatic cleanup and watched-episode deletion.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bytes_freed: u64,
     /// Active household profile id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_profile: String,
@@ -722,6 +729,7 @@ impl Default for Library {
             iptv_favorites: Vec::new(),
             iptv_recent: Vec::new(),
             profiles: Vec::new(),
+            bytes_freed: 0,
             active_profile: String::new(),
             debrid_added: Vec::new(),
             files: Vec::new(),

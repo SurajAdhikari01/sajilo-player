@@ -94,7 +94,58 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             super::discover::rows(ui, snap, actions);
         }
     }
+    storage_strip(ui, snap);
     ui.add_space(48.0);
+}
+
+fn storage_strip_text(
+    used_bytes: u64,
+    limit_gb: u32,
+    bytes_freed: u64,
+    free_space: Option<u64>,
+) -> Option<String> {
+    if used_bytes == 0 && bytes_freed == 0 && limit_gb == 0 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let used = theme::format_bytes(used_bytes);
+    if limit_gb > 0 {
+        parts.push(format!(
+            "Sajilo is using {used} of your {limit_gb} GB limit"
+        ));
+    } else {
+        parts.push(format!("Sajilo is using {used}"));
+    }
+    if bytes_freed > 0 {
+        parts.push(format!(
+            "saved {} by deleting watched episodes",
+            theme::format_bytes(bytes_freed)
+        ));
+    }
+    if let Some(free) = free_space {
+        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+    }
+    Some(format!("{}.", parts.join(" · ")))
+}
+
+fn storage_strip(ui: &mut Ui, snap: &Snapshot) {
+    let used_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
+    let Some(text) = storage_strip_text(
+        used_bytes,
+        snap.settings.cache_limit_gb,
+        snap.bytes_freed,
+        snap.free_space,
+    ) else {
+        return;
+    };
+    ui.add_space(16.0);
+    indented(ui, |ui| {
+        ui.label(
+            RichText::new(icons::with_label(Icon::HardDrive, &text))
+                .size(12.5)
+                .color(MUTED),
+        );
+    });
 }
 
 fn startup_skeleton(ui: &mut Ui) {
@@ -635,6 +686,15 @@ fn progress_under(ui: &Ui, title: &TitleView, card: Rect) {
 mod tests {
     use super::*;
     use torrent::controller::VideoRef;
+
+    #[test]
+    fn storage_strip_formats_cleanly() {
+        assert_eq!(storage_strip_text(0, 0, 0, None), None);
+        let text = storage_strip_text(12_400_000_000, 30, 41_000_000_000, Some(210_000_000_000));
+        assert!(text.as_deref().is_some_and(|s| s.contains("30 GB limit")
+            && s.contains("by deleting watched episodes")
+            && s.contains("free on disk")));
+    }
 
     #[test]
     fn says_which_episode_and_how_long() {
