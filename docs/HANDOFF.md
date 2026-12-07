@@ -43,8 +43,8 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | B3 | Simkl | 0.5 | done |
 | B4 | MDBList ratings and lists | 0.5 | done |
 | B5 | Calendar page + OS notifications | 0.5 | todo |
-| B6 | Spoiler shield | 0.5 | todo |
-| B7 | "Previously on" card | 0.5 | todo |
+| B6 | Spoiler shield | 0.5 | done |
+| B7 | "Previously on" card | 0.5 | done |
 | B8 | Discord presence | 0.5 | todo |
 | C1 | Stream rules engine | 0.6 | done |
 | C2 | VPN guard | 0.6 | todo |
@@ -628,3 +628,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Gemini | B4: Added `crates/torrent/src/mdblist.rs` (aggregated ratings cached 7 days + custom Home lists), controller wiring in `catalog.rs`/`view.rs`, rating pills in `detail.rs`, and MDBList key + list manager in `settings.rs`. |
 | 2026-12-07 | Gemini | A8 & G2: Added `crates/torrent/src/sync_bundle.rs` (`.sajilo-backup` export/merge stripping secrets by default, client-side `ChaCha20-Poly1305` + `PBKDF2` encrypted GitHub Gist sync, and `mDNS` + `axum` 6-digit PIN LAN sync), `controller/backup.rs`, and Settings -> Advanced -> Backup & Sync UI. |
 | 2026-12-07 | Gemini | G1: Added a dedicated "Continue on phone" QR handoff button in `player_view.rs` passing `?t=<secs>` to `web_player.rs`, and auto-paused local `mpv` in `controller/cast.rs` when the phone starts playing. |
+| 2026-12-07 | Gemini | B6 & B7: Added `Settings.spoiler_shield` (default on) and `Settings.spoiler_hide_titles`, dimmed unwatched episode stills with click-to-reveal synopses in `episode_tile.rs`, added `planner::show_previously` (> 7 days) + unit test, and rendered the "Previously on" recap in `ui/launch.rs`. |

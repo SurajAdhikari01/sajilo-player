@@ -71,6 +71,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Continue on phone QR handoff:** player bar now includes a **Continue on
   phone** button with a `?t=<secs>` QR code pointing to the LAN web player,
   and automatically pauses local `mpv` once playback starts on the phone.
+- **Spoiler shield & "Previously on" recap:** unwatched episode stills are
+  dimmed with click-to-reveal synopses (plus optional title masking in Settings
+  → Playback & Subs), and resuming a series after more than 7 days shows a
+  **Previously on** recap on the launch screen.
 
 ## [0.3.0] - 2026-12-07
 

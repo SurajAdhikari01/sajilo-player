@@ -48,6 +48,15 @@ pub struct Plan {
     pub delete: BTreeSet<usize>,
 }
 
+/// Seconds after which resuming a series shows a "Previously on" recap card (7 days).
+pub const PREVIOUSLY_ON_GAP_SECS: u64 = 7 * 86_400;
+
+/// Returns `true` when resuming a series after more than 7 days since the last watch.
+#[must_use]
+pub const fn show_previously(last_played_at: u64, now: u64) -> bool {
+    last_played_at > 0 && now.saturating_sub(last_played_at) > PREVIOUSLY_ON_GAP_SECS
+}
+
 /// Plans downloads and deletions for one show.
 ///
 /// `episodes` must be in watch order. The anchor is the episode playing now, or the
@@ -2157,5 +2166,13 @@ mod download_tests {
         assert_eq!(expires_label(3700, 0), "Expires in 1 h");
         assert_eq!(expires_label(61, 0), "Expires in 2 min");
         assert_eq!(expires_label(5, 9), "Expired");
+    }
+
+    #[test]
+    fn previously_on_triggers_after_seven_days() {
+        let week = 7 * 86_400;
+        assert!(!show_previously(0, week * 2));
+        assert!(!show_previously(100, 100 + week));
+        assert!(show_previously(100, 100 + week + 1));
     }
 }

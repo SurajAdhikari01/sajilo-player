@@ -1056,12 +1056,16 @@ fn episodes(
             }),
             None => None,
         };
+        let is_playing = playing.as_deref() == Some(key.as_str());
+        let spoiler_hidden = !watched && !is_playing && snap.settings.spoiler_shield;
         let card = episode_tile::Tile {
             still: episode.still_url.clone(),
             artwork,
             show: title.name.as_str(),
             number: Some(episode.episode),
-            name: if episode.name.is_empty() {
+            name: if episode.name.is_empty()
+                || (spoiler_hidden && snap.settings.spoiler_hide_titles)
+            {
                 format!("Episode {}", episode.episode)
             } else {
                 episode.name.clone()
@@ -1075,7 +1079,7 @@ fn episodes(
                 f
             }),
             watched,
-            playing: playing.as_deref() == Some(key.as_str()),
+            playing: is_playing,
             up_next: next.as_deref() == Some(key.as_str()),
             selected: selected.as_deref() == Some(key.as_str()),
             can_delete: false,
@@ -1084,6 +1088,7 @@ fn episodes(
             } else {
                 "Play the best stream. Right-click to pick one yourself."
             }),
+            spoiler_hidden,
         };
         let clicked = if list_view {
             episode_tile::show_row(ui, &card, width)

@@ -166,6 +166,16 @@ pub fn show(
                             theme::switch(ui, &mut draft.auto_skip);
                         });
                         divider(ui);
+                        row(ui, "Spoiler shield", "Dim unwatched episode stills and hide synopses until you watch.", |ui| {
+                            theme::switch(ui, &mut draft.spoiler_shield);
+                        });
+                        if draft.spoiler_shield {
+                            divider(ui);
+                            row(ui, "Also hide episode titles", "Show \"Episode N\" instead of episode names for unwatched episodes.", |ui| {
+                                theme::switch(ui, &mut draft.spoiler_hide_titles);
+                            });
+                        }
+                        divider(ui);
                         row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
                             let mut episodes = draft.still_there_after as usize;
                             stepper(ui, &mut episodes, 0, 10);

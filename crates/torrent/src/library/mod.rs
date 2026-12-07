@@ -154,6 +154,12 @@ pub struct Settings {
     /// Minimum free disk space to preserve, in GB; 0 uses the built-in reserve.
     #[serde(default)]
     pub min_free_gb: u32,
+    /// Hide unwatched episode stills and synopses until watched.
+    #[serde(default = "default_spoiler_shield")]
+    pub spoiler_shield: bool,
+    /// Also mask unwatched episode titles when spoiler shield is on.
+    #[serde(default)]
+    pub spoiler_hide_titles: bool,
     /// Size of everything on screen, 0.75–1.75.
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
@@ -270,6 +276,8 @@ impl Default for Settings {
             torznab_server: crate::torznab_server::ServerSettings::default(),
             cache_limit_gb: 0,
             min_free_gb: 0,
+            spoiler_shield: true,
+            spoiler_hide_titles: false,
             ui_scale: 1.0,
             compact: false,
             video_fit: VideoFit::Fit,
@@ -291,6 +299,10 @@ impl Default for Settings {
             jump_secs: 10,
         }
     }
+}
+
+const fn default_spoiler_shield() -> bool {
+    true
 }
 
 impl Settings {
