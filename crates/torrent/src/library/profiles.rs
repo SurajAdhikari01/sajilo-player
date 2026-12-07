@@ -321,6 +321,7 @@ mod tests {
                 tracks: crate::player::TrackMemory {
                     audio: None,
                     subtitle: Some(crate::player::SubtitleChoice::Off),
+                    second: None,
                 },
                 ..Title::default()
             }),

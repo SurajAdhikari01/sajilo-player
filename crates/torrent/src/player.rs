@@ -170,6 +170,10 @@ pub enum TrackKind {
 
 /// One track of the file, as mpv lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the independent flags in mpv's track list"
+)]
 pub struct Track {
     /// mpv's id for the track, unique within its kind.
     pub id: i64,
@@ -185,8 +189,10 @@ pub struct Track {
     pub forced: bool,
     /// Loaded from a separate file rather than the video.
     pub external: bool,
-    /// Playing now.
+    /// Playing now (as the main track of its kind).
     pub selected: bool,
+    /// Showing now as the second subtitle track, at the top of the picture.
+    pub secondary: bool,
 }
 
 /// What a chosen track looks like, so the same track can be found in the next
@@ -223,13 +229,15 @@ pub struct TrackMemory {
     pub audio: Option<TrackSignature>,
     /// The subtitle track, or Off.
     pub subtitle: Option<SubtitleChoice>,
+    /// The second subtitle track shown at the top, or Off.
+    pub second: Option<SubtitleChoice>,
 }
 
 impl TrackMemory {
     /// Whether nothing is remembered.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.audio.is_none() && self.subtitle.is_none()
+        self.audio.is_none() && self.subtitle.is_none() && self.second.is_none()
     }
 
     /// Takes in the viewer's switch from `before` to `after`: only a kind whose
@@ -237,20 +245,27 @@ impl TrackMemory {
     /// whether anything changed.
     pub fn learn(&mut self, before: &[Track], after: &[Track]) -> bool {
         let old = self.clone();
-        if let Some(Switch::To(track)) = switched(before, after, TrackKind::Audio)
+        if let Some(Switch::To(track)) = switched(before, after, TrackKind::Audio, Slot::Main)
             && let Some(signature) = TrackSignature::of(track)
         {
             self.audio = Some(signature);
         }
-        match switched(before, after, TrackKind::Subtitle) {
-            Some(Switch::Off) => self.subtitle = Some(SubtitleChoice::Off),
+        let learn = |choice: &mut Option<SubtitleChoice>, slot| match switched(
+            before,
+            after,
+            TrackKind::Subtitle,
+            slot,
+        ) {
+            Some(Switch::Off) => *choice = Some(SubtitleChoice::Off),
             Some(Switch::To(track)) => {
                 if let Some(signature) = TrackSignature::of(track) {
-                    self.subtitle = Some(SubtitleChoice::Track(signature));
+                    *choice = Some(SubtitleChoice::Track(signature));
                 }
             }
             None => {}
-        }
+        };
+        learn(&mut self.subtitle, Slot::Main);
+        learn(&mut self.second, Slot::Second);
         *self != old
     }
 
@@ -269,15 +284,29 @@ impl TrackMemory {
             .as_ref()
             .and_then(|want| best_match(tracks, TrackKind::Audio, want))
             .filter(|&id| current(TrackKind::Audio) != Some(id));
-        let subtitle = match &self.subtitle {
+        let pick = |choice: &Option<SubtitleChoice>| match choice {
             None => None,
             Some(SubtitleChoice::Off) => Some(SubtitleSwitch::Off),
             Some(SubtitleChoice::Track(want)) => {
                 best_match(tracks, TrackKind::Subtitle, want).map(SubtitleSwitch::To)
             }
+        };
+        let subtitle =
+            pick(&self.subtitle).filter(|switch| current(TrackKind::Subtitle) != switch.id());
+        // The main subtitle as it will be, which the second one can't repeat.
+        let main = subtitle.map_or_else(|| current(TrackKind::Subtitle), SubtitleSwitch::id);
+        let showing_second = tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Subtitle && t.secondary)
+            .map(|t| t.id);
+        let second = pick(&self.second)
+            .filter(|switch| switch.id().is_none() || switch.id() != main)
+            .filter(|switch| showing_second != switch.id());
+        Selection {
+            audio,
+            subtitle,
+            second,
         }
-        .filter(|switch| current(TrackKind::Subtitle) != switch.id());
-        Selection { audio, subtitle }
     }
 }
 
@@ -288,6 +317,8 @@ pub struct Selection {
     pub audio: Option<i64>,
     /// The subtitle track, or Off.
     pub subtitle: Option<SubtitleSwitch>,
+    /// The second subtitle track, or Off.
+    pub second: Option<SubtitleSwitch>,
 }
 
 /// A subtitle track to switch to, or none.
@@ -300,10 +331,28 @@ pub enum SubtitleSwitch {
 }
 
 impl SubtitleSwitch {
-    const fn id(self) -> Option<i64> {
+    /// The track id, or `None` for Off.
+    #[must_use]
+    pub const fn id(self) -> Option<i64> {
         match self {
             Self::Off => None,
             Self::To(id) => Some(id),
+        }
+    }
+}
+
+/// Which of a kind's selections: the main one, or the second subtitle.
+#[derive(Clone, Copy)]
+enum Slot {
+    Main,
+    Second,
+}
+
+impl Slot {
+    const fn holds(self, track: &Track) -> bool {
+        match self {
+            Self::Main => track.selected,
+            Self::Second => track.secondary,
         }
     }
 }
@@ -327,6 +376,11 @@ impl Selection {
         }
         if let Some(subtitle) = self.subtitle {
             switch(TrackKind::Subtitle, subtitle.id());
+        }
+        if let Some(second) = self.second {
+            for track in tracks.iter_mut().filter(|t| t.kind == TrackKind::Subtitle) {
+                track.secondary = Some(track.id) == second.id();
+            }
         }
     }
 }
@@ -355,10 +409,15 @@ impl TrackSignature {
 }
 
 /// How the selected track of `kind` changed between the two lists, if it did.
-fn switched<'a>(before: &[Track], after: &'a [Track], kind: TrackKind) -> Option<Switch<'a>> {
+fn switched<'a>(
+    before: &[Track],
+    after: &'a [Track],
+    kind: TrackKind,
+    slot: Slot,
+) -> Option<Switch<'a>> {
     let selected = |list: &[Track]| {
         list.iter()
-            .find(|t| t.kind == kind && t.selected)
+            .find(|t| t.kind == kind && slot.holds(t))
             .map(|t| t.id)
     };
     let (was, now) = (selected(before), selected(after));
@@ -454,6 +513,9 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
         forced: bool,
         external: bool,
         selected: bool,
+        /// 0 for the main selection, 1 for the second subtitle (mpv 0.37+).
+        #[serde(rename = "main-selection")]
+        main_selection: Option<i64>,
     }
     let raw: Vec<Raw> = serde_json::from_str(json).unwrap_or_default();
     raw.into_iter()
@@ -469,7 +531,8 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
             codec: r.codec,
             forced: r.forced,
             external: r.external,
-            selected: r.selected,
+            selected: r.selected && r.main_selection != Some(1),
+            secondary: r.selected && r.main_selection == Some(1),
         })
         .collect()
 }
@@ -768,6 +831,17 @@ impl Player {
                 .set_property("sid", id)
                 .map_err(|e| anyhow::anyhow!("choosing subtitle track {id}: {e}"))?,
         }
+        match selection.second {
+            None => {}
+            Some(SubtitleSwitch::Off) => self
+                .mpv
+                .set_property("secondary-sid", "no")
+                .map_err(|e| anyhow::anyhow!("turning the second subtitle off: {e}"))?,
+            Some(SubtitleSwitch::To(id)) => self
+                .mpv
+                .set_property("secondary-sid", id)
+                .map_err(|e| anyhow::anyhow!("choosing second subtitle track {id}: {e}"))?,
+        }
         Ok(())
     }
 
@@ -964,6 +1038,7 @@ mod tests {
             forced: false,
             external: false,
             selected,
+            secondary: false,
         }
     }
 
@@ -1045,6 +1120,7 @@ mod tests {
             Selection {
                 audio: Some(2),
                 subtitle: Some(SubtitleSwitch::To(7)),
+                second: None,
             }
         );
         // Nothing to switch when mpv already picked them.
@@ -1062,6 +1138,65 @@ mod tests {
             Some(SubtitleSwitch::Off)
         );
         assert_eq!(memory.selection(&anime(2, None)).subtitle, None);
+    }
+
+    /// `anime` with Japanese subtitles added and `second` showing at the top.
+    fn with_second(audio: i64, sub: Option<i64>, second: Option<i64>) -> Vec<Track> {
+        let mut tracks = anime(audio, sub);
+        tracks.push(track(3, TrackKind::Subtitle, "jpn", "", sub == Some(3)));
+        for t in tracks.iter_mut().filter(|t| t.kind == TrackKind::Subtitle) {
+            t.secondary = Some(t.id) == second;
+        }
+        tracks
+    }
+
+    #[test]
+    fn reads_the_second_subtitle_apart_from_the_first() {
+        let json = r#"[{"id":1,"type":"sub","lang":"eng","selected":true,"main-selection":0},
+            {"id":2,"type":"sub","lang":"jpn","selected":true,"main-selection":1},
+            {"id":3,"type":"sub","lang":"spa","selected":false}]"#;
+        let tracks = parse_tracks(json);
+        assert!(tracks[0].selected && !tracks[0].secondary);
+        assert!(!tracks[1].selected && tracks[1].secondary);
+        assert!(!tracks[2].selected && !tracks[2].secondary);
+    }
+
+    #[test]
+    fn remembers_and_restores_the_second_subtitle() {
+        let mut memory = TrackMemory::default();
+        assert!(memory.learn(
+            &with_second(1, Some(1), None),
+            &with_second(1, Some(1), Some(3))
+        ));
+        assert_eq!(memory.subtitle, None);
+        assert!(matches!(
+            &memory.second,
+            Some(SubtitleChoice::Track(sub)) if sub.lang == "jpn"
+        ));
+        // The next episode shows it again, leaving the rest alone.
+        let next = memory.selection(&with_second(1, Some(1), None));
+        assert_eq!(next.second, Some(SubtitleSwitch::To(3)));
+        assert_eq!(next.subtitle, None);
+        // Already showing: nothing to do.
+        assert_eq!(
+            memory.selection(&with_second(1, Some(1), Some(3))).second,
+            None
+        );
+        // Never the same track as the main subtitle.
+        assert_eq!(
+            memory.selection(&with_second(1, Some(3), None)).second,
+            None
+        );
+        // Turned off, and remembered as off.
+        assert!(memory.learn(
+            &with_second(1, Some(1), Some(3)),
+            &with_second(1, Some(1), None)
+        ));
+        assert_eq!(memory.second, Some(SubtitleChoice::Off));
+        assert_eq!(
+            memory.selection(&with_second(1, Some(1), Some(2))).second,
+            Some(SubtitleSwitch::Off)
+        );
     }
 
     #[test]

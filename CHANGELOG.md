@@ -29,6 +29,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   counts down ("Next episode in 8") and plays it. Click anywhere else on the
   video to keep watching the credits. Pausing holds the countdown. Choose Off,
   5, 10 (default) or 15 seconds in Settings → Playback.
+- **Second subtitle:** show two subtitle languages at once, one at the top and
+  one at the bottom (Audio & subtitles → Second subtitle). Each title remembers
+  it for its next episodes, like the first track.
 
 ## [0.2.0] - 2026-12-06
 

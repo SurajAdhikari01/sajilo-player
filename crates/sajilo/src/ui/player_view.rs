@@ -1829,7 +1829,10 @@ struct Track {
     selected: bool,
 }
 
-fn tracks(mpv: &Mpv, kind: &str) -> Vec<Track> {
+/// The tracks of one `kind`, marked selected when `property` (`aid`, `sid` or
+/// `secondary-sid`) shows them.
+fn tracks(mpv: &Mpv, kind: &str, property: &str) -> Vec<Track> {
+    let showing = mpv.get_property::<i64>(property).ok();
     let count = mpv.get_property::<i64>("track-list/count").unwrap_or(0);
     (0..count)
         .filter_map(|i| {
@@ -1837,27 +1840,34 @@ fn tracks(mpv: &Mpv, kind: &str) -> Vec<Track> {
                 mpv.get_property::<String>(&format!("track-list/{i}/{name}"))
                     .unwrap_or_default()
             };
+            let id = mpv.get_property(&format!("track-list/{i}/id")).unwrap_or(0);
             (prop("type") == kind).then(|| Track {
-                id: mpv.get_property(&format!("track-list/{i}/id")).unwrap_or(0),
+                id,
                 title: prop("title"),
                 lang: prop("lang"),
                 codec: prop("codec"),
                 external: mpv
                     .get_property(&format!("track-list/{i}/external"))
                     .unwrap_or(false),
-                selected: mpv
-                    .get_property(&format!("track-list/{i}/selected"))
-                    .unwrap_or(false),
+                selected: showing == Some(id),
             })
         })
         .collect()
 }
 
-/// The tracks of one kind (`sub` or `audio`), with Off for subtitles.
-pub(super) fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str) {
+/// The name of the track `property` shows, if any.
+pub(super) fn showing_track(mpv: &Mpv, kind: &str, property: &str) -> Option<String> {
+    tracks(mpv, kind, property)
+        .iter()
+        .find(|t| t.selected)
+        .map(|t| track_text(t).0)
+}
+
+/// The tracks of one kind (`sub` or `audio`) that `property` (`aid`, `sid` or
+/// `secondary-sid`) picks from, with Off for subtitles.
+pub(super) fn track_menu(ui: &mut Ui, mpv: &Mpv, kind: &str, property: &str) {
     menu_card(ui, |ui| {
-        let list = tracks(mpv, kind);
-        let property = if kind == "sub" { "sid" } else { "aid" };
+        let list = tracks(mpv, kind, property);
         if kind == "sub"
             && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked()
         {

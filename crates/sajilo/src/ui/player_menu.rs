@@ -16,8 +16,8 @@ use super::access;
 use super::icons::{self, Icon};
 use super::player_view::{
     PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
-    intro_marker_rows, menu_card, menu_divider, menu_heading, menu_row, screenshot, subtitle_look,
-    toggle_shortcuts, track_menu,
+    intro_marker_rows, menu_card, menu_divider, menu_heading, menu_row, screenshot, showing_track,
+    subtitle_look, toggle_shortcuts, track_menu,
 };
 use super::sleep::{CHOICES, SleepTimer};
 use super::theme;
@@ -40,6 +40,7 @@ enum Page {
     Intro,
     SubtitleTiming,
     SubtitleStyle,
+    SecondSubtitle,
 }
 
 fn page(ui: &Ui, id: egui::Id) -> Page {
@@ -142,7 +143,7 @@ pub fn settings_menu(
                 "Mark where the opening starts and ends; Skip intro then shows in every episode.",
             );
         }
-        Page::Main | Page::SubtitleTiming | Page::SubtitleStyle => {
+        Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
             header(ui, "Settings", false);
             menu_card(ui, |ui| {
                 let speed = mpv.get_property::<f64>("speed").unwrap_or(1.0);
@@ -225,15 +226,36 @@ pub fn subtitles_menu(
             }
             subtitle_look(ui, style, own, actions);
         }
+        Page::SecondSubtitle => {
+            if header(ui, "Second subtitle", true) {
+                go(ui, id, Page::Main);
+            }
+            track_menu(ui, mpv, "sub", "secondary-sid");
+            hint(
+                ui,
+                "Shows at the top of the picture, with the first one at the bottom. Each title remembers it.",
+            );
+        }
         _ => {
             header(ui, "Audio & subtitles", false);
             menu_heading(ui, "Audio");
-            track_menu(ui, mpv, "audio");
+            track_menu(ui, mpv, "audio", "aid");
             ui.add_space(6.0);
             menu_heading(ui, "Subtitles");
-            track_menu(ui, mpv, "sub");
+            track_menu(ui, mpv, "sub", "sid");
             ui.add_space(8.0);
             menu_card(ui, |ui| {
+                let second = showing_track(mpv, "sub", "secondary-sid");
+                if nav_row(
+                    ui,
+                    Icon::Captions,
+                    "Second subtitle",
+                    second.as_deref().unwrap_or("Off"),
+                )
+                .clicked()
+                {
+                    go(ui, id, Page::SecondSubtitle);
+                }
                 let delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.0);
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);

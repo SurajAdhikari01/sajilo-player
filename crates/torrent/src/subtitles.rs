@@ -416,6 +416,7 @@ mod tests {
             forced,
             external: false,
             selected: false,
+            secondary: false,
         }
     }
 
