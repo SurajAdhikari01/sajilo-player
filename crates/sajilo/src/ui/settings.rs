@@ -131,6 +131,14 @@ pub fn show(
                             });
                         }
                         divider(ui);
+                        row(ui, "Jump length", "How far J, L and the round arrow buttons move. The arrow keys always move 5 seconds.", |ui| {
+                            for (secs, label) in [(5, "5 s"), (10, "10 s"), (15, "15 s"), (30, "30 s")] {
+                                if theme::pill(ui, label, draft.jump_secs == secs).clicked() {
+                                    draft.jump_secs = secs;
+                                }
+                            }
+                        });
+                        divider(ui);
                         row(ui, "Look up intros online", "Find intro, recap and credits times on IntroDB, a free community database, for files that don't mark them. Sends the episode's IMDb id.", |ui| {
                             theme::switch(ui, &mut draft.skip_lookup);
                         });

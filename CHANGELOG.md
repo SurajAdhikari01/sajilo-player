@@ -35,6 +35,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Remembered sync:** subtitle timing and audio sync are kept for each video,
   and carry on to the other episodes of the same release. Other videos start
   at zero instead of inheriting the last video's offsets.
+- **Jump length:** choose 5, 10 (default), 15 or 30 seconds for J, L and the
+  round jump buttons in Settings → Playback. The number on the buttons and the
+  shortcuts list follow it. The arrow keys still move 5 seconds.
 
 ## [0.2.0] - 2026-12-06
 

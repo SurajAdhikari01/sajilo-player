@@ -544,11 +544,22 @@ fn full_controls(
     let play = Rect::from_center_size(transport.center(), vec2(row, row));
     let forward = Rect::from_center_size(pos2(transport.right() - 26.0, y), vec2(40.0, 40.0));
     let now = ui.input(|i| i.time);
+    let jump = jump_secs(ui.ctx());
     for (rect, icon, tip, secs) in [
-        (back, Icon::RotateCcw, "Back 10 seconds (J)", -JUMP_SECS),
-        (forward, Icon::RotateCw, "Forward 10 seconds (L)", JUMP_SECS),
+        (
+            back,
+            Icon::RotateCcw,
+            format!("Back {jump} seconds (J)"),
+            -jump,
+        ),
+        (
+            forward,
+            Icon::RotateCw,
+            format!("Forward {jump} seconds (L)"),
+            jump,
+        ),
     ] {
-        if jump_button(ui, rect, icon, tip).clicked() {
+        if jump_button(ui, rect, icon, &tip, jump).clicked() {
             seek_relative(mpv, secs);
             note_skip(ui.ctx(), secs > 0.0, secs.abs(), now);
         }
@@ -783,11 +794,12 @@ fn full_controls(
     }
 }
 
-/// Width of the capsule holding back 10 s, play and forward 10 s.
+/// Width of the capsule holding jump back, play and jump forward.
 const PLAY_GROUP: f32 = 136.0;
 
-/// A circular-arrow button with "10" inside it, for jumping back or forward.
-fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
+/// A circular-arrow button with the jump length inside it, for jumping back or
+/// forward.
+fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(tip), Sense::click())
         .on_hover_text(tip)
@@ -813,7 +825,7 @@ fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
     ui.painter().text(
         rect.center() + vec2(0.0, 0.5),
         Align2::CENTER_CENTER,
-        "10",
+        format!("{secs}"),
         FontId::proportional(8.5),
         Color32::WHITE,
     );
@@ -2782,8 +2794,8 @@ pub fn handle_keys(ctx: &egui::Context, mpv: &Mpv) -> KeyResult {
     for (key, secs) in [
         (egui::Key::ArrowLeft, -SKIP_SECS),
         (egui::Key::ArrowRight, SKIP_SECS),
-        (egui::Key::J, -JUMP_SECS),
-        (egui::Key::L, JUMP_SECS),
+        (egui::Key::J, -jump_secs(ctx)),
+        (egui::Key::L, jump_secs(ctx)),
     ] {
         if pressed(key) {
             seek_relative(mpv, secs);
@@ -2871,8 +2883,36 @@ const DIGITS: [egui::Key; 10] = [
     egui::Key::Num9,
 ];
 
-/// Seconds J and L (and the on-screen buttons) jump.
-const JUMP_SECS: f64 = 10.0;
+/// The jump lengths offered in Settings.
+const JUMP_CHOICES: [u32; 4] = [5, 10, 15, 30];
+
+/// Seconds J, L and the on-screen buttons jump for the `jump_secs` setting;
+/// anything not offered means the default 10.
+fn jump_length(setting: u32) -> f64 {
+    f64::from(if JUMP_CHOICES.contains(&setting) {
+        setting
+    } else {
+        10
+    })
+}
+
+fn jump_secs_id() -> egui::Id {
+    egui::Id::NULL.with("player-jump-secs")
+}
+
+/// Keeps the jump length setting where the keys and buttons find it; set
+/// each frame before the player draws.
+pub fn set_jump_secs(ctx: &egui::Context, setting: u32) {
+    ctx.data_mut(|d| d.insert_temp(jump_secs_id(), jump_length(setting)));
+}
+
+/// Seconds J, L and the on-screen buttons jump.
+fn jump_secs(ctx: &egui::Context) -> f64 {
+    ctx.data(|d| d.get_temp(jump_secs_id())).unwrap_or(10.0)
+}
+
+/// The shortcut list's row for J and L, which follows the setting.
+const JUMP_ROW: &str = "Back or forward 10 seconds";
 
 /// The playback speeds offered, slowest first.
 const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -2934,7 +2974,7 @@ const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
         &[
             ("Play or pause", &["Space", "K"]),
             ("Back or forward 5 seconds", &["←", "→"]),
-            ("Back or forward 10 seconds", &["J", "L"]),
+            (JUMP_ROW, &["J", "L"]),
             ("Jump to 0%–90%", &["0–9"]),
             ("Slower or faster", &["<", ">"]),
             ("Fine speed steps", &["[", "]"]),
@@ -3063,10 +3103,15 @@ fn shortcut_column(
         y += group_height / 2.0 - 4.0;
         for (what, keys) in rows {
             let mid = y + row / 2.0;
+            let what = if *what == JUMP_ROW {
+                format!("Back or forward {} seconds", jump_secs(painter.ctx()))
+            } else {
+                (*what).to_owned()
+            };
             painter.text(
                 pos2(column.left(), mid),
                 Align2::LEFT_CENTER,
-                *what,
+                what,
                 FontId::proportional(13.5),
                 Color32::from_gray(225),
             );
@@ -3367,6 +3412,14 @@ mod tests {
         assert!((step_speed(2.0, true) - 2.0).abs() < 1e-9);
         assert!((step_speed(0.5, false) - 0.5).abs() < 1e-9);
         assert!((step_speed(3.0, false) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn jump_length_follows_the_setting() {
+        assert!((jump_length(30) - 30.0).abs() < f64::EPSILON);
+        assert!((jump_length(5) - 5.0).abs() < f64::EPSILON);
+        assert!((jump_length(0) - 10.0).abs() < f64::EPSILON);
+        assert!((jump_length(7) - 10.0).abs() < f64::EPSILON);
     }
 
     #[test]

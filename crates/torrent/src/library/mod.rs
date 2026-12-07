@@ -131,6 +131,8 @@ pub struct Settings {
     /// Seconds the "Next episode" card counts down once the credits start
     /// before playing it (with Autoplay on); 0 waits for the end.
     pub next_countdown: u32,
+    /// Seconds J, L and the on-screen jump buttons move: 5, 10, 15 or 30.
+    pub jump_secs: u32,
 }
 
 /// Which screen video full screen fills.
@@ -207,6 +209,7 @@ impl Default for Settings {
             skip_lookup: true,
             auto_skip: false,
             next_countdown: 10,
+            jump_secs: 10,
         }
     }
 }

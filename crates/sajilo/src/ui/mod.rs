@@ -3036,6 +3036,7 @@ impl SajiloApp {
             _ => None,
         };
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
+            player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
             let keys = player_view::handle_keys(&ctx, mpv);
             if keys.toggle_fullscreen {
                 self.set_fullscreen(&ctx, !self.fullscreen);
