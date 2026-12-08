@@ -2,7 +2,7 @@
 
 pkgname=sajilo-bin
 _pkgname=sajilo
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc='Desktop app that streams shows from torrents into mpv, downloading ahead and cleaning up behind'
 arch=('x86_64')
@@ -21,7 +21,7 @@ source=(
   'sajilo.desktop'
   'sajilo.png'
 )
-sha256sums=('0387d793d1eef652c77aeb6aecd263de985f0c45774b74a752144ede69c01bb8'
+sha256sums=('51139293517b10c6650ce9f310942fef4b82b984fde125f220135610527c8150'
             '4ece42d7ec1b2e6109a379039f3832a7044c33f3eecc5fd38184575fc1fdf2a9'
             'ebfdeaa300d12ca13753f003e60a1510550c8dab803c41d02642507122c2b5fa')
 
