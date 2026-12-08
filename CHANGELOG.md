@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
 ### Added
 
 - **Arch Linux package:** `packaging/aur/sajilo-bin` (PKGBUILD, desktop entry,
@@ -467,7 +469,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.1.0...v0.2.0
