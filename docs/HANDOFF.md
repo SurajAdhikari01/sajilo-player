@@ -24,7 +24,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | ID | Item | Version | Status |
 |---|---|---|---|
 | W0 | Crash log file for release builds (needed to diagnose W3) | 0.4.1 | done |
-| W1 | Windows: posters and thumbnails never load | 0.4.1 | done |
+| W1 | Windows: posters and thumbnails never load | 0.4.2 | done (v0.4.2: cached images use `file:///C:/...`) |
 | W2 | Windows: player controls drawn twice (ghost layer) | 0.4.1 | done |
 | W3 | Windows: hovering ✕ at top of Home/Library crashes | 0.4.1 | done |
 | W4 | Windows CI job | 0.4.1 | done |

@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-08
+
+### Fixed
+
+- **Windows: posters and thumbnails disappear once cached.** Images saved to
+  the artwork cache were loaded from `file://C:/...`, which the image loader
+  reads as the network path `\\C:\...`, so they failed. They now load from
+  `file:///C:/...`; network-drive (`\\server\share`) paths work too.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added
@@ -469,7 +478,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.2.0...v0.3.0
