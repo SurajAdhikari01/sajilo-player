@@ -227,9 +227,13 @@ fn run_self_test() -> anyhow::Result<()> {
         let img_path = dir.join("poster.png");
         std::fs::write(&img_path, PNG_1X1).context("writing self-test image")?;
         let uri = artwork::file_uri(&img_path);
-        let fs_path = uri
+        let stripped = uri
             .strip_prefix("file://")
             .context("file_uri missing file:// prefix")?;
+        #[cfg(windows)]
+        let fs_path = stripped.strip_prefix('/').unwrap_or(stripped);
+        #[cfg(not(windows))]
+        let fs_path = stripped;
         let bytes = std::fs::read(fs_path)
             .with_context(|| format!("reading artwork file URI {uri} ({fs_path})"))?;
         let decoded = image::load_from_memory(&bytes).context("decoding self-test PNG")?;

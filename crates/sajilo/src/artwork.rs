@@ -30,7 +30,8 @@ struct Cache {
 static CACHE: OnceLock<Cache> = OnceLock::new();
 
 /// Formats a local filesystem path as a `file://` URI that `egui_extras`'s
-/// file loader can read on both Unix (`file:///...`) and Windows (`file://C:/...`).
+/// file loader can read on both Unix (`file:///...`), Windows drive paths
+/// (`file:///C:/...`), and Windows UNC paths (`file://server/share/...`).
 #[must_use]
 pub fn file_uri(path: &Path) -> String {
     file_uri_from_str(&path.to_string_lossy())
@@ -38,7 +39,18 @@ pub fn file_uri(path: &Path) -> String {
 
 fn file_uri_from_str(path: &str) -> String {
     let normalized = path.replace('\\', "/");
-    format!("file://{normalized}")
+    if normalized.starts_with("//") {
+        // UNC path (`\\server\share\...` -> `//server/share/...` -> `file://server/share/...`).
+        format!("file:{normalized}")
+    } else if normalized.starts_with('/') {
+        // Unix absolute path (`/Users/...` -> `file:///Users/...`).
+        format!("file://{normalized}")
+    } else {
+        // Windows drive path (`C:/Users/...` -> `file:///C:/Users/...`).
+        // `egui_extras::FileLoader` strips `file://` then requires a leading `/` before
+        // drive letters; otherwise it treats the path as a `\\host\share` UNC path.
+        format!("file:///{normalized}")
+    }
 }
 
 /// Starts the cache in `dir`. Without it, images load straight from the web.
@@ -213,11 +225,16 @@ mod tests {
             file_uri_from_str("/Users/alice/Library/Application Support/Sajilo/artwork/abc.webp"),
             "file:///Users/alice/Library/Application Support/Sajilo/artwork/abc.webp"
         );
-        // Must have two slashes before drive letter (`file://C:/...`), not three (`file:///C:/...`),
-        // because egui_extras strips `file://` verbatim before calling `std::fs::read`.
+        // Must have three slashes before a Windows drive letter (`file:///C:/...`),
+        // because egui_extras strips `file://` and treats paths without a leading `/`
+        // as `\\host\share` UNC network paths.
         assert_eq!(
             file_uri_from_str(r"C:\Users\alice\AppData\Roaming\Sajilo\artwork\abc.webp"),
-            "file://C:/Users/alice/AppData/Roaming/Sajilo/artwork/abc.webp"
+            "file:///C:/Users/alice/AppData/Roaming/Sajilo/artwork/abc.webp"
+        );
+        assert_eq!(
+            file_uri_from_str(r"\\nas\media\poster.jpg"),
+            "file://nas/media/poster.jpg"
         );
     }
 
