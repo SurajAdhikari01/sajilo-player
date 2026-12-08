@@ -1,6 +1,7 @@
 //! The Sajilo window: a top bar, then either the home screen or a title page.
 
 mod access;
+mod addon_link;
 mod calendar;
 mod carousel;
 mod charts;
@@ -369,6 +370,8 @@ pub struct SajiloApp {
     pop_out_pending: Option<Instant>,
     /// A `sajilo://watch` link waiting for its title to load, then to play.
     link_watch: Option<LinkWatch>,
+    /// Add-ons a `sajilo://addons` link offers, waiting for a yes.
+    addon_offer: Option<Vec<String>>,
     sleep: sleep::SleepTimer,
     still_there: sleep::StillThere,
     /// Where the window was before full screen moved it to the main screen,
@@ -443,6 +446,7 @@ impl SajiloApp {
             popped: None,
             pop_out_pending: None,
             link_watch: None,
+            addon_offer: None,
             sleep: sleep::SleepTimer::Off,
             still_there: sleep::StillThere::default(),
             fullscreen_return: None,
@@ -804,6 +808,17 @@ impl SajiloApp {
                     since: Instant::now(),
                     started: false,
                 });
+            }
+            Some(DeepLink::Addons(urls)) => {
+                let urls = addon_link::offered_urls(urls);
+                if urls.is_empty() {
+                    self.toast = Some((
+                        "That link has no add-ons Sajilo can add.".to_owned(),
+                        Instant::now(),
+                    ));
+                } else {
+                    self.addon_offer = Some(urls);
+                }
             }
             Some(DeepLink::Party(_)) => {
                 self.toast = Some((
@@ -3790,6 +3805,7 @@ impl SajiloApp {
             self.apply(&ctx, &snap, action);
         }
         self.add_dialog(&ctx);
+        self.addon_offer_dialog(&ctx);
         self.file_picker(&ctx, &snap);
         self.remove_dialog(&ctx, &snap);
         self.subtitle_window(&ctx, &snap);

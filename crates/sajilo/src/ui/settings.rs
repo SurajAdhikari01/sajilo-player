@@ -999,7 +999,7 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
     ui.add(
         egui::Label::new(
             RichText::new(
-                "Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust.",
+                "Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust, or open a link a friend shared.",
             )
             .size(12.5)
             .color(MUTED),
@@ -1066,6 +1066,7 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
         }
     }
     ui.data_mut(|d| d.insert_temp(id, (url, allow_local)));
+    super::addon_link::share_block(ui, view);
     ui.add_space(10.0);
     for addon in &view.installed {
         egui::Frame::new()

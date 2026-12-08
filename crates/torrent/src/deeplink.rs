@@ -6,6 +6,7 @@
 //! - `sajilo://watch/<id>?k=series&v=<video>&t=<seconds>` opens it and plays a
 //!   video from a moment (`v` is `1:2` or `movie`; all optional).
 //! - `sajilo://party/<code>` joins a watch party.
+//! - `sajilo://addons?u=<manifest>&u=<manifest>` offers to install add-ons.
 
 use std::fmt::Write as _;
 
@@ -37,7 +38,12 @@ pub enum DeepLink {
     },
     /// Join a watch party.
     Party(String),
+    /// Offer to install add-ons from their manifest URLs.
+    Addons(Vec<String>),
 }
+
+/// Most add-ons one link may offer.
+pub const MAX_LINK_ADDONS: usize = 20;
 
 const fn kind_name(kind: TitleKind) -> &'static str {
     match kind {
@@ -68,6 +74,13 @@ pub fn watch_link(id: &str, kind: TitleKind, video: Option<&str>, at: Option<f64
     link
 }
 
+/// A link that offers to install the add-ons at `urls`.
+#[must_use]
+pub fn addons_link(urls: &[String]) -> String {
+    let query: Vec<String> = urls.iter().map(|u| format!("u={}", encode(u))).collect();
+    format!("{SCHEME}://addons?{}", query.join("&"))
+}
+
 /// A web page for the title, for people without Sajilo: TMDB or `IMDb`.
 #[must_use]
 pub fn web_link(id: &str) -> Option<String> {
@@ -85,6 +98,16 @@ pub fn web_link(id: &str) -> Option<String> {
 pub fn parse(link: &str) -> Option<DeepLink> {
     let rest = link.trim().strip_prefix(SCHEME)?.strip_prefix("://")?;
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if path.trim_end_matches('/') == "addons" {
+        let urls: Vec<String> = query
+            .split('&')
+            .filter_map(|pair| pair.strip_prefix("u="))
+            .filter_map(decode)
+            .filter(|u| !u.is_empty())
+            .take(MAX_LINK_ADDONS)
+            .collect();
+        return (!urls.is_empty()).then_some(DeepLink::Addons(urls));
+    }
     let (kind, id) = path.trim_end_matches('/').split_once('/')?;
     let id = decode(id)?;
     if id.is_empty() {
@@ -213,6 +236,24 @@ mod tests {
                 at: None,
             })
         );
+    }
+
+    #[test]
+    fn addon_links_round_trip() {
+        let urls = vec![
+            "https://torrentio.strem.fun/manifest.json".to_owned(),
+            "https://a.example/manifest.json".to_owned(),
+        ];
+        let link = addons_link(&urls);
+        assert_eq!(
+            link,
+            "sajilo://addons?u=https:%2F%2Ftorrentio.strem.fun%2Fmanifest.json&u=https:%2F%2Fa.example%2Fmanifest.json"
+        );
+        assert_eq!(parse(&link), Some(DeepLink::Addons(urls)));
+        assert_eq!(parse("sajilo://addons"), None);
+        assert_eq!(parse("sajilo://addons/?x=1"), None);
+        let many = "sajilo://addons?".to_owned() + &["u=x"; 30].join("&");
+        assert!(matches!(parse(&many), Some(DeepLink::Addons(u)) if u.len() == MAX_LINK_ADDONS));
     }
 
     #[test]

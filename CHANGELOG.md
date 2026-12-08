@@ -5,13 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
 ### Added
 
 - **Arch Linux package:** `packaging/aur/sajilo-bin` (PKGBUILD, desktop entry,
   icon) for `yay -S sajilo-bin` once published to the AUR.
+- **Share my add-ons:** Settings → Add-ons copies a `sajilo://addons?u=…` link
+  that adds your add-ons to a friend's Sajilo after they confirm. It carries
+  only add-on links whose URL is plain `https://host/manifest.json`; configured
+  ones (whose links can hold settings or a debrid key) are left out and named.
+  Nothing you've watched, your library or your keys go in it.
+- The release TMDB key is now configured, so from this release posters and
+  episode details work without setup (0.4.0 shipped without it).
 
 ### Fixed
 
+- **"Sajilo couldn't start … Address already in use":** when the saved
+  DHT port is taken (another copy or another torrent app), Sajilo now picks a
+  free port instead of failing. Its DHT routing table moves from the cache file
+  shared by every librqbit app into Sajilo's own `session` folder.
 - **macOS 0.4.0 crashed at launch** ("Library missing": duplicate
   LC_RPATH in the bundled libmpv). The release build now removes repeated
   rpaths, signs each bundled library and fails if any duplicate is left.
@@ -456,7 +469,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.1.0...v0.2.0

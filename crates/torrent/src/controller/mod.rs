@@ -368,7 +368,7 @@ pub async fn run(
         last_cast_poll: Instant::now(),
         cast_progress_tx,
         cast_progress_rx,
-        addon_install: false,
+        addon_install: 0,
         addon_busy: Vec::new(),
         addon_message: None,
         addon_tests: HashMap::new(),
@@ -531,7 +531,8 @@ struct Controller {
     cast_progress_rx: mpsc::UnboundedReceiver<crate::cast::web_player::ProgressUpdate>,
     addons: crate::addon::store::AddonStore,
     addons_path: PathBuf,
-    addon_install: bool,
+    /// Installs in flight.
+    addon_install: usize,
     addon_busy: Vec<String>,
     addon_message: Option<(bool, String)>,
     addon_tests: HashMap<String, Result<String, String>>,
@@ -1177,7 +1178,7 @@ impl Controller {
             }
             Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
                 Ok(url) => {
-                    self.addon_install = true;
+                    self.addon_install += 1;
                     self.addon_message = None;
                     self.fetch_manifest(url, allow_local, None);
                 }

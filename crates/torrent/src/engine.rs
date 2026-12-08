@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, ManagedTorrent,
-    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, DhtSessionConfig,
+    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -176,24 +176,34 @@ impl Engine {
         let proxy_url = socks5_proxy
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let connect = proxy_url.map(|url| ConnectionOptions {
-            proxy_url: Some(url),
-            ..ConnectionOptions::default()
-        });
-        let opts = SessionOptions {
+        let device = bind_device_name
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let options = |dht_port: Option<u16>| SessionOptions {
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(state_dir.clone()),
             }),
-            bind_device_name: bind_device_name
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
-            connect,
+            dht: Some(dht_options(&state_dir, dht_port)),
+            bind_device_name: device.clone(),
+            connect: proxy_url.clone().map(|url| ConnectionOptions {
+                proxy_url: Some(url),
+                ..ConnectionOptions::default()
+            }),
             ..SessionOptions::default()
         };
-        let session = Session::new_with_opts(download_dir, opts)
-            .await
-            .context("starting torrent session")?;
+        let session = match Session::new_with_opts(download_dir.clone(), options(None)).await {
+            Ok(session) => session,
+            // The saved DHT port is taken (another copy or another torrent
+            // app): take any free port rather than not starting at all.
+            Err(e) if format!("{e:#}").contains("DHT") => {
+                tracing::warn!(error = format!("{e:#}"), "DHT port busy, using another");
+                Session::new_with_opts(download_dir, options(Some(0)))
+                    .await
+                    .context("starting torrent session")?
+            }
+            Err(e) => return Err(e).context("starting torrent session"),
+        };
         Ok(Self {
             session,
             read_heads: Arc::default(),
@@ -980,6 +990,20 @@ async fn read_range(
         left = left.saturating_sub(got as u64);
     }
     Ok(())
+}
+
+/// DHT settings: the routing table lives with Sajilo's own state, not in the
+/// cache file every librqbit app shares (which also pins the same UDP port).
+/// `port` overrides the saved port; `Some(0)` picks any free one.
+fn dht_options(state_dir: &Path, port: Option<u16>) -> DhtSessionConfig {
+    DhtSessionConfig {
+        port,
+        persistence: Some(librqbit::dht::DhtPersistenceConfig {
+            config_filename: Some(state_dir.join("dht.json")),
+            ..Default::default()
+        }),
+        ..DhtSessionConfig::default()
+    }
 }
 
 #[cfg(test)]

@@ -450,6 +450,26 @@ pub fn manifest_url(pasted: &str) -> Result<String, String> {
         .map_err(|e| format!("that URL isn't valid ({e})"))
 }
 
+/// The manifest URL to put in a link for someone else, if it's safe to.
+///
+/// `None` when it could carry the viewer's settings or keys: only
+/// `https://host/manifest.json` passes, with nothing else in the path, no query
+/// or user part, and nothing on a private network.
+#[must_use]
+pub fn shareable_url(manifest_url: &str, allow_local: bool) -> Option<String> {
+    if allow_local {
+        return None;
+    }
+    let url = reqwest::Url::parse(manifest_url).ok()?;
+    let plain = url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path() == "/manifest.json";
+    plain.then(|| url.to_string())
+}
+
 /// The base URL requests are made under: the manifest URL without `/manifest.json`.
 #[must_use]
 pub fn base_url(manifest_url: &str) -> String {
@@ -571,6 +591,24 @@ mod tests {
             base_url("https://addon.example.org/conf=%7B%7D/manifest.json"),
             "https://addon.example.org/conf=%7B%7D"
         );
+    }
+
+    #[test]
+    fn shares_only_plain_manifest_urls() {
+        let share = |url: &str| shareable_url(url, false);
+        assert_eq!(
+            share("https://torrentio.strem.fun/manifest.json").as_deref(),
+            Some("https://torrentio.strem.fun/manifest.json")
+        );
+        // Configured add-ons keep settings, often a debrid key, in the path.
+        assert_eq!(
+            share("https://torrentio.strem.fun/realdebrid=KEY/manifest.json"),
+            None
+        );
+        assert_eq!(share("https://a.example/manifest.json?token=x"), None);
+        assert_eq!(share("https://me:pw@a.example/manifest.json"), None);
+        assert_eq!(share("http://a.example/manifest.json"), None);
+        assert_eq!(shareable_url("https://a.example/manifest.json", true), None);
     }
 
     #[test]
