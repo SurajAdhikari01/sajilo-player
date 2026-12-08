@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sajilo
+GenericName=Media Player
+Comment=Stream shows from torrents into mpv
+Exec=sajilo %u
+Icon=sajilo
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=x-scheme-handler/sajilo;x-scheme-handler/magnet;
+StartupWMClass=sajilo

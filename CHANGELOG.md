@@ -5,8 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Arch Linux package:** `packaging/aur/sajilo-bin` (PKGBUILD, desktop entry,
+  icon) for `yay -S sajilo-bin` once published to the AUR.
+
 ### Fixed
 
+- **macOS 0.4.0 crashed at launch** ("Library missing": duplicate
+  LC_RPATH in the bundled libmpv). The release build now removes repeated
+  rpaths, signs each bundled library and fails if any duplicate is left.
 - Windows CI: lint errors in Windows-only code (build script, sleep guard,
   link handler).
 

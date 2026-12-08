@@ -67,6 +67,24 @@ jobs:
           </dict></plist>
           EOF
           dylibbundler -od -b -x "$app/MacOS/sajilo" -d "$app/libs" -p @executable_path/../libs/
+          # dylibbundler can add the same LC_RPATH twice (it did to libmpv), and
+          # dyld refuses to load such a library, so the app died at launch.
+          for f in "$app/MacOS/sajilo" "$app"/libs/*.dylib; do
+            otool -l "$f" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort | uniq -c |
+              while read -r count path; do
+                while [ "$count" -gt 1 ]; do
+                  install_name_tool -delete_rpath "$path" "$f"
+                  count=$((count - 1))
+                done
+              done
+          done
+          # `--deep` doesn't reach Contents/libs: sign each library after editing it.
+          for f in "$app"/libs/*.dylib; do codesign --force --sign - "$f"; done
+          for f in "$app/MacOS/sajilo" "$app"/libs/*.dylib; do
+            if otool -l "$f" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort | uniq -d | grep -q .; then
+              echo "duplicate LC_RPATH left in $f" >&2; exit 1
+            fi
+          done
           # Licenses for Sajilo and the bundled GPL/LGPL libraries.
           lic="$app/Resources/licenses"
           mkdir -p "$lic/mpv" "$lic/ffmpeg"
