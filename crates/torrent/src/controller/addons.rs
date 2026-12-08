@@ -68,7 +68,7 @@ impl Controller {
         if let Some(id) = &updating {
             self.addon_busy.retain(|b| b != id);
         } else {
-            self.addon_install = false;
+            self.addon_install = self.addon_install.saturating_sub(1);
         }
         let manifest = match result {
             Ok(manifest) => manifest,
@@ -137,9 +137,10 @@ impl Controller {
                     p2p: a.manifest.behavior_hints.p2p,
                     adult: a.manifest.behavior_hints.adult,
                     test: self.addon_tests.get(&a.manifest.id).cloned(),
+                    share_url: crate::addon::shareable_url(&a.manifest_url, a.allow_local),
                 })
                 .collect(),
-            installing: self.addon_install,
+            installing: self.addon_install > 0,
             busy: self.addon_busy.clone(),
             message: self.addon_message.clone(),
         }

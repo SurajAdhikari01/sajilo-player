@@ -701,7 +701,8 @@ pub struct StreamsView {
 }
 
 /// An installed add-on as the window shows it. The manifest URL isn't included:
-/// it can hold the add-on's settings and tokens.
+/// it can hold the add-on's settings and tokens. `share_url` has it only when it
+/// can't (see [`crate::addon::shareable_url`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -740,6 +741,8 @@ pub struct AddonView {
     pub adult: bool,
     /// Result of the last test.
     pub test: Option<Result<String, String>>,
+    /// Its manifest URL, when it is safe to send to someone else.
+    pub share_url: Option<String>,
 }
 
 /// State of the add-on list.

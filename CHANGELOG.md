@@ -9,6 +9,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Arch Linux package:** `packaging/aur/sajilo-bin` (PKGBUILD, desktop entry,
   icon) for `yay -S sajilo-bin` once published to the AUR.
+- **Share my add-ons:** Settings → Add-ons copies a `sajilo://addons?u=…` link
+  that adds your add-ons to a friend's Sajilo after they confirm. It carries
+  only add-on links whose URL is plain `https://host/manifest.json`; configured
+  ones (whose links can hold settings or a debrid key) are left out and named.
+  Nothing you've watched, your library or your keys go in it.
+- The release TMDB key is now configured, so from this release posters and
+  episode details work without setup (0.4.0 shipped without it).
 
 ### Fixed
 
