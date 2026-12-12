@@ -1079,6 +1079,31 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Bytes of `file_id` held without a gap from `offset` in it: how far a
+    /// reader starting there gets before it waits. 0 while the torrent is paused.
+    #[must_use]
+    pub fn contiguous_from(&self, handle: &TorrentHandle, file_id: usize, offset: u64) -> u64 {
+        let api = Api::new(self.session.clone(), None);
+        let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Id(handle.id())) else {
+            return 0;
+        };
+        let bits = have.as_raw_slice();
+        handle
+            .with_metadata(|meta| {
+                let file = meta.file_infos.get(file_id)?;
+                let piece_len = u64::from(meta.info.lengths().default_piece_length());
+                Some(contiguous_run(
+                    bits,
+                    piece_len,
+                    file.offset_in_torrent..file.offset_in_torrent + file.len,
+                    offset,
+                ))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+    }
+
     /// HTTP mirrors of one file, from the torrent's web seeds (BEP 19).
     #[must_use]
     pub fn web_seed_urls(handle: &TorrentHandle, file_id: usize) -> Vec<String> {
@@ -1272,6 +1297,24 @@ fn has_piece(bits: &[u8], index: u32) -> bool {
     let index = index as usize;
     bits.get(index / 8)
         .is_some_and(|byte| byte & (0x80 >> (index % 8)) != 0)
+}
+
+/// Bytes of the file at `file` (byte offsets in the torrent) held without a gap
+/// from `offset` into it, given the have-bits of `piece_len` byte pieces.
+fn contiguous_run(bits: &[u8], piece_len: u64, file: Range<u64>, offset: u64) -> u64 {
+    let len = file.end.saturating_sub(file.start);
+    if piece_len == 0 || offset >= len {
+        return 0;
+    }
+    let from = file.start + offset;
+    let mut piece = from / piece_len;
+    while u32::try_from(piece).is_ok_and(|p| has_piece(bits, p)) {
+        piece += 1;
+        if piece * piece_len >= file.end {
+            return len - offset;
+        }
+    }
+    (piece * piece_len).saturating_sub(from)
 }
 
 /// Squeezes the pieces in `range` into at most `cells` cells, each holding how
@@ -1521,6 +1564,24 @@ mod tests {
         assert!(has_piece(&bits, 7));
         assert!(has_piece(&bits, 9));
         assert!(!has_piece(&bits, 100));
+    }
+
+    #[test]
+    fn counts_bytes_held_without_a_gap() {
+        // Pieces of 100 bytes: 0–2 held, 3 missing, 4 held.
+        let bits = [0b1110_1000];
+        // A file from byte 50 to 480.
+        let file = 50..480;
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 0), 250);
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 100), 150);
+        // Starting in the missing piece.
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 260), 0);
+        // Starting in the last piece, held to the file's end.
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 360), 70);
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 430), 0);
+        assert_eq!(contiguous_run(&bits, 0, file, 0), 0);
+        // All held.
+        assert_eq!(contiguous_run(&[0xFF], 100, 0..250, 0), 250);
     }
 
     #[test]

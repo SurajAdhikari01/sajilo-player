@@ -96,6 +96,13 @@ impl Controller {
                 if failover.rate >= bitrate {
                     failover.kept_up_at = now;
                 }
+                // Set every check, not only on a change: a reload resets mpv to 1 s.
+                if let Some(player) = self.player.as_ref() {
+                    let wait = crate::planner::cache_pause_wait(failover.rate, bitrate);
+                    if let Err(e) = player.set_cache_pause_wait(wait) {
+                        tracing::debug!("cache-pause-wait: {e:#}");
+                    }
+                }
                 complete = bytes >= len;
             }
         }

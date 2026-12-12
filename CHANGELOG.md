@@ -28,6 +28,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waited up to three minutes. Sajilo now allows 64. It also stops those reads
   once a video shows its first frame, or when its torrent is paused or
   dropped. A read that still waits gives up after 60 s instead of 180 s.
+- **Stop-start playback on slow sources.** When a download can't keep up,
+  the player now waits up to 8 s to build a buffer before it resumes, instead
+  of stopping again a second later. Streams from Sajilo's own server no longer
+  time out inside the player while they wait for data.
 - **Playback stats** no longer count time from the previous video as watch
   time when a new one never started.
 
@@ -53,6 +57,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Faster sources win the start-up race.** A source now counts as ready only
+  when it holds the opening of the video without gaps, so one with scattered
+  pieces can't win and then stall at once. Once a source is ready, the others
+  get one more second, and the one downloading fastest plays.
 - **Slow but healthy sources are no longer abandoned mid-episode.** A freeze
   moves to the next source after 6 s only when no data is arriving. When data
   arrives but slower than the video plays, Sajilo waits until that has lasted

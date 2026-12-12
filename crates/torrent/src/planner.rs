@@ -1212,6 +1212,34 @@ pub fn smoothed_rate(previous: f64, sample: f64) -> f64 {
     0.3_f64.mul_add(sample - previous, previous)
 }
 
+/// How many seconds mpv buffers before it resumes after running dry
+/// (`cache-pause-wait`), from the download rate and the video's bitrate.
+///
+/// Both rates are bytes a second. A download that keeps up gets mpv's usual 1 s. One that
+/// can't gets up to 8 s, so the viewer sits through one longer pause instead of
+/// a stop every second. Rounded to half seconds so it changes only when the
+/// swarm does.
+#[must_use]
+pub fn cache_pause_wait(rate_bps: f64, bitrate_bps: f64) -> f64 {
+    const KEEPS_UP: f64 = 1.3;
+    const FLOOR: f64 = 0.5;
+    if bitrate_bps <= 0.0 {
+        return PAUSE_WAIT_MIN_SECS;
+    }
+    let ratio = (rate_bps / bitrate_bps).clamp(FLOOR, KEEPS_UP);
+    let share = (KEEPS_UP - ratio) / (KEEPS_UP - FLOOR);
+    let wait = share.mul_add(
+        PAUSE_WAIT_MAX_SECS - PAUSE_WAIT_MIN_SECS,
+        PAUSE_WAIT_MIN_SECS,
+    );
+    (wait * 2.0).round() / 2.0
+}
+
+/// mpv's own `cache-pause-wait`: used whenever the download keeps up.
+pub const PAUSE_WAIT_MIN_SECS: f64 = 1.0;
+/// The longest `cache_pause_wait` asks for, on a swarm at half the bitrate or less.
+pub const PAUSE_WAIT_MAX_SECS: f64 = 8.0;
+
 /// Estimates stream bitrate in bytes/sec from file size and optional duration.
 #[must_use]
 #[expect(clippy::cast_precision_loss, reason = "byte rate estimate")]
@@ -1394,15 +1422,60 @@ pub fn resume_window(
     (start < end).then_some(start..end)
 }
 
-/// Whether a race candidate with `downloaded` bytes of its file can start.
+/// Whether a race candidate can start: it holds `head_run` bytes without a gap
+/// from the start of its file, and `resume_run` from the start of its resume
+/// window.
 ///
 /// It needs the headers and opening second, plus (when resuming, `resume_bytes` > 0)
-/// the first couple of megabytes around the resume point, which are fetched
-/// alongside.
+/// the first couple of megabytes of the window around the resume point, which
+/// are fetched alongside. Counting gapless runs, not all bytes held, keeps a
+/// source with scattered pieces from winning a race it can't play.
 #[must_use]
-pub fn race_ready(downloaded: u64, start: RaceStart, resume_bytes: u64) -> bool {
-    let resume = resume_bytes.min(RACE_START_CAP);
-    downloaded >= start.headers && downloaded >= start.buffer.saturating_add(resume)
+pub fn race_ready(head_run: u64, start: RaceStart, resume_run: u64, resume_bytes: u64) -> bool {
+    head_run >= start.buffer.max(start.headers) && resume_run >= resume_bytes.min(RACE_START_CAP)
+}
+
+/// How long the other sources get, once one is ready, to show they're faster.
+pub const RACE_GRACE_SECS: f32 = 1.0;
+
+/// How good a racing source looks, mostly how far its download outruns the video.
+///
+/// That is its download rate over the video's bitrate (both bytes a second),
+/// capped at 4, plus a little for each connected peer (up to 50) and each
+/// seeder the release listed (up to 500).
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "small counts")]
+pub fn race_score(rate_bps: f64, bitrate_bps: f64, peers: usize, seeders: Option<u32>) -> f64 {
+    let keeps_up = if bitrate_bps > 0.0 {
+        (rate_bps / bitrate_bps).clamp(0.0, 4.0)
+    } else {
+        0.0
+    };
+    let seeders = f64::from(seeders.unwrap_or(0).min(500));
+    0.0002f64.mul_add(seeders, 0.01f64.mul_add(peers.min(50) as f64, keeps_up))
+}
+
+/// Which ready source wins the race, given `(entry, score)` for each ready one.
+///
+/// None while nothing is ready, or while sources still loading have had less
+/// than [`RACE_GRACE_SECS`] since the first was ready. Otherwise the best score,
+/// the first listed on a tie.
+#[must_use]
+pub fn race_winner(
+    ready: &[(usize, f64)],
+    waited_secs: f32,
+    others_loading: bool,
+) -> Option<usize> {
+    if others_loading && waited_secs < RACE_GRACE_SECS {
+        return None;
+    }
+    ready
+        .iter()
+        .fold(None::<(usize, f64)>, |best, &(i, score)| match best {
+            Some((_, top)) if top >= score => best,
+            _ => Some((i, score)),
+        })
+        .map(|(i, _)| i)
 }
 
 /// Most bytes a race waits for before playing, past the container headers.
@@ -1577,6 +1650,24 @@ pub fn should_stop_seeding(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_slow_swarm_buffers_longer_before_resuming() {
+        let bitrate = 500_000.0;
+        // Keeps up: mpv's usual second.
+        assert!((cache_pause_wait(650_000.0, bitrate) - 1.0).abs() < f64::EPSILON);
+        assert!((cache_pause_wait(5_000_000.0, bitrate) - 1.0).abs() < f64::EPSILON);
+        // Half the bitrate or worse: the longest wait.
+        assert!((cache_pause_wait(250_000.0, bitrate) - 8.0).abs() < f64::EPSILON);
+        assert!((cache_pause_wait(0.0, bitrate) - 8.0).abs() < f64::EPSILON);
+        // In between, in half seconds.
+        let mid = cache_pause_wait(450_000.0, bitrate);
+        assert!(mid > 1.0 && mid < 8.0, "{mid}");
+        let halves = mid * 2.0;
+        assert!((halves.round() - halves).abs() < f64::EPSILON);
+        // No bitrate known: leave mpv alone.
+        assert!((cache_pause_wait(0.0, 0.0) - 1.0).abs() < f64::EPSILON);
+    }
     #[test]
     fn a_stall_mid_episode_is_not_the_end() {
         use super::is_real_end;
@@ -2344,9 +2435,39 @@ mod tests {
 
         // A resume waits for a little of that window too, never the whole of it.
         let start = race_start_bytes(len, 2 * MIB);
-        assert!(race_ready(start.buffer, start, 0));
-        assert!(!race_ready(start.buffer, start, 12 * MIB));
-        assert!(race_ready(start.buffer + RACE_START_CAP, start, 12 * MIB));
+        assert!(race_ready(start.buffer, start, 0, 0));
+        assert!(!race_ready(start.buffer, start, 0, 12 * MIB));
+        assert!(!race_ready(start.buffer, start, MIB, 12 * MIB));
+        assert!(race_ready(start.buffer, start, RACE_START_CAP, 12 * MIB));
+        // Bytes past a gap don't count.
+        assert!(!race_ready(start.buffer - 1, start, RACE_START_CAP, 0));
+    }
+
+    #[test]
+    fn the_fastest_ready_source_wins_after_a_short_grace() {
+        let bitrate = 500_000.0;
+        let slow = race_score(300_000.0, bitrate, 40, Some(900));
+        let fast = race_score(1_500_000.0, bitrate, 5, None);
+        assert!(fast > slow, "{fast} vs {slow}");
+        // Peers and seeders only break ties.
+        assert!(race_score(bitrate, bitrate, 20, None) > race_score(bitrate, bitrate, 2, None));
+        assert!(race_score(bitrate, bitrate, 2, Some(100)) > race_score(bitrate, bitrate, 2, None));
+        // Rates far past the bitrate are all as good.
+        let huge = race_score(50_000_000.0, bitrate, 0, None);
+        assert!((huge - race_score(2_000_000.0, bitrate, 0, None)).abs() < f64::EPSILON);
+        assert!(race_score(1.0, 0.0, 0, None).abs() < f64::EPSILON);
+
+        assert_eq!(race_winner(&[], 5.0, false), None);
+        // Others still loading get a second.
+        assert_eq!(race_winner(&[(2, 1.0)], 0.4, true), None);
+        assert_eq!(race_winner(&[(2, 1.0)], RACE_GRACE_SECS, true), Some(2));
+        // With nothing else loading there's no reason to wait.
+        assert_eq!(race_winner(&[(2, 1.0)], 0.0, false), Some(2));
+        assert_eq!(
+            race_winner(&[(0, 1.0), (1, 3.0), (2, 2.0)], 2.0, true),
+            Some(1)
+        );
+        assert_eq!(race_winner(&[(0, 2.0), (1, 2.0)], 2.0, false), Some(0));
     }
 
     #[test]

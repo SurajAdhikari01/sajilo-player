@@ -1026,6 +1026,14 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         mpv.set_property("user-agent", "libmpv")
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // The app's own stream server waits for pieces, sometimes for a while:
+        // the controller's watchdog decides when to give up on it, not ffmpeg.
+        // 0 means ffmpeg's default, which never times out.
+        let local = url.starts_with("http://127.0.0.1:");
+        mpv.set_property("network-timeout", if local { 0_i64 } else { 60 })
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("cache-pause-wait", crate::planner::PAUSE_WAIT_MIN_SECS)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         // `sub-files` applies to the next file loaded; `change-list ... append` takes one
         // item verbatim, so URLs with ':' are safe.
         mpv.command("change-list", &["sub-files", "clr", ""])
@@ -1060,6 +1068,10 @@ impl Player {
         mpv.set_property("referrer", referrer.unwrap_or(""))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         mpv.set_property("user-agent", user_agent.unwrap_or("libmpv"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("network-timeout", 60_i64)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        mpv.set_property("cache-pause-wait", crate::planner::PAUSE_WAIT_MIN_SECS)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         mpv.command("change-list", &["sub-files", "clr", ""])
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1232,6 +1244,16 @@ impl Player {
         self.mpv
             .command("stop", &[])
             .map_err(|e| anyhow::anyhow!("stopping video: {e}"))
+    }
+
+    /// Sets how many seconds mpv buffers before it resumes after running dry.
+    ///
+    /// # Errors
+    /// Fails when mpv rejects the property.
+    pub fn set_cache_pause_wait(&self, secs: f64) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("cache-pause-wait", secs)
+            .map_err(|e| anyhow::anyhow!("setting cache-pause-wait: {e}"))
     }
 
     /// Pauses or unpauses playback.

@@ -283,7 +283,13 @@ and failover count per play.
 - Done when: the median time to metadata for magnets from indexers drops on
   the bench.
 
-**S4. mpv cache settings that adapt**
+**S4. mpv cache settings that adapt** **Done 2026-12-12.**
+- Built: `planner::cache_pause_wait(rate_bps, bitrate_bps)`, without the
+  buffered-seconds input: mpv only uses the wait once it has run dry, when
+  nothing is buffered. It is linear from 1 s at 1.3× the bitrate to 8 s at
+  0.5× or less, in half seconds. `check_failover` sets it every second, since
+  a reload resets mpv to 1 s. `Player::load` sets `network-timeout=0` for
+  `http://127.0.0.1:` URLs and 60 s otherwise.
 - Make `cache-pause-wait` adapt: `planner::cache_pause_wait(rate_bps,
   bitrate_bps, buffered_secs) -> f64`. It returns 1 s when the download keeps
   up (≥ 1.3× the bitrate) and up to 8 s when it can't, so playback makes one
@@ -326,7 +332,14 @@ and failover count per play.
 
 ### Phase 2: A smarter start-up race (3–4 days)
 
-**S7. Pick the winner on throughput and keep a standby**
+**S7. Pick the winner on throughput and keep a standby** **Race part done 2026-12-12**; the standby moves to S8.
+- Built: `Engine::contiguous_from(handle, file, offset)` reads the have-bits
+  (pure helper `contiguous_run`, tested). `planner::race_ready` now takes the
+  gapless run from the start and from the resume window. Once one source is
+  ready, `planner::race_winner` gives the rest `RACE_GRACE_SECS = 1 s` (none
+  when nothing else is loading), then crowns the best `planner::race_score`:
+  rate over bitrate capped at 4, + 0.01 a peer (≤ 50), + 0.0002 a listed
+  seeder (≤ 500).
 - Fix the "ready" check: count **the contiguous bytes from the start of the
   file** (from the piece map, `Engine::piece_maps` or a new
   `contiguous_from(file, 0)`), not `file_progress`.
