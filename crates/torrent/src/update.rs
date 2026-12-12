@@ -101,12 +101,27 @@ pub fn manual_update(install: LinuxInstall) -> Option<&'static str> {
     }
 }
 
-/// [`manual_update`] for this running copy (always `None` off Linux).
+/// On macOS, a standalone binary outside a `.app` bundle cannot replace itself
+/// from the release `.app` (its executable links `@executable_path/../libs/`).
+fn macos_manual(exe: &Path) -> Option<&'static str> {
+    if running_bundle(exe).is_some() {
+        None
+    } else {
+        Some(
+            "This copy isn't inside Sajilo.app, so download the new version from the release page.",
+        )
+    }
+}
+
+/// [`manual_update`] for this running copy.
 fn manual_here() -> Option<&'static str> {
+    let exe = std::env::current_exe().ok()?;
+    if cfg!(target_os = "macos") {
+        return macos_manual(&exe);
+    }
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     let probe = dir.join(".sajilo-write-test");
     let writable = std::fs::write(&probe, b"").is_ok();
@@ -384,16 +399,9 @@ fn replace_running_app(unpacked: &Path) -> anyhow::Result<Installed> {
         if let Some(app) = running_bundle(&exe) {
             return replace_bundle(&app, &new_app);
         }
-        // A bare binary (a development build): swap just the program.
-        let new_exe = new_app.join("Contents/MacOS").join(
-            exe.file_name()
-                .context("the running program has no file name")?,
-        );
-        replace_files(&[new_exe], exe.parent().context("no program folder")?)?;
-        return Ok(Installed {
-            program: exe,
-            args: Vec::new(),
-        });
+        // A bare binary cannot safely take Contents/MacOS/sajilo alone because
+        // the release binary links @executable_path/../libs/libmpv.2.dylib.
+        bail!("this copy isn't inside Sajilo.app; download the new version from the release page");
     }
     let folder =
         find_entry(unpacked, |n| n.starts_with("Sajilo")).unwrap_or_else(|| unpacked.into());
@@ -603,5 +611,12 @@ mod tests {
             Some(PathBuf::from("/Applications/Sajilo.app"))
         );
         assert_eq!(running_bundle(Path::new("/usr/local/bin/sajilo")), None);
+    }
+
+    #[test]
+    fn macos_bare_binary_requires_manual_update() {
+        let app_exe = Path::new("/Applications/Sajilo.app/Contents/MacOS/sajilo");
+        assert_eq!(macos_manual(app_exe), None);
+        assert!(macos_manual(Path::new("/Users/me/.local/bin/sajilo")).is_some());
     }
 }
