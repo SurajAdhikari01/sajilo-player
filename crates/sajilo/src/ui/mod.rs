@@ -302,6 +302,11 @@ impl Screen {
     reason = "independent window flags, each set by its own control"
 )]
 pub struct SajiloApp {
+    /// When loaded images were last measured against their memory budget.
+    images_checked: Instant,
+    /// The screen loaded images were last dropped on. They aren't dropped
+    /// twice on one screen, which could need more than the budget by itself.
+    images_dropped_on: Option<Screen>,
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
     screen: Screen,
@@ -406,6 +411,8 @@ impl SajiloApp {
             updater: crate::updater::Updater::new(),
             commands,
             snapshot,
+            images_checked: Instant::now(),
+            images_dropped_on: None,
             screen: Screen::Home,
             shown_screen: (Screen::Home, None),
             season: None,
@@ -1045,6 +1052,24 @@ impl SajiloApp {
             }
             Action::Video(PlayerAction::MakeSubtitles(output)) => {
                 self.send(Command::MakeSubtitles(output));
+            }
+            Action::Video(PlayerAction::FindEpisode { season, episode }) => {
+                let title = snap.detail.title.as_ref().filter(|t| {
+                    snap.now_playing.as_ref().is_some_and(|(show, _)| {
+                        snap.shows
+                            .iter()
+                            .any(|s| &s.id == show && s.title_id.as_ref() == Some(&t.id))
+                    })
+                });
+                if let Some(title) = title {
+                    self.send(Command::FindStreams(Box::new(
+                        torrent::controller::StreamRequest {
+                            title: title.clone(),
+                            video_key: torrent::library::episode_key(season, episode),
+                            auto_play: true,
+                        },
+                    )));
+                }
             }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {
                 if let Some((show, _)) = &snap.now_playing {
@@ -1973,8 +1998,10 @@ impl SajiloApp {
                 ui.add_space(20.0);
                 let right = if snap.settings.offline_mode || snap.auto_offline {
                     "Offline Mode · Local Files"
-                } else {
+                } else if torrent::metadata::tmdb_key(&snap.settings.tmdb_api_key).is_some() {
                     "TMDB Synced · Direct Play Ready"
+                } else {
+                    "Add-on Metadata · Direct Play Ready"
                 };
                 ui.label(RichText::new(right).size(12.0).color(MUTED));
             });
@@ -2994,6 +3021,9 @@ impl SajiloApp {
     }
 }
 
+/// How often loaded images are measured against their memory budget.
+const IMAGE_CHECK_EVERY: Duration = Duration::from_secs(2);
+
 /// A frame slower than this freezes the window noticeably, so it is logged.
 const SLOW_FRAME: Duration = Duration::from_millis(250);
 
@@ -3007,6 +3037,17 @@ impl eframe::App for SajiloApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
         self.draw(ui, frame);
+        if started.duration_since(self.images_checked) >= IMAGE_CHECK_EVERY {
+            self.images_checked = started;
+            let held = crate::artwork::loaded_bytes(ui.ctx());
+            if held > crate::artwork::LOADED_BUDGET
+                && self.images_dropped_on.as_ref() != Some(&self.screen)
+            {
+                self.images_dropped_on = Some(self.screen.clone());
+                tracing::info!(mib = held / (1024 * 1024), "dropping loaded images");
+                ui.ctx().forget_all_images();
+            }
+        }
         let took = started.elapsed();
         if took > SLOW_FRAME {
             tracing::warn!(
@@ -3240,6 +3281,7 @@ impl SajiloApp {
         });
         let has_next = snap.shuffling.is_some() || next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
+        let heading = player_heading(&snap, &drawer);
         let fit = snap.settings.video_fit;
         let marks = snap.marks;
         if let Some(mpv) = self.mpv
@@ -3515,6 +3557,7 @@ impl SajiloApp {
                                 subsync_busy: snap.subsync_busy,
                                 subsync_status: snap.subsync_status.as_deref(),
                                 whisper: &snap.whisper,
+                                heading: &heading,
                             });
                             watch_view::show(
                                 ui,
@@ -3570,6 +3613,7 @@ impl SajiloApp {
                             subsync_busy: snap.subsync_busy,
                             subsync_status: snap.subsync_status.as_deref(),
                             whisper: &snap.whisper,
+                            heading: &heading,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3682,6 +3726,7 @@ impl SajiloApp {
                                             subsync_busy: snap.subsync_busy,
                                             subsync_status: snap.subsync_status.as_deref(),
                                             whisper: &snap.whisper,
+                                            heading: &heading,
                                         });
                                     title_page::show(
                                         ui,
@@ -3756,6 +3801,7 @@ impl SajiloApp {
                 subsync_busy: snap.subsync_busy,
                 subsync_status: snap.subsync_status.as_deref(),
                 whisper: &snap.whisper,
+                heading: &heading,
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,
@@ -3940,7 +3986,9 @@ fn playing_title_id(snap: &Snapshot) -> Option<String> {
         .map(|(title, _)| title.clone())
 }
 
-/// The playing series' episodes, for the player's episode list.
+/// The playing series' episodes, for the player's episode list. A stream
+/// torrent may hold one season or one episode, so the title's other episodes
+/// are listed too; choosing one of those finds streams for it.
 fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
     let Some((show_id, file_id)) = &snap.now_playing else {
         return Vec::new();
@@ -3948,7 +3996,8 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
     let Some(show) = snap.shows.iter().find(|s| &s.id == show_id) else {
         return Vec::new();
     };
-    show.episodes
+    let mut episodes: Vec<player_view::DrawerEpisode> = show
+        .episodes
         .iter()
         .map(|e| player_view::DrawerEpisode {
             file_id: e.file_id,
@@ -3968,7 +4017,108 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
             deleted: e.deleted,
             duration: e.duration_secs,
         })
-        .collect()
+        .collect();
+    let metadata = snap
+        .detail
+        .title
+        .as_ref()
+        .filter(|t| show.title_id.as_ref() == Some(&t.id))
+        .and_then(|t| t.metadata.as_ref());
+    if let Some(meta) = metadata
+        && !episodes.is_empty()
+    {
+        for episode in &meta.episodes {
+            let held = episodes
+                .iter()
+                .any(|e| e.season == Some(episode.season) && e.episode == Some(episode.episode));
+            if held {
+                continue;
+            }
+            episodes.push(player_view::DrawerEpisode {
+                file_id: player_view::NOT_HELD,
+                label: format!("S{:02}E{:02}", episode.season, episode.episode),
+                title: Some(episode.name.clone()),
+                watched: false,
+                playing: false,
+                ready: false,
+                season: Some(episode.season),
+                episode: Some(episode.episode),
+                progress: 0.0,
+                downloaded: 0.0,
+                deleted: false,
+                duration: 0.0,
+            });
+        }
+        episodes.sort_by_key(|e| (e.season, e.episode));
+    }
+    episodes
+}
+
+/// The show (or film, or channel) playing, and the episode, for the top of
+/// the player.
+fn player_heading(
+    snap: &Snapshot,
+    drawer: &[player_view::DrawerEpisode],
+) -> player_view::PlayerHeading {
+    if let Some(channel) = &snap.now_playing_live {
+        return player_view::PlayerHeading {
+            title: channel.name.clone(),
+            episode: None,
+        };
+    }
+    let episode_line = |season: u32, episode: u32, name: Option<&str>| {
+        let code = format!("S{season} · E{episode}");
+        match name.filter(|n| !n.trim().is_empty()) {
+            Some(name) => format!("{code}  {name}"),
+            None => code,
+        }
+    };
+    if let Some((show_id, _)) = &snap.now_playing {
+        let Some(show) = snap.shows.iter().find(|s| &s.id == show_id) else {
+            return player_view::PlayerHeading::default();
+        };
+        let episode = drawer
+            .iter()
+            .find(|e| e.playing)
+            .map(|e| match (e.season, e.episode) {
+                (Some(season), Some(number)) => episode_line(season, number, e.title.as_deref()),
+                _ => e.title.clone().unwrap_or_else(|| e.label.clone()),
+            });
+        let title = if show.title.is_empty() {
+            &show.name
+        } else {
+            &show.title
+        };
+        return player_view::PlayerHeading {
+            title: title.clone(),
+            episode,
+        };
+    }
+    if let Some((title_id, key)) = &snap.now_playing_direct {
+        let title = snap
+            .titles
+            .iter()
+            .find(|t| &t.id == title_id)
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        let episode = torrent::library::parse_episode_key(key).map(|(season, number)| {
+            let name = snap
+                .detail
+                .title
+                .as_ref()
+                .filter(|t| &t.id == title_id)
+                .and_then(|t| t.metadata.as_ref())
+                .and_then(|m| {
+                    m.episodes
+                        .iter()
+                        .find(|e| e.season == season && e.episode == number)
+                })
+                .map(|e| e.name.as_str());
+            episode_line(season, number, name)
+        });
+        return player_view::PlayerHeading { title, episode };
+    }
+    player_view::PlayerHeading::default()
 }
 
 /// The window's smallest size normally, as `main.rs` sets it.

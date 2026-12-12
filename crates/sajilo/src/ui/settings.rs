@@ -2722,6 +2722,15 @@ fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
         },
     );
     divider(ui);
+    row(
+        ui,
+        "Public trackers",
+        "Also ask well-known public trackers for peers, so streams start sooner. Private torrents are left alone. Restart Sajilo after changing.",
+        |ui| {
+            theme::switch(ui, &mut draft.public_trackers);
+        },
+    );
+    divider(ui);
     vpn_ip_leak_row(ui, snap, actions);
 }
 

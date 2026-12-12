@@ -440,6 +440,7 @@ impl Controller {
         };
 
         let _ = self.engine.resume(&handle).await;
+        self.warm_start = Some((handle.info_hash().as_string(), false));
         if self.library.title(&request.title.id).is_none() {
             self.library.titles.push(crate::library::Title {
                 added_at: now_secs(),

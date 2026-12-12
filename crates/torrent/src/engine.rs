@@ -10,7 +10,8 @@ use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, DhtSessionConfig,
-    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    ListenerMode, ListenerOptions, ManagedTorrent, Session, SessionOptions,
+    SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -21,8 +22,122 @@ pub const PRIME_HEAD: u64 = 4 * 1024 * 1024;
 /// Bytes fetched early from the end of a video: an MP4's `moov` atom when it comes
 /// last, an MKV's cues (its seek index).
 pub const PRIME_TAIL: u64 = 2 * 1024 * 1024;
-/// Longest a priming read may wait for its pieces before giving up.
-const PRIME_TIMEOUT: Duration = Duration::from_secs(180);
+/// Longest a priming read may wait for its pieces before giving up. Each read
+/// holds one of the session's stream permits while it waits.
+const PRIME_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Permits librqbit hands out to streams, torrent adds, piece-map writes and
+/// upload reads, shared by the whole session (its `runtime_worker_threads`).
+///
+/// A stream holds its permit for as long as it is open, so librqbit's default
+/// of 8 ran out during a start-up race with pre-warms: the player's own request
+/// and new torrents then waited for priming reads to finish or time out.
+pub const STREAM_PERMITS: usize = 64;
+
+/// Opening a stream that waits longer than this for a permit is logged.
+const SLOW_STREAM_OPEN: Duration = Duration::from_secs(1);
+
+/// Public trackers added to every torrent that isn't private.
+///
+/// Long-lived ones that answer quickly. A magnet from an indexer often names few trackers, or
+/// dead ones. These find peers, and the file list, sooner than the DHT alone.
+pub const PUBLIC_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "udp://opentracker.io:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+];
+
+/// How peers connect, in and out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerTransport {
+    /// TCP and uTP: outgoing connections try both and keep the first to answer,
+    /// and peers can reach Sajilo over either.
+    #[default]
+    TcpAndUtp,
+    /// TCP only.
+    Tcp,
+}
+
+/// How the torrent session reaches the network.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Network {
+    /// Network interface to bind all torrent traffic to (a VPN's, say).
+    pub bind_device: Option<String>,
+    /// `socks5://` proxy for peers and trackers. With one set, Sajilo doesn't
+    /// listen for incoming peers: they would arrive around the proxy.
+    pub socks5_proxy: Option<String>,
+    /// How peers connect.
+    pub transport: PeerTransport,
+    /// Add [`PUBLIC_TRACKERS`] to torrents that aren't private.
+    pub public_trackers: bool,
+}
+
+/// The listeners to try in turn: the saved port, any port, TCP alone, then none
+/// at all. A port another app holds, or a network that refuses UDP, never stops
+/// the session from starting.
+fn listener_attempts(
+    transport: PeerTransport,
+    saved_port: Option<u16>,
+) -> Vec<Option<ListenerOptions>> {
+    let listen = |mode: ListenerMode, port: u16| {
+        Some(ListenerOptions {
+            mode,
+            listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
+            enable_upnp_port_forwarding: true,
+            ..ListenerOptions::default()
+        })
+    };
+    let mode = match transport {
+        PeerTransport::TcpAndUtp => ListenerMode::TcpAndUtp,
+        PeerTransport::Tcp => ListenerMode::TcpOnly,
+    };
+    let mut attempts = Vec::new();
+    if let Some(port) = saved_port.filter(|&p| p != 0) {
+        attempts.push(listen(mode, port));
+    }
+    attempts.push(listen(mode, 0));
+    if !matches!(mode, ListenerMode::TcpOnly) {
+        attempts.push(listen(ListenerMode::TcpOnly, 0));
+    }
+    attempts.push(None);
+    attempts
+}
+
+/// The port peers reached Sajilo on last time, so the DHT and trackers keep
+/// pointing at it across restarts.
+async fn saved_listen_port(state_dir: &Path) -> Option<u16> {
+    tokio::fs::read_to_string(state_dir.join(LISTEN_PORT_FILE))
+        .await
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Drops the files Sajilo deleted from the saved piece maps, so librqbit's
+/// sample check doesn't find them missing and re-check whole torrents.
+async fn forget_deleted(state_dir: &Path, deleted: &HashMap<String, BTreeSet<usize>>) {
+    for (info_hash, files) in deleted.iter().filter(|(_, f)| !f.is_empty()) {
+        if let Err(e) = forget_saved_pieces(state_dir, info_hash, files).await {
+            tracing::warn!(
+                info_hash,
+                error = format!("{e:#}"),
+                "updating a saved piece map"
+            );
+        }
+    }
+}
+
+/// Where [`saved_listen_port`] is kept, in the session's state folder.
+const LISTEN_PORT_FILE: &str = "listen-port";
 
 /// A torrent that is loaded in the session.
 pub type TorrentHandle = Arc<ManagedTorrent>;
@@ -79,6 +194,131 @@ pub struct Engine {
     /// Torrents added only to try them (start-up races, pre-warms), which
     /// [`Engine::discard`] may delete.
     speculative: Arc<Mutex<Speculative>>,
+    /// How many streams are open and how long opening them waited.
+    streams: Arc<StreamCounters>,
+}
+
+/// Streams open in the session, for diagnosing waits on librqbit's permits.
+#[derive(Debug, Default)]
+struct StreamCounters {
+    open: std::sync::atomic::AtomicUsize,
+    peak_open: std::sync::atomic::AtomicUsize,
+    peak_wait_ms: std::sync::atomic::AtomicU64,
+}
+
+/// The most streams open at once and the longest wait to open one, since the
+/// last [`Engine::take_stream_peaks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamPeaks {
+    /// Most streams open at the same time.
+    pub open: usize,
+    /// Longest wait, in milliseconds, for librqbit to open a stream.
+    pub wait_ms: u64,
+}
+
+/// What a librqbit file stream can do; its type isn't exported.
+trait ReadSeek: tokio::io::AsyncRead + tokio::io::AsyncSeek + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncSeek + Send> ReadSeek for T {}
+
+/// A file stream of a torrent, counted while it is open.
+///
+/// librqbit downloads the pieces ahead of where it reads first. It holds one
+/// of the session's [`STREAM_PERMITS`] until dropped.
+pub struct EngineStream {
+    inner: std::pin::Pin<Box<dyn ReadSeek>>,
+    len: u64,
+    counters: Arc<StreamCounters>,
+}
+
+impl EngineStream {
+    /// The file's length in bytes.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the file is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Drop for EngineStream {
+    fn drop(&mut self) {
+        self.counters
+            .open
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl tokio::io::AsyncRead for EngineStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncSeek for EngineStream {
+    fn start_seek(
+        mut self: std::pin::Pin<&mut Self>,
+        position: std::io::SeekFrom,
+    ) -> std::io::Result<()> {
+        self.inner.as_mut().start_seek(position)
+    }
+
+    fn poll_complete(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<u64>> {
+        self.inner.as_mut().poll_complete(cx)
+    }
+}
+
+/// Opens a counted stream of `file_id` that queues `readahead` bytes past its
+/// read position, logging when librqbit made it wait. A `background` stream's
+/// pieces come after every player stream's next bytes.
+async fn open_stream(
+    counters: &Arc<StreamCounters>,
+    handle: TorrentHandle,
+    file_id: usize,
+    readahead: u64,
+    background: bool,
+) -> anyhow::Result<EngineStream> {
+    use std::sync::atomic::Ordering;
+    let asked = std::time::Instant::now();
+    let torrent_id = handle.id();
+    let stream = if background {
+        handle.stream_in_background(file_id, readahead).await?
+    } else {
+        handle.stream_with_readahead(file_id, readahead).await?
+    };
+    let len = stream.len();
+    let inner: std::pin::Pin<Box<dyn ReadSeek>> = Box::pin(stream);
+    let waited = asked.elapsed();
+    let open = counters.open.fetch_add(1, Ordering::Relaxed) + 1;
+    counters.peak_open.fetch_max(open, Ordering::Relaxed);
+    counters.peak_wait_ms.fetch_max(
+        u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    if waited >= SLOW_STREAM_OPEN {
+        tracing::warn!(
+            torrent_id,
+            file_id,
+            waited_ms = waited.as_millis(),
+            open,
+            "opening a stream waited"
+        );
+    }
+    Ok(EngineStream {
+        inner,
+        len,
+        counters: Arc::clone(counters),
+    })
 }
 
 /// Who owns the torrents that races and pre-warms add. librqbit hands back the
@@ -144,42 +384,53 @@ impl Engine {
         state_dir: PathBuf,
         deleted: &HashMap<String, BTreeSet<usize>>,
     ) -> anyhow::Result<Self> {
-        Self::start_with_vpn(download_dir, state_dir, deleted, None, None).await
+        let network = Network {
+            public_trackers: true,
+            ..Network::default()
+        };
+        Self::start_with_vpn(download_dir, state_dir, deleted, network).await
     }
 
-    /// Starts a torrent session bound to an optional network interface and/or `socks5h://` proxy.
+    /// Starts a torrent session reaching the network as `network` says: bound
+    /// to an interface and/or through a `socks5h://` proxy, listening for peers
+    /// when there is no proxy.
     ///
     /// # Errors
     /// Fails when a folder cannot be created or the session cannot start (for
-    /// example when the bound device does not exist or no port can be bound).
+    /// example when the bound device does not exist).
     pub async fn start_with_vpn(
         download_dir: PathBuf,
         state_dir: PathBuf,
         deleted: &HashMap<String, BTreeSet<usize>>,
-        bind_device_name: Option<String>,
-        socks5_proxy: Option<String>,
+        network: Network,
     ) -> anyhow::Result<Self> {
+        let Network {
+            bind_device: bind_device_name,
+            socks5_proxy,
+            transport,
+            public_trackers,
+        } = network;
         for dir in [&download_dir, &state_dir] {
             tokio::fs::create_dir_all(dir)
                 .await
                 .with_context(|| format!("creating {}", dir.display()))?;
         }
-        for (info_hash, files) in deleted.iter().filter(|(_, f)| !f.is_empty()) {
-            if let Err(e) = forget_saved_pieces(&state_dir, info_hash, files).await {
-                tracing::warn!(
-                    info_hash,
-                    error = format!("{e:#}"),
-                    "updating a saved piece map"
-                );
-            }
-        }
+        forget_deleted(&state_dir, deleted).await;
         let proxy_url = socks5_proxy
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
         let device = bind_device_name
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let options = |dht_port: Option<u16>| SessionOptions {
+        let trackers: HashSet<reqwest::Url> = if public_trackers {
+            PUBLIC_TRACKERS
+                .iter()
+                .filter_map(|t| t.parse().ok())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let options = |dht_port: Option<u16>, listen: Option<ListenerOptions>| SessionOptions {
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(state_dir.clone()),
@@ -190,27 +441,128 @@ impl Engine {
                 proxy_url: Some(url),
                 ..ConnectionOptions::default()
             }),
+            runtime_worker_threads: Some(STREAM_PERMITS),
+            listen,
+            trackers: trackers.clone(),
             ..SessionOptions::default()
         };
-        let session = match Session::new_with_opts(download_dir.clone(), options(None)).await {
-            Ok(session) => session,
-            // The saved DHT port is taken (another copy or another torrent
-            // app): take any free port rather than not starting at all.
-            Err(e) if format!("{e:#}").contains("DHT") => {
-                tracing::warn!(error = format!("{e:#}"), "DHT port busy, using another");
-                Session::new_with_opts(download_dir, options(Some(0)))
-                    .await
-                    .context("starting torrent session")?
-            }
-            Err(e) => return Err(e).context("starting torrent session"),
+        // Through a proxy, peers can't reach Sajilo, and must not try.
+        let listeners = if proxy_url.is_some() {
+            vec![None]
+        } else {
+            listener_attempts(transport, saved_listen_port(&state_dir).await)
         };
+        let mut dht_port = None;
+        let mut listeners = listeners.into_iter().peekable();
+        let session = loop {
+            let listen = listeners.next().flatten();
+            let last = listeners.peek().is_none();
+            match Session::new_with_opts(download_dir.clone(), options(dht_port, listen.clone()))
+                .await
+            {
+                Ok(session) => break session,
+                // The saved DHT port is taken (another copy or another torrent
+                // app): take any free port rather than not starting at all.
+                Err(e) if dht_port.is_none() && format!("{e:#}").contains("DHT") => {
+                    tracing::warn!(error = format!("{e:#}"), "DHT port busy, using another");
+                    dht_port = Some(0);
+                    // Try the same listener again with the new DHT port.
+                    listeners = std::iter::once(listen)
+                        .chain(listeners)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .peekable();
+                }
+                Err(e) if !last && format!("{e:#}").contains("listen") => {
+                    tracing::warn!(
+                        error = format!("{e:#}"),
+                        "can't listen for peers that way; trying the next"
+                    );
+                }
+                Err(e) => return Err(e).context("starting torrent session"),
+            }
+        };
+        if let Some(port) = session.announce_port()
+            && let Err(e) =
+                tokio::fs::write(state_dir.join(LISTEN_PORT_FILE), port.to_string()).await
+        {
+            tracing::warn!(error = %e, "saving the listen port");
+        }
+        tracing::info!(
+            listen = ?session.listen_addr(),
+            trackers = trackers.len(),
+            "torrent session started"
+        );
         Ok(Self {
             session,
             read_heads: Arc::default(),
             primed: Arc::default(),
             state_dir,
             speculative: Arc::default(),
+            streams: Arc::default(),
         })
+    }
+
+    /// Opens a stream of `file_id` that reads it as it downloads, for playback.
+    /// librqbit fetches the pieces ahead of the read position first, about
+    /// [`planner::READAHEAD_SECS`](crate::planner::READAHEAD_SECS) of video.
+    ///
+    /// # Errors
+    /// Fails when the torrent has no such file or isn't loaded.
+    pub async fn stream(
+        &self,
+        handle: &TorrentHandle,
+        file_id: usize,
+    ) -> anyhow::Result<EngineStream> {
+        let len = handle
+            .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let readahead = crate::planner::play_readahead(len);
+        open_stream(&self.streams, Arc::clone(handle), file_id, readahead, false).await
+    }
+
+    /// Opens a stream of `file_id` to read about `len` bytes, such as a header,
+    /// that queues no more than that ahead.
+    ///
+    /// # Errors
+    /// Fails when the torrent has no such file or isn't loaded.
+    pub async fn stream_range(
+        &self,
+        handle: &TorrentHandle,
+        file_id: usize,
+        len: u64,
+    ) -> anyhow::Result<EngineStream> {
+        let readahead = crate::planner::range_readahead(len);
+        open_stream(&self.streams, Arc::clone(handle), file_id, readahead, false).await
+    }
+
+    /// Streams open right now.
+    #[must_use]
+    pub fn open_streams(&self) -> usize {
+        self.streams.open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The peaks since the last call, then starts counting again from now.
+    #[must_use]
+    pub fn take_stream_peaks(&self) -> StreamPeaks {
+        use std::sync::atomic::Ordering;
+        let open = self.streams.open.load(Ordering::Relaxed);
+        StreamPeaks {
+            open: self.streams.peak_open.swap(open, Ordering::Relaxed),
+            wait_ms: self.streams.peak_wait_ms.swap(0, Ordering::Relaxed),
+        }
+    }
+
+    /// Stops the priming reads of a torrent, which then free their stream
+    /// permits. Files stay marked as primed, so they aren't primed again.
+    pub fn stop_priming(&self, torrent_id: usize) {
+        if let Ok(mut primed) = self.primed.lock() {
+            for (_, reads) in primed.iter_mut().filter(|((t, _), _)| *t == torrent_id) {
+                reads.drain(..).for_each(|r| r.abort());
+            }
+        }
     }
 
     /// Adds a torrent from a magnet link, an http(s) URL or a local `.torrent` path.
@@ -304,9 +656,19 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot remove it.
     pub async fn discard(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
-        if self.speculative().release(handle.id()) {
+        let id = handle.id();
+        let (last, still_held) = {
+            let mut speculative = self.speculative();
+            let last = speculative.release(id);
+            (last, speculative.holders.contains_key(&id))
+        };
+        if last {
             self.remove(handle, true).await
         } else {
+            if !still_held {
+                // The library's torrent: the race's priming reads aren't wanted.
+                self.stop_priming(id);
+            }
             Ok(())
         }
     }
@@ -417,10 +779,14 @@ impl Engine {
             .map(|range| {
                 let handle = Arc::clone(handle);
                 let primed_map = Arc::clone(&self.primed);
+                let counters = Arc::clone(&self.streams);
                 tokio::spawn(async move {
                     let what = format!("{}..{}", range.start, range.end);
-                    match tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
-                        .await
+                    match tokio::time::timeout(
+                        PRIME_TIMEOUT,
+                        read_range(&counters, handle, file_id, range),
+                    )
+                    .await
                     {
                         Ok(Ok(())) => tracing::debug!(file_id, range = what, "primed"),
                         Ok(Err(e)) => {
@@ -477,9 +843,13 @@ impl Engine {
             .into_iter()
             .map(|range| {
                 let handle = Arc::clone(handle);
+                let counters = Arc::clone(&self.streams);
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
-                        .await;
+                    let _ = tokio::time::timeout(
+                        PRIME_TIMEOUT,
+                        read_range(&counters, handle, file_id, range),
+                    )
+                    .await;
                 })
                 .abort_handle()
             })
@@ -501,6 +871,9 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot pause it.
     pub async fn pause(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        // A paused torrent's priming reads would hold their permits until they
+        // time out.
+        self.stop_priming(handle.id());
         self.session.pause(handle).await
     }
 
@@ -679,6 +1052,14 @@ impl Engine {
             .flatten()
     }
 
+    /// The torrent's piece size in bytes, once its metadata is known.
+    #[must_use]
+    pub fn piece_len(handle: &TorrentHandle) -> Option<u32> {
+        handle
+            .with_metadata(|meta| meta.info.lengths().default_piece_length())
+            .ok()
+    }
+
     /// Where the player last read in a file, in bytes from its start.
     #[must_use]
     pub fn read_head(&self, torrent_id: usize, file_id: usize) -> Option<u64> {
@@ -722,6 +1103,31 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Bytes of `file_id` held without a gap from `offset` in it: how far a
+    /// reader starting there gets before it waits. 0 while the torrent is paused.
+    #[must_use]
+    pub fn contiguous_from(&self, handle: &TorrentHandle, file_id: usize, offset: u64) -> u64 {
+        let api = Api::new(self.session.clone(), None);
+        let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Id(handle.id())) else {
+            return 0;
+        };
+        let bits = have.as_raw_slice();
+        handle
+            .with_metadata(|meta| {
+                let file = meta.file_infos.get(file_id)?;
+                let piece_len = u64::from(meta.info.lengths().default_piece_length());
+                Some(contiguous_run(
+                    bits,
+                    piece_len,
+                    file.offset_in_torrent..file.offset_in_torrent + file.len,
+                    offset,
+                ))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(0)
     }
 
     /// HTTP mirrors of one file, from the torrent's web seeds (BEP 19).
@@ -919,6 +1325,24 @@ fn has_piece(bits: &[u8], index: u32) -> bool {
         .is_some_and(|byte| byte & (0x80 >> (index % 8)) != 0)
 }
 
+/// Bytes of the file at `file` (byte offsets in the torrent) held without a gap
+/// from `offset` into it, given the have-bits of `piece_len` byte pieces.
+fn contiguous_run(bits: &[u8], piece_len: u64, file: Range<u64>, offset: u64) -> u64 {
+    let len = file.end.saturating_sub(file.start);
+    if piece_len == 0 || offset >= len {
+        return 0;
+    }
+    let from = file.start + offset;
+    let mut piece = from / piece_len;
+    while u32::try_from(piece).is_ok_and(|p| has_piece(bits, p)) {
+        piece += 1;
+        if piece * piece_len >= file.end {
+            return len - offset;
+        }
+    }
+    (piece * piece_len).saturating_sub(from)
+}
+
 /// Squeezes the pieces in `range` into at most `cells` cells, each holding how
 /// many of its pieces are present, scaled to 0–255.
 fn bucketize(bits: &[u8], range: Range<u32>, cells: usize) -> Vec<u8> {
@@ -974,12 +1398,16 @@ pub fn prime_ranges(len: u64) -> Vec<Range<u64>> {
 /// Reads `range` of a file through a librqbit stream, which makes the torrent
 /// fetch those pieces first, and throws the bytes away.
 async fn read_range(
+    counters: &Arc<StreamCounters>,
     handle: TorrentHandle,
     file_id: usize,
     range: Range<u64>,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-    let mut stream = handle.stream(file_id).await?;
+    let readahead = crate::planner::range_readahead(range.end - range.start);
+    // Priming is background: when the player needs these bytes it opens its own
+    // stream, which then comes first.
+    let mut stream = open_stream(counters, handle, file_id, readahead, true).await?;
     stream.seek(std::io::SeekFrom::Start(range.start)).await?;
     let mut left = range.end - range.start;
     let mut buf = vec![0_u8; 256 * 1024];
@@ -1008,6 +1436,51 @@ fn dht_options(state_dir: &Path, port: Option<u16>) -> DhtSessionConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn listening_falls_back_to_any_port_then_tcp_then_nothing() {
+        use super::{ListenerMode, PeerTransport, listener_attempts};
+        let shape = |attempts: Vec<Option<super::ListenerOptions>>| {
+            attempts
+                .into_iter()
+                .map(|a| {
+                    a.map(|l| {
+                        (
+                            matches!(l.mode, ListenerMode::TcpAndUtp),
+                            l.listen_addr.port(),
+                            l.enable_upnp_port_forwarding,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shape(listener_attempts(PeerTransport::TcpAndUtp, Some(51_413))),
+            vec![
+                Some((true, 51_413, true)),
+                Some((true, 0, true)),
+                Some((false, 0, true)),
+                None
+            ]
+        );
+        assert_eq!(
+            shape(listener_attempts(PeerTransport::Tcp, None)),
+            vec![Some((false, 0, true)), None],
+            "TCP alone: no uTP step to drop"
+        );
+        assert_eq!(
+            shape(listener_attempts(PeerTransport::Tcp, Some(0))).len(),
+            2,
+            "a saved 0 is no port"
+        );
+    }
+
+    #[test]
+    fn public_trackers_all_parse() {
+        for tracker in super::PUBLIC_TRACKERS {
+            assert!(tracker.parse::<reqwest::Url>().is_ok(), "{tracker}");
+        }
+    }
+
     #[test]
     fn never_deletes_a_torrent_someone_else_uses() {
         use super::Speculative;
@@ -1120,6 +1593,24 @@ mod tests {
         assert!(has_piece(&bits, 7));
         assert!(has_piece(&bits, 9));
         assert!(!has_piece(&bits, 100));
+    }
+
+    #[test]
+    fn counts_bytes_held_without_a_gap() {
+        // Pieces of 100 bytes: 0–2 held, 3 missing, 4 held.
+        let bits = [0b1110_1000];
+        // A file from byte 50 to 480.
+        let file = 50..480;
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 0), 250);
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 100), 150);
+        // Starting in the missing piece.
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 260), 0);
+        // Starting in the last piece, held to the file's end.
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 360), 70);
+        assert_eq!(contiguous_run(&bits, 100, file.clone(), 430), 0);
+        assert_eq!(contiguous_run(&bits, 0, file, 0), 0);
+        // All held.
+        assert_eq!(contiguous_run(&[0xFF], 100, 0..250, 0), 250);
     }
 
     #[test]

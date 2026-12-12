@@ -10,9 +10,12 @@ Built in Rust with [egui](https://github.com/emilk/egui) and
 [mpv](https://mpv.io). Runs on macOS (Apple silicon and Intel), Windows and
 Linux.
 
+![Sajilo's home screen: Continue watching, Because you watched, and trending rows](docs/images/home.jpg)
+
 > Sajilo ships with **no** content sources: no indexers, no add-ons and no
 > torrent sites. It plays what you point it at. Only play content you have the
-> right to. See [Legal](#legal).
+> right to. See [Legal](#legal). The screenshots here show Blender's open
+> movies (Creative Commons) and free-to-air channels.
 
 ## Download
 
@@ -29,6 +32,85 @@ Get the latest build from
 Installed copies check for updates on start and can update themselves. Linux
 copies managed by a package manager, Flatpak, Snap or AppImage link to the
 release page instead.
+
+## A quick tour
+
+### Home
+Your library and your sources in one place. **Continue watching** picks up
+where you stopped; **Because you watched** and the trending rows come from
+TMDB and your add-ons' catalogs. Everything in the sidebar (Series, Movies,
+Live TV, Library, Downloads, your lists and the calendar) is one click or a
+keyboard shortcut away; <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> searches by title,
+actor or genre.
+
+### A title
+Each film or series gets a page with artwork, rating, genres, trailer, cast
+and every stream Sajilo found for it, ranked by your quality profile. **Play**
+(or **Continue**) starts the top pick; **More streams** lets you choose by
+resolution, size or source. Titles you already have show as **On disk**.
+
+![Title page for Sintel with Continue, More streams and the ranked stream list](docs/images/title.jpg)
+
+### The player
+mpv inside the app: video plays while it downloads, usually within a few
+seconds. The bar has skip back and forward, next episode, volume, the time
+left and when it ends, and on the right: the episode list, **Continue on
+phone** (a QR code), **Cast** to Chromecast or DLNA TVs, audio and
+subtitles, the mini-player (shift-click to float on top of other windows),
+settings and full screen. Press
+<kbd>Esc</kbd> and the video keeps playing in a mini-player in the sidebar.
+
+![The player playing Sintel, with the control bar](docs/images/player.jpg)
+
+Audio and subtitle tracks are one click away. Sajilo remembers your choice
+per title, can show two subtitle languages at once, and can sync subtitles to
+speech.
+
+![The Audio & subtitles menu over the playing film](docs/images/subtitles.jpg)
+
+### Live TV
+Add an M3U playlist, or the public [iptv-org](https://github.com/iptv-org/iptv)
+directory of free-to-air channels. Filter by country or category, keep
+favorites, and hide channels that are offline.
+
+![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
+
+### Settings
+Sources are where everything comes in: local folders and network shares,
+Jellyfin, Emby or Plex servers, WebDAV, Stremio add-ons, or a one-click
+import from Stremio.
+
+![Settings, Sources tab](docs/images/settings.jpg)
+
+Storage is where binge mode lives: how many episodes to download ahead,
+deleting episodes once watched, a space limit, and a floor of free disk space
+that downloads never go below.
+
+![Settings, Storage tab: download ahead, clean up watched episodes, space limit](docs/images/storage.jpg)
+
+### First start
+A short setup asks where your shows come from, your preferred quality, and
+how much disk to use. Every step can be skipped and changed later.
+
+![The welcome screen](docs/images/welcome.jpg)
+
+## How it works
+
+1. **You pick something to watch.** Sajilo asks every source you set up
+   (your indexers, add-ons, debrid services, media servers) at once.
+2. **Several sources race.** The top few start at the same time; the first
+   one that actually delivers video, not just a file list, wins. The
+   runner-up stays ready in case the winner stalls.
+3. **It streams while downloading.** A small local server feeds mpv; the
+   pieces the player needs next are fetched first, from several peers at once
+   when one is slow, and the next 30 seconds or so are read ahead.
+4. **The next episode is ready early.** Near the end of an episode Sajilo
+   starts the next one in the background, so **Next** plays at once.
+5. **Watched episodes clean themselves up**, within the space limit you set.
+   Progress, history and your lists are kept.
+
+If a source stops sending data, Sajilo switches to the next one instead of
+showing an endless spinner.
 
 ## Features
 

@@ -62,6 +62,17 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
 | G3–G4 | Clips, 10-foot mode | 0.10 | todo |
+| S0 | Streaming: startup diagnostics + `stream_bench` (see `docs/streaming-plan.md`) | 0.4.3 | done |
+| S1 | Streaming: stop librqbit stream permits running out (8 permits) | 0.4.3 | done |
+| S2–S3 | Streaming: listen + UPnP + uTP; bundled trackers | 0.4.3 | done |
+| S4 | Streaming: adaptive mpv cache | 0.4.3 | done |
+| S5–S6 | Streaming: no false "finished"; watchdog on every stream, 20 s / 10 s start-up deadlines | 0.4.3 | done |
+| S7 | Streaming: race on gapless bytes and throughput, 1 s grace | 0.4.3 | done |
+| S8 | Streaming: hot standby + failover through a race | 0.4.3 | done |
+| S9 | Streaming: stall blocks expire in 24 h; slow swarms only ranked last | 0.4.3 | done |
+| S10 | Streaming: rank lighter releases first on a slow link | 0.4.3 | done |
+| S11–S12 | Streaming: librqbit fork: time-critical pieces, per-stream read-ahead | 0.5 | done (vendored librqbit + PRs #777, #693, #696) |
+| S13–S14 | Streaming: keep warm (already true); next episode primed at 85%; pre-warm/standby use recorded | 0.4.3 | done |
 
 ---
 
@@ -71,7 +82,7 @@ A free, MIT-licensed desktop app (macOS, Windows, Linux) written in Rust. It
 finds a film or episode through TMDB, Stremio addons, the viewer's own
 indexers, debrid, local folders and Live TV. It plays the video in an embedded
 mpv, downloads the next episodes ahead and **deletes watched ones**, so disk
-use stays small. Current version 0.3.0 with 0.4 in progress on branch `dev`.
+use stays small. Current version 0.5.0 (released 2026-12-12); work continues on branch `dev`.
 
 Positioning: the free app people choose over Stremio and Nuvio. The three
 promises:
@@ -652,3 +663,5 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-07 | Claude | E5: `crates/torrent/src/transcribe.rs` + `controller/whisper.rs`.<br>• `whisper-rs` 0.16 is optional behind the `whisper` feature (Metal on macOS, Vulkan elsewhere, no CUDA). It needs CMake, so default builds and CI don't pull it in; the menu then says the build has no speech-to-text. **License note:** `whisper-rs` is Unlicense (public-domain dedication) and whisper.cpp is MIT. Treated as permissive, like the Unlicense Anime4K shaders; owner may veto.<br>• Models (`ggml-large-v3-turbo-q5_0.bin`, 574 MB, or `ggml-small.bin`, 488 MB) download from Hugging Face only on a click in Settings -> Subtitles, with the size on the button, to `data_dir/models`, and count in both storage meters.<br>• Player menu -> Subtitle timing: "Spoken language", "English" (Whisper translate mode), and "Make subtitles in {target}" through a viewer-set LibreTranslate or Ollama URL (`Settings.translator`, `api_key` redacted in logs and stripped from sync bundles). Audio is read with `ffmpeg` in 5-minute chunks.<br>• Pure parts tested (SRT, request/response parsing, model table). The feature build compiles and passes clippy, but transcription was not run against a real model. |
 | 2026-12-07 | Claude | D4: anime releases join the race through the viewer's own indexers (nothing bundled).<br>• `Cour.names` stores `AniList` romaji and English titles (`title { romaji english }`). Links stored before this have no names and are looked up again.<br>• `anime::release_numbering` (pure, tested) gives `(name, number)` pairs: the TMDB name and the first entry's names with the absolute number, and the holding entry's names with its own number.<br>• `streams::Target.anime` adds searches such as `Sousou no Frieren 2nd Season 03`. Anime films also search Torznab 5070 (TV/Anime).<br>• `fits` reads `- 05`, `- 05v2`, `Ep 05` and batches `(01-12)` / `01 ~ 12`, rejects `05.5` recaps, and compares season markers (`S2`, `2nd Season`), so `Show - 03` is not `Show 2nd Season - 03`.<br>• The link is now looked up when a search starts, not only on play. The very first search of a new anime runs before the names arrive, so it matches by the TMDB name only. |
 | 2026-12-07 | Claude | UI pass from owner screenshots plus air times.<br>• `calendar.rs`: the week is an agenda (`date_badge`, `episode_card`); the month grid places cells at exact positions so it always fits, with "+N more".<br>• `metadata::tvmaze_airstamps` (`/lookup/shows?imdb=` then `/shows/{id}/episodes`), `EpisodeMeta.airstamp`, kept across `merge_details`; Stremio `released` is used when not midnight UTC. Followed series refresh once per session (`Controller.timed`) to fetch them. `calendar::today` is now the viewer's local date; `UpcomingView.time` is local clock time.<br>• `Action::OpenEpisode` opens a title focused on that episode.<br>• Search: `Filter` (kind + order, tested); person rows use `carousel::show_from` with a gap.<br>• Downloads row height and progress bar placement; Live TV filter field; Home upcoming cards; Settings `stacked_row`; Continue ✕ hover; `stop_playing` before a new launch; phone QR frozen while shown (`steady_url`). |
+| 2026-12-12 | Claude | Freeze on 8 GB Macs: UI stalls were page faults under memory pressure (app ~1.1 GB, swap ~8 GB used).<br>• `artwork.rs`: images over 1280 px are shrunk on download and once per cache folder (`.shrunk-1280` marker); `loaded_bytes` sums egui's loaders.<br>• `ui/mod.rs`: every 2 s, over 256 MB of loaded images calls `forget_all_images` (once per screen).<br>• S0 remainder: `PlayRecord.metadata_ms`, `failovers`.<br>• Debug builds from the USB drive are much heavier; use `cargo run --release -p sajilo` day to day. |
+| 2026-12-12 | Claude | Release 0.5.0, with demo fixes.<br>• `artwork::path_for` takes the extension from the URL path (Wikipedia links end in `?utm_source=en.wikipedia.org`); an unknown type gets no extension, so egui reads it from the bytes. `drop_unreadable` deletes old `.img` files at startup.<br>• `subtitles::bundled_rank` (tested) orders a torrent's subtitle files by the viewer's languages before `sub-files`, since mpv turns on the first.<br>• The status bar says "TMDB Synced" only with a key (user's or built-in `SAJILO_TMDB_KEY`); local builds have no built-in key unless that env var is set.<br>• A film's stream-picker heading is "Streams".<br>• One Sintel piece failed its hash check in the demo; no failures in the owner's logs. Watch whether it recurs with the urgent window. |

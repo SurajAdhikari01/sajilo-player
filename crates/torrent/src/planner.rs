@@ -1089,14 +1089,40 @@ fn contains_words(name: &[String], phrase: &str) -> bool {
 }
 
 /// How long a stream may go without its torrent's file list before it fails over.
-pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+/// A healthy magnet gets it in a few seconds; past this the viewer is better
+/// served by the next source.
+pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// How long a stream's video may go without a new byte before it fails over,
-/// whether or not any peer is connected.
+/// How long a stream may go without a new byte before its first frame, with
+/// the viewer looking at a spinner, before it fails over.
+pub const STARTUP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest a stream's video may go without a new byte before it fails over,
+/// whether or not any peer is connected: the limit when plenty is buffered.
 pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The shortest such limit: when the player has nothing buffered and the viewer
+/// is looking at a spinner.
+pub const STALL_TIMEOUT_MIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long a stream may go without a new byte before it fails over.
+///
+/// [`STALL_TIMEOUT_MIN`] plus the `buffer_ahead` seconds of video the player still
+/// holds, at most [`STALL_TIMEOUT`]: the less is left to watch, the sooner it
+/// gives up.
+#[must_use]
+pub fn stall_timeout(buffer_ahead: f64) -> std::time::Duration {
+    let min = STALL_TIMEOUT_MIN.as_secs_f64();
+    let secs = (min + buffer_ahead.max(0.0)).min(STALL_TIMEOUT.as_secs_f64());
+    std::time::Duration::from_secs_f64(secs)
+}
+
 /// What is known about a stream that was just started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one stream, read once a second"
+)]
 pub struct StreamWatch {
     /// Time since the stream was chosen.
     pub since_start: std::time::Duration,
@@ -1108,6 +1134,10 @@ pub struct StreamWatch {
     pub complete: bool,
     /// The viewer is still picking which file is the episode.
     pub waiting_on_viewer: bool,
+    /// Seconds of video the player has buffered ahead of the play head.
+    pub buffer_ahead: f64,
+    /// The video showed its first frame.
+    pub started: bool,
 }
 
 /// Why a stream is given up on.
@@ -1124,20 +1154,172 @@ impl Stall {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::NoMetadata => "no peers sent its file list in 45 s",
-            Self::NoData => "nothing downloaded for 60 s",
+            Self::NoMetadata => "no peers sent its file list in 20 s",
+            Self::NoData => "it stopped downloading",
         }
     }
+}
+
+/// How long a stall keeps a release blocked, or ranked last: a swarm that was
+/// dead tonight may be fine tomorrow.
+pub const STALL_BLOCK_SECS: u64 = 24 * 60 * 60;
+
+/// What a stall does to the release that stalled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallVerdict {
+    /// Skip it: its swarm is dead (no file list, or no peer ever connected).
+    Block,
+    /// Rank it last: peers were there, just slow.
+    Demote,
+}
+
+/// What a `stall` says about the release, given the most peers it had
+/// connected at once while it was watched.
+#[must_use]
+pub const fn stall_verdict(stall: Stall, peers: u32) -> StallVerdict {
+    match stall {
+        Stall::NoData if peers > 0 => StallVerdict::Demote,
+        Stall::NoMetadata | Stall::NoData => StallVerdict::Block,
+    }
+}
+
+/// How far through an episode the next one must have its opening buffered.
+pub const NEXT_WARM_SHARE: f64 = 0.85;
+
+/// Seconds of the next episode's opening to hold by then.
+pub const NEXT_WARM_SECS: f64 = 30.0;
+
+/// Whether the next episode needs its opening fetched now.
+///
+/// True once playback is [`NEXT_WARM_SHARE`] through a `duration`-second video
+/// while the next one, a `next_len` byte file, holds less than
+/// [`NEXT_WARM_SECS`] of video without a gap from its start (`next_run` bytes).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an estimated byte count, well inside u64"
+)]
+pub fn next_needs_warming(position: f64, duration: f64, next_run: u64, next_len: u64) -> bool {
+    if duration <= 0.0 || position < duration * NEXT_WARM_SHARE {
+        return false;
+    }
+    let want = (estimated_bitrate_bps(next_len, None) * NEXT_WARM_SECS) as u64;
+    next_run < want.min(next_len)
+}
+
+/// Seconds of video the player's stream queues ahead of its read position.
+pub const READAHEAD_SECS: f64 = 30.0;
+
+/// The least the player's stream queues ahead: librqbit's own default.
+pub const READAHEAD_MIN: u64 = 32 * 1024 * 1024;
+
+/// The most the player's stream queues ahead, for high-bitrate files.
+pub const READAHEAD_MAX: u64 = 256 * 1024 * 1024;
+
+/// How many bytes the player's stream of a `file_len` byte video queues ahead.
+///
+/// About [`READAHEAD_SECS`] of video at its estimated bitrate, kept between
+/// [`READAHEAD_MIN`] and [`READAHEAD_MAX`].
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an estimated byte count, well inside u64"
+)]
+pub fn play_readahead(file_len: u64) -> u64 {
+    let want = (estimated_bitrate_bps(file_len, None) * READAHEAD_SECS) as u64;
+    want.clamp(READAHEAD_MIN, READAHEAD_MAX)
+}
+
+/// How many bytes a background read of `range_len` bytes queues ahead.
+///
+/// Only the range itself, up to [`READAHEAD_MIN`], so priming reads don't
+/// queue pieces past what they fetch and compete with the play head.
+#[must_use]
+pub fn range_readahead(range_len: u64) -> u64 {
+    range_len.clamp(1, READAHEAD_MIN)
 }
 
 /// Maximum number of ranked candidates raced in parallel on click-to-play.
 pub const MAX_RACE_CANDIDATES: usize = 3;
 
-/// Seconds allowed for Phase 1 tracker/DHT handshake before dropping 0-peer candidates.
+/// Seconds the loading bar spends on its "racing sources" stretch. Only the bar:
+/// no candidate is dropped for being slow to find peers, and the first to buffer
+/// the start of the video wins.
 pub const RACE_HANDSHAKE_SECS: f32 = 2.0;
 
-/// Mid-playback stall duration (seconds) before silent failover.
+/// Seconds playback may freeze, with no new data arriving, before it moves to the
+/// next stream.
 pub const MID_PLAYBACK_STALL_SECS: f32 = 6.0;
+
+/// Seconds a stream may keep downloading slower than the video plays before a
+/// freeze moves it to the next one: a short dip doesn't cost a healthy swarm.
+pub const SHORTFALL_SWITCH_SECS: f32 = 25.0;
+
+/// Seconds a freeze may last before moving on however fast data arrives.
+pub const FREEZE_MAX_SECS: f32 = 30.0;
+
+/// A playback freeze, seen once a second while the stream is watched.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Freeze {
+    /// Seconds playback has been frozen waiting for data.
+    pub frozen_for: f32,
+    /// Seconds since the video last gained a byte.
+    pub idle_for: f32,
+    /// Seconds the download has stayed slower than the video's bitrate.
+    pub short_for: f32,
+}
+
+/// Whether a freeze mid-video should move playback to the next stream.
+///
+/// Fast when nothing arrives ([`MID_PLAYBACK_STALL_SECS`]); when data arrives but
+/// too slowly, only once that has lasted [`SHORTFALL_SWITCH_SECS`]; and anyway
+/// after [`FREEZE_MAX_SECS`] of waiting.
+#[must_use]
+pub fn switch_on_freeze(freeze: &Freeze) -> bool {
+    if freeze.frozen_for < MID_PLAYBACK_STALL_SECS {
+        return false;
+    }
+    freeze.idle_for >= MID_PLAYBACK_STALL_SECS
+        || freeze.short_for >= SHORTFALL_SWITCH_SECS
+        || freeze.frozen_for >= FREEZE_MAX_SECS
+}
+
+/// The download rate, smoothed: `previous` moved part of the way to `sample`
+/// (both bytes a second), so one slow second doesn't read as a slow swarm.
+#[must_use]
+pub fn smoothed_rate(previous: f64, sample: f64) -> f64 {
+    0.3_f64.mul_add(sample - previous, previous)
+}
+
+/// How many seconds mpv buffers before it resumes after running dry
+/// (`cache-pause-wait`), from the download rate and the video's bitrate.
+///
+/// Both rates are bytes a second. A download that keeps up gets mpv's usual 1 s. One that
+/// can't gets up to 8 s, so the viewer sits through one longer pause instead of
+/// a stop every second. Rounded to half seconds so it changes only when the
+/// swarm does.
+#[must_use]
+pub fn cache_pause_wait(rate_bps: f64, bitrate_bps: f64) -> f64 {
+    const KEEPS_UP: f64 = 1.3;
+    const FLOOR: f64 = 0.5;
+    if bitrate_bps <= 0.0 {
+        return PAUSE_WAIT_MIN_SECS;
+    }
+    let ratio = (rate_bps / bitrate_bps).clamp(FLOOR, KEEPS_UP);
+    let share = (KEEPS_UP - ratio) / (KEEPS_UP - FLOOR);
+    let wait = share.mul_add(
+        PAUSE_WAIT_MAX_SECS - PAUSE_WAIT_MIN_SECS,
+        PAUSE_WAIT_MIN_SECS,
+    );
+    (wait * 2.0).round() / 2.0
+}
+
+/// mpv's own `cache-pause-wait`: used whenever the download keeps up.
+pub const PAUSE_WAIT_MIN_SECS: f64 = 1.0;
+/// The longest `cache_pause_wait` asks for, on a swarm at half the bitrate or less.
+pub const PAUSE_WAIT_MAX_SECS: f64 = 8.0;
 
 /// Estimates stream bitrate in bytes/sec from file size and optional duration.
 #[must_use]
@@ -1258,6 +1440,33 @@ pub fn watched_on_leaving(position: f64, duration: f64, credits: Option<f64>) ->
         .unwrap_or(duration * CREDITS_SHARE);
     position >= credits
 }
+
+/// Seconds before a video's end within which mpv reaching the end is believed.
+pub const REAL_END_SECS: f64 = 90.0;
+/// Share of a video past which mpv reaching the end is believed.
+pub const REAL_END_SHARE: f64 = 0.92;
+/// How many times one video reloads after ending too early before the end is
+/// believed after all, so a file shorter than it says can't loop forever.
+pub const FALSE_END_RELOADS: u32 = 3;
+
+/// Whether mpv reaching the end of a video at `position` is the real end.
+///
+/// When a stream starves for long enough, the player gives up reading and
+/// reports the end of the file. That must not mark the episode watched or skip
+/// to the next one. It is the real end when the whole file is on disk, or when
+/// playback reached the last 90 s or the last 8%. With an unknown length, only
+/// a complete file counts.
+#[must_use]
+pub fn is_real_end(position: f64, duration: f64, file_complete: bool) -> bool {
+    if file_complete {
+        return true;
+    }
+    if duration <= 0.0 {
+        return false;
+    }
+    position >= duration - REAL_END_SECS || position >= duration * REAL_END_SHARE
+}
+
 /// Bytes fetched before a resume point: mpv starts at the keyframe before it.
 const RESUME_BEFORE: u64 = 4 * 1024 * 1024;
 /// Bytes fetched after a resume point: the first seconds of playback.
@@ -1294,15 +1503,92 @@ pub fn resume_window(
     (start < end).then_some(start..end)
 }
 
-/// Whether a race candidate with `downloaded` bytes of its file can start.
+/// Whether a race candidate can start: it holds `head_run` bytes without a gap
+/// from the start of its file, and `resume_run` from the start of its resume
+/// window.
 ///
 /// It needs the headers and opening second, plus (when resuming, `resume_bytes` > 0)
-/// the first couple of megabytes around the resume point, which are fetched
-/// alongside.
+/// the first couple of megabytes of the window around the resume point, which
+/// are fetched alongside. Counting gapless runs, not all bytes held, keeps a
+/// source with scattered pieces from winning a race it can't play.
 #[must_use]
-pub fn race_ready(downloaded: u64, start: RaceStart, resume_bytes: u64) -> bool {
-    let resume = resume_bytes.min(RACE_START_CAP);
-    downloaded >= start.headers && downloaded >= start.buffer.saturating_add(resume)
+pub fn race_ready(head_run: u64, start: RaceStart, resume_run: u64, resume_bytes: u64) -> bool {
+    head_run >= start.buffer.max(start.headers) && resume_run >= resume_bytes.min(RACE_START_CAP)
+}
+
+/// How long a race's runner-up stays on hand after the winner starts playing.
+pub const STANDBY_SECS: f32 = 60.0;
+
+/// How far past the bitrate the winner must download before the standby pauses.
+pub const STANDBY_PAUSE_RATIO: f64 = 1.5;
+
+/// What to do with a race's runner-up, kept to take over should the winner stall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandbyAction {
+    /// Keep downloading the opening, ready to play.
+    Keep,
+    /// Pause it: the winner is well ahead. It keeps its file list and pieces.
+    Pause,
+    /// Let it go.
+    Drop,
+}
+
+/// What to do with the standby, `age_secs` after the winner started.
+///
+/// `winner_keeps_up` is how many times the bitrate the winner downloads at;
+/// `None` once the winner is no longer watched (it finished downloading, or
+/// the viewer moved on).
+#[must_use]
+pub fn standby_action(age_secs: f32, winner_keeps_up: Option<f64>) -> StandbyAction {
+    match winner_keeps_up {
+        None => StandbyAction::Drop,
+        Some(_) if age_secs >= STANDBY_SECS => StandbyAction::Drop,
+        Some(ratio) if ratio >= STANDBY_PAUSE_RATIO => StandbyAction::Pause,
+        Some(_) => StandbyAction::Keep,
+    }
+}
+
+/// How long the other sources get, once one is ready, to show they're faster.
+pub const RACE_GRACE_SECS: f32 = 1.0;
+
+/// How good a racing source looks, mostly how far its download outruns the video.
+///
+/// That is its download rate over the video's bitrate (both bytes a second),
+/// capped at 4, plus a little for each connected peer (up to 50) and each
+/// seeder the release listed (up to 500).
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "small counts")]
+pub fn race_score(rate_bps: f64, bitrate_bps: f64, peers: usize, seeders: Option<u32>) -> f64 {
+    let keeps_up = if bitrate_bps > 0.0 {
+        (rate_bps / bitrate_bps).clamp(0.0, 4.0)
+    } else {
+        0.0
+    };
+    let seeders = f64::from(seeders.unwrap_or(0).min(500));
+    0.0002f64.mul_add(seeders, 0.01f64.mul_add(peers.min(50) as f64, keeps_up))
+}
+
+/// Which ready source wins the race, given `(entry, score)` for each ready one.
+///
+/// None while nothing is ready, or while sources still loading have had less
+/// than [`RACE_GRACE_SECS`] since the first was ready. Otherwise the best score,
+/// the first listed on a tie.
+#[must_use]
+pub fn race_winner(
+    ready: &[(usize, f64)],
+    waited_secs: f32,
+    others_loading: bool,
+) -> Option<usize> {
+    if others_loading && waited_secs < RACE_GRACE_SECS {
+        return None;
+    }
+    ready
+        .iter()
+        .fold(None::<(usize, f64)>, |best, &(i, score)| match best {
+            Some((_, top)) if top >= score => best,
+            _ => Some((i, score)),
+        })
+        .map(|(i, _)| i)
 }
 
 /// Most bytes a race waits for before playing, past the container headers.
@@ -1358,7 +1644,12 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
     if !watch.has_metadata {
         return (watch.since_start >= METADATA_TIMEOUT).then_some(Stall::NoMetadata);
     }
-    (watch.idle_for >= STALL_TIMEOUT).then_some(Stall::NoData)
+    let limit = if watch.started {
+        stall_timeout(watch.buffer_ahead)
+    } else {
+        STARTUP_IDLE_TIMEOUT
+    };
+    (watch.idle_for >= limit).then_some(Stall::NoData)
 }
 
 /// Current VPN guard state for torrent downloads.
@@ -1472,6 +1763,42 @@ pub fn should_stop_seeding(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_slow_swarm_buffers_longer_before_resuming() {
+        let bitrate = 500_000.0;
+        // Keeps up: mpv's usual second.
+        assert!((cache_pause_wait(650_000.0, bitrate) - 1.0).abs() < f64::EPSILON);
+        assert!((cache_pause_wait(5_000_000.0, bitrate) - 1.0).abs() < f64::EPSILON);
+        // Half the bitrate or worse: the longest wait.
+        assert!((cache_pause_wait(250_000.0, bitrate) - 8.0).abs() < f64::EPSILON);
+        assert!((cache_pause_wait(0.0, bitrate) - 8.0).abs() < f64::EPSILON);
+        // In between, in half seconds.
+        let mid = cache_pause_wait(450_000.0, bitrate);
+        assert!(mid > 1.0 && mid < 8.0, "{mid}");
+        let halves = mid * 2.0;
+        assert!((halves.round() - halves).abs() < f64::EPSILON);
+        // No bitrate known: leave mpv alone.
+        assert!((cache_pause_wait(0.0, 0.0) - 1.0).abs() < f64::EPSILON);
+    }
+    #[test]
+    fn a_stall_mid_episode_is_not_the_end() {
+        use super::is_real_end;
+        let length = 2580.0;
+        assert!(!is_real_end(600.0, length, false), "stalled at 10 minutes");
+        assert!(is_real_end(600.0, length, true), "the file is all here");
+        assert!(is_real_end(2500.0, length, false), "in the last 90 s");
+        assert!(is_real_end(2400.0, length, false), "past 92%");
+        assert!(!is_real_end(2300.0, length, false), "before the credits");
+    }
+
+    #[test]
+    fn an_unknown_length_trusts_only_a_complete_file() {
+        use super::is_real_end;
+        assert!(!is_real_end(600.0, 0.0, false));
+        assert!(is_real_end(600.0, 0.0, true));
+    }
+
     #[test]
     fn leaving_in_the_credits_counts_as_watched() {
         use super::watched_on_leaving;
@@ -2050,6 +2377,8 @@ mod tests {
             idle_for: secs(10),
             complete: false,
             waiting_on_viewer: false,
+            buffer_ahead: 60.0,
+            started: false,
         };
         assert_eq!(stalled(&fresh), None);
         let no_metadata = StreamWatch {
@@ -2062,6 +2391,7 @@ mod tests {
             since_start: secs(100),
             has_metadata: true,
             idle_for: secs(59),
+            started: true,
             ..fresh
         };
         assert_eq!(stalled(&loaded), None, "moving within the minute");
@@ -2093,6 +2423,112 @@ mod tests {
     }
 
     #[test]
+    fn a_start_with_no_bytes_gives_up_in_seconds() {
+        let secs = std::time::Duration::from_secs;
+        let starting = StreamWatch {
+            since_start: secs(12),
+            has_metadata: true,
+            idle_for: secs(9),
+            complete: false,
+            waiting_on_viewer: false,
+            buffer_ahead: 0.0,
+            started: false,
+        };
+        assert_eq!(stalled(&starting), None, "bytes came 9 s ago");
+        let dead = StreamWatch {
+            idle_for: secs(10),
+            ..starting
+        };
+        assert_eq!(stalled(&dead), Some(Stall::NoData));
+        assert_eq!(
+            stalled(&StreamWatch {
+                since_start: secs(19),
+                has_metadata: false,
+                ..starting
+            }),
+            None,
+            "the file list may still come"
+        );
+        assert_eq!(
+            stalled(&StreamWatch {
+                since_start: secs(20),
+                has_metadata: false,
+                ..starting
+            }),
+            Some(Stall::NoMetadata)
+        );
+    }
+
+    #[test]
+    fn gives_up_sooner_the_less_is_buffered() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(stall_timeout(0.0), STALL_TIMEOUT_MIN, "spinner on screen");
+        assert_eq!(stall_timeout(-3.0), STALL_TIMEOUT_MIN);
+        assert_eq!(stall_timeout(15.0), secs(35));
+        assert_eq!(stall_timeout(40.0), STALL_TIMEOUT);
+        assert_eq!(
+            stall_timeout(600.0),
+            STALL_TIMEOUT,
+            "never longer than before"
+        );
+        let spinner = StreamWatch {
+            since_start: secs(100),
+            has_metadata: true,
+            idle_for: secs(20),
+            complete: false,
+            waiting_on_viewer: false,
+            buffer_ahead: 0.0,
+            started: true,
+        };
+        assert_eq!(stalled(&spinner), Some(Stall::NoData));
+        assert_eq!(
+            stalled(&StreamWatch {
+                buffer_ahead: 30.0,
+                ..spinner
+            }),
+            None,
+            "still watching what is buffered"
+        );
+    }
+
+    #[test]
+    fn a_freeze_spares_a_slow_but_healthy_swarm() {
+        let freeze = |frozen_for, idle_for, short_for| Freeze {
+            frozen_for,
+            idle_for,
+            short_for,
+        };
+        assert!(
+            !switch_on_freeze(&freeze(5.0, 60.0, 60.0)),
+            "too short a freeze"
+        );
+        assert!(switch_on_freeze(&freeze(6.0, 6.0, 6.0)), "nothing arriving");
+        assert!(
+            !switch_on_freeze(&freeze(10.0, 0.0, 10.0)),
+            "a short dip below the bitrate"
+        );
+        assert!(
+            switch_on_freeze(&freeze(10.0, 0.0, SHORTFALL_SWITCH_SECS)),
+            "slow for too long"
+        );
+        assert!(
+            !switch_on_freeze(&freeze(20.0, 0.0, 0.0)),
+            "keeping up: just a hiccup"
+        );
+        assert!(
+            switch_on_freeze(&freeze(FREEZE_MAX_SECS, 0.0, 0.0)),
+            "waited enough"
+        );
+    }
+
+    #[test]
+    fn smooths_the_download_rate() {
+        assert!((smoothed_rate(0.0, 1000.0) - 300.0).abs() < 1e-9);
+        assert!((smoothed_rate(1000.0, 1000.0) - 1000.0).abs() < 1e-9);
+        assert!((smoothed_rate(1000.0, 0.0) - 700.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn fetches_around_the_resume_point_first() {
         const MIB: u64 = 1024 * 1024;
         let len = 1000 * MIB;
@@ -2112,9 +2548,82 @@ mod tests {
 
         // A resume waits for a little of that window too, never the whole of it.
         let start = race_start_bytes(len, 2 * MIB);
-        assert!(race_ready(start.buffer, start, 0));
-        assert!(!race_ready(start.buffer, start, 12 * MIB));
-        assert!(race_ready(start.buffer + RACE_START_CAP, start, 12 * MIB));
+        assert!(race_ready(start.buffer, start, 0, 0));
+        assert!(!race_ready(start.buffer, start, 0, 12 * MIB));
+        assert!(!race_ready(start.buffer, start, MIB, 12 * MIB));
+        assert!(race_ready(start.buffer, start, RACE_START_CAP, 12 * MIB));
+        // Bytes past a gap don't count.
+        assert!(!race_ready(start.buffer - 1, start, RACE_START_CAP, 0));
+    }
+
+    #[test]
+    fn the_next_episode_is_warmed_late_in_this_one() {
+        let len = 1_350_000_000; // 500 kB/s over 45 minutes: 15 MB for 30 s.
+        assert!(!next_needs_warming(1000.0, 2700.0, 0, len), "too early");
+        assert!(next_needs_warming(2400.0, 2700.0, 0, len));
+        assert!(next_needs_warming(2400.0, 2700.0, 14_000_000, len));
+        assert!(!next_needs_warming(2400.0, 2700.0, 15_000_000, len));
+        assert!(!next_needs_warming(2400.0, 0.0, 0, len), "length unknown");
+        // A tiny file only needs itself.
+        assert!(!next_needs_warming(2400.0, 2700.0, 1000, 1000));
+    }
+
+    #[test]
+    fn the_play_head_reads_ahead_by_bitrate_and_background_reads_by_range() {
+        const MIB: u64 = 1024 * 1024;
+        // 1.35 GB over 45 minutes is 15 MB for 30 s: the floor.
+        assert_eq!(play_readahead(1_350_000_000), READAHEAD_MIN);
+        // 13.5 GB: 150 MB.
+        assert_eq!(play_readahead(13_500_000_000), 150_000_000);
+        assert_eq!(play_readahead(60_000_000_000), READAHEAD_MAX);
+        assert_eq!(play_readahead(0), READAHEAD_MIN);
+        assert_eq!(range_readahead(2 * MIB), 2 * MIB);
+        assert_eq!(range_readahead(500 * MIB), READAHEAD_MIN);
+        assert_eq!(range_readahead(0), 1);
+    }
+
+    #[test]
+    fn only_a_dead_swarm_is_blocked() {
+        assert_eq!(stall_verdict(Stall::NoMetadata, 0), StallVerdict::Block);
+        assert_eq!(stall_verdict(Stall::NoMetadata, 3), StallVerdict::Block);
+        assert_eq!(stall_verdict(Stall::NoData, 0), StallVerdict::Block);
+        assert_eq!(stall_verdict(Stall::NoData, 4), StallVerdict::Demote);
+    }
+
+    #[test]
+    fn a_standby_waits_a_minute_and_rests_once_the_winner_is_well_ahead() {
+        assert_eq!(standby_action(5.0, Some(0.8)), StandbyAction::Keep);
+        assert_eq!(standby_action(5.0, Some(1.2)), StandbyAction::Keep);
+        assert_eq!(standby_action(5.0, Some(1.6)), StandbyAction::Pause);
+        assert_eq!(standby_action(STANDBY_SECS, Some(0.5)), StandbyAction::Drop);
+        assert_eq!(standby_action(5.0, None), StandbyAction::Drop);
+    }
+
+    #[test]
+    fn the_fastest_ready_source_wins_after_a_short_grace() {
+        let bitrate = 500_000.0;
+        let slow = race_score(300_000.0, bitrate, 40, Some(900));
+        let fast = race_score(1_500_000.0, bitrate, 5, None);
+        assert!(fast > slow, "{fast} vs {slow}");
+        // Peers and seeders only break ties.
+        assert!(race_score(bitrate, bitrate, 20, None) > race_score(bitrate, bitrate, 2, None));
+        assert!(race_score(bitrate, bitrate, 2, Some(100)) > race_score(bitrate, bitrate, 2, None));
+        // Rates far past the bitrate are all as good.
+        let huge = race_score(50_000_000.0, bitrate, 0, None);
+        assert!((huge - race_score(2_000_000.0, bitrate, 0, None)).abs() < f64::EPSILON);
+        assert!(race_score(1.0, 0.0, 0, None).abs() < f64::EPSILON);
+
+        assert_eq!(race_winner(&[], 5.0, false), None);
+        // Others still loading get a second.
+        assert_eq!(race_winner(&[(2, 1.0)], 0.4, true), None);
+        assert_eq!(race_winner(&[(2, 1.0)], RACE_GRACE_SECS, true), Some(2));
+        // With nothing else loading there's no reason to wait.
+        assert_eq!(race_winner(&[(2, 1.0)], 0.0, false), Some(2));
+        assert_eq!(
+            race_winner(&[(0, 1.0), (1, 3.0), (2, 2.0)], 2.0, true),
+            Some(1)
+        );
+        assert_eq!(race_winner(&[(0, 2.0), (1, 2.0)], 2.0, false), Some(0));
     }
 
     #[test]

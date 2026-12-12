@@ -115,6 +115,38 @@ fn wanted_language(lang: &str, languages: &str) -> bool {
         .any(|w| *w == lang || prefix(w) == prefix(&lang))
 }
 
+/// Where a subtitle file shipped in a torrent ranks against the viewer's `languages`.
+///
+/// Read from its name (`Sintel.de.srt`, `English.srt`, `Subs/2_eng.srt`): the
+/// index of the first language it names, else past the end. mpv turns on the
+/// first external file it's given, so files go to it in this order.
+#[must_use]
+pub fn bundled_rank(path: &str, languages: &str) -> usize {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let tokens: Vec<String> = stem
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|t| !t.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let wanted: Vec<String> = languages
+        .split(',')
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    wanted
+        .iter()
+        .position(|w| {
+            tokens.iter().any(|t| {
+                t == w
+                    || ((2..=3).contains(&t.len())
+                        && w.len() <= 3
+                        && w.get(..2).is_some_and(|p| t.starts_with(p)))
+            })
+        })
+        .unwrap_or(wanted.len())
+}
+
 /// Whether the file already has a subtitle track in one of `languages`.
 ///
 /// Forced tracks (only the foreign-language lines) don't count; an unlabelled
@@ -571,6 +603,23 @@ fn safe_file_name(name: &str, language: &str, file_id: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ranks_bundled_subtitles_by_the_viewers_languages() {
+        let wanted = "en,eng,english";
+        let mut files = [
+            "Sintel/Sintel.de.srt",
+            "Sintel/Sintel.en.srt",
+            "Sintel/Sintel.es.srt",
+        ];
+        files.sort_by_key(|f| super::bundled_rank(f, wanted));
+        assert_eq!(files[0], "Sintel/Sintel.en.srt");
+        assert_eq!(super::bundled_rank("Subs/2_English.srt", wanted), 2);
+        assert_eq!(super::bundled_rank("Subs/3_eng.srt", wanted), 0);
+        assert_eq!(super::bundled_rank("Show.S01E02.srt", wanted), 3);
+        // A longer word that merely starts like a code isn't a language.
+        assert_eq!(super::bundled_rank("Encore.srt", wanted), 3);
+    }
+
     use super::*;
 
     #[test]

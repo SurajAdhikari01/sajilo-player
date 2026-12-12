@@ -35,6 +35,11 @@ pub enum PlayerAction {
     NextEpisode,
     /// Play another episode of the series, by file id.
     PlayEpisode(usize),
+    /// Find streams for an episode the playing torrent doesn't hold, and play it.
+    FindEpisode {
+        season: u32,
+        episode: u32,
+    },
     /// Change how the picture fills the player.
     SetFit(torrent::library::VideoFit),
     /// Leave the video page (or full screen) while it keeps playing.
@@ -134,14 +139,29 @@ pub struct VideoFrame<'a> {
     pub subsync_status: Option<&'a str>,
     /// Subtitles from speech: models and progress.
     pub whisper: &'a torrent::controller::WhisperView,
+    /// What is playing, shown beside Back while the controls are up.
+    pub heading: &'a PlayerHeading,
+}
+
+/// The name of what is playing, for the top of the player.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerHeading {
+    /// The show or film.
+    pub title: String,
+    /// `S1 · E2  Episode name`, for an episode.
+    pub episode: Option<String>,
 }
 
 /// One episode in the player's episode list.
+/// The `file_id` of a listed episode that no file of the torrent holds.
+pub const NOT_HELD: usize = usize::MAX;
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts about one row of the list"
 )]
 pub struct DrawerEpisode {
+    /// [`NOT_HELD`] for an episode the playing torrent doesn't have.
     pub file_id: usize,
     /// `S01E02`.
     pub label: String,
@@ -323,6 +343,9 @@ pub fn show(
     }
     let mpv = video.mpv;
     let status = Status::from_state(video.state);
+    if !compact && !video.moving && video.texture.is_some() {
+        pause_indicator(ui, rect, &status);
+    }
     if status.waiting && (compact || video.texture.is_some()) {
         if compact {
             let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
@@ -590,22 +613,25 @@ fn full_controls(
         Color32::from_black_alpha(170),
         Color32::TRANSPARENT,
     );
-    if back_button(
-        ui,
-        rect.left_top() + vec2(18.0, 14.0),
-        if fullscreen {
-            "Exit full screen"
-        } else {
-            "Back"
-        },
-    )
-    .clicked()
-    {
+    if back_button(ui, rect.left_top() + vec2(18.0, 14.0), fullscreen).clicked() {
         actions.push(PlayerAction::Back);
     }
 
     // Close in the top-right corner.
     let close = Rect::from_min_size(rect.right_top() + vec2(-52.0, 14.0), vec2(38.0, 38.0));
+    let heading_left = rect.left() + 18.0 + BACK_SIDE + 14.0;
+    let heading_right = close.left()
+        - if status.hdr.badge().is_some() {
+            80.0
+        } else {
+            16.0
+        };
+    player_heading(
+        ui,
+        heading_left..=heading_right,
+        rect.top() + 33.0,
+        video.heading,
+    );
     if round_button(ui, close, Icon::X, "Close video").clicked() {
         actions.push(PlayerAction::Close);
     }
@@ -851,7 +877,12 @@ fn full_controls(
         player_menu::reset(ui, subs_page);
     }
 
-    let cast_btn = icon_button(ui, next_slot(), Icon::Cast, "Cast to TV or phone");
+    let cast_label = if fit.fold {
+        "Cast to TV or phone"
+    } else {
+        "Cast to TV"
+    };
+    let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
     let cast_open_id = cast_btn.id.with("cast-open");
     let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -861,7 +892,8 @@ fn full_controls(
                 ui.data_mut(|d| d.insert_temp(cast_open_id, true));
                 actions.push(PlayerAction::DiscoverCastDevices);
             }
-            cast_menu(ui, video.cast, status.position, actions);
+            // The phone has its own button unless the bar folded it away.
+            cast_menu(ui, video.cast, status.position, fit.fold, actions);
         });
     menu_settled(ui.ctx(), cast_shown.as_ref());
     if cast_shown.is_none() {
@@ -1268,6 +1300,7 @@ fn cast_menu(
     ui: &mut Ui,
     cast: &torrent::controller::CastView,
     position_secs: f64,
+    with_phone: bool,
     actions: &mut Vec<PlayerAction>,
 ) {
     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1309,7 +1342,7 @@ fn cast_menu(
             ui.label(egui::RichText::new(err).size(12.0).color(theme::ERROR));
         });
     }
-    if let Some(url) = &cast.watch_url {
+    if let Some(url) = cast.watch_url.as_ref().filter(|_| with_phone) {
         let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
@@ -1476,17 +1509,7 @@ fn cast_remote_controls(
         Color32::from_black_alpha(170),
         Color32::TRANSPARENT,
     );
-    if back_button(
-        ui,
-        rect.left_top() + vec2(18.0, 14.0),
-        if fullscreen {
-            "Exit full screen"
-        } else {
-            "Back"
-        },
-    )
-    .clicked()
-    {
+    if back_button(ui, rect.left_top() + vec2(18.0, 14.0), fullscreen).clicked() {
         actions.push(PlayerAction::Back);
     }
 
@@ -1682,7 +1705,14 @@ fn episode_list(
     for episode in episodes.iter().filter(|e| e.season == season) {
         let row = episode_row(ui, episode, next == Some(episode.file_id));
         if !episode.playing && row.clicked() {
-            actions.push(PlayerAction::PlayEpisode(episode.file_id));
+            if episode.file_id != NOT_HELD {
+                actions.push(PlayerAction::PlayEpisode(episode.file_id));
+            } else if let (Some(season), Some(number)) = (episode.season, episode.episode) {
+                actions.push(PlayerAction::FindEpisode {
+                    season,
+                    episode: number,
+                });
+            }
             ui.close();
         }
     }
@@ -3836,38 +3866,150 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
     }
 }
 
-/// A translucent pill with a back arrow, placed at `min`.
-fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
-    let font = FontId::proportional(14.0);
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
-    let rect = Rect::from_min_size(min, vec2(text.size().x + 50.0, 38.0));
-    let response = ui
-        .interact(rect, ui.scope_id().with("player-back"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = access::button(response, label);
-    let hover = ui
+/// Side of [`back_button`], the same as the close button.
+const BACK_SIDE: f32 = 38.0;
+
+/// The show's name, and the episode under it, between `x` at height `center_y`;
+/// cut short with an ellipsis when the window is narrow.
+fn player_heading(
+    ui: &Ui,
+    x: std::ops::RangeInclusive<f32>,
+    center_y: f32,
+    heading: &PlayerHeading,
+) {
+    let width = x.end() - x.start();
+    if heading.title.is_empty() || width < 80.0 {
+        return;
+    }
+    let line = |text: &str, size: f32, color: Color32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            egui::TextFormat {
+                font_id: FontId::proportional(size),
+                color,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let title = line(&heading.title, 16.0, Color32::WHITE);
+    let episode = heading
+        .episode
+        .as_deref()
+        .map(|e| line(e, 13.0, Color32::from_white_alpha(190)));
+    let height = title.size().y + episode.as_ref().map_or(0.0, |e| e.size().y + 1.0);
+    let mut y = center_y - height / 2.0;
+    let painter = ui.painter();
+    let title_height = title.size().y;
+    painter.galley(pos2(*x.start(), y), title, Color32::WHITE);
+    y += title_height + 1.0;
+    if let Some(episode) = episode {
+        painter.galley(pos2(*x.start(), y), episode, Color32::WHITE);
+    }
+}
+
+/// Seconds the play or pause symbol takes to swell and fade after a toggle.
+const PAUSE_PULSE_SECS: f64 = 0.6;
+
+/// A round play or pause symbol in the middle of the video. It swells and
+/// fades each time playback pauses or resumes, however that happened (a
+/// click, Space, a headset button). While paused, a quiet play button stays.
+#[expect(clippy::cast_possible_truncation, reason = "animation fractions")]
+fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
+    let id = egui::Id::NULL.with("sajilo-pause-pulse");
+    let now = ui.input(|i| i.time);
+    // The last paused state seen, and when it last changed.
+    let (was_paused, changed_at) = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
-    ui.painter().rect_filled(
-        rect,
-        19,
-        Color32::BLACK.gamma_multiply(0.2f32.mul_add(hover, 0.45)),
-    );
-    ui.painter().text(
-        pos2(rect.left() + 21.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        icons::icon(Icon::ArrowLeft),
-        FontId::proportional(17.0),
-        Color32::WHITE,
-    );
-    ui.painter().galley(
-        pos2(rect.left() + 36.0, rect.center().y - text.size().y / 2.0),
-        text,
-        Color32::WHITE,
-    );
-    response
+        .data(|d| d.get_temp::<(Option<bool>, f64)>(id))
+        .unwrap_or((None, f64::NEG_INFINITY));
+    let changed_at = match was_paused {
+        Some(was) if was != status.paused && !status.waiting => now,
+        _ => changed_at,
+    };
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id, (Some(status.paused), changed_at)));
+    if status.waiting {
+        return;
+    }
+    let since = now - changed_at;
+    let pulse = (since < PAUSE_PULSE_SECS).then(|| (since / PAUSE_PULSE_SECS) as f32);
+    let resting = ui
+        .ctx()
+        .animate_bool_with_time(id.with("resting"), status.paused, 0.25);
+    if pulse.is_none() && resting <= 0.0 {
+        return;
+    }
+    if pulse.is_some() {
+        ui.ctx().request_repaint();
+    }
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let base = 36.0;
+    // The pulse: a disc that grows and fades, showing what just happened.
+    if let Some(t) = pulse {
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let fade = 1.0 - t;
+        let radius = base * 0.4f32.mul_add(ease, 1.0);
+        painter.circle_filled(
+            center,
+            radius,
+            Color32::from_black_alpha(alpha(140.0 * fade)),
+        );
+        let icon = if status.paused {
+            Icon::Pause
+        } else {
+            Icon::Play
+        };
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            icons::icon(icon),
+            FontId::proportional(radius * 0.8),
+            Color32::WHITE.gamma_multiply(fade),
+        );
+    }
+    // While paused, a quiet play button stays once the pulse is over.
+    let settle = pulse.unwrap_or(1.0);
+    let shown = resting * settle;
+    if status.paused && shown > 0.0 {
+        let radius = base * 0.1f32.mul_add(shown, 0.9);
+        painter.circle_filled(
+            center,
+            radius,
+            Color32::from_black_alpha(alpha(110.0 * shown)),
+        );
+        painter.circle_stroke(
+            center,
+            radius,
+            Stroke::new(1.5, Color32::from_white_alpha(alpha(60.0 * shown))),
+        );
+        // The play triangle's own weight sits left of its box: nudge it right.
+        painter.text(
+            center + vec2(2.0, 0.0),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Play),
+            FontId::proportional(radius * 0.8),
+            Color32::WHITE.gamma_multiply(shown),
+        );
+    }
+}
+
+/// A round button at `min`: a back arrow, or the shrink icon in full screen.
+/// It matches the close button in the other corner.
+fn back_button(ui: &Ui, min: egui::Pos2, fullscreen: bool) -> egui::Response {
+    let (icon, label) = if fullscreen {
+        (Icon::Minimize2, "Exit full screen")
+    } else {
+        (Icon::ArrowLeft, "Back")
+    };
+    round_button(
+        ui,
+        Rect::from_min_size(min, vec2(BACK_SIDE, BACK_SIDE)),
+        icon,
+        label,
+    )
 }
 
 /// Bottom margin for subtitles while the controls are hidden, in mpv's 720-line

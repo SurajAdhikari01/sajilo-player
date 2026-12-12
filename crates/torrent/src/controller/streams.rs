@@ -278,11 +278,27 @@ impl Controller {
         if profile.rules.dedupe {
             crate::streams::dedupe(candidates);
         }
-        crate::streams::rank(candidates, &profile);
+        let runtime_secs = if video_key == crate::library::MOVIE_KEY {
+            6600.0
+        } else {
+            2700.0
+        };
+        let link = self.link_rate_bps.map(|rate_bps| crate::streams::Link {
+            rate_bps,
+            runtime_secs,
+        });
+        crate::streams::rank_for_link(candidates, &profile, link);
         crate::streams::mark_blocked(candidates, |c| {
             self.library
                 .blocked(title_id, video_key, &c.key())
                 .map(|b| b.reason.clone())
+        });
+        // Releases whose swarm was slow go after the rest, still ahead of blocked.
+        candidates.sort_by_key(|c| {
+            (
+                c.blocked.is_some(),
+                self.library.demoted(title_id, video_key, &c.key()),
+            )
         });
     }
 

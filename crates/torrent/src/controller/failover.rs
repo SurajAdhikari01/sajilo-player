@@ -3,14 +3,18 @@
 use std::time::Instant;
 
 use crate::library::{Blocked, now_secs};
-use crate::planner::{Stall, StreamWatch};
+use crate::planner::{Freeze, Stall, StreamWatch};
 use crate::streams::Candidate;
 
 use super::{Controller, Failover, Notice, StreamRequest};
 
+/// How long a stream runs before its download rate counts as the link's.
+const LINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
+
 impl Controller {
-    /// Starts watching a torrent stream just chosen. Direct links, copies already
-    /// downloaded and torrents already in the library aren't watched.
+    /// Starts watching a torrent stream just chosen. Direct links and copies
+    /// already downloaded aren't watched. A torrent the library already holds
+    /// is watched too, but failing over leaves its download alone.
     pub(super) fn watch_stream(&mut self, request: &StreamRequest, candidate: &Candidate) {
         let in_library = matches!(
             &candidate.source,
@@ -18,7 +22,8 @@ impl Controller {
                 if self.library.download(hash).is_some()
         );
         let torrent = matches!(candidate.source, crate::streams::Source::Torrent { .. });
-        self.failover = (torrent && !candidate.local && !in_library).then(|| Failover {
+        self.failover = (torrent && !candidate.local).then(|| Failover {
+            keep: in_library,
             attempt: self.attempts,
             request: request.clone(),
             candidate: candidate.clone(),
@@ -26,6 +31,10 @@ impl Controller {
             loaded: None,
             bytes: 0,
             grew_at: Instant::now(),
+            checked_at: Instant::now(),
+            rate: 0.0,
+            kept_up_at: Instant::now(),
+            peers: 0,
         });
     }
 
@@ -51,19 +60,11 @@ impl Controller {
 
     /// Checks the watched stream, once a second; fails over when it stalled.
     pub(super) async fn check_failover(&mut self) -> anyhow::Result<()> {
-        if self.position_trusted
-            && self
-                .mid_stall_since
-                .is_some_and(|s| super::race::mid_playback_stalled(s.elapsed().as_secs_f32()))
-        {
-            self.mid_stall_since = None;
-            self.pending_seek_after_start = self
-                .player
-                .as_ref()
-                .and_then(crate::player::Player::time_pos)
-                .map(|p| (p - 2.0).max(0.0));
-            return self.fail_over(Stall::NoData).await;
-        }
+        let (buffer_ahead, duration) = self.player.as_ref().map_or((0.0, 0.0), |p| {
+            let state = p.state();
+            let state = state.borrow();
+            (state.cached_secs, state.duration)
+        });
         let Some(failover) = self.failover.as_mut() else {
             return Ok(());
         };
@@ -77,15 +78,43 @@ impl Controller {
             }
             if let Some(loaded) = self.loaded.get(id) {
                 let stats = crate::engine::Engine::stats(&loaded.handle);
+                failover.peers = failover.peers.max(stats.peers);
+                // Once playing a while, the smoothed rate says what this
+                // connection gets.
+                if self.position_trusted
+                    && failover.rate > 0.0
+                    && failover.started.elapsed() >= LINK_SETTLE
+                {
+                    self.link_rate_bps = Some(failover.rate);
+                }
                 let bytes = stats.file_progress.get(*file).copied().unwrap_or(0);
                 let len = loaded
                     .videos
                     .iter()
                     .find(|v| v.file_id == *file)
                     .map_or(u64::MAX, |v| v.len);
+                let now = Instant::now();
+                let elapsed = now.duration_since(failover.checked_at).as_secs_f64();
+                if elapsed > 0.0 {
+                    #[expect(clippy::cast_precision_loss, reason = "a byte rate")]
+                    let sample = bytes.saturating_sub(failover.bytes) as f64 / elapsed;
+                    failover.rate = crate::planner::smoothed_rate(failover.rate, sample);
+                }
+                failover.checked_at = now;
                 if bytes > failover.bytes {
                     failover.bytes = bytes;
-                    failover.grew_at = Instant::now();
+                    failover.grew_at = now;
+                }
+                let bitrate = crate::planner::estimated_bitrate_bps(len, Some(duration));
+                if failover.rate >= bitrate {
+                    failover.kept_up_at = now;
+                }
+                // Set every check, not only on a change: a reload resets mpv to 1 s.
+                if let Some(player) = self.player.as_ref() {
+                    let wait = crate::planner::cache_pause_wait(failover.rate, bitrate);
+                    if let Err(e) = player.set_cache_pause_wait(wait) {
+                        tracing::debug!("cache-pause-wait: {e:#}");
+                    }
                 }
                 complete = bytes >= len;
             }
@@ -93,6 +122,24 @@ impl Controller {
         if complete {
             self.failover = None;
             return Ok(());
+        }
+        if self.position_trusted
+            && let Some(since) = self.mid_stall_since
+        {
+            let freeze = Freeze {
+                frozen_for: since.elapsed().as_secs_f32(),
+                idle_for: failover.grew_at.elapsed().as_secs_f32(),
+                short_for: failover.kept_up_at.elapsed().as_secs_f32(),
+            };
+            if crate::planner::switch_on_freeze(&freeze) {
+                self.mid_stall_since = None;
+                self.pending_seek_after_start = self
+                    .player
+                    .as_ref()
+                    .and_then(crate::player::Player::time_pos)
+                    .map(|p| (p - 2.0).max(0.0));
+                return self.fail_over(Stall::NoData).await;
+            }
         }
         let attempt = failover.attempt;
         let waiting_on_viewer = self.choosing.iter().any(|(choice, _)| {
@@ -106,6 +153,8 @@ impl Controller {
             idle_for: failover.grew_at.elapsed(),
             complete,
             waiting_on_viewer,
+            buffer_ahead,
+            started: self.position_trusted,
         };
         match crate::planner::stalled(&watch) {
             Some(stall) => self.fail_over(stall).await,
@@ -124,7 +173,14 @@ impl Controller {
             reason = stall.reason(),
             "stream stalled; failing over"
         );
-        self.block_stream(&failed.request, &failed.candidate, stall.reason());
+        let verdict = crate::planner::stall_verdict(stall, failed.peers);
+        self.block_stream(
+            &failed.request,
+            &failed.candidate,
+            stall.reason(),
+            Some(verdict),
+        );
+        self.failovers_pending += 1;
         // Anything still loading for it is dropped when it arrives.
         self.attempts += 1;
         let dropped: Vec<String> = self
@@ -143,7 +199,36 @@ impl Controller {
             if self.pending_play.as_ref().is_some_and(|(s, _)| s == id) {
                 self.pending_play = None;
             }
-            self.remove_show(id, true).await?;
+            if failed.keep {
+                // The library's own download: keep it, just stop streaming it.
+                self.playing = self.playing.take().filter(|(s, _)| s != id);
+                self.apply_plan(id).await?;
+            } else {
+                self.remove_show(id, true).await?;
+            }
+        }
+
+        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
+        let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
+        let switching = |this: &mut Self| {
+            this.set_notice(
+                "Switching to a faster source…".to_owned(),
+                undo_block.clone(),
+            );
+            this.begin_loading_state(&failed.request);
+            if let Some(race) = this.loading_race.as_mut() {
+                race.phase = super::view::LoadingPhase::SwitchingSource;
+                race.max_progress = prev_progress;
+            }
+        };
+        if self.standby.is_some() {
+            switching(self);
+            if self
+                .play_standby(&failed.request, &failed.candidate)
+                .await?
+            {
+                return Ok(());
+            }
         }
 
         let same_video = self.streams.title_id == failed.request.title.id
@@ -151,22 +236,33 @@ impl Controller {
         let next = same_video
             .then(|| crate::streams::best(&self.streams.candidates).cloned())
             .flatten();
-        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
         let Some(next) = next else {
+            self.failovers_pending = 0;
             let text = "That source didn't respond. Pick another version below.".to_owned();
             self.streams.message = Some(text.clone());
+            // A spinner begun for the standby that couldn't be used ends here.
+            if let Some(race) = self
+                .loading_race
+                .as_mut()
+                .filter(|r| matches!(r.phase, super::view::LoadingPhase::SwitchingSource))
+            {
+                race.phase = super::view::LoadingPhase::Failed(text.clone());
+            }
             self.set_notice(text, undo_block);
             return Ok(());
         };
-        self.set_notice("Switching to a faster source…".to_owned(), undo_block);
-        let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
-        self.begin_loading_state(&failed.request);
-        if let Some(race) = self.loading_race.as_mut() {
+        switching(self);
+        // Race the next few sources rather than betting on one.
+        let candidates = self.streams.candidates.clone();
+        self.start_stream_race(failed.request, candidates).await?;
+        if let Some(race) = self.loading_race.as_mut()
+            && matches!(race.phase, super::view::LoadingPhase::RacingSources)
+        {
             race.phase = super::view::LoadingPhase::SwitchingSource;
-            race.max_progress = prev_progress;
+            race.max_progress = race.max_progress.max(prev_progress);
             race.source_name.clone_from(&next.title);
         }
-        self.play_stream(failed.request, next).await
+        Ok(())
     }
 
     pub(super) fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
@@ -179,21 +275,33 @@ impl Controller {
     }
 
     /// Blocks `candidate` for the request's video (for the whole title when it
-    /// is a season pack), and marks it in the picker.
+    /// is a season pack), and marks it in the picker. A stall's block lasts a
+    /// day, and a slow swarm's only ranks it last; the viewer's (`stall` None)
+    /// lasts until lifted.
     pub(super) fn block_stream(
         &mut self,
         request: &StreamRequest,
         candidate: &Candidate,
         reason: &str,
+        stall: Option<crate::planner::StallVerdict>,
     ) {
         let title_id = request.title.id.clone();
+        let at = now_secs();
+        let demoted = stall == Some(crate::planner::StallVerdict::Demote);
+        let reason = match stall {
+            None => reason.to_owned(),
+            Some(_) if demoted => format!("{reason}; ranked last for a day"),
+            Some(_) => format!("{reason}; skipped for a day"),
+        };
         self.library.block(Blocked {
             title_id: title_id.clone(),
             video_key: (!candidate.is_pack()).then(|| request.video_key.clone()),
             key: candidate.key(),
             name: candidate.title.clone(),
-            reason: reason.to_owned(),
-            at: now_secs(),
+            reason,
+            at,
+            expires_at: stall.map(|_| at + crate::planner::STALL_BLOCK_SECS),
+            demoted,
         });
         self.dirty = true;
         self.remark_streams(&title_id);

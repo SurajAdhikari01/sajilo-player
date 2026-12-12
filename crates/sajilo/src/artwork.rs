@@ -13,6 +13,29 @@ use tokio::sync::Semaphore;
 /// Downloads at once.
 const WORKERS: usize = 4;
 
+/// The longest side an image is kept at. egui holds every image it has shown
+/// twice, as pixels and as a texture, so a 5000-pixel original costs over
+/// 100 MB; at this size a backdrop costs about 4 MB and still fills the window.
+const MAX_SIDE: u32 = 1280;
+
+/// Memory loaded images may hold (files, pixels and textures) before all are
+/// dropped and the ones on screen load again from disk.
+pub const LOADED_BUDGET: usize = 256 * 1024 * 1024;
+
+/// Bytes egui holds for the images it has loaded: their files, decoded pixels
+/// and textures.
+#[must_use]
+pub fn loaded_bytes(ctx: &egui::Context) -> usize {
+    let loaders = ctx.loaders();
+    let files: usize = loaders.bytes.lock().iter().map(|l| l.byte_size()).sum();
+    let pixels: usize = loaders.image.lock().iter().map(|l| l.byte_size()).sum();
+    let textures: usize = loaders.texture.lock().iter().map(|l| l.byte_size()).sum();
+    files + pixels + textures
+}
+
+/// Marks a cache folder whose older, full-size images were already shrunk.
+const SHRUNK_MARKER: &str = ".shrunk-1280";
+
 struct Cache {
     dir: PathBuf,
     ctx: egui::Context,
@@ -70,6 +93,11 @@ pub fn install(ctx: &egui::Context, dir: PathBuf, runtime: tokio::runtime::Handl
             return;
         }
     };
+    let sweep_dir = dir.clone();
+    runtime.spawn_blocking(move || {
+        drop_unreadable(&sweep_dir);
+        shrink_cached(&sweep_dir);
+    });
     let _already_installed_is_fine = CACHE.set(Cache {
         dir,
         ctx: ctx.clone(),
@@ -152,8 +180,88 @@ async fn download(client: &reqwest::Client, url: &str, path: &Path) -> anyhow::R
     let bytes = response.bytes().await?;
     anyhow::ensure!(!bytes.is_empty(), "empty image");
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || write_atomic(&path, &bytes)).await??;
+    tokio::task::spawn_blocking(move || {
+        let smaller = shrink(&bytes);
+        write_atomic(&path, smaller.as_deref().unwrap_or(&bytes))
+    })
+    .await??;
     Ok(())
+}
+
+/// The size to scale a `width` by `height` image to, or `None` when it already
+/// fits within [`MAX_SIDE`].
+fn fitted(width: u32, height: u32) -> Option<(u32, u32)> {
+    let longest = width.max(height);
+    if longest <= MAX_SIDE {
+        return None;
+    }
+    let scale = |side: u32| {
+        u32::try_from(u64::from(side) * u64::from(MAX_SIDE) / u64::from(longest))
+            .unwrap_or(MAX_SIDE)
+            .max(1)
+    };
+    Some((scale(width), scale(height)))
+}
+
+/// `bytes` re-encoded at most [`MAX_SIDE`] pixels on the longest side, in the
+/// same format; `None` when the image is already small enough or can't be read.
+fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let format = image::guess_format(bytes).ok()?;
+    let image = image::load_from_memory_with_format(bytes, format).ok()?;
+    let (width, height) = fitted(image.width(), image.height())?;
+    let mut small = image.resize(width, height, image::imageops::FilterType::Triangle);
+    if format == image::ImageFormat::Jpeg {
+        small = image::DynamicImage::ImageRgb8(small.to_rgb8());
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut out, format).ok()?;
+    Some(out.into_inner())
+}
+
+/// Deletes files earlier versions named `.img`: egui refuses that extension,
+/// so they never showed. They download again under a name it reads.
+fn drop_unreadable(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "img") {
+            let _gone_already_is_fine = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Shrinks the images cached before [`MAX_SIDE`] applied, once per folder.
+fn shrink_cached(dir: &Path) {
+    let marker = dir.join(SHRUNK_MARKER);
+    if marker.exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut shrunk = 0_usize;
+    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        // Some files carry no format in their name, so read it from the bytes.
+        let too_big = image::ImageReader::open(&path)
+            .and_then(image::ImageReader::with_guessed_format)
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .is_some_and(|(width, height)| fitted(width, height).is_some());
+        if !too_big {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if let Some(smaller) = shrink(&bytes)
+            && write_atomic(&path, &smaller).is_ok()
+        {
+            shrunk += 1;
+        }
+    }
+    tracing::info!(shrunk, "shrank cached artwork");
+    let _retried_next_start_if_this_fails = std::fs::write(&marker, b"");
 }
 
 /// Writes `bytes` to a `.part` file beside `path` and renames it into place,
@@ -175,13 +283,22 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// The cache file for `url`: a hash of it, keeping the image's extension.
+/// The cache file for `url`, named after its hash with the image's extension
+/// read from the URL's path (`?utm_source=en.wikipedia.org` is not one). With
+/// none known the file has no extension: egui then reads the format from the
+/// bytes, where an unknown one (`.img`) made it refuse the file.
 fn path_for(dir: &Path, url: &str) -> PathBuf {
-    let ext = url
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name
         .rsplit_once('.')
-        .map(|(_, e)| e)
-        .filter(|e| matches!(*e, "jpg" | "jpeg" | "png" | "webp"))
-        .unwrap_or("img");
-    dir.join(format!("{:016x}.{ext}", fnv1a(url)))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp"));
+    let hash = fnv1a(url);
+    dir.join(ext.map_or_else(
+        || format!("{hash:016x}"),
+        |ext| format!("{hash:016x}.{ext}"),
+    ))
 }
 
 /// FNV-1a: a stable hash, so the same URL maps to the same file across versions.
@@ -198,6 +315,32 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn large_images_shrink_to_the_longest_side_limit() {
+        assert_eq!(fitted(1280, 720), None);
+        assert_eq!(fitted(500, 750), None);
+        assert_eq!(fitted(5582, 3140), Some((1280, 720)));
+        assert_eq!(fitted(2000, 3000), Some((853, 1280)));
+        assert_eq!(fitted(100_000, 10), Some((1280, 1)));
+
+        let big = image::DynamicImage::new_rgb8(2560, 1440);
+        let mut png = std::io::Cursor::new(Vec::new());
+        big.write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode test image");
+        let small = shrink(png.get_ref()).expect("shrinks");
+        assert_eq!(
+            image::guess_format(&small).expect("format"),
+            image::ImageFormat::Png
+        );
+        let small = image::load_from_memory(&small).expect("decode");
+        assert_eq!((small.width(), small.height()), (1280, 720));
+        let mut fits = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(640, 360)
+            .write_to(&mut fits, image::ImageFormat::Png)
+            .expect("encode test image");
+        assert!(shrink(fits.get_ref()).is_none());
+    }
+
+    #[test]
     fn cache_files_are_stable_and_keep_the_extension() {
         let dir = Path::new("/cache");
         let poster = "https://image.tmdb.org/t/p/w342/abc.jpg";
@@ -211,10 +354,15 @@ mod tests {
             path_for(dir, "https://image.tmdb.org/t/p/w342/abd.jpg")
         );
         assert_eq!(
-            path_for(dir, "https://example.com/poster?size=big")
-                .extension()
-                .and_then(|e| e.to_str()),
-            Some("img")
+            path_for(dir, "https://example.com/poster?size=big").extension(),
+            None
+        );
+        // Wikipedia's poster links end in a query with dots in it.
+        let wiki = "https://upload.wikimedia.org/wikipedia/commons/8/8f/Sintel_poster.jpg\
+                    ?utm_source=en.wikipedia.org&utm_campaign=api";
+        assert_eq!(
+            path_for(dir, wiki).extension().and_then(|e| e.to_str()),
+            Some("jpg")
         );
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
     }

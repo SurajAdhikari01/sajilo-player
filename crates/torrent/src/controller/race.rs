@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::engine::{Engine, TorrentHandle};
 use crate::library::now_secs;
-use crate::planner::{self, MID_PLAYBACK_STALL_SECS, RACE_HANDSHAKE_SECS};
+use crate::planner::{self, RACE_HANDSHAKE_SECS};
 use crate::streams::{Candidate, Source};
 
 use super::view::{LoadingPhase, LoadingSnapshot};
@@ -24,8 +24,10 @@ pub(super) struct RaceEntry {
     pub head_bytes: u64,
     pub primed: bool,
     pub dropped: bool,
-    /// Bytes fetched around the resume point, when playback starts part-way in.
+    /// Bytes fetched around the resume point, when playback starts part-way in,
+    /// from `resume_start` in the file.
     pub resume_bytes: u64,
+    pub resume_start: u64,
 }
 
 /// Active click-to-play startup race state on [`Controller`].
@@ -44,9 +46,25 @@ pub(super) struct LoadingRace {
     pub buffer_pct: f32,
     /// A `TorBox` Usenet answer is still to come; the race isn't lost until it is.
     pub service_pending: bool,
+    /// When the first source was ready to play; the others get a moment more.
+    pub ready_at: Option<Instant>,
+    /// Milliseconds until the first source sent its file list.
+    pub metadata_ms: Option<u64>,
 }
 
 impl LoadingRace {
+    /// A source sent its file list: note when the first did, and move the bar
+    /// on from racing to buffering.
+    fn on_metadata(&mut self) {
+        if self.metadata_ms.is_none() {
+            let ms = self.started.elapsed().as_millis();
+            self.metadata_ms = Some(u64::try_from(ms).unwrap_or(u64::MAX));
+        }
+        if matches!(self.phase, LoadingPhase::RacingSources) {
+            self.phase = LoadingPhase::Buffering;
+        }
+    }
+
     /// Where the bar stands for the current phase, `elapsed` seconds in with
     /// the best candidate `buffer_pct` percent buffered.
     fn phase_progress(&self, elapsed: f32, buffer_pct: f32) -> f32 {
@@ -114,6 +132,8 @@ impl Controller {
             speed_mbps: 0.0,
             buffer_pct: 0.0,
             service_pending: false,
+            ready_at: None,
+            metadata_ms: None,
         });
     }
 
@@ -269,6 +289,7 @@ impl Controller {
                 primed: false,
                 dropped: false,
                 resume_bytes: 0,
+                resume_start: 0,
             });
             let task = self.spawn_race_add(race_id, index, link);
             tasks.push(task);
@@ -303,6 +324,8 @@ impl Controller {
             speed_mbps: 0.0,
             buffer_pct: 0.0,
             service_pending,
+            ready_at: None,
+            metadata_ms: None,
         });
         Ok(())
     }
@@ -400,14 +423,15 @@ impl Controller {
             return Ok(());
         };
 
-        // Keep all top 3 candidates alive in parallel; no automatic pruning or
-        // stream-hopping. Whichever reaches initial playable buffer first wins,
-        // and the UI shows "Try Another Stream" after 12s if the user wants to switch.
+        // Keep all top 3 candidates alive in parallel. Once one holds its opening
+        // without a gap, the others get a moment to show they're faster, then the
+        // best of those ready wins. The UI shows "Try Another Stream" after 12 s.
         let mut best_peers = 0_usize;
         let mut best_speed_mbps = 0.0_f64;
         let mut best_buf_pct = 0.0_f32;
         let mut best_name = String::new();
-        let mut winner_idx = None;
+        let mut ready = Vec::new();
+        let mut loading = false;
         let mut any_has_metadata = false;
         let mut discard = Vec::new();
 
@@ -434,21 +458,19 @@ impl Controller {
                 best_speed_mbps = stats.down_mibps;
                 best_name.clone_from(&entry.candidate.title);
             }
-            if let Some(fid) = entry.file_id {
-                any_has_metadata = true;
-                let downloaded = stats.file_progress.get(fid).copied().unwrap_or(0);
-                let start = planner::race_start_bytes(entry.file_len, entry.head_bytes);
-                let buf_pct = planner::percent_of(downloaded, start.buffer);
-                if buf_pct > best_buf_pct {
-                    best_buf_pct = buf_pct;
-                    best_name.clone_from(&entry.candidate.title);
-                }
-                if planner::race_ready(downloaded, start, entry.resume_bytes) {
-                    // Enough to open the file and play its first second: start now,
-                    // the stream server keeps reading ahead from the play head.
-                    winner_idx = Some(i);
-                    break;
-                }
+            let Some(fid) = entry.file_id else {
+                loading = true;
+                continue;
+            };
+            any_has_metadata = true;
+            let (buf_pct, score) = readiness(&self.engine, entry, handle, fid, &stats);
+            if buf_pct > best_buf_pct {
+                best_buf_pct = buf_pct;
+                best_name.clone_from(&entry.candidate.title);
+            }
+            match score {
+                Some(score) => ready.push((i, score)),
+                None => loading = true,
             }
         }
 
@@ -472,14 +494,18 @@ impl Controller {
         if !best_name.is_empty() {
             race.source_name = best_name;
         }
-        if any_has_metadata && matches!(race.phase, LoadingPhase::RacingSources) {
-            race.phase = LoadingPhase::Buffering;
+        if any_has_metadata {
+            race.on_metadata();
         }
 
         let raw = race.phase_progress(elapsed, best_buf_pct);
         race.advance_progress(raw);
 
-        if let Some(win) = winner_idx {
+        if !ready.is_empty() && race.ready_at.is_none() {
+            race.ready_at = Some(Instant::now());
+        }
+        let waited = race.ready_at.map_or(0.0, |at| at.elapsed().as_secs_f32());
+        if let Some(win) = planner::race_winner(&ready, waited, loading) {
             self.crown_race_winner(win).await?;
         }
         Ok(())
@@ -499,43 +525,67 @@ impl Controller {
         }
 
         let mut losers = Vec::new();
-        let mut winning_handle = None;
-        let mut winning_source = None;
-        let mut winning_file = None;
-        let mut winning_candidate = None;
-
+        let mut winner = None;
+        let mut runner_up = None;
         for (i, entry) in race.entries.iter_mut().enumerate() {
             if i == win_idx {
-                winning_handle = entry.handle.take();
-                winning_source = entry.source.take();
-                winning_file = entry.file_id;
-                winning_candidate = Some(entry.candidate.clone());
-            } else {
-                entry.dropped = true;
-                if let Some(h) = entry.handle.take() {
-                    losers.push(h);
+                winner = Some((
+                    entry.handle.take(),
+                    entry.source.take(),
+                    entry.file_id,
+                    entry.candidate.clone(),
+                ));
+                continue;
+            }
+            entry.dropped = true;
+            let Some(handle) = entry.handle.take() else {
+                continue;
+            };
+            // The best-ranked loser that has its file list stays on hand.
+            match (&runner_up, entry.file_id, entry.source.take()) {
+                (None, Some(file_id), Some(source)) => {
+                    runner_up = Some((handle, source, file_id, entry.candidate.clone()));
                 }
+                _ => losers.push(handle),
             }
         }
-        if !losers.is_empty() {
-            let engine = self.engine.clone();
-            tokio::spawn(async move {
-                for h in losers {
-                    let _ = engine.discard(&h).await;
-                }
+        let request = race.request.clone();
+        if let Some(old) = self.standby.take() {
+            losers.push(old.handle);
+        }
+        if let Some((handle, source, file_id, candidate)) = runner_up {
+            self.standby = Some(Standby {
+                title_id: request.title.id.clone(),
+                video_key: request.video_key.clone(),
+                candidate,
+                source,
+                handle,
+                file_id,
+                since: Instant::now(),
+                paused: false,
             });
         }
+        for handle in losers {
+            self.discard_handle(handle);
+        }
 
-        let (Some(handle), Some(source), Some(file_id), Some(candidate)) = (
-            winning_handle,
-            winning_source,
-            winning_file,
-            winning_candidate,
-        ) else {
+        let Some((Some(handle), Some(source), Some(file_id), candidate)) = winner else {
             return Ok(());
         };
-        let request = race.request.clone();
+        self.play_raced(request, candidate, source, handle, file_id)
+            .await
+    }
 
+    /// Plays video `file_id` of `handle`, a torrent a race added for `request`:
+    /// hands it to the library and watches it.
+    async fn play_raced(
+        &mut self,
+        request: StreamRequest,
+        candidate: Candidate,
+        source: String,
+        handle: TorrentHandle,
+        file_id: usize,
+    ) -> anyhow::Result<()> {
         if self.library.title(&request.title.id).is_none() {
             self.library.titles.push(crate::library::Title {
                 added_at: now_secs(),
@@ -565,12 +615,135 @@ impl Controller {
         self.register(&source, handle, Some(BTreeSet::from([file_id])))
             .await
     }
+
+    /// Pauses the standby once the winner is well ahead, and lets it go after a
+    /// minute or once the winner is no longer watched.
+    pub(super) async fn check_standby(&mut self) {
+        let Some(standby) = self.standby.as_ref() else {
+            return;
+        };
+        let keeps_up = self.failover.as_ref().and_then(|f| {
+            let (id, file) = f.loaded.as_ref()?;
+            let len = self
+                .loaded
+                .get(id)?
+                .videos
+                .iter()
+                .find(|v| v.file_id == *file)?
+                .len;
+            Some(f.rate / planner::estimated_bitrate_bps(len, None))
+        });
+        let age = standby.since.elapsed().as_secs_f32();
+        match planner::standby_action(age, keeps_up) {
+            planner::StandbyAction::Keep => {}
+            planner::StandbyAction::Pause => {
+                if !standby.paused {
+                    if let Err(e) = self.engine.pause(&standby.handle).await {
+                        tracing::debug!(error = %e, "pausing the standby");
+                    }
+                    if let Some(standby) = self.standby.as_mut() {
+                        standby.paused = true;
+                    }
+                }
+            }
+            planner::StandbyAction::Drop => {
+                if let Some(standby) = self.standby.take() {
+                    self.discard_handle(standby.handle);
+                }
+            }
+        }
+    }
+
+    /// Plays the standby in place of a stalled stream for `request`, if there
+    /// is one for the same video that isn't `failed` or blocked. Returns whether
+    /// it did.
+    pub(super) async fn play_standby(
+        &mut self,
+        request: &StreamRequest,
+        failed: &Candidate,
+    ) -> anyhow::Result<bool> {
+        let Some(standby) = self.standby.take() else {
+            return Ok(false);
+        };
+        let usable = standby.title_id == request.title.id
+            && standby.video_key == request.video_key
+            && standby.candidate.key() != failed.key()
+            && self
+                .library
+                .blocked(
+                    &request.title.id,
+                    &request.video_key,
+                    &standby.candidate.key(),
+                )
+                .is_none();
+        if !usable {
+            self.discard_handle(standby.handle);
+            return Ok(false);
+        }
+        tracing::info!(release = %standby.candidate.title, "failing over to the standby");
+        self.warm_start = Some((standby.handle.info_hash().as_string(), true));
+        if standby.paused
+            && let Err(e) = self.engine.resume(&standby.handle).await
+        {
+            tracing::debug!(error = %e, "resuming the standby");
+        }
+        if let Some(race) = self.loading_race.as_mut() {
+            race.phase = LoadingPhase::StartingDecoder;
+            race.source_name.clone_from(&standby.candidate.title);
+            race.advance_progress(0.86);
+        }
+        self.play_raced(
+            request.clone(),
+            standby.candidate,
+            standby.source,
+            standby.handle,
+            standby.file_id,
+        )
+        .await?;
+        Ok(true)
+    }
 }
 
-/// Checks whether a mid-playback stall duration exceeds the failover threshold.
-#[must_use]
-pub fn mid_playback_stalled(stalled_for_secs: f32) -> bool {
-    stalled_for_secs > MID_PLAYBACK_STALL_SECS
+/// A race's runner-up, kept for a minute in case the winner stalls: its torrent
+/// has the file list and the video's opening, so it can take over at once.
+pub(super) struct Standby {
+    title_id: String,
+    video_key: String,
+    candidate: Candidate,
+    source: String,
+    handle: TorrentHandle,
+    file_id: usize,
+    since: Instant,
+    paused: bool,
+}
+
+/// How far a race entry playing video `fid` has buffered its opening, in
+/// percent, and its score once it can start: the headers and first second held
+/// without a gap (and the resume window's start, when resuming). The stream
+/// server keeps reading ahead from the play head after that.
+fn readiness(
+    engine: &Engine,
+    entry: &RaceEntry,
+    handle: &TorrentHandle,
+    fid: usize,
+    stats: &crate::engine::TransferStats,
+) -> (f32, Option<f64>) {
+    let head_run = engine.contiguous_from(handle, fid, 0);
+    let start = planner::race_start_bytes(entry.file_len, entry.head_bytes);
+    let buf_pct = planner::percent_of(head_run, start.buffer);
+    let resume_run = if entry.resume_bytes > 0 {
+        engine.contiguous_from(handle, fid, entry.resume_start)
+    } else {
+        0
+    };
+    if !planner::race_ready(head_run, start, resume_run, entry.resume_bytes) {
+        return (buf_pct, None);
+    }
+    let download_bps = stats.down_mibps * 1024.0 * 1024.0;
+    let bitrate = planner::estimated_bitrate_bps(entry.file_len, None);
+    let peers = usize::try_from(stats.peers).unwrap_or(usize::MAX);
+    let score = planner::race_score(download_bps, bitrate, peers, entry.candidate.seeders);
+    (buf_pct, Some(score))
 }
 
 /// A magnet as it is; an indexer's download link followed to its magnet, or to a
@@ -628,6 +801,7 @@ async fn choose_race_file(
     }
     let window = resume.and_then(|(at, duration)| planner::resume_window(video.len, at, duration));
     entry.resume_bytes = window.as_ref().map_or(0, |w| w.end - w.start);
+    entry.resume_start = window.as_ref().map_or(0, |w| w.start);
     engine.prime_for_race(handle, video.file_id, window);
     entry.primed = true;
 }

@@ -83,6 +83,8 @@ struct StreamTarget {
 struct Failover {
     /// The `play_stream` call it is from.
     attempt: u64,
+    /// The library held the torrent before this stream: failing over keeps it.
+    keep: bool,
     request: StreamRequest,
     candidate: crate::streams::Candidate,
     started: Instant,
@@ -91,6 +93,14 @@ struct Failover {
     /// Bytes of the video on disk at the last check, and when that last grew.
     bytes: u64,
     grew_at: Instant,
+    /// When the last check ran, for the download rate.
+    checked_at: Instant,
+    /// The video's download rate in bytes a second, smoothed.
+    rate: f64,
+    /// When the download last kept up with the video's bitrate.
+    kept_up_at: Instant,
+    /// The most peers connected at once: none means a dead swarm.
+    peers: u32,
 }
 
 enum CatalogReply {
@@ -221,12 +231,17 @@ pub async fn run(
         .filter(|s| !s.trim().is_empty());
     let socks5_proxy = (!library.settings.socks5_proxy.trim().is_empty())
         .then(|| library.settings.socks5_proxy.clone());
+    let network = crate::engine::Network {
+        bind_device: bind_device.clone(),
+        socks5_proxy,
+        transport: library.settings.peer_transport,
+        public_trackers: library.settings.public_trackers,
+    };
     let (engine, initial_vpn_state) = match Engine::start_with_vpn(
         library.settings.download_dir.clone(),
         data_dir.join("session"),
         &deleted,
-        bind_device.clone(),
-        socks5_proxy.clone(),
+        network.clone(),
     )
     .await
     {
@@ -241,8 +256,10 @@ pub async fn run(
                 library.settings.download_dir.clone(),
                 data_dir.join("session"),
                 &deleted,
-                None,
-                socks5_proxy,
+                crate::engine::Network {
+                    bind_device: None,
+                    ..network
+                },
             )
             .await?;
             (engine, crate::planner::VpnState::PausedByVpn)
@@ -338,6 +355,11 @@ pub async fn run(
         streams_search: 0,
         streams_pending: 0,
         failover: None,
+        standby: None,
+        link_rate_bps: None,
+        warm_start: None,
+        warmed_next: None,
+        failovers_pending: 0,
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
@@ -407,6 +429,7 @@ pub async fn run(
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
+        false_end: None,
         stall_cleared_at: None,
         prefetch_yield: false,
         prewarms: Vec::new(),
@@ -486,6 +509,18 @@ struct Controller {
     streams_pending: usize,
     /// The torrent stream just chosen, until it plays through or is replaced.
     failover: Option<Failover>,
+    /// A race's runner-up, kept for a minute to take over should the winner stall.
+    standby: Option<race::Standby>,
+    /// The torrent a pre-warm (`false`) or the standby (`true`) just handed to
+    /// playback, for the next play record.
+    warm_start: Option<(String, bool)>,
+    /// The video whose next episode was last primed late in it.
+    warmed_next: Option<(String, usize)>,
+    /// Stalled sources switched away from since the last play started.
+    failovers_pending: u32,
+    /// The download rate the last stream settled at, in bytes a second, for
+    /// ranking releases by whether they'd keep up. Not kept between runs.
+    link_rate_bps: Option<f64>,
     /// `play_stream` calls so far.
     attempts: u64,
     /// What the window shows with an Undo button.
@@ -643,6 +678,9 @@ struct Controller {
     race_seq: u64,
     pending_seek_after_start: Option<f64>,
     mid_stall_since: Option<Instant>,
+    /// The video that last ended too early: show, file, where, and how many
+    /// times in a row it reloaded there.
+    false_end: Option<(String, usize, f64, u32)>,
     /// When playback last recovered from a stall, to hold fetching ahead a little longer.
     stall_cleared_at: Option<Instant>,
     /// Downloads ahead are paused so the playing episode gets the bandwidth.
@@ -1160,7 +1198,7 @@ impl Controller {
                 self.play_stream(*request, *candidate).await?;
             }
             Command::BlockStream { request, candidate } => {
-                self.block_stream(&request, &candidate, "Blocked by you");
+                self.block_stream(&request, &candidate, "Blocked by you", None);
             }
             Command::Unblock { title, key } => self.unblock_stream(&title, &key),
             Command::DismissNotice => self.notice = None,
@@ -1605,6 +1643,8 @@ impl Controller {
         self.poll_cast_position();
         self.tick_prewarms().await;
         self.check_failover().await?;
+        self.check_standby().await;
+        self.warm_next_episode();
         self.check_follows();
         self.rescan_when_due();
         self.maybe_poll_vpn();
@@ -1616,6 +1656,9 @@ impl Controller {
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();
             self.check_offline_expiry();
+            if self.library.drop_expired_blocks(now_secs()) {
+                self.dirty = true;
+            }
             self.check_reminders();
             self.clean_cache().await?;
         }

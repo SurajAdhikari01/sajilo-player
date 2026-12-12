@@ -5,6 +5,123 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+### Fixed
+
+- **One slow peer holding up the start of a video.** Each piece came from a
+  single peer, so the first frame waited on whichever peer got it. Now up to
+  two more peers help with the pieces the player needs next. Sajilo builds a
+  patched copy of its torrent engine (librqbit) for this, with fixes still
+  waiting upstream.
+- **Streams that could stop the download.** An open stream no longer holds one
+  of the engine's few slots for writing data.
+- **The window freezing on a Mac short of memory.** Show artwork was kept at
+  full size (some backdrops are over 5000 px wide), and every image seen
+  stayed in memory. Artwork is now shrunk to 1280 px on download (and once
+  for what's already cached), and loaded images are dropped when they pass
+  256 MB.
+- **Sound skipping back during playback** when the app stalled for a moment.
+  The audio buffer is now 0.5 s instead of 0.2 s.
+- **Library posters that never showed.** Posters found on Wikipedia have links
+  ending in `?utm_source=en.wikipedia.org…`, so the cache took `org…` for the
+  file type and saved them as `.img`, which the image loader refuses. The
+  file type now comes from the link's path, and old `.img` files are cleared
+  so they download again.
+- **Subtitles in the wrong language.** Subtitle files shipped in a torrent went
+  to the player in the torrent's order, so the first one (German, for Sintel)
+  turned on. They now go in the order of your subtitle languages.
+- **"TMDB Synced" in the status bar with no TMDB key.** It now says
+  "Add-on Metadata" when there is no key.
+- **A lowercase "this film" heading** above a film's streams. It now reads
+  "Streams".
+- **Full screen: other seasons missing from the episode list.** The player's
+  episode menu only listed what the playing torrent held, so a one-season
+  torrent showed no other season. It now lists every episode of the title, as
+  the windowed drawer does. Choosing one the torrent doesn't hold finds a
+  source for it and plays it.
+- **Episodes marked watched when the stream stalled.** When a stream ran dry
+  for a minute, the player reported the end of the file. Sajilo then marked
+  the episode watched and skipped to the next one. Now an end more than 90 s
+  (and 8%) before the real end, with the file not all downloaded, opens the
+  video again where it stopped.
+- **Endless spinners on dead sources.** A source that sends no file list in
+  20 s (was 45 s), or no data for 10 s before the first frame, now hands over
+  to the next source. Torrents you had already downloaded part of are watched
+  too. Moving on from one of those keeps the download.
+- **Episodes that never started loading.** The torrent engine let only 8
+  streams be open at once, and a stream kept its slot until it ended. The
+  reads that fetch the start and end of each source in a start-up race, plus
+  pre-warms, could take every slot. The player, and any new source, then
+  waited up to three minutes. Sajilo now allows 64. It also stops those reads
+  once a video shows its first frame, or when its torrent is paused or
+  dropped. A read that still waits gives up after 60 s instead of 180 s.
+- **Stop-start playback on slow sources.** When a download can't keep up,
+  the player now waits up to 8 s to build a buffer before it resumes, instead
+  of stopping again a second later. Streams from Sajilo's own server no longer
+  time out inside the player while they wait for data.
+- **Playback stats** no longer count time from the previous video as watch
+  time when a new one never started.
+
+### Added
+
+- **Player: pause and play show in the middle.** A round symbol swells and
+  fades each time playback pauses or resumes, and a quiet play button stays
+  while paused.
+- **Player: what's playing, at the top.** Beside Back, the show's name and
+  the episode (`S1 · E2  Episode name`) show whenever the controls do.
+- **More peers, sooner.** Sajilo now listens for incoming peers, over TCP and
+  uTP, on a port it remembers. It asks the router to open that port (UPnP).
+  Behind a SOCKS5 proxy it still doesn't listen, so nothing gets around the
+  proxy. If the port is taken, it uses another, then TCP alone, then no
+  listener, so it always starts.
+- **Public trackers.** Ten well-known public trackers are added to every
+  torrent that isn't private, so peers and the file list turn up sooner than
+  through the DHT alone. You can turn this off in Settings → Advanced → VPN Guard.
+- Playback stats record whether a pre-warm or the standby source was used, whether a video resumed, how long the start-up race
+  took, peers at start, piece size, and stream waits.
+- `cargo run -p torrent --example stream_bench` measures stream start-up
+  against public test films.
+
+### Changed
+
+- **Player top bar.** Back (or Exit full screen) is now a round button like
+  Close, with the show's name next to it.
+- **Cast menu lists TVs only.** The phone QR code has its own button; the
+  Cast menu shows it only when a narrow window folds that button away.
+- **The video you're watching comes first.** Pre-loading the next episode no
+  longer shares the playing video's bandwidth: its next 16 MiB come before
+  anything else. Small-piece torrents now get help from extra peers for the
+  next 4 MiB instead of only the next four pieces.
+- **Read-ahead sized by the video.** The player's stream fetches about 30 s
+  ahead at the file's bitrate (32–256 MiB), so high-bitrate files keep a
+  longer buffer. Background reads only fetch the part they need.
+- **Faster sources win the start-up race.** A source now counts as ready only
+  when it holds the opening of the video without gaps, so one with scattered
+  pieces can't win and then stall at once. Once a source is ready, the others
+  get one more second, and the one downloading fastest plays.
+- **Quicker switch when a source stalls.** The runner-up of the start-up race
+  stays ready for a minute, so a stall in that time switches to it at once.
+  After that, Sajilo races the next few sources instead of trying one.
+- **Stalled sources aren't blocked for good.** A source with no peers at all
+  is skipped for a day. One that had peers but downloaded too slowly is only
+  moved to the end of the list for a day. Sources you block yourself stay
+  blocked until you unblock them.
+- **Lighter releases first on a slow connection.** Once a stream has shown
+  how fast your connection downloads, releases too big to keep up with it
+  rank behind smaller ones of the same quality. It never picks a lower
+  resolution for you.
+- **The next episode starts sooner.** Near the end of an episode, Sajilo
+  fetches the opening of the next one in the same torrent if it isn't there
+  yet.
+- **Slow but healthy sources are no longer abandoned mid-episode.** A freeze
+  moves to the next source after 6 s only when no data is arriving. When data
+  arrives but slower than the video plays, Sajilo waits until that has lasted
+  25 s, and moves on after 30 s of waiting at most.
+- **A stalled source is given up sooner when nothing is buffered.** Instead of
+  a flat 60 s with no new data, the limit is 20 s plus the seconds of video
+  still buffered, up to 60 s, so you stare at a spinner for less time.
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed
@@ -478,7 +595,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0
