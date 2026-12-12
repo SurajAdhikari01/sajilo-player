@@ -230,6 +230,8 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
                     );
                     job.wrap = egui::text::TextWrapping {
                         max_rows: 6,
+                        // `truncate_at_width` breaks inside words; whole words only.
+                        break_anywhere: false,
                         ..egui::text::TextWrapping::truncate_at_width(INFO_WIDTH - 24.0)
                     };
                     ui.label(job);

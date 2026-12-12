@@ -601,6 +601,7 @@ fn wrapped(
     );
     job.wrap = egui::text::TextWrapping {
         max_rows: rows,
+        break_anywhere: false,
         ..egui::text::TextWrapping::truncate_at_width(width)
     };
     job.halign = egui::Align::Center;
