@@ -12,6 +12,7 @@ Last full rewrite: 2026-12-07 (Claude Opus 5.5). Companion files:
 - `docs/market-research.md`: the competitor comparison and the evidence for every item here.
 - `docs/ROADMAP.md`: the short version of §8.
 - `docs/v0.4-plan.md`: the original 0.4 plan.
+- `docs/v0.6-plan.md`: the 0.6 polish plan (draft: settings, player menu, first run).
 - `CHANGELOG.md`, `README.md`.
 
 ---
