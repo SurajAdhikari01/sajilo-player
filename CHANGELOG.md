@@ -28,6 +28,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Anime) and smooth motion are on the player's Picture page; loudness
   levelling and audio sync share a new Sound page. They left Settings;
   searching Settings for them says where they are.
+- **Subtitles stay off in languages you didn't pick,** even when a file marks
+  that track as its default. Forced subtitles (signs, foreign lines) still
+  show.
 - **Hover cards and the launch screen** wrap descriptions at whole words.
 
 ### Removed
