@@ -351,7 +351,16 @@ and failover count per play.
   then resumes it rather than starting cold.
 - All of this lives in pure planner functions with tests.
 
-**S8. Fail over through a race**
+**S8. Fail over through a race** **Done 2026-12-12**, with S7's standby.
+- Built: `crown_race_winner` keeps the best-ranked loser that has its file
+  list as `Controller.standby` (`race::Standby`). `check_standby` runs each
+  second on `planner::standby_action(age, winner_keeps_up)`: it pauses the
+  standby once the winner downloads at ≥ `STANDBY_PAUSE_RATIO` (1.5×) the
+  bitrate, and drops it after `STANDBY_SECS` (60 s) or once the winner is no
+  longer watched. `fail_over` first tries `play_standby` (same video, not
+  blocked, resumed if paused, then `play_raced`). Otherwise it calls
+  `start_stream_race` on the picker's list, with the loading bar kept at
+  SwitchingSource.
 - `fail_over` uses the standby (S7) when there is one. Otherwise it calls
   `start_stream_race` with the next 2–3 sources instead of `play_stream` with
   just one.

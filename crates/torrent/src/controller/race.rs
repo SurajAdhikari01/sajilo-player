@@ -509,43 +509,67 @@ impl Controller {
         }
 
         let mut losers = Vec::new();
-        let mut winning_handle = None;
-        let mut winning_source = None;
-        let mut winning_file = None;
-        let mut winning_candidate = None;
-
+        let mut winner = None;
+        let mut runner_up = None;
         for (i, entry) in race.entries.iter_mut().enumerate() {
             if i == win_idx {
-                winning_handle = entry.handle.take();
-                winning_source = entry.source.take();
-                winning_file = entry.file_id;
-                winning_candidate = Some(entry.candidate.clone());
-            } else {
-                entry.dropped = true;
-                if let Some(h) = entry.handle.take() {
-                    losers.push(h);
+                winner = Some((
+                    entry.handle.take(),
+                    entry.source.take(),
+                    entry.file_id,
+                    entry.candidate.clone(),
+                ));
+                continue;
+            }
+            entry.dropped = true;
+            let Some(handle) = entry.handle.take() else {
+                continue;
+            };
+            // The best-ranked loser that has its file list stays on hand.
+            match (&runner_up, entry.file_id, entry.source.take()) {
+                (None, Some(file_id), Some(source)) => {
+                    runner_up = Some((handle, source, file_id, entry.candidate.clone()));
                 }
+                _ => losers.push(handle),
             }
         }
-        if !losers.is_empty() {
-            let engine = self.engine.clone();
-            tokio::spawn(async move {
-                for h in losers {
-                    let _ = engine.discard(&h).await;
-                }
+        let request = race.request.clone();
+        if let Some(old) = self.standby.take() {
+            losers.push(old.handle);
+        }
+        if let Some((handle, source, file_id, candidate)) = runner_up {
+            self.standby = Some(Standby {
+                title_id: request.title.id.clone(),
+                video_key: request.video_key.clone(),
+                candidate,
+                source,
+                handle,
+                file_id,
+                since: Instant::now(),
+                paused: false,
             });
         }
+        for handle in losers {
+            self.discard_handle(handle);
+        }
 
-        let (Some(handle), Some(source), Some(file_id), Some(candidate)) = (
-            winning_handle,
-            winning_source,
-            winning_file,
-            winning_candidate,
-        ) else {
+        let Some((Some(handle), Some(source), Some(file_id), candidate)) = winner else {
             return Ok(());
         };
-        let request = race.request.clone();
+        self.play_raced(request, candidate, source, handle, file_id)
+            .await
+    }
 
+    /// Plays video `file_id` of `handle`, a torrent a race added for `request`:
+    /// hands it to the library and watches it.
+    async fn play_raced(
+        &mut self,
+        request: StreamRequest,
+        candidate: Candidate,
+        source: String,
+        handle: TorrentHandle,
+        file_id: usize,
+    ) -> anyhow::Result<()> {
         if self.library.title(&request.title.id).is_none() {
             self.library.titles.push(crate::library::Title {
                 added_at: now_secs(),
@@ -575,6 +599,105 @@ impl Controller {
         self.register(&source, handle, Some(BTreeSet::from([file_id])))
             .await
     }
+
+    /// Pauses the standby once the winner is well ahead, and lets it go after a
+    /// minute or once the winner is no longer watched.
+    pub(super) async fn check_standby(&mut self) {
+        let Some(standby) = self.standby.as_ref() else {
+            return;
+        };
+        let keeps_up = self.failover.as_ref().and_then(|f| {
+            let (id, file) = f.loaded.as_ref()?;
+            let len = self
+                .loaded
+                .get(id)?
+                .videos
+                .iter()
+                .find(|v| v.file_id == *file)?
+                .len;
+            Some(f.rate / planner::estimated_bitrate_bps(len, None))
+        });
+        let age = standby.since.elapsed().as_secs_f32();
+        match planner::standby_action(age, keeps_up) {
+            planner::StandbyAction::Keep => {}
+            planner::StandbyAction::Pause => {
+                if !standby.paused {
+                    if let Err(e) = self.engine.pause(&standby.handle).await {
+                        tracing::debug!(error = %e, "pausing the standby");
+                    }
+                    if let Some(standby) = self.standby.as_mut() {
+                        standby.paused = true;
+                    }
+                }
+            }
+            planner::StandbyAction::Drop => {
+                if let Some(standby) = self.standby.take() {
+                    self.discard_handle(standby.handle);
+                }
+            }
+        }
+    }
+
+    /// Plays the standby in place of a stalled stream for `request`, if there
+    /// is one for the same video that isn't `failed` or blocked. Returns whether
+    /// it did.
+    pub(super) async fn play_standby(
+        &mut self,
+        request: &StreamRequest,
+        failed: &Candidate,
+    ) -> anyhow::Result<bool> {
+        let Some(standby) = self.standby.take() else {
+            return Ok(false);
+        };
+        let usable = standby.title_id == request.title.id
+            && standby.video_key == request.video_key
+            && standby.candidate.key() != failed.key()
+            && self
+                .library
+                .blocked(
+                    &request.title.id,
+                    &request.video_key,
+                    &standby.candidate.key(),
+                )
+                .is_none();
+        if !usable {
+            self.discard_handle(standby.handle);
+            return Ok(false);
+        }
+        tracing::info!(release = %standby.candidate.title, "failing over to the standby");
+        if standby.paused
+            && let Err(e) = self.engine.resume(&standby.handle).await
+        {
+            tracing::debug!(error = %e, "resuming the standby");
+        }
+        if let Some(race) = self.loading_race.as_mut() {
+            race.phase = LoadingPhase::StartingDecoder;
+            race.source_name.clone_from(&standby.candidate.title);
+            race.advance_progress(0.86);
+        }
+        self.play_raced(
+            request.clone(),
+            standby.candidate,
+            standby.source,
+            standby.handle,
+            standby.file_id,
+        )
+        .await?;
+        Ok(true)
+    }
+}
+
+/// A race's runner-up, kept for a minute in case the winner stalls: its torrent
+/// has the file list and the video's opening, so it can take over at once.
+pub(super) struct Standby {
+    title_id: String,
+    video_key: String,
+    candidate: Candidate,
+    source: String,
+    handle: TorrentHandle,
+    file_id: usize,
+    since: Instant,
+    paused: bool,
 }
 
 /// How far a race entry playing video `fid` has buffered its opening, in

@@ -353,6 +353,7 @@ pub async fn run(
         streams_search: 0,
         streams_pending: 0,
         failover: None,
+        standby: None,
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
@@ -502,6 +503,8 @@ struct Controller {
     streams_pending: usize,
     /// The torrent stream just chosen, until it plays through or is replaced.
     failover: Option<Failover>,
+    /// A race's runner-up, kept for a minute to take over should the winner stall.
+    standby: Option<race::Standby>,
     /// `play_stream` calls so far.
     attempts: u64,
     /// What the window shows with an Undo button.
@@ -1624,6 +1627,7 @@ impl Controller {
         self.poll_cast_position();
         self.tick_prewarms().await;
         self.check_failover().await?;
+        self.check_standby().await;
         self.check_follows();
         self.rescan_when_due();
         self.maybe_poll_vpn();

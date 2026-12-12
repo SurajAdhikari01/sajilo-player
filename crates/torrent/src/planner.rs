@@ -1435,6 +1435,38 @@ pub fn race_ready(head_run: u64, start: RaceStart, resume_run: u64, resume_bytes
     head_run >= start.buffer.max(start.headers) && resume_run >= resume_bytes.min(RACE_START_CAP)
 }
 
+/// How long a race's runner-up stays on hand after the winner starts playing.
+pub const STANDBY_SECS: f32 = 60.0;
+
+/// How far past the bitrate the winner must download before the standby pauses.
+pub const STANDBY_PAUSE_RATIO: f64 = 1.5;
+
+/// What to do with a race's runner-up, kept to take over should the winner stall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandbyAction {
+    /// Keep downloading the opening, ready to play.
+    Keep,
+    /// Pause it: the winner is well ahead. It keeps its file list and pieces.
+    Pause,
+    /// Let it go.
+    Drop,
+}
+
+/// What to do with the standby, `age_secs` after the winner started.
+///
+/// `winner_keeps_up` is how many times the bitrate the winner downloads at;
+/// `None` once the winner is no longer watched (it finished downloading, or
+/// the viewer moved on).
+#[must_use]
+pub fn standby_action(age_secs: f32, winner_keeps_up: Option<f64>) -> StandbyAction {
+    match winner_keeps_up {
+        None => StandbyAction::Drop,
+        Some(_) if age_secs >= STANDBY_SECS => StandbyAction::Drop,
+        Some(ratio) if ratio >= STANDBY_PAUSE_RATIO => StandbyAction::Pause,
+        Some(_) => StandbyAction::Keep,
+    }
+}
+
 /// How long the other sources get, once one is ready, to show they're faster.
 pub const RACE_GRACE_SECS: f32 = 1.0;
 
@@ -2441,6 +2473,15 @@ mod tests {
         assert!(race_ready(start.buffer, start, RACE_START_CAP, 12 * MIB));
         // Bytes past a gap don't count.
         assert!(!race_ready(start.buffer - 1, start, RACE_START_CAP, 0));
+    }
+
+    #[test]
+    fn a_standby_waits_a_minute_and_rests_once_the_winner_is_well_ahead() {
+        assert_eq!(standby_action(5.0, Some(0.8)), StandbyAction::Keep);
+        assert_eq!(standby_action(5.0, Some(1.2)), StandbyAction::Keep);
+        assert_eq!(standby_action(5.0, Some(1.6)), StandbyAction::Pause);
+        assert_eq!(standby_action(STANDBY_SECS, Some(0.5)), StandbyAction::Drop);
+        assert_eq!(standby_action(5.0, None), StandbyAction::Drop);
     }
 
     #[test]

@@ -61,6 +61,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   when it holds the opening of the video without gaps, so one with scattered
   pieces can't win and then stall at once. Once a source is ready, the others
   get one more second, and the one downloading fastest plays.
+- **Quicker switch when a source stalls.** The runner-up of the start-up race
+  stays ready for a minute, so a stall in that time switches to it at once.
+  After that, Sajilo races the next few sources instead of trying one.
 - **Slow but healthy sources are no longer abandoned mid-episode.** A freeze
   moves to the next source after 6 s only when no data is arriving. When data
   arrives but slower than the video plays, Sajilo waits until that has lasted

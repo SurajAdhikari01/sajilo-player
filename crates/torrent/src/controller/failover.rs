@@ -188,27 +188,60 @@ impl Controller {
             }
         }
 
+        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
+        let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
+        let switching = |this: &mut Self| {
+            this.set_notice(
+                "Switching to a faster source…".to_owned(),
+                undo_block.clone(),
+            );
+            this.begin_loading_state(&failed.request);
+            if let Some(race) = this.loading_race.as_mut() {
+                race.phase = super::view::LoadingPhase::SwitchingSource;
+                race.max_progress = prev_progress;
+            }
+        };
+        if self.standby.is_some() {
+            switching(self);
+            if self
+                .play_standby(&failed.request, &failed.candidate)
+                .await?
+            {
+                return Ok(());
+            }
+        }
+
         let same_video = self.streams.title_id == failed.request.title.id
             && self.streams.video_key == failed.request.video_key;
         let next = same_video
             .then(|| crate::streams::best(&self.streams.candidates).cloned())
             .flatten();
-        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
         let Some(next) = next else {
             let text = "That source didn't respond. Pick another version below.".to_owned();
             self.streams.message = Some(text.clone());
+            // A spinner begun for the standby that couldn't be used ends here.
+            if let Some(race) = self
+                .loading_race
+                .as_mut()
+                .filter(|r| matches!(r.phase, super::view::LoadingPhase::SwitchingSource))
+            {
+                race.phase = super::view::LoadingPhase::Failed(text.clone());
+            }
             self.set_notice(text, undo_block);
             return Ok(());
         };
-        self.set_notice("Switching to a faster source…".to_owned(), undo_block);
-        let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
-        self.begin_loading_state(&failed.request);
-        if let Some(race) = self.loading_race.as_mut() {
+        switching(self);
+        // Race the next few sources rather than betting on one.
+        let candidates = self.streams.candidates.clone();
+        self.start_stream_race(failed.request, candidates).await?;
+        if let Some(race) = self.loading_race.as_mut()
+            && matches!(race.phase, super::view::LoadingPhase::RacingSources)
+        {
             race.phase = super::view::LoadingPhase::SwitchingSource;
-            race.max_progress = prev_progress;
+            race.max_progress = race.max_progress.max(prev_progress);
             race.source_name.clone_from(&next.title);
         }
-        self.play_stream(failed.request, next).await
+        Ok(())
     }
 
     pub(super) fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
