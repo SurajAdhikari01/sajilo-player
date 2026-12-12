@@ -100,14 +100,16 @@ fn search_field(ui: &mut Ui, query: &mut String) {
             if focused { ACCENT } else { theme::BORDER },
         ))
         .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(14, 9))
+        .inner_margin(egui::Margin::symmetric(14, 6))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.horizontal_centered(|ui| {
                 ui.label(icons::sized(Icon::Search, 15.0).color(MUTED));
                 let response = ui.add(
                     TextEdit::singleline(query)
                         .id(id)
                         .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Search settings")
                         .font(FontId::proportional(14.5))
                         .desired_width(ui.available_width() - 30.0),
@@ -182,32 +184,47 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
     } else {
         names.join(", ")
     };
-    let header = ui
-        .horizontal(|ui| {
-            ui.label(
-                icons::sized(
-                    if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    15.0,
-                )
-                .color(MUTED),
-            );
-            ui.label(
-                RichText::new("Advanced")
-                    .size(15.0)
-                    .strong()
-                    .color(theme::TEXT),
-            );
-            if !open {
-                ui.label(RichText::new(summary).size(12.5).color(MUTED));
-            }
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // One row that takes the click, painted rather than built from labels
+    // (selectable labels would catch the click first).
+    let (row, header) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::click());
+    let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if header.hovered() {
+        painter.rect_filled(row.expand2(egui::vec2(6.0, 0.0)), 8, SURFACE);
+    }
+    let mid = row.center().y;
+    painter.text(
+        egui::pos2(row.left(), mid),
+        egui::Align2::LEFT_CENTER,
+        icons::icon(if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        }),
+        FontId::proportional(15.0),
+        MUTED,
+    );
+    let title = painter.text(
+        egui::pos2(row.left() + 24.0, mid),
+        egui::Align2::LEFT_CENTER,
+        "Advanced",
+        FontId::proportional(15.0),
+        theme::TEXT,
+    );
+    if !open {
+        let room = (row.right() - title.right() - 12.0).max(0.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            summary,
+            egui::TextFormat::simple(FontId::proportional(12.5), MUTED),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(title.right() + 12.0, mid - galley.size().y / 2.0),
+            galley,
+            MUTED,
+        );
+    }
     if header.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(open_id, open));
