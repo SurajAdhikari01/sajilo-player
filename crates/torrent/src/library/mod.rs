@@ -15,6 +15,7 @@
 //! one, so a crash mid-save leaves the previous library intact. Files from older
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
+pub mod choices;
 pub mod profiles;
 pub mod torrent_files;
 pub mod v1;

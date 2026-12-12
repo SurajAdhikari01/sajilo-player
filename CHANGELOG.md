@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Settings, reorganized.** Five tabs (Playback, Sources, Downloads,
+  Profiles, App), each showing the few settings most people change, with the
+  rest folded under **Advanced**. Related switches became one choice:
+  "Play next episode" (Off, At the end, after 5/10/15 s), "Hide spoilers"
+  (Off, Hide pictures, Hide pictures and titles) and "Download ahead"
+  (None, 1, 2, 3 episodes, Whole show).
+- **Search in Settings.** Type in the field at the top (⌘F) to find any
+  setting by its name or a common word for it ("dub", "cache", "vpn"),
+  including the ones that live in the player menu. Misspellings get a
+  "Did you mean" suggestion.
+- **Settings in the main search.** ⌘K now lists matching settings above
+  titles; choosing one opens Settings with that search.
+
+### Removed
+
+- The "Preview on hover" switch, which did nothing.
+
 ## [0.5.0] - 2026-12-12
 
 ### Fixed

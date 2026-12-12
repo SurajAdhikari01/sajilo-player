@@ -107,6 +107,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
                         .color(MUTED),
                 );
             } else {
+                settings_found(ui, query, actions);
                 titles(ui, snap, state, width, actions);
             }
             ui.add_space(40.0);
@@ -114,8 +115,39 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
     });
 }
 
+/// Settings matching `query`, a line each above the titles, for "subtitle
+/// size" typed into the main search. Opens Settings searching for it.
+fn settings_found(ui: &mut Ui, query: &str, actions: &mut Vec<Action>) {
+    const SHOWN: usize = 3;
+    let found = super::settings_index::search(query);
+    if found.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(icons::with_label(Icon::Settings, "Settings"))
+                .size(13.0)
+                .color(MUTED),
+        );
+        for entry in found.iter().take(SHOWN) {
+            if theme::pill(ui, entry.title, false)
+                .on_hover_text(entry.description)
+                .clicked()
+            {
+                actions.push(Action::OpenSettings(query.to_owned()));
+            }
+        }
+        if found.len() > SHOWN
+            && theme::pill(ui, &format!("{} more", found.len() - SHOWN), false).clicked()
+        {
+            actions.push(Action::OpenSettings(query.to_owned()));
+        }
+    });
+    ui.add_space(14.0);
+}
+
 /// Edits (insertions, deletions, substitutions) between two words.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(super) fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {

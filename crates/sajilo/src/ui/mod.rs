@@ -20,6 +20,7 @@ mod posters;
 mod profiles;
 mod search;
 mod settings;
+mod settings_index;
 mod sleep;
 mod stats;
 mod stream_picker;
@@ -86,6 +87,8 @@ pub enum Action {
     QuickPlay(Box<torrent::discovery::TitleCard>),
     /// Search titles or an actor's filmography.
     SearchTitles(String),
+    /// Open Settings, searching for this.
+    OpenSettings(String),
     /// Play a stream from the picker.
     PlayStream {
         request: Box<torrent::controller::StreamRequest>,
@@ -1283,6 +1286,10 @@ impl SajiloApp {
                         auto_play: true,
                     },
                 )));
+            }
+            Action::OpenSettings(query) => {
+                settings::search_for(ctx, &query);
+                self.go(Screen::Settings);
             }
             Action::OpenGenre(name) => {
                 self.go(Screen::Genre(name.clone()));

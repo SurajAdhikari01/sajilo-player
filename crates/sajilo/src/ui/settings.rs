@@ -8,6 +8,7 @@ use torrent::controller::{AddonView, AddonsView, Command, ServerStatus, Snapshot
 
 use super::Action;
 use super::access::Named as _;
+use super::settings_index::{self as index, Id, Place, Tab};
 use torrent::indexer::{Indexer, Kind};
 use torrent::library::Settings;
 use torrent::planner::QualityProfile;
@@ -19,24 +20,23 @@ use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE};
 /// Widest the settings column grows, so rows stay easy to scan on big screens.
 const MAX_WIDTH: f32 = 920.0;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum SettingsTab {
-    #[default]
-    Sources,
-    Playback,
-    Storage,
-    Profiles,
-    Advanced,
+/// Icons beside each tab's name.
+const fn tab_icon(tab: Tab) -> Icon {
+    match tab {
+        Tab::Playback => Icon::Play,
+        Tab::Sources => Icon::Puzzle,
+        Tab::Downloads => Icon::Download,
+        Tab::Profiles => Icon::SlidersHorizontal,
+        Tab::App => Icon::Settings,
+    }
 }
 
-impl SettingsTab {
-    const ALL: [(Self, Icon, &'static str); 5] = [
-        (Self::Sources, Icon::Puzzle, "Sources"),
-        (Self::Playback, Icon::Play, "Playback & Subs"),
-        (Self::Storage, Icon::Download, "Storage"),
-        (Self::Profiles, Icon::SlidersHorizontal, "Profiles"),
-        (Self::Advanced, Icon::ServerCog, "Advanced"),
-    ];
+/// What every entry needs to draw itself.
+struct Page<'a> {
+    draft: &'a mut Settings,
+    snap: &'a Snapshot,
+    updater: &'a mut crate::updater::Updater,
+    actions: &'a mut Vec<Action>,
 }
 
 pub fn show(
@@ -46,408 +46,564 @@ pub fn show(
     updater: &mut crate::updater::Updater,
     actions: &mut Vec<Action>,
 ) {
-    let server_status = &snap.server;
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(MAX_WIDTH);
     ui.add_space(20.0);
     // Centred on wide windows.
     let indent = ((ui.available_width() - width) / 2.0).max(MARGIN);
+    let mut page = Page {
+        draft,
+        snap,
+        updater,
+        actions,
+    };
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            let tab_id = ui.make_persistent_id("settings_active_tab");
-            let mut tab = ui.data_mut(|d| d.get_temp::<SettingsTab>(tab_id).unwrap_or_default());
-            ui.horizontal_wrapped(|ui| {
-                let labels: Vec<String> = SettingsTab::ALL
-                    .iter()
-                    .map(|(_, icon, label)| icons::with_label(*icon, label))
-                    .collect();
-                let selected = SettingsTab::ALL
-                    .iter()
-                    .position(|(opt, _, _)| *opt == tab)
-                    .unwrap_or(0);
-                if let Some(idx) = theme::segmented_tabs(
-                    ui,
-                    tab_id,
-                    &labels,
-                    selected,
-                    false,
-                    true,
-                    0.0,
-                    28.0,
-                ) {
-                    tab = SettingsTab::ALL[idx].0;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Changes are saved automatically")
-                            .size(12.5)
-                            .color(MUTED),
-                    );
-                });
-            });
-            ui.data_mut(|d| d.insert_temp(tab_id, tab));
-            ui.add_space(20.0);
-
-            match tab {
-                SettingsTab::Sources => {
-                    section(ui, width, Icon::Puzzle, "Sources", |ui| {
-                        folders(ui, snap, actions);
-                        divider(ui);
-                        media_servers(ui, draft, snap, actions);
-                        divider(ui);
-                        addons(ui, &snap.addons, actions);
-                        ui.add_space(12.0);
-                        stremio_import_block(ui, snap, actions);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        live_tv(ui, draft, snap, actions);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        debrid(ui, draft, snap);
-                        divider(ui);
-                        trackers_ui(ui, snap, actions);
-                        anime_ui(ui, snap, actions);
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "OpenSubtitles",
-                            "Search and download subtitles while watching.",
-                            &mut draft.opensubtitles_api_key,
-                            "https://www.opensubtitles.com/en/consumers",
-                        );
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "SubDL",
-                            "Optional free SubDL API key (2,000 requests/day) searched alongside OpenSubtitles.",
-                            &mut draft.subdl_api_key,
-                            "https://subdl.com/panel/api",
-                        );
-                        divider(ui);
-                        speech_ui(ui, draft, snap, actions);
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "MDBList",
-                            "Aggregated IMDb, Rotten Tomatoes, Metacritic, Letterboxd and Trakt ratings (cached 7 days) plus custom Home lists.",
-                            &mut draft.mdblist_api_key,
-                            "https://mdblist.com/preferences/",
-                        );
-                        mdblist_lists_ui(ui, &mut draft.mdblist_lists);
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "TMDB",
-                            "Posters, backdrops, episode names and pictures. Release builds include a key; add your own to use it instead.",
-                            &mut draft.tmdb_api_key,
-                            "https://www.themoviedb.org/settings/api",
-                        );
-                    });
-                }
-                SettingsTab::Playback => {
-                    section(ui, width, Icon::Play, "Playback & Subtitles", |ui| {
-                        row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
-                            theme::switch(ui, &mut draft.autoplay_next);
-                        });
-                        if draft.autoplay_next {
-                            divider(ui);
-                            row(ui, "Next episode countdown", "Once the credits start, count down and play the next episode. Click anywhere else on the video to stay.", |ui| {
-                                for (secs, label) in [(0, "Off"), (5, "5 s"), (10, "10 s"), (15, "15 s")] {
-                                    if theme::pill(ui, label, draft.next_countdown == secs).clicked() {
-                                        draft.next_countdown = secs;
-                                    }
-                                }
-                            });
-                        }
-                        divider(ui);
-                        row(ui, "Jump length", "How far J, L and the round arrow buttons move. The arrow keys always move 5 seconds.", |ui| {
-                            for (secs, label) in [(5, "5 s"), (10, "10 s"), (15, "15 s"), (30, "30 s")] {
-                                if theme::pill(ui, label, draft.jump_secs == secs).clicked() {
-                                    draft.jump_secs = secs;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Look up intros online", "Find intro, recap and credits times on IntroDB, a free community database, for files that don't mark them. Sends the episode's IMDb id.", |ui| {
-                            theme::switch(ui, &mut draft.skip_lookup);
-                        });
-                        divider(ui);
-                        row(ui, "Skip intros automatically", "Jump past intros and recaps without waiting for a click. Off shows a Skip button instead.", |ui| {
-                            theme::switch(ui, &mut draft.auto_skip);
-                        });
-                        divider(ui);
-                        row(ui, "Spoiler shield", "Dim unwatched episode stills and hide synopses until you watch.", |ui| {
-                            theme::switch(ui, &mut draft.spoiler_shield);
-                        });
-                        if draft.spoiler_shield {
-                            divider(ui);
-                            row(ui, "Also hide episode titles", "Show \"Episode N\" instead of episode names for unwatched episodes.", |ui| {
-                                theme::switch(ui, &mut draft.spoiler_hide_titles);
-                            });
-                        }
-                        divider(ui);
-                        row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
-                            let mut episodes = draft.still_there_after as usize;
-                            stepper(ui, &mut episodes, 0, 10);
-                            draft.still_there_after = u32::try_from(episodes).unwrap_or(3);
-                        });
-                        divider(ui);
-                        row(ui, "Scroll for volume", "Scroll over the video to turn the volume up or down.", |ui| {
-                            theme::switch(ui, &mut draft.wheel_volume);
-                        });
-                        divider(ui);
-                        row(ui, "Full screen on", "With more than one screen: the one the window is on, or the main one.", |ui| {
-                            use torrent::library::FullscreenScreen;
-                            for (choice, label) in [(FullscreenScreen::Current, "This screen"), (FullscreenScreen::Main, "Main screen")] {
-                                if theme::pill(ui, label, draft.fullscreen_screen == choice).clicked() {
-                                    draft.fullscreen_screen = choice;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
-                            theme::switch(ui, &mut draft.level_loudness);
-                        });
-                        divider(ui);
-                        row(ui, "Picture enhancement", "Sharp upscales with AMD FSR, Light sharpens with less GPU, Anime uses Anime4K for drawn shows.", |ui| {
-                            for preset in torrent::player::ShaderPreset::ALL {
-                                if theme::pill(ui, preset.label(), draft.shader_preset == preset).clicked() {
-                                    draft.shader_preset = preset;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Anime4K for anime", "Use the Anime picture preset for anime when Picture enhancement is Off. Needs a recent GPU.", |ui| {
-                            theme::switch(ui, &mut draft.anime_upscale);
-                        });
-                        divider(ui);
-                        row(ui, "Smooth motion", "Match the video to your screen's refresh rate so pans don't judder.", |ui| {
-                            theme::switch(ui, &mut draft.smooth_motion);
-                        });
-                        if draft.smooth_motion {
-                            divider(ui);
-                            row(ui, "Blend frames", "Interpolate between frames for even smoother motion. Uses more GPU.", |ui| {
-                                theme::switch(ui, &mut draft.smooth_motion_interpolation);
-                            });
-                        }
-                        divider(ui);
-                        row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
-                            theme::switch(ui, &mut draft.lan_streaming);
-                        });
-                        divider(ui);
-                        row(
-                            ui,
-                            "Find missing subtitles",
-                            "When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.auto_subtitles);
-                            },
-                        );
-                        divider(ui);
-                        subtitle_style(ui, &mut draft.subtitle_style);
-                        divider(ui);
-                        row(ui, "Subtitles", "Preferred first, as language codes such as en, es, ne.", |ui| {
-                            field(ui, &mut draft.subtitle_languages, "en,eng", false);
-                        });
-                        divider(ui);
-                        row(ui, "Audio", "Leave empty to keep each video's original audio.", |ui| {
-                            field(ui, &mut draft.audio_languages, "original", false);
-                        });
-                        divider(ui);
-                        row(ui, "Interface size", "Scales text, posters and controls together.", |ui| {
-                            for scale in [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75] {
-                                let text = format!("{:.0}%", scale * 100.0);
-                                if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
-                                    draft.ui_scale = scale;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
-                            theme::switch(ui, &mut draft.compact);
-                        });
-                        divider(ui);
-                        row(ui, "Preview on hover", "Play a muted clip in a card while the pointer rests on it.", |ui| {
-                            theme::switch(ui, &mut draft.hover_previews);
-                        });
-                    });
-                }
-                SettingsTab::Storage => {
-                    section(ui, width, Icon::Download, "Storage & Offline", |ui| {
-                        storage_usage_bar(ui, draft, snap, actions);
-                        divider(ui);
-                        row(ui, "Download the whole show", "Fetch every episode in the background.", |ui| {
-                            theme::switch(ui, &mut draft.prefetch_whole_show);
-                        });
-                        divider(ui);
-                        row(ui, "Download ahead", "Episodes to fetch after the one you are on. Each show can override this from its ⋯ menu.", |ui| {
-                            ui.add_enabled_ui(!draft.prefetch_whole_show, |ui| stepper(ui, &mut draft.lookahead, 0, 10));
-                        });
-                        divider(ui);
-                        row(ui, "Downloads at once", "How many downloads run together, first on the Downloads page first. 0 runs them all.", |ui| {
-                            stepper(ui, &mut draft.downloads_at_once, 0, 10);
-                        });
-                        divider(ui);
-                        row(ui, "Clean up watched episodes", "Delete an episode's file once you have watched it.", |ui| {
-                            theme::switch(ui, &mut draft.delete_watched);
-                        });
-                        divider(ui);
-                        row(ui, "Space limit", "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.", |ui| {
-                            let was_limited = draft.cache_limit_gb > 0;
-                            let mut limited = was_limited;
-                            theme::switch(ui, &mut limited);
-                            if limited != was_limited {
-                                draft.cache_limit_gb = if limited { 20 } else { 0 };
-                            }
-                            if limited {
-                                ui.label(RichText::new(format!("{} GB", draft.cache_limit_gb)).size(14.0).strong());
-                                ui.add(egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000).logarithmic(true).show_value(false));
-                            }
-                        });
-                        divider(ui);
-                        row(
-                            ui,
-                            "Keep free on disk",
-                            "Pause background downloads if free disk space would drop below this.",
-                            |ui| {
-                                for (label, gb) in [
-                                    ("Off", 0_u32),
-                                    ("5 GB", 5),
-                                    ("10 GB", 10),
-                                    ("20 GB", 20),
-                                    ("50 GB", 50),
-                                ] {
-                                    if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
-                                        draft.min_free_gb = gb;
-                                    }
-                                }
-                            },
-                        );
-                        divider(ui);
-                        row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
-                            if theme::Btn::new(&icons::with_label(Icon::FolderOpen, "Change…"), theme::Kind::Secondary).size(theme::Size::Small).show(ui).clicked()
-                                && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
-                            {
-                                draft.download_dir = dir;
-                            }
-                            let path = draft.download_dir.display().to_string();
-                            let home = torrent::library::home_dir().display().to_string();
-                            let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
-                            ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
-                        });
-                    });
-                    section(ui, width, Icon::Clock, "Schedule & Seeding", |ui| {
-                        schedule_and_seeding(ui, draft);
-                    });
-                }
-                SettingsTab::Profiles => {
-                    section(ui, width, Icon::SlidersHorizontal, "Profiles", |ui| {
-                        household_profiles(ui, snap, actions);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        profiles(ui, &mut draft.profiles);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        blocklist(ui, snap, actions);
-                    });
-                }
-                SettingsTab::Advanced => {
-                    section(ui, width, Icon::Shield, "VPN Guard", |ui| {
-                        vpn_guard(ui, draft, snap, actions);
-                    });
-                    section(ui, width, Icon::ServerCog, "Indexers & JSON templates", |ui| {
-                        indexers(ui, &mut draft.indexers);
-                    });
-                    section(ui, width, Icon::Radio, "Torznab server", |ui| {
-                        server(ui, &mut draft.torznab_server, server_status);
-                    });
-                    section(ui, width, Icon::Bell, "Notifications", |ui| {
-                        row(
-                            ui,
-                            "New episodes",
-                            "Send an OS notification when a followed series airs a new episode.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.notify_new_episode);
-                            },
-                        );
-                        divider(ui);
-                        row(
-                            ui,
-                            "Ready downloads",
-                            "Send an OS notification when a queued download finishes.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.notify_ready_download);
-                            },
-                        );
-                        divider(ui);
-                        row(
-                            ui,
-                            "Reminders",
-                            "Send an OS notification when an episode reminder comes due.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.notify_reminders);
-                            },
-                        );
-                    });
-                    section(ui, width, Icon::RefreshCw, "Updates", |ui| {
-                        row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
-                            theme::switch(ui, &mut draft.check_updates);
-                        });
-                        divider(ui);
-                        update_row(ui, updater);
-                    });
-                    section(ui, width, Icon::HardDrive, "Backup & Sync", |ui| {
-                        backup_and_sync_ui(ui, snap, actions);
-                    });
-                    section(ui, width, Icon::Info, "About", |ui| {
-                        row(
-                            ui,
-                            "Diagnostics & logs",
-                            "Crash reports and runtime logs are saved locally in your data folder.",
-                            |ui| {
-                                if theme::Btn::new(
-                                    &icons::with_label(Icon::FolderOpen, "Open log folder"),
-                                    theme::Kind::Secondary,
-                                )
-                                .size(theme::Size::Small)
-                                .show(ui)
-                                .clicked()
-                                {
-                                    crate::logging::open_log_folder();
-                                }
-                                if theme::Btn::new(
-                                    &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
-                                    theme::Kind::Secondary,
-                                )
-                                .size(theme::Size::Small)
-                                .show(ui)
-                                .clicked()
-                                {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                        crate::logging::crash_report_url(),
-                                    ));
-                                }
-                            },
-                        );
-                        divider(ui);
-                        row(
-                            ui,
-                            "Credits",
-                            "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
-                            |ui| {
-                                ui.hyperlink_to(
-                                    "Licenses",
-                                    "https://github.com/SurajAdhikari01/sajilo-player/blob/main/THIRD_PARTY_NOTICES.md",
-                                );
-                            },
-                        );
-                    });
-                }
+            let query_id = egui::Id::NULL.with(QUERY_ID);
+            let mut query = ui.data_mut(|d| d.get_temp::<String>(query_id).unwrap_or_default());
+            search_field(ui, &mut query);
+            ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
+            ui.add_space(16.0);
+            if query.trim().is_empty() {
+                tabs(ui, width, &mut page);
+            } else {
+                results(ui, width, &query, &mut page);
             }
             ui.add_space(40.0);
         });
     });
+}
+
+/// Where the Settings search text is kept between frames.
+pub const QUERY_ID: &str = "settings-search";
+
+/// Opens Settings searching for `query`, as ⌘K's settings results do.
+pub fn search_for(ctx: &egui::Context, query: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(QUERY_ID), query.to_owned()));
+}
+
+fn search_field(ui: &mut Ui, query: &mut String) {
+    let id = egui::Id::NULL.with("settings-search-field");
+    let find = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F));
+    let opened = ui.ctx().memory(|m| m.focused().is_none())
+        && ui.data(|d| d.get_temp::<bool>(id.with("focused-once")).is_none());
+    if find || opened {
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+        ui.data_mut(|d| d.insert_temp(id.with("focused-once"), true));
+    }
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(egui::Stroke::new(
+            1.0,
+            if focused { ACCENT } else { theme::BORDER },
+        ))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(14, 9))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(icons::sized(Icon::Search, 15.0).color(MUTED));
+                let response = ui.add(
+                    TextEdit::singleline(query)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .hint_text("Search settings")
+                        .font(FontId::proportional(14.5))
+                        .desired_width(ui.available_width() - 30.0),
+                );
+                if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    query.clear();
+                }
+                if !query.is_empty()
+                    && ui
+                        .add(
+                            egui::Button::new(icons::sized(Icon::X, 14.0).color(MUTED))
+                                .frame(false),
+                        )
+                        .on_hover_text("Clear")
+                        .clicked()
+                {
+                    query.clear();
+                }
+            });
+        });
+}
+
+fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
+    let tab_id = ui.make_persistent_id("settings_active_tab");
+    let mut tab = ui.data_mut(|d| d.get_temp::<Tab>(tab_id).unwrap_or_default());
+    ui.horizontal_wrapped(|ui| {
+        let labels: Vec<String> = Tab::ALL
+            .iter()
+            .map(|t| icons::with_label(tab_icon(*t), t.label()))
+            .collect();
+        let selected = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+        if let Some(idx) =
+            theme::segmented_tabs(ui, tab_id, &labels, selected, false, true, 0.0, 28.0)
+            && let Some(picked) = Tab::ALL.get(idx)
+        {
+            tab = *picked;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new("Changes are saved automatically")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(tab_id, tab));
+    ui.add_space(20.0);
+
+    let in_tab = |advanced: bool| {
+        index::ENTRIES
+            .iter()
+            .filter(move |e| e.tab == tab && e.advanced == advanced && e.place == Place::Settings)
+    };
+    card(ui, width, |ui| {
+        for (i, entry) in in_tab(false).enumerate() {
+            if i > 0 {
+                divider(ui);
+            }
+            draw(ui, entry.id, page);
+        }
+    });
+    let advanced: Vec<&index::Entry> = in_tab(true).collect();
+    if advanced.is_empty() {
+        return;
+    }
+    let open_id = ui.make_persistent_id(("settings-advanced", tab.label()));
+    let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let names: Vec<&str> = advanced.iter().map(|e| e.title).take(3).collect();
+    let more = advanced.len().saturating_sub(names.len());
+    let summary = if more > 0 {
+        format!("{} and {more} more", names.join(", "))
+    } else {
+        names.join(", ")
+    };
+    let header = ui
+        .horizontal(|ui| {
+            ui.label(
+                icons::sized(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    15.0,
+                )
+                .color(MUTED),
+            );
+            ui.label(
+                RichText::new("Advanced")
+                    .size(15.0)
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            if !open {
+                ui.label(RichText::new(summary).size(12.5).color(MUTED));
+            }
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if header.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(open_id, open));
+    }
+    ui.add_space(8.0);
+    if open {
+        card(ui, width, |ui| {
+            for (i, entry) in advanced.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                draw(ui, entry.id, page);
+            }
+        });
+    }
+}
+
+/// The settings matching `query`, grouped by tab, each working in place.
+fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
+    let found = index::search(query);
+    if found.is_empty() {
+        ui.label(
+            RichText::new(format!("No setting matches “{}”.", query.trim()))
+                .size(14.0)
+                .color(theme::TEXT),
+        );
+        if let Some(title) = index::did_you_mean(query) {
+            ui.add_space(6.0);
+            if theme::pill(ui, &format!("Did you mean {title}?"), false).clicked() {
+                search_for(ui.ctx(), title);
+            }
+        }
+        return;
+    }
+    for tab in Tab::ALL {
+        let here: Vec<&index::Entry> = found.iter().copied().filter(|e| e.tab == tab).collect();
+        if here.is_empty() {
+            continue;
+        }
+        section(ui, width, tab_icon(tab), tab.label(), |ui| {
+            for (i, entry) in here.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                if entry.advanced {
+                    ui.add_space(10.0);
+                    chip(ui, "Advanced", MUTED);
+                }
+                match entry.place {
+                    Place::Settings => draw(ui, entry.id, page),
+                    Place::Player(path) => row(ui, entry.title, entry.description, |ui| {
+                        ui.label(
+                            RichText::new(format!("In the player: {path}"))
+                                .size(12.5)
+                                .color(MUTED),
+                        );
+                    }),
+                }
+            }
+        });
+    }
+}
+
+/// A card holding rows, with no heading.
+fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(theme::SIDEBAR_BG)
+        .corner_radius(12)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .inner_margin(egui::Margin::symmetric(20, 6))
+        .show(ui, |ui| {
+            ui.set_width(width - 40.0);
+            add(ui);
+        });
+    ui.add_space(24.0);
+}
+
+/// A row for `id`, with its title and description from the settings table.
+fn entry_row(ui: &mut Ui, id: Id, control: impl FnOnce(&mut Ui)) {
+    let (title, description) = index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+    row(ui, title, description, control);
+}
+
+/// Pills for each of `choices`, lighting the one `current` is.
+fn choice_pills<T: Copy + PartialEq>(ui: &mut Ui, choices: &[(T, &str)], current: T) -> Option<T> {
+    let mut picked = None;
+    for (choice, label) in choices {
+        if theme::pill(ui, label, *choice == current).clicked() {
+            picked = Some(*choice);
+        }
+    }
+    picked
+}
+
+/// Draws the setting, or block of settings, `id` names.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per setting; each is short and reads best beside the others"
+)]
+fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
+    use torrent::library::choices::{Ahead, Autoplay, Spoilers};
+    let Page {
+        draft,
+        snap,
+        updater,
+        actions,
+    } = page;
+    let draft: &mut Settings = draft;
+    let snap: &Snapshot = snap;
+    match id {
+        Id::Languages => {
+            let (title, description) =
+                index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+            stacked_row(ui, title, description, |ui| {
+                ui.label(RichText::new("Subtitles").size(13.0).color(MUTED));
+                field(ui, &mut draft.subtitle_languages, "en,eng", false);
+                ui.add_space(12.0);
+                ui.label(RichText::new("Audio").size(13.0).color(MUTED));
+                field(ui, &mut draft.audio_languages, "original", false);
+            });
+        }
+        Id::Autoplay => entry_row(ui, id, |ui| {
+            let choices = Autoplay::CHOICES;
+            // Right to left: the last choice is drawn first.
+            if let Some(c) = choice_pills(ui, &reversed(&choices), Autoplay::of(draft)) {
+                c.apply(draft);
+            }
+        }),
+        Id::SkipIntros => entry_row(ui, id, |ui| {
+            if theme::pill(ui, "Automatically", draft.auto_skip).clicked() {
+                draft.auto_skip = true;
+            }
+            if theme::pill(ui, "Show a button", !draft.auto_skip).clicked() {
+                draft.auto_skip = false;
+            }
+        }),
+        Id::Spoilers => entry_row(ui, id, |ui| {
+            if let Some(c) = choice_pills(ui, &reversed(&Spoilers::CHOICES), Spoilers::of(draft)) {
+                c.apply(draft);
+            }
+        }),
+        Id::FindSubtitles => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.auto_subtitles);
+        }),
+        Id::IntroLookup => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.skip_lookup);
+        }),
+        Id::JumpLength => entry_row(ui, id, |ui| {
+            for (secs, label) in [(30, "30 s"), (15, "15 s"), (10, "10 s"), (5, "5 s")] {
+                if theme::pill(ui, label, draft.jump_secs == secs).clicked() {
+                    draft.jump_secs = secs;
+                }
+            }
+        }),
+        Id::StillWatching => entry_row(ui, id, |ui| {
+            let mut episodes = draft.still_there_after as usize;
+            stepper(ui, &mut episodes, 0, 10);
+            draft.still_there_after = u32::try_from(episodes).unwrap_or(3);
+        }),
+        Id::WheelVolume => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.wheel_volume);
+        }),
+        Id::FullscreenScreen => entry_row(ui, id, |ui| {
+            use torrent::library::FullscreenScreen;
+            for (choice, label) in [
+                (FullscreenScreen::Main, "Main screen"),
+                (FullscreenScreen::Current, "This screen"),
+            ] {
+                if theme::pill(ui, label, draft.fullscreen_screen == choice).clicked() {
+                    draft.fullscreen_screen = choice;
+                }
+            }
+        }),
+        Id::SubtitleLook => subtitle_style(ui, &mut draft.subtitle_style),
+        Id::LevelLoudness => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.level_loudness);
+        }),
+        Id::PictureEnhancement => {
+            let (title, description) =
+                index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+            stacked_row(ui, title, description, |ui| {
+                for preset in torrent::player::ShaderPreset::ALL {
+                    if theme::pill(ui, preset.label(), draft.shader_preset == preset).clicked() {
+                        draft.shader_preset = preset;
+                    }
+                }
+            });
+        }
+        Id::Anime4k => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.anime_upscale);
+        }),
+        Id::SmoothMotion => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.smooth_motion);
+            if draft.smooth_motion {
+                ui.add_space(8.0);
+                ui.checkbox(&mut draft.smooth_motion_interpolation, "Blend frames")
+                    .on_hover_text("Interpolate between frames. Uses more GPU.");
+            }
+        }),
+        // Changed only in the player; search shows where.
+        Id::PictureFit | Id::SubtitleTiming | Id::AudioSync | Id::Speed => {}
+        Id::Folders => folders(ui, snap, actions),
+        Id::MediaServers => media_servers(ui, draft, snap, actions),
+        Id::Addons => {
+            addons(ui, &snap.addons, actions);
+            stremio_import_block(ui, snap, actions);
+        }
+        Id::LiveTv => live_tv(ui, draft, snap, actions),
+        Id::Debrid => debrid(ui, draft, snap),
+        Id::Trackers => trackers_ui(ui, snap, actions),
+        Id::Anime => anime_ui(ui, snap, actions),
+        Id::Indexers => indexers(ui, &mut draft.indexers),
+        Id::TorznabServer => server(ui, &mut draft.torznab_server, &snap.server),
+        Id::OpenSubtitlesKey => key_row(
+            ui,
+            "OpenSubtitles",
+            index::entry(id).map_or("", |e| e.description),
+            &mut draft.opensubtitles_api_key,
+            "https://www.opensubtitles.com/en/consumers",
+        ),
+        Id::SubdlKey => key_row(
+            ui,
+            "SubDL",
+            index::entry(id).map_or("", |e| e.description),
+            &mut draft.subdl_api_key,
+            "https://subdl.com/panel/api",
+        ),
+        Id::MdblistKey => {
+            key_row(
+                ui,
+                "MDBList",
+                index::entry(id).map_or("", |e| e.description),
+                &mut draft.mdblist_api_key,
+                "https://mdblist.com/preferences/",
+            );
+            mdblist_lists_ui(ui, &mut draft.mdblist_lists);
+        }
+        Id::TmdbKey => key_row(
+            ui,
+            "TMDB",
+            index::entry(id).map_or("", |e| e.description),
+            &mut draft.tmdb_api_key,
+            "https://www.themoviedb.org/settings/api",
+        ),
+        Id::SpaceUsed => storage_usage_bar(ui, draft, snap, actions),
+        Id::Ahead => entry_row(ui, id, |ui| {
+            if let Some(c) = choice_pills(ui, &reversed(&Ahead::CHOICES), Ahead::of(draft)) {
+                c.apply(draft);
+            }
+        }),
+        Id::DeleteWatched => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.delete_watched);
+        }),
+        Id::SpaceLimit => entry_row(ui, id, |ui| {
+            let was_limited = draft.cache_limit_gb > 0;
+            let mut limited = was_limited;
+            theme::switch(ui, &mut limited);
+            if limited != was_limited {
+                draft.cache_limit_gb = if limited { 20 } else { 0 };
+            }
+            if limited {
+                ui.label(
+                    RichText::new(format!("{} GB", draft.cache_limit_gb))
+                        .size(14.0)
+                        .strong(),
+                );
+                ui.add(
+                    egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000)
+                        .logarithmic(true)
+                        .show_value(false),
+                );
+            }
+        }),
+        Id::DownloadFolder => entry_row(ui, id, |ui| {
+            if theme::Btn::new(
+                &icons::with_label(Icon::FolderOpen, "Change…"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+                && let Some(dir) = rfd::FileDialog::new()
+                    .set_directory(&draft.download_dir)
+                    .pick_folder()
+            {
+                draft.download_dir = dir;
+            }
+            let path = draft.download_dir.display().to_string();
+            let home = torrent::library::home_dir().display().to_string();
+            let short = if home.is_empty() {
+                path.clone()
+            } else {
+                path.replacen(&home, "~", 1)
+            };
+            ui.label(RichText::new(short).size(13.0).color(MUTED))
+                .on_hover_text(path);
+        }),
+        Id::DownloadsAtOnce => entry_row(ui, id, |ui| {
+            stepper(ui, &mut draft.downloads_at_once, 0, 10);
+        }),
+        Id::KeepFree => entry_row(ui, id, |ui| {
+            for (label, gb) in [
+                ("50 GB", 50_u32),
+                ("20 GB", 20),
+                ("10 GB", 10),
+                ("5 GB", 5),
+                ("Off", 0),
+            ] {
+                if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
+                    draft.min_free_gb = gb;
+                }
+            }
+        }),
+        Id::ScheduleSeeding => schedule_and_seeding(ui, draft),
+        Id::VpnGuard => vpn_guard(ui, draft, snap, actions),
+        Id::Household => household_profiles(ui, snap, actions),
+        Id::QualityProfiles => profiles(ui, &mut draft.profiles),
+        Id::Blocklist => blocklist(ui, snap, actions),
+        Id::InterfaceSize => entry_row(ui, id, |ui| {
+            for scale in [1.75, 1.5, 1.25, 1.1, 1.0, 0.9, 0.75] {
+                let text = format!("{:.0}%", scale * 100.0);
+                if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
+                    draft.ui_scale = scale;
+                }
+            }
+        }),
+        Id::Notifications => entry_row(ui, id, |ui| {
+            ui.checkbox(&mut draft.notify_reminders, "Reminders");
+            ui.checkbox(&mut draft.notify_ready_download, "Finished downloads");
+            ui.checkbox(&mut draft.notify_new_episode, "New episodes");
+        }),
+        Id::Updates => {
+            entry_row(ui, id, |ui| {
+                theme::switch(ui, &mut draft.check_updates);
+            });
+            divider(ui);
+            update_row(ui, updater);
+        }
+        Id::BackupSync => backup_and_sync_ui(ui, snap, actions),
+        Id::About => about(ui),
+        Id::Compact => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.compact);
+        }),
+        Id::LanStreaming => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.lan_streaming);
+        }),
+        Id::Speech => speech_ui(ui, draft, snap, actions),
+    }
+}
+
+/// `choices` last first: rows lay their controls out right to left.
+fn reversed<T: Copy>(choices: &[(T, &'static str)]) -> Vec<(T, &'static str)> {
+    choices.iter().rev().copied().collect()
+}
+
+fn about(ui: &mut Ui) {
+    row(
+        ui,
+        "Diagnostics & logs",
+        "Crash reports and runtime logs are saved locally in your data folder.",
+        |ui| {
+            if theme::Btn::new(
+                &icons::with_label(Icon::FolderOpen, "Open log folder"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                crate::logging::open_log_folder();
+            }
+            if theme::Btn::new(
+                &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(crate::logging::crash_report_url()));
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Credits",
+        "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
+        |ui| {
+            ui.hyperlink_to(
+                "Licenses",
+                "https://github.com/SurajAdhikari01/sajilo-player/blob/main/THIRD_PARTY_NOTICES.md",
+            );
+        },
+    );
 }
 
 /// The default subtitle look. A title can have its own, set from the player's
