@@ -10,6 +10,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    cooldown:
+      default-days: 3
     groups:
       rust-dependencies:
         update-types:
