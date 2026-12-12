@@ -39,7 +39,7 @@ function detectPlatform() {
   if (ua.includes("linux")) {
     return { key: "linux-x64.tar.gz", label: "Linux (x64)", note: "Requires libmpv2 • Arch AUR: yay -S sajilo-bin" };
   }
-  return { key: "macos-arm64.zip", label: "macOS (Apple Silicon)", note: "Right-click → Open on first launch • Intel build under View other downloads" };
+  return { key: "macos-arm64.zip", label: "macOS (Apple Silicon)", note: "Right-click → Open on first launch" };
 }
 
 // Resolve latest GitHub release (preferring v0.4.1+ / newest non-draft release)

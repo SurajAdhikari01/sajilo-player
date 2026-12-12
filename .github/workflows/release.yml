@@ -24,19 +24,10 @@ env:
 
 jobs:
   macos:
-    # One build per architecture rather than a universal binary: the bundled
-    # Homebrew mpv libraries are built for one architecture each.
-    name: macOS (${{ matrix.label }})
-    strategy:
-      matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-            label: Apple silicon
-          - runner: macos-15-intel
-            arch: x64
-            label: Intel
-    runs-on: ${{ matrix.runner }}
+    name: macOS (Apple silicon)
+    runs-on: macos-latest
+    env:
+      ARCH: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
@@ -127,10 +118,10 @@ jobs:
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
           xcrun stapler staple dist/Sajilo.app
       - name: Zip
-        run: cd dist && ditto -c -k --keepParent Sajilo.app "Sajilo-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}.zip"
+        run: cd dist && ditto -c -k --keepParent Sajilo.app "Sajilo-${GITHUB_REF_NAME}-macos-${ARCH}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-arm64
           path: dist/*.zip
 
   windows:
@@ -223,7 +214,7 @@ jobs:
           cat > notes.md <<'EOF'
           ## Downloads
 
-          - **macOS:** `Sajilo-*-macos-arm64.zip` (Apple silicon) or `Sajilo-*-macos-x64.zip` (Intel) — unzip and move Sajilo to Applications. It is not notarized, so the first time right-click it and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Sajilo.app`).
+          - **macOS:** `Sajilo-*-macos-arm64.zip` (Apple silicon) — unzip and move Sajilo to Applications. It is not notarized, so the first time right-click it and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Sajilo.app`).
           - **Windows (x64):** `Sajilo-Setup-*.exe` — per-user installer (no admin required), creates Start Menu shortcut and supports automatic in-app updates. SmartScreen may warn because the installer is unsigned: choose **More info → Run anyway**.
           - **Linux (x64):** `Sajilo-*-linux-x64.tar.gz` — needs libmpv (`sudo apt install libmpv2` or your distro's mpv package).
 

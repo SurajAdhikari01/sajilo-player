@@ -7,7 +7,7 @@ next episode is ready before you need it, and finished episodes clean
 themselves up.
 
 Built in Rust with [egui](https://github.com/emilk/egui) and
-[mpv](https://mpv.io). Runs on macOS (Apple silicon and Intel), Windows and
+[mpv](https://mpv.io). Runs on macOS (Apple silicon), Windows and
 Linux.
 
 ![Sajilo's home screen: Continue watching, Because you watched, and trending rows](docs/images/home.jpg)
@@ -25,7 +25,6 @@ Get the latest build from
 | Platform | File | Notes |
 |---|---|---|
 | macOS, Apple silicon | `Sajilo-*-macos-arm64.zip` | Not notarized yet: the first time, right-click → **Open**. |
-| macOS, Intel | `Sajilo-*-macos-x64.zip` | Same as above. |
 | Windows 10/11 | `Sajilo-Setup-*.exe` | Per-user installer. SmartScreen: **More info → Run anyway**. |
 | Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Needs libmpv (`sudo apt install libmpv2`). |
 
