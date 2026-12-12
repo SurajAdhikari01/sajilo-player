@@ -613,31 +613,13 @@ fn full_controls(
         Color32::from_black_alpha(170),
         Color32::TRANSPARENT,
     );
-    if back_button(
-        ui,
-        rect.left_top() + vec2(18.0, 14.0),
-        if fullscreen {
-            "Exit full screen"
-        } else {
-            "Back"
-        },
-    )
-    .clicked()
-    {
+    if back_button(ui, rect.left_top() + vec2(18.0, 14.0), fullscreen).clicked() {
         actions.push(PlayerAction::Back);
     }
 
     // Close in the top-right corner.
     let close = Rect::from_min_size(rect.right_top() + vec2(-52.0, 14.0), vec2(38.0, 38.0));
-    let back_width = back_button_width(
-        ui,
-        if fullscreen {
-            "Exit full screen"
-        } else {
-            "Back"
-        },
-    );
-    let heading_left = rect.left() + 18.0 + back_width + 14.0;
+    let heading_left = rect.left() + 18.0 + BACK_SIDE + 14.0;
     let heading_right = close.left()
         - if status.hdr.badge().is_some() {
             80.0
@@ -895,7 +877,12 @@ fn full_controls(
         player_menu::reset(ui, subs_page);
     }
 
-    let cast_btn = icon_button(ui, next_slot(), Icon::Cast, "Cast to TV or phone");
+    let cast_label = if fit.fold {
+        "Cast to TV or phone"
+    } else {
+        "Cast to TV"
+    };
+    let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
     let cast_open_id = cast_btn.id.with("cast-open");
     let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -905,7 +892,8 @@ fn full_controls(
                 ui.data_mut(|d| d.insert_temp(cast_open_id, true));
                 actions.push(PlayerAction::DiscoverCastDevices);
             }
-            cast_menu(ui, video.cast, status.position, actions);
+            // The phone has its own button unless the bar folded it away.
+            cast_menu(ui, video.cast, status.position, fit.fold, actions);
         });
     menu_settled(ui.ctx(), cast_shown.as_ref());
     if cast_shown.is_none() {
@@ -1312,6 +1300,7 @@ fn cast_menu(
     ui: &mut Ui,
     cast: &torrent::controller::CastView,
     position_secs: f64,
+    with_phone: bool,
     actions: &mut Vec<PlayerAction>,
 ) {
     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1353,7 +1342,7 @@ fn cast_menu(
             ui.label(egui::RichText::new(err).size(12.0).color(theme::ERROR));
         });
     }
-    if let Some(url) = &cast.watch_url {
+    if let Some(url) = cast.watch_url.as_ref().filter(|_| with_phone) {
         let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
@@ -1520,17 +1509,7 @@ fn cast_remote_controls(
         Color32::from_black_alpha(170),
         Color32::TRANSPARENT,
     );
-    if back_button(
-        ui,
-        rect.left_top() + vec2(18.0, 14.0),
-        if fullscreen {
-            "Exit full screen"
-        } else {
-            "Back"
-        },
-    )
-    .clicked()
-    {
+    if back_button(ui, rect.left_top() + vec2(18.0, 14.0), fullscreen).clicked() {
         actions.push(PlayerAction::Back);
     }
 
@@ -3887,15 +3866,8 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
     }
 }
 
-/// A translucent pill with a back arrow, placed at `min`.
-/// How wide [`back_button`] is with `label`.
-fn back_button_width(ui: &Ui, label: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), Color32::WHITE)
-        .size()
-        .x
-        + 50.0
-}
+/// Side of [`back_button`], the same as the close button.
+const BACK_SIDE: f32 = 38.0;
 
 /// The show's name, and the episode under it, between `x` at height `center_y`;
 /// cut short with an ellipsis when the window is narrow.
@@ -4024,37 +3996,20 @@ fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
     }
 }
 
-fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
-    let font = FontId::proportional(14.0);
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
-    let rect = Rect::from_min_size(min, vec2(text.size().x + 50.0, 38.0));
-    let response = ui
-        .interact(rect, ui.scope_id().with("player-back"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = access::button(response, label);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
-    ui.painter().rect_filled(
-        rect,
-        19,
-        Color32::BLACK.gamma_multiply(0.2f32.mul_add(hover, 0.45)),
-    );
-    ui.painter().text(
-        pos2(rect.left() + 21.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        icons::icon(Icon::ArrowLeft),
-        FontId::proportional(17.0),
-        Color32::WHITE,
-    );
-    ui.painter().galley(
-        pos2(rect.left() + 36.0, rect.center().y - text.size().y / 2.0),
-        text,
-        Color32::WHITE,
-    );
-    response
+/// A round button at `min`: a back arrow, or the shrink icon in full screen.
+/// It matches the close button in the other corner.
+fn back_button(ui: &Ui, min: egui::Pos2, fullscreen: bool) -> egui::Response {
+    let (icon, label) = if fullscreen {
+        (Icon::Minimize2, "Exit full screen")
+    } else {
+        (Icon::ArrowLeft, "Back")
+    };
+    round_button(
+        ui,
+        Rect::from_min_size(min, vec2(BACK_SIDE, BACK_SIDE)),
+        icon,
+        label,
+    )
 }
 
 /// Bottom margin for subtitles while the controls are hidden, in mpv's 720-line

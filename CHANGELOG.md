@@ -19,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stayed in memory. Artwork is now shrunk to 1280 px on download (and once
   for what's already cached), and loaded images are dropped when they pass
   256 MB.
+- **Sound skipping back during playback** when the app stalled for a moment.
+  The audio buffer is now 0.5 s instead of 0.2 s.
 
 - **Full screen: other seasons missing from the episode list.** The player's
   episode menu only listed what the playing torrent held, so a one-season
@@ -70,6 +72,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Player top bar.** Back (or Exit full screen) is now a round button like
+  Close, with the show's name next to it.
+- **Cast menu lists TVs only.** The phone QR code has its own button; the
+  Cast menu shows it only when a narrow window folds that button away.
 - **Read-ahead sized by the video.** The player's stream fetches about 30 s
   ahead at the file's bitrate (32–256 MiB), so high-bitrate files keep a
   longer buffer. Background reads only fetch the part they need.

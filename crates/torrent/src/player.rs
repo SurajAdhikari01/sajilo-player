@@ -785,6 +785,9 @@ const OPTIONS: &[(&str, &str)] = &[
     ("cache", "yes"),
     ("demuxer-max-bytes", "256MiB"),
     ("demuxer-readahead-secs", "60"),
+    // A deeper audio buffer than mpv's 0.2 s: when the Mac is short of memory the
+    // app can stall for a moment, and an empty buffer replays a blip of sound.
+    ("audio-buffer", "0.5"),
     ("input-default-bindings", "no"),
     // One clean subtitle look for every file: white text, thin dark outline, soft
     // shadow. "force" also restyles styled (ASS) tracks that ship odd colours.
