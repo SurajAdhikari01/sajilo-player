@@ -69,7 +69,8 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | S5–S6 | Streaming: no false "finished"; watchdog on every stream, 20 s / 10 s start-up deadlines | 0.4.3 | done |
 | S7 | Streaming: race on gapless bytes and throughput, 1 s grace | 0.4.3 | done |
 | S8 | Streaming: hot standby + failover through a race | 0.4.3 | done |
-| S9–S10 | Streaming: expiring blocks, swarm-health ranking | 0.5 | todo |
+| S9 | Streaming: stall blocks expire in 24 h; slow swarms only ranked last | 0.4.3 | done |
+| S10 | Streaming: rank lighter releases first on a slow link | 0.4.3 | done |
 | S11–S12 | Streaming: librqbit fork: time-critical pieces, per-stream read-ahead | 0.5 | todo |
 | S13–S14 | Streaming: keep warm after play, pre-warm the Continue episode | 0.5 | todo |
 

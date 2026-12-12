@@ -995,6 +995,28 @@ pub struct Blocked {
     pub reason: String,
     /// When, in seconds since the Unix epoch.
     pub at: u64,
+    /// When the block lifts, in seconds since the Unix epoch; `None` never (the
+    /// viewer blocked it, or it predates expiring blocks).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// It only ranks the release last instead of skipping it: its swarm was
+    /// slow, not dead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub demoted: bool,
+}
+
+impl Blocked {
+    /// Whether it still holds at `now`, in seconds since the Unix epoch.
+    #[must_use]
+    pub fn live(&self, now: u64) -> bool {
+        self.expires_at.is_none_or(|at| at > now)
+    }
+
+    fn covers(&self, title_id: &str, video_key: &str, key: &str) -> bool {
+        self.title_id == title_id
+            && self.key == key
+            && self.video_key.as_deref().is_none_or(|v| v == video_key)
+    }
 }
 
 /// What loading found.
@@ -1125,11 +1147,27 @@ impl Library {
     /// Why release `key` is blocked for `video_key` of title `title_id`, if it is.
     #[must_use]
     pub fn blocked(&self, title_id: &str, video_key: &str, key: &str) -> Option<&Blocked> {
-        self.blocklist.iter().find(|b| {
-            b.title_id == title_id
-                && b.key == key
-                && b.video_key.as_deref().is_none_or(|v| v == video_key)
-        })
+        let now = now_secs();
+        self.blocklist
+            .iter()
+            .find(|b| !b.demoted && b.live(now) && b.covers(title_id, video_key, key))
+    }
+
+    /// Whether release `key` is ranked last for `video_key` of title `title_id`
+    /// after its swarm proved slow.
+    #[must_use]
+    pub fn demoted(&self, title_id: &str, video_key: &str, key: &str) -> bool {
+        let now = now_secs();
+        self.blocklist
+            .iter()
+            .any(|b| b.demoted && b.live(now) && b.covers(title_id, video_key, key))
+    }
+
+    /// Forgets blocks that lifted by `now`; true if there were any.
+    pub fn drop_expired_blocks(&mut self, now: u64) -> bool {
+        let before = self.blocklist.len();
+        self.blocklist.retain(|b| b.live(now));
+        self.blocklist.len() != before
     }
 
     /// Blocks a release, replacing an earlier block of it for the same title.
@@ -1536,6 +1574,45 @@ mod tests {
         assert!(library.unblock("tt1", "abc"));
         assert!(!library.unblock("tt1", "abc"));
         assert!(library.blocked("tt1", "1:2", "abc").is_none());
+    }
+
+    #[test]
+    fn stall_blocks_expire_and_slow_ones_only_demote() {
+        let mut library = Library::default();
+        let now = now_secs();
+        library.block(Blocked {
+            title_id: "tt1".to_owned(),
+            key: "dead".to_owned(),
+            expires_at: Some(now + 60),
+            ..Blocked::default()
+        });
+        library.block(Blocked {
+            title_id: "tt1".to_owned(),
+            key: "old".to_owned(),
+            expires_at: Some(now.saturating_sub(1)),
+            ..Blocked::default()
+        });
+        library.block(Blocked {
+            title_id: "tt1".to_owned(),
+            key: "slow".to_owned(),
+            expires_at: Some(now + 60),
+            demoted: true,
+            ..Blocked::default()
+        });
+        assert!(library.blocked("tt1", "1:1", "dead").is_some());
+        assert!(library.blocked("tt1", "1:1", "old").is_none(), "expired");
+        assert!(library.blocked("tt1", "1:1", "slow").is_none());
+        assert!(library.demoted("tt1", "1:1", "slow"));
+        assert!(!library.demoted("tt1", "1:1", "dead"));
+        assert!(library.drop_expired_blocks(now));
+        assert_eq!(library.blocklist.len(), 2);
+        assert!(!library.drop_expired_blocks(now));
+        // An old block, without an expiry, still loads and holds.
+        let old: Blocked =
+            serde_json::from_str(r#"{"title_id":"tt1","key":"k","name":"n","reason":"r","at":1}"#)
+                .unwrap_or_default();
+        assert_eq!(old.key, "k");
+        assert!(old.live(u64::MAX) && !old.demoted);
     }
 
     fn library_with(download: &str) -> Library {

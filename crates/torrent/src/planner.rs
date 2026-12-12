@@ -1160,6 +1160,29 @@ impl Stall {
     }
 }
 
+/// How long a stall keeps a release blocked, or ranked last: a swarm that was
+/// dead tonight may be fine tomorrow.
+pub const STALL_BLOCK_SECS: u64 = 24 * 60 * 60;
+
+/// What a stall does to the release that stalled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallVerdict {
+    /// Skip it: its swarm is dead (no file list, or no peer ever connected).
+    Block,
+    /// Rank it last: peers were there, just slow.
+    Demote,
+}
+
+/// What a `stall` says about the release, given the most peers it had
+/// connected at once while it was watched.
+#[must_use]
+pub const fn stall_verdict(stall: Stall, peers: u32) -> StallVerdict {
+    match stall {
+        Stall::NoData if peers > 0 => StallVerdict::Demote,
+        Stall::NoMetadata | Stall::NoData => StallVerdict::Block,
+    }
+}
+
 /// Maximum number of ranked candidates raced in parallel on click-to-play.
 pub const MAX_RACE_CANDIDATES: usize = 3;
 
@@ -2473,6 +2496,14 @@ mod tests {
         assert!(race_ready(start.buffer, start, RACE_START_CAP, 12 * MIB));
         // Bytes past a gap don't count.
         assert!(!race_ready(start.buffer - 1, start, RACE_START_CAP, 0));
+    }
+
+    #[test]
+    fn only_a_dead_swarm_is_blocked() {
+        assert_eq!(stall_verdict(Stall::NoMetadata, 0), StallVerdict::Block);
+        assert_eq!(stall_verdict(Stall::NoMetadata, 3), StallVerdict::Block);
+        assert_eq!(stall_verdict(Stall::NoData, 0), StallVerdict::Block);
+        assert_eq!(stall_verdict(Stall::NoData, 4), StallVerdict::Demote);
     }
 
     #[test]

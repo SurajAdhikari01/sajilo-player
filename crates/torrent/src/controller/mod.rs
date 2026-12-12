@@ -99,6 +99,8 @@ struct Failover {
     rate: f64,
     /// When the download last kept up with the video's bitrate.
     kept_up_at: Instant,
+    /// The most peers connected at once: none means a dead swarm.
+    peers: u32,
 }
 
 enum CatalogReply {
@@ -354,6 +356,7 @@ pub async fn run(
         streams_pending: 0,
         failover: None,
         standby: None,
+        link_rate_bps: None,
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
@@ -505,6 +508,9 @@ struct Controller {
     failover: Option<Failover>,
     /// A race's runner-up, kept for a minute to take over should the winner stall.
     standby: Option<race::Standby>,
+    /// The download rate the last stream settled at, in bytes a second, for
+    /// ranking releases by whether they'd keep up. Not kept between runs.
+    link_rate_bps: Option<f64>,
     /// `play_stream` calls so far.
     attempts: u64,
     /// What the window shows with an Undo button.
@@ -1182,7 +1188,7 @@ impl Controller {
                 self.play_stream(*request, *candidate).await?;
             }
             Command::BlockStream { request, candidate } => {
-                self.block_stream(&request, &candidate, "Blocked by you");
+                self.block_stream(&request, &candidate, "Blocked by you", None);
             }
             Command::Unblock { title, key } => self.unblock_stream(&title, &key),
             Command::DismissNotice => self.notice = None,
@@ -1639,6 +1645,9 @@ impl Controller {
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();
             self.check_offline_expiry();
+            if self.library.drop_expired_blocks(now_secs()) {
+                self.dirty = true;
+            }
             self.check_reminders();
             self.clean_cache().await?;
         }

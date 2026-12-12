@@ -64,6 +64,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Quicker switch when a source stalls.** The runner-up of the start-up race
   stays ready for a minute, so a stall in that time switches to it at once.
   After that, Sajilo races the next few sources instead of trying one.
+- **Stalled sources aren't blocked for good.** A source with no peers at all
+  is skipped for a day. One that had peers but downloaded too slowly is only
+  moved to the end of the list for a day. Sources you block yourself stay
+  blocked until you unblock them.
+- **Lighter releases first on a slow connection.** Once a stream has shown
+  how fast your connection downloads, releases too big to keep up with it
+  rank behind smaller ones of the same quality. It never picks a lower
+  resolution for you.
 - **Slow but healthy sources are no longer abandoned mid-episode.** A freeze
   moves to the next source after 6 s only when no data is arriving. When data
   arrives but slower than the video plays, Sajilo waits until that has lasted

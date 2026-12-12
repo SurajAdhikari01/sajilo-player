@@ -915,6 +915,34 @@ pub fn dedupe(candidates: &mut Vec<Candidate>) {
 /// well seeded), then single episodes over packs, then smaller files. Copies
 /// already downloaded are never rejected.
 pub fn rank(candidates: &mut [Candidate], profile: &QualityProfile) {
+    rank_for_link(candidates, profile, None);
+}
+
+/// The download rate streams recently got, in bytes a second, and the video's
+/// expected length in seconds, so ranking can favour releases that keep up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Link {
+    /// Bytes a second the connection downloads a stream at.
+    pub rate_bps: f64,
+    /// The video's expected length in seconds.
+    pub runtime_secs: f64,
+}
+
+impl Link {
+    /// Whether a torrent of `size` bytes plays faster than this link downloads.
+    fn too_heavy(self, size: Option<u64>) -> bool {
+        size.is_some_and(|size| {
+            crate::planner::estimated_bitrate_bps(size, Some(self.runtime_secs)) > self.rate_bps
+        })
+    }
+}
+
+/// [`rank`], favouring releases the connection keeps up with when `link` is known.
+///
+/// Releases the link can't keep up with go after the lighter ones of the same
+/// quality: a 4 GB x265 over a 12 GB remux on a slow connection. It never
+/// trades down a resolution.
+pub fn rank_for_link(candidates: &mut [Candidate], profile: &QualityProfile, link: Option<Link>) {
     for c in candidates.iter_mut() {
         c.rejected = verdict(c, profile).err();
         c.why_won = None;
@@ -928,11 +956,15 @@ pub fn rank(candidates: &mut [Candidate], profile: &QualityProfile) {
         };
         let score = verdict(c, profile).ok();
         let pref = prefer_key(c, profile, score);
+        let heavy = matches!(c.source, Source::Torrent { .. })
+            && !c.local
+            && link.is_some_and(|l| l.too_heavy(c.size));
         (
             std::cmp::Reverse(c.local),
             std::cmp::Reverse(score.is_some()),
             std::cmp::Reverse(pref),
             std::cmp::Reverse(score),
+            heavy,
             std::cmp::Reverse(seeders.min(1000) / 10),
             pack,
             c.size.unwrap_or(u64::MAX),
@@ -1552,6 +1584,65 @@ mod tests {
         assert!(
             matches!(&merged.source, Source::Torrent { link, file_idx: Some(2), trackers, .. } if trackers.len() == 1 && link.contains("tr=udp%3A%2F%2F"))
         );
+    }
+
+    #[test]
+    fn a_slow_link_prefers_a_lighter_release_of_the_same_quality() {
+        let torrent = |title: &str, quality: &str, gb: u64, seeders: u32| Candidate {
+            title: title.to_owned(),
+            detail: String::new(),
+            sources: Vec::new(),
+            source: Source::Torrent {
+                infohash: Some(title.to_owned()),
+                link: format!("magnet:?xt=urn:btih:{title}"),
+                file_idx: None,
+                trackers: Vec::new(),
+                season_pack: false,
+            },
+            quality: Some(quality.to_owned()),
+            size: Some(gb * 1_000_000_000),
+            seeders: Some(seeders),
+            local: false,
+            from_addon: true,
+            from_indexer: false,
+            binge_group: None,
+            rejected: None,
+            blocked: None,
+            why_won: None,
+        };
+        let all = || {
+            vec![
+                torrent("remux", "1080p", 12, 500),
+                torrent("x265", "1080p", 2, 40),
+                torrent("small", "720p", 1, 900),
+            ]
+        };
+        let names = |c: &[Candidate]| c.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        let profile = QualityProfile::default();
+        // Unknown link: more seeders first.
+        let mut ranked = all();
+        rank_for_link(&mut ranked, &profile, None);
+        assert_eq!(names(&ranked)[..2], ["remux", "x265"]);
+        // 1 MB/s over a 45-minute episode: the 12 GB remux can't keep up.
+        let slow = Link {
+            rate_bps: 1_000_000.0,
+            runtime_secs: 2700.0,
+        };
+        let mut ranked = all();
+        rank_for_link(&mut ranked, &profile, Some(slow));
+        assert_eq!(
+            names(&ranked),
+            ["x265", "remux", "small"],
+            "never 720p over 1080p"
+        );
+        // A fast link changes nothing.
+        let fast = Link {
+            rate_bps: 50_000_000.0,
+            ..slow
+        };
+        let mut ranked = all();
+        rank_for_link(&mut ranked, &profile, Some(fast));
+        assert_eq!(names(&ranked)[..2], ["remux", "x265"]);
     }
 
     #[test]

@@ -8,6 +8,9 @@ use crate::streams::Candidate;
 
 use super::{Controller, Failover, Notice, StreamRequest};
 
+/// How long a stream runs before its download rate counts as the link's.
+const LINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
+
 impl Controller {
     /// Starts watching a torrent stream just chosen. Direct links and copies
     /// already downloaded aren't watched. A torrent the library already holds
@@ -31,6 +34,7 @@ impl Controller {
             checked_at: Instant::now(),
             rate: 0.0,
             kept_up_at: Instant::now(),
+            peers: 0,
         });
     }
 
@@ -74,6 +78,15 @@ impl Controller {
             }
             if let Some(loaded) = self.loaded.get(id) {
                 let stats = crate::engine::Engine::stats(&loaded.handle);
+                failover.peers = failover.peers.max(stats.peers);
+                // Once playing a while, the smoothed rate says what this
+                // connection gets.
+                if self.position_trusted
+                    && failover.rate > 0.0
+                    && failover.started.elapsed() >= LINK_SETTLE
+                {
+                    self.link_rate_bps = Some(failover.rate);
+                }
                 let bytes = stats.file_progress.get(*file).copied().unwrap_or(0);
                 let len = loaded
                     .videos
@@ -160,7 +173,13 @@ impl Controller {
             reason = stall.reason(),
             "stream stalled; failing over"
         );
-        self.block_stream(&failed.request, &failed.candidate, stall.reason());
+        let verdict = crate::planner::stall_verdict(stall, failed.peers);
+        self.block_stream(
+            &failed.request,
+            &failed.candidate,
+            stall.reason(),
+            Some(verdict),
+        );
         // Anything still loading for it is dropped when it arrives.
         self.attempts += 1;
         let dropped: Vec<String> = self
@@ -254,21 +273,33 @@ impl Controller {
     }
 
     /// Blocks `candidate` for the request's video (for the whole title when it
-    /// is a season pack), and marks it in the picker.
+    /// is a season pack), and marks it in the picker. A stall's block lasts a
+    /// day, and a slow swarm's only ranks it last; the viewer's (`stall` None)
+    /// lasts until lifted.
     pub(super) fn block_stream(
         &mut self,
         request: &StreamRequest,
         candidate: &Candidate,
         reason: &str,
+        stall: Option<crate::planner::StallVerdict>,
     ) {
         let title_id = request.title.id.clone();
+        let at = now_secs();
+        let demoted = stall == Some(crate::planner::StallVerdict::Demote);
+        let reason = match stall {
+            None => reason.to_owned(),
+            Some(_) if demoted => format!("{reason}; ranked last for a day"),
+            Some(_) => format!("{reason}; skipped for a day"),
+        };
         self.library.block(Blocked {
             title_id: title_id.clone(),
             video_key: (!candidate.is_pack()).then(|| request.video_key.clone()),
             key: candidate.key(),
             name: candidate.title.clone(),
-            reason: reason.to_owned(),
-            at: now_secs(),
+            reason,
+            at,
+            expires_at: stall.map(|_| at + crate::planner::STALL_BLOCK_SECS),
+            demoted,
         });
         self.dirty = true;
         self.remark_streams(&title_id);

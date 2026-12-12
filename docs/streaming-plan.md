@@ -367,14 +367,32 @@ and failover count per play.
 - After a failover, start from `position − 2 s` (already done through
   `pending_seek_after_start`).
 
-**S9. Blocks that know the cause and expire**
+**S9. Blocks that know the cause and expire** **Done 2026-12-12.**
+- Built: `planner::stall_verdict(stall, peers)`. No file list, or no peer
+  connected the whole time, means `Block`; a data stall with peers means
+  `Demote`. `Failover.peers` keeps the most peers connected at once.
+  `Blocked` gains `expires_at` (`STALL_BLOCK_SECS`, 24 h) and `demoted`, both
+  serde defaults. `Library::blocked` skips demoted and expired blocks;
+  `Library::demoted` puts those releases after the rest in `rank_streams`;
+  expired blocks are dropped once a minute. Blocks the viewer sets never
+  expire. "Missing episode" blocks are left out: a race already drops a
+  torrent that lacks the episode.
 - Keep `Stall::NoData` with `peers > 0` apart from "dead swarm" (peers = 0,
   nothing seen).
 - Only a dead swarm or a missing episode blocks a release, and the block lasts
   **24 h**. A slow swarm only moves the release down the ranking.
 - Add `Blocked.expires_at` with a serde default, so old blocks still load.
 
-**S10. Rank sources by how healthy the swarm is**
+**S10. Rank sources by how healthy the swarm is** **Done 2026-12-12.**
+- Already built before this plan: `streams::seeders_in` reads Torrentio's
+  `👤 N` and "Seeders: N", indexers give Torznab `seeders`, and `rank` uses
+  seeders (in tens, up to 1000) as the tie-break inside a quality tier.
+- Built: `streams::rank_for_link(candidates, profile, Option<Link>)`. Inside
+  a quality tier, it puts torrents whose size over the runtime outruns
+  `Link.rate_bps` after the lighter ones, ahead of the seeder tie-break.
+  `Controller.link_rate_bps` is the smoothed rate of the last stream after
+  20 s of playback. It lasts for the session only. Runtime is 2700 s for an
+  episode, 6600 s for a film.
 - Use seeder counts from add-on titles (Torrentio's `👤 123`) and from Torznab
   `seeders` in `QualityProfile` ranking, as a tie-break inside a quality tier.
   Check what `streams.rs` already parses first.
