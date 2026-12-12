@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that track as its default. Forced subtitles (signs, foreign lines) still
   show.
 - **Shortcuts:** ⌘, (Ctrl , on Windows and Linux) opens Settings; ⌘1–⌘5 switch its tabs.
+- **Mac menu bar:** Sajilo, File, View, Playback, Window and Help menus. Go to any screen, search, add media, go full screen, control playback, check for updates or report a problem from the top of the screen.
 - **Hover cards and the launch screen** wrap descriptions at whole words.
 
 ### Removed

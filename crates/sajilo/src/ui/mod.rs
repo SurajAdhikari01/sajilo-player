@@ -50,6 +50,11 @@ use torrent::subtitles::SubtitleQuery;
 
 use theme::{ACCENT, BG, ERROR, MARGIN, MUTED, TEXT};
 
+/// Set by View → Search to focus the search field.
+const FOCUS_SEARCH: &str = "menu-focus-search";
+/// Where Help → Report a Problem goes.
+const REPORT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player/issues/new";
+
 #[cfg(target_os = "macos")]
 const fn shortcut_search_chip() -> &'static str {
     "⌘K"
@@ -646,6 +651,55 @@ impl SajiloApp {
         }
     }
 
+    /// Does what a menu bar item asks.
+    fn menu_command(
+        &mut self,
+        ctx: &egui::Context,
+        active: bool,
+        command: crate::menubar::MenuCommand,
+        actions: &mut Vec<Action>,
+    ) {
+        use crate::menubar::MenuCommand as M;
+        match command {
+            M::Settings => self.go(Screen::Settings),
+            M::CheckUpdates => {
+                self.updater.check(ctx);
+                settings::search_for(ctx, "updates");
+                self.go(Screen::Settings);
+            }
+            M::AddMedia => self.add_open = true,
+            M::Home => self.go(Screen::Home),
+            M::Series => self.go(Screen::Series),
+            M::Movies => self.go(Screen::Movies),
+            M::LiveTv => self.go(Screen::Tv),
+            M::Library => self.go(Screen::Library),
+            M::Downloads => self.go(Screen::Downloads),
+            M::Search => {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(FOCUS_SEARCH), true));
+            }
+            M::FullScreen => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            }
+            M::Shortcuts => player_view::toggle_shortcuts(ctx),
+            M::ReportProblem => ctx.open_url(egui::OpenUrl::new_tab(REPORT_URL)),
+            M::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            M::PlayPause | M::NextEpisode | M::Back10 | M::Forward10 => {
+                let Some(mpv) = self.mpv.filter(|_| active) else {
+                    return;
+                };
+                match command {
+                    M::PlayPause => {
+                        let _ignored = mpv.command("cycle", &["pause"]);
+                    }
+                    M::NextEpisode => actions.push(Action::Video(PlayerAction::NextEpisode)),
+                    M::Back10 => player_view::seek_relative(mpv, -10.0),
+                    _ => player_view::seek_relative(mpv, 10.0),
+                }
+            }
+        }
+    }
+
     /// Links from later launches, media keys, and what the system's
     /// now-playing controls show.
     fn desktop_hooks(
@@ -669,6 +723,9 @@ impl SajiloApp {
         }
         self.follow_link_watch(snap, player_state);
         let mut actions = Vec::new();
+        for command in crate::menubar::take() {
+            self.menu_command(ctx, active, command, &mut actions);
+        }
         let Some(mpv) = self.mpv else {
             return actions;
         };
@@ -1487,7 +1544,11 @@ impl SajiloApp {
             // Sidebar Search Input (⌘K or /)
             let search_id = ui.make_persistent_id("title-search");
             let typing = ui.ctx().memory(|m| m.focused().is_some());
-            let cmd_k = ui.input(|i| i.modifiers.command && i.key_pressed(Key::K));
+            let from_menu = ui.ctx().data_mut(|d| {
+                d.remove_temp::<bool>(egui::Id::NULL.with(FOCUS_SEARCH))
+                    .unwrap_or(false)
+            });
+            let cmd_k = from_menu || ui.input(|i| i.modifiers.command && i.key_pressed(Key::K));
             if cmd_k || (!typing && ui.input(|i| i.key_pressed(Key::Slash))) {
                 ui.ctx().memory_mut(|m| m.request_focus(search_id));
             }

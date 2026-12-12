@@ -15,6 +15,7 @@ mod app_icon;
 mod artwork;
 mod logging;
 mod media_controls;
+mod menubar;
 mod preview;
 mod single_instance;
 mod sleep_guard;
@@ -175,6 +176,7 @@ fn main() -> anyhow::Result<()> {
             // Again once the app has launched, in case AppKit replaced it.
             url_scheme::listen(&mailbox);
             let media = media_controls::MediaKeys::new(cc);
+            menubar::install(&cc.egui_ctx);
             let video = mpv.and_then(|mpv| {
                 video::VideoSurface::new(cc, mpv)
                     .inspect_err(|e| tracing::error!(error = format!("{e:#}"), "video surface"))
