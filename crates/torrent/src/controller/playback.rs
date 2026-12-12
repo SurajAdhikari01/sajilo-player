@@ -221,20 +221,7 @@ impl Controller {
         };
         self.update_measurement(&show, file_id, &event);
         match event {
-            PlayerEvent::Started => {
-                self.position_trusted = true;
-                self.mid_stall_since = None;
-                if self.play_started_at.is_none() {
-                    self.play_started_at = Some(Instant::now());
-                }
-                self.mark_loading_ready();
-                if let Some(seek_to) = self.pending_seek_after_start.take()
-                    && let Some(player) = &self.player
-                {
-                    let _ = player.seek_to(seek_to);
-                }
-                self.settle_tracks();
-            }
+            PlayerEvent::Started => self.on_started(&show),
             PlayerEvent::Buffering { stalled } => {
                 if self.position_trusted {
                     if stalled {
@@ -260,6 +247,9 @@ impl Controller {
                 self.dirty = true;
             }
             PlayerEvent::Finished => {
+                if self.reload_false_end(&show, file_id).await? {
+                    return Ok(());
+                }
                 self.record_torrent_history(&show, file_id, true);
                 self.on_finished(&show, file_id).await?;
             }
@@ -400,6 +390,89 @@ impl Controller {
         {
             self.leave_playing();
         }
+    }
+
+    /// The video showed its first frame.
+    fn on_started(&mut self, show: &str) {
+        self.position_trusted = true;
+        self.mid_stall_since = None;
+        if self.play_started_at.is_none() {
+            self.play_started_at = Some(Instant::now());
+        }
+        self.mark_loading_ready();
+        // The player has what it opens with; reads still priming would
+        // only take turns with the play head.
+        if let Some(loaded) = self.loaded.get(show) {
+            self.engine.stop_priming(loaded.handle.id());
+        }
+        if let Some(seek_to) = self.pending_seek_after_start.take()
+            && let Some(player) = &self.player
+        {
+            let _ = player.seek_to(seek_to);
+        }
+        self.settle_tracks();
+    }
+
+    /// When the player stopped short of the end because the stream starved,
+    /// opens the video again where it stopped and returns `true`. Then the
+    /// episode isn't marked watched and the failover watchdog judges the
+    /// source. A video that ends early at the same spot again and again is
+    /// believed after [`crate::planner::FALSE_END_RELOADS`] tries.
+    async fn reload_false_end(&mut self, show: &str, file_id: usize) -> anyhow::Result<bool> {
+        let (position, saved_duration) = self
+            .library
+            .progress(show, file_id)
+            .map_or((0.0, 0.0), |p| (p.position_secs, p.duration_secs));
+        let duration = if self.file.duration > 0.0 {
+            self.file.duration
+        } else {
+            saved_duration
+        };
+        let complete = self.loaded.get(show).is_some_and(|l| {
+            let have = Engine::stats(&l.handle)
+                .file_progress
+                .get(file_id)
+                .copied()
+                .unwrap_or(0);
+            l.videos
+                .iter()
+                .find(|v| v.file_id == file_id)
+                .is_some_and(|v| v.len > 0 && have >= v.len)
+        });
+        if crate::planner::is_real_end(position, duration, complete) {
+            self.false_end = None;
+            return Ok(false);
+        }
+        // A reload that got well past the last early end starts the count again.
+        let tries = match &self.false_end {
+            Some((s, f, at, n)) if s == show && *f == file_id && position < at + 30.0 => *n,
+            _ => 0,
+        };
+        if tries >= crate::planner::FALSE_END_RELOADS {
+            tracing::warn!(
+                show,
+                file_id,
+                position,
+                duration,
+                "the video keeps ending early; taking it as the end"
+            );
+            self.false_end = None;
+            return Ok(false);
+        }
+        self.false_end = Some((show.to_owned(), file_id, position, tries + 1));
+        tracing::warn!(
+            show,
+            file_id,
+            position,
+            duration,
+            "the player ended early; opening the video again"
+        );
+        let resumes = self.resume_at(show, file_id) > 0.0;
+        self.play(show, file_id).await?;
+        if !resumes && position >= 2.0 {
+            self.pending_seek_after_start = Some(position - 2.0);
+        }
+        Ok(true)
     }
 
     /// The episode playing ran to its end: marks it watched and plays the next
@@ -641,9 +714,11 @@ impl Controller {
 
     /// Closes the current playback measurement and logs it.
     pub(super) fn finish_measurement(&mut self) {
-        let Some((_, _, measurement)) = self.measurement.take() else {
+        let Some((_, _, mut measurement)) = self.measurement.take() else {
             return;
         };
+        let peaks = self.engine.take_stream_peaks();
+        measurement.on_stream_peaks(peaks.open, peaks.wait_ms);
         let record = measurement.finish(Instant::now());
         if let Err(e) = lab::append(&self.lab_path, &record) {
             self.last_error = Some(format!("couldn't save lab record: {e:#}"));
@@ -651,11 +726,33 @@ impl Controller {
         self.lab_records.push(record);
     }
 
+    /// How long the start-up race for `show`'s title has run, if one is running.
+    fn race_ms_for(&self, show: &str) -> Option<u64> {
+        let title_id = &self.library.title_of(show)?.id;
+        let race = self
+            .loading_race
+            .as_ref()
+            .filter(|r| &r.request.title.id == title_id)?;
+        Some(u64::try_from(race.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+
     pub(super) fn strategy(&self) -> String {
         lab::strategy_label(
             self.library.settings.lookahead,
             self.library.settings.prefetch_whole_show,
         )
+    }
+
+    /// Forgets the last video's position and file, closes its record, and starts
+    /// timing this one.
+    fn start_measurement(&mut self, show: &str, file_id: usize, record: PlayRecord, start: f64) {
+        self.position_trusted = false;
+        self.forget_file();
+        self.finish_measurement();
+        // Streams opened while the last video played don't count for this one.
+        let _ = self.engine.take_stream_peaks();
+        let measurement = Measurement::new(record, Instant::now(), start);
+        self.measurement = Some((show.to_owned(), file_id, measurement));
     }
 
     pub(super) async fn play(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
@@ -743,13 +840,13 @@ impl Controller {
             file_size: video.len,
             ready_fraction: ratio(downloaded, video.len),
             down_mibps_at_start: stats.down_mibps,
+            resumed: start > 0.0,
+            race_ms: self.race_ms_for(show),
+            peers_at_start: stats.peers,
+            piece_len: Engine::piece_len(&loaded.handle).unwrap_or(0),
             ..PlayRecord::default()
         };
-        self.position_trusted = false;
-        self.forget_file();
-        let measurement = Measurement::new(record, Instant::now(), start);
-        self.finish_measurement();
-        self.measurement = Some((show.to_owned(), file_id, measurement));
+        self.start_measurement(show, file_id, record, start);
 
         let (subtitles, audio) = self.languages_for(self.library.title_of(show));
         self.apply_subtitle_style();

@@ -5,6 +5,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Full screen: other seasons missing from the episode list.** The player's
+  episode menu only listed what the playing torrent held, so a one-season
+  torrent showed no other season. It now lists every episode of the title, as
+  the windowed drawer does. Choosing one the torrent doesn't hold finds a
+  source for it and plays it.
+- **Episodes marked watched when the stream stalled.** When a stream ran dry
+  for a minute, the player reported the end of the file. Sajilo then marked
+  the episode watched and skipped to the next one. Now an end more than 90 s
+  (and 8%) before the real end, with the file not all downloaded, opens the
+  video again where it stopped.
+- **Endless spinners on dead sources.** A source that sends no file list in
+  20 s (was 45 s), or no data for 10 s before the first frame, now hands over
+  to the next source. Torrents you had already downloaded part of are watched
+  too. Moving on from one of those keeps the download.
+- **Episodes that never started loading.** The torrent engine let only 8
+  streams be open at once, and a stream kept its slot until it ended. The
+  reads that fetch the start and end of each source in a start-up race, plus
+  pre-warms, could take every slot. The player, and any new source, then
+  waited up to three minutes. Sajilo now allows 64. It also stops those reads
+  once a video shows its first frame, or when its torrent is paused or
+  dropped. A read that still waits gives up after 60 s instead of 180 s.
+- **Playback stats** no longer count time from the previous video as watch
+  time when a new one never started.
+
+### Added
+
+- Playback stats record whether a video resumed, how long the start-up race
+  took, peers at start, piece size, and stream waits.
+- `cargo run -p torrent --example stream_bench` measures stream start-up
+  against public test films.
+
 ### Changed
 
 - **Slow but healthy sources are no longer abandoned mid-episode.** A freeze

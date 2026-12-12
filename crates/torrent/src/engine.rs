@@ -21,8 +21,20 @@ pub const PRIME_HEAD: u64 = 4 * 1024 * 1024;
 /// Bytes fetched early from the end of a video: an MP4's `moov` atom when it comes
 /// last, an MKV's cues (its seek index).
 pub const PRIME_TAIL: u64 = 2 * 1024 * 1024;
-/// Longest a priming read may wait for its pieces before giving up.
-const PRIME_TIMEOUT: Duration = Duration::from_secs(180);
+/// Longest a priming read may wait for its pieces before giving up. Each read
+/// holds one of the session's stream permits while it waits.
+const PRIME_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Permits librqbit hands out to streams, torrent adds, piece-map writes and
+/// upload reads, shared by the whole session (its `runtime_worker_threads`).
+///
+/// A stream holds its permit for as long as it is open, so librqbit's default
+/// of 8 ran out during a start-up race with pre-warms: the player's own request
+/// and new torrents then waited for priming reads to finish or time out.
+pub const STREAM_PERMITS: usize = 64;
+
+/// Opening a stream that waits longer than this for a permit is logged.
+const SLOW_STREAM_OPEN: Duration = Duration::from_secs(1);
 
 /// A torrent that is loaded in the session.
 pub type TorrentHandle = Arc<ManagedTorrent>;
@@ -79,6 +91,127 @@ pub struct Engine {
     /// Torrents added only to try them (start-up races, pre-warms), which
     /// [`Engine::discard`] may delete.
     speculative: Arc<Mutex<Speculative>>,
+    /// How many streams are open and how long opening them waited.
+    streams: Arc<StreamCounters>,
+}
+
+/// Streams open in the session, for diagnosing waits on librqbit's permits.
+#[derive(Debug, Default)]
+struct StreamCounters {
+    open: std::sync::atomic::AtomicUsize,
+    peak_open: std::sync::atomic::AtomicUsize,
+    peak_wait_ms: std::sync::atomic::AtomicU64,
+}
+
+/// The most streams open at once and the longest wait to open one, since the
+/// last [`Engine::take_stream_peaks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamPeaks {
+    /// Most streams open at the same time.
+    pub open: usize,
+    /// Longest wait, in milliseconds, for librqbit to open a stream.
+    pub wait_ms: u64,
+}
+
+/// What a librqbit file stream can do; its type isn't exported.
+trait ReadSeek: tokio::io::AsyncRead + tokio::io::AsyncSeek + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncSeek + Send> ReadSeek for T {}
+
+/// A file stream of a torrent, counted while it is open.
+///
+/// librqbit downloads the pieces ahead of where it reads first. It holds one
+/// of the session's [`STREAM_PERMITS`] until dropped.
+pub struct EngineStream {
+    inner: std::pin::Pin<Box<dyn ReadSeek>>,
+    len: u64,
+    counters: Arc<StreamCounters>,
+}
+
+impl EngineStream {
+    /// The file's length in bytes.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the file is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Drop for EngineStream {
+    fn drop(&mut self) {
+        self.counters
+            .open
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl tokio::io::AsyncRead for EngineStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncSeek for EngineStream {
+    fn start_seek(
+        mut self: std::pin::Pin<&mut Self>,
+        position: std::io::SeekFrom,
+    ) -> std::io::Result<()> {
+        self.inner.as_mut().start_seek(position)
+    }
+
+    fn poll_complete(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<u64>> {
+        self.inner.as_mut().poll_complete(cx)
+    }
+}
+
+/// Opens a counted stream of `file_id`, logging when librqbit made it wait.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the stream is moved into the returned value"
+)]
+async fn open_stream(
+    counters: &Arc<StreamCounters>,
+    handle: TorrentHandle,
+    file_id: usize,
+) -> anyhow::Result<EngineStream> {
+    use std::sync::atomic::Ordering;
+    let asked = std::time::Instant::now();
+    let torrent_id = handle.id();
+    let stream = handle.stream(file_id).await?;
+    let len = stream.len();
+    let inner: std::pin::Pin<Box<dyn ReadSeek>> = Box::pin(stream);
+    let waited = asked.elapsed();
+    let open = counters.open.fetch_add(1, Ordering::Relaxed) + 1;
+    counters.peak_open.fetch_max(open, Ordering::Relaxed);
+    counters.peak_wait_ms.fetch_max(
+        u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    if waited >= SLOW_STREAM_OPEN {
+        tracing::warn!(
+            torrent_id,
+            file_id,
+            waited_ms = waited.as_millis(),
+            open,
+            "opening a stream waited"
+        );
+    }
+    Ok(EngineStream {
+        inner,
+        len,
+        counters: Arc::clone(counters),
+    })
 }
 
 /// Who owns the torrents that races and pre-warms add. librqbit hands back the
@@ -190,6 +323,7 @@ impl Engine {
                 proxy_url: Some(url),
                 ..ConnectionOptions::default()
             }),
+            runtime_worker_threads: Some(STREAM_PERMITS),
             ..SessionOptions::default()
         };
         let session = match Session::new_with_opts(download_dir.clone(), options(None)).await {
@@ -210,7 +344,48 @@ impl Engine {
             primed: Arc::default(),
             state_dir,
             speculative: Arc::default(),
+            streams: Arc::default(),
         })
+    }
+
+    /// Opens a stream of `file_id` that reads it as it downloads. librqbit
+    /// fetches the pieces ahead of the read position first.
+    ///
+    /// # Errors
+    /// Fails when the torrent has no such file or isn't loaded.
+    pub async fn stream(
+        &self,
+        handle: &TorrentHandle,
+        file_id: usize,
+    ) -> anyhow::Result<EngineStream> {
+        open_stream(&self.streams, Arc::clone(handle), file_id).await
+    }
+
+    /// Streams open right now.
+    #[must_use]
+    pub fn open_streams(&self) -> usize {
+        self.streams.open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The peaks since the last call, then starts counting again from now.
+    #[must_use]
+    pub fn take_stream_peaks(&self) -> StreamPeaks {
+        use std::sync::atomic::Ordering;
+        let open = self.streams.open.load(Ordering::Relaxed);
+        StreamPeaks {
+            open: self.streams.peak_open.swap(open, Ordering::Relaxed),
+            wait_ms: self.streams.peak_wait_ms.swap(0, Ordering::Relaxed),
+        }
+    }
+
+    /// Stops the priming reads of a torrent, which then free their stream
+    /// permits. Files stay marked as primed, so they aren't primed again.
+    pub fn stop_priming(&self, torrent_id: usize) {
+        if let Ok(mut primed) = self.primed.lock() {
+            for (_, reads) in primed.iter_mut().filter(|((t, _), _)| *t == torrent_id) {
+                reads.drain(..).for_each(|r| r.abort());
+            }
+        }
     }
 
     /// Adds a torrent from a magnet link, an http(s) URL or a local `.torrent` path.
@@ -304,9 +479,19 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot remove it.
     pub async fn discard(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
-        if self.speculative().release(handle.id()) {
+        let id = handle.id();
+        let (last, still_held) = {
+            let mut speculative = self.speculative();
+            let last = speculative.release(id);
+            (last, speculative.holders.contains_key(&id))
+        };
+        if last {
             self.remove(handle, true).await
         } else {
+            if !still_held {
+                // The library's torrent: the race's priming reads aren't wanted.
+                self.stop_priming(id);
+            }
             Ok(())
         }
     }
@@ -417,10 +602,14 @@ impl Engine {
             .map(|range| {
                 let handle = Arc::clone(handle);
                 let primed_map = Arc::clone(&self.primed);
+                let counters = Arc::clone(&self.streams);
                 tokio::spawn(async move {
                     let what = format!("{}..{}", range.start, range.end);
-                    match tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
-                        .await
+                    match tokio::time::timeout(
+                        PRIME_TIMEOUT,
+                        read_range(&counters, handle, file_id, range),
+                    )
+                    .await
                     {
                         Ok(Ok(())) => tracing::debug!(file_id, range = what, "primed"),
                         Ok(Err(e)) => {
@@ -477,9 +666,13 @@ impl Engine {
             .into_iter()
             .map(|range| {
                 let handle = Arc::clone(handle);
+                let counters = Arc::clone(&self.streams);
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(PRIME_TIMEOUT, read_range(handle, file_id, range))
-                        .await;
+                    let _ = tokio::time::timeout(
+                        PRIME_TIMEOUT,
+                        read_range(&counters, handle, file_id, range),
+                    )
+                    .await;
                 })
                 .abort_handle()
             })
@@ -501,6 +694,9 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot pause it.
     pub async fn pause(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        // A paused torrent's priming reads would hold their permits until they
+        // time out.
+        self.stop_priming(handle.id());
         self.session.pause(handle).await
     }
 
@@ -677,6 +873,14 @@ impl Engine {
             })
             .ok()
             .flatten()
+    }
+
+    /// The torrent's piece size in bytes, once its metadata is known.
+    #[must_use]
+    pub fn piece_len(handle: &TorrentHandle) -> Option<u32> {
+        handle
+            .with_metadata(|meta| meta.info.lengths().default_piece_length())
+            .ok()
     }
 
     /// Where the player last read in a file, in bytes from its start.
@@ -974,12 +1178,13 @@ pub fn prime_ranges(len: u64) -> Vec<Range<u64>> {
 /// Reads `range` of a file through a librqbit stream, which makes the torrent
 /// fetch those pieces first, and throws the bytes away.
 async fn read_range(
+    counters: &Arc<StreamCounters>,
     handle: TorrentHandle,
     file_id: usize,
     range: Range<u64>,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-    let mut stream = handle.stream(file_id).await?;
+    let mut stream = open_stream(counters, handle, file_id).await?;
     stream.seek(std::io::SeekFrom::Start(range.start)).await?;
     let mut left = range.end - range.start;
     let mut buf = vec![0_u8; 256 * 1024];

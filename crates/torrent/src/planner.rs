@@ -1089,7 +1089,13 @@ fn contains_words(name: &[String], phrase: &str) -> bool {
 }
 
 /// How long a stream may go without its torrent's file list before it fails over.
-pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+/// A healthy magnet gets it in a few seconds; past this the viewer is better
+/// served by the next source.
+pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long a stream may go without a new byte before its first frame, with
+/// the viewer looking at a spinner, before it fails over.
+pub const STARTUP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The longest a stream's video may go without a new byte before it fails over,
 /// whether or not any peer is connected: the limit when plenty is buffered.
@@ -1113,6 +1119,10 @@ pub fn stall_timeout(buffer_ahead: f64) -> std::time::Duration {
 
 /// What is known about a stream that was just started.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one stream, read once a second"
+)]
 pub struct StreamWatch {
     /// Time since the stream was chosen.
     pub since_start: std::time::Duration,
@@ -1126,6 +1136,8 @@ pub struct StreamWatch {
     pub waiting_on_viewer: bool,
     /// Seconds of video the player has buffered ahead of the play head.
     pub buffer_ahead: f64,
+    /// The video showed its first frame.
+    pub started: bool,
 }
 
 /// Why a stream is given up on.
@@ -1142,7 +1154,7 @@ impl Stall {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::NoMetadata => "no peers sent its file list in 45 s",
+            Self::NoMetadata => "no peers sent its file list in 20 s",
             Self::NoData => "it stopped downloading",
         }
     }
@@ -1319,6 +1331,33 @@ pub fn watched_on_leaving(position: f64, duration: f64, credits: Option<f64>) ->
         .unwrap_or(duration * CREDITS_SHARE);
     position >= credits
 }
+
+/// Seconds before a video's end within which mpv reaching the end is believed.
+pub const REAL_END_SECS: f64 = 90.0;
+/// Share of a video past which mpv reaching the end is believed.
+pub const REAL_END_SHARE: f64 = 0.92;
+/// How many times one video reloads after ending too early before the end is
+/// believed after all, so a file shorter than it says can't loop forever.
+pub const FALSE_END_RELOADS: u32 = 3;
+
+/// Whether mpv reaching the end of a video at `position` is the real end.
+///
+/// When a stream starves for long enough, the player gives up reading and
+/// reports the end of the file. That must not mark the episode watched or skip
+/// to the next one. It is the real end when the whole file is on disk, or when
+/// playback reached the last 90 s or the last 8%. With an unknown length, only
+/// a complete file counts.
+#[must_use]
+pub fn is_real_end(position: f64, duration: f64, file_complete: bool) -> bool {
+    if file_complete {
+        return true;
+    }
+    if duration <= 0.0 {
+        return false;
+    }
+    position >= duration - REAL_END_SECS || position >= duration * REAL_END_SHARE
+}
+
 /// Bytes fetched before a resume point: mpv starts at the keyframe before it.
 const RESUME_BEFORE: u64 = 4 * 1024 * 1024;
 /// Bytes fetched after a resume point: the first seconds of playback.
@@ -1419,7 +1458,12 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
     if !watch.has_metadata {
         return (watch.since_start >= METADATA_TIMEOUT).then_some(Stall::NoMetadata);
     }
-    (watch.idle_for >= stall_timeout(watch.buffer_ahead)).then_some(Stall::NoData)
+    let limit = if watch.started {
+        stall_timeout(watch.buffer_ahead)
+    } else {
+        STARTUP_IDLE_TIMEOUT
+    };
+    (watch.idle_for >= limit).then_some(Stall::NoData)
 }
 
 /// Current VPN guard state for torrent downloads.
@@ -1533,6 +1577,24 @@ pub fn should_stop_seeding(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stall_mid_episode_is_not_the_end() {
+        use super::is_real_end;
+        let length = 2580.0;
+        assert!(!is_real_end(600.0, length, false), "stalled at 10 minutes");
+        assert!(is_real_end(600.0, length, true), "the file is all here");
+        assert!(is_real_end(2500.0, length, false), "in the last 90 s");
+        assert!(is_real_end(2400.0, length, false), "past 92%");
+        assert!(!is_real_end(2300.0, length, false), "before the credits");
+    }
+
+    #[test]
+    fn an_unknown_length_trusts_only_a_complete_file() {
+        use super::is_real_end;
+        assert!(!is_real_end(600.0, 0.0, false));
+        assert!(is_real_end(600.0, 0.0, true));
+    }
+
     #[test]
     fn leaving_in_the_credits_counts_as_watched() {
         use super::watched_on_leaving;
@@ -2112,6 +2174,7 @@ mod tests {
             complete: false,
             waiting_on_viewer: false,
             buffer_ahead: 60.0,
+            started: false,
         };
         assert_eq!(stalled(&fresh), None);
         let no_metadata = StreamWatch {
@@ -2124,6 +2187,7 @@ mod tests {
             since_start: secs(100),
             has_metadata: true,
             idle_for: secs(59),
+            started: true,
             ..fresh
         };
         assert_eq!(stalled(&loaded), None, "moving within the minute");
@@ -2155,6 +2219,43 @@ mod tests {
     }
 
     #[test]
+    fn a_start_with_no_bytes_gives_up_in_seconds() {
+        let secs = std::time::Duration::from_secs;
+        let starting = StreamWatch {
+            since_start: secs(12),
+            has_metadata: true,
+            idle_for: secs(9),
+            complete: false,
+            waiting_on_viewer: false,
+            buffer_ahead: 0.0,
+            started: false,
+        };
+        assert_eq!(stalled(&starting), None, "bytes came 9 s ago");
+        let dead = StreamWatch {
+            idle_for: secs(10),
+            ..starting
+        };
+        assert_eq!(stalled(&dead), Some(Stall::NoData));
+        assert_eq!(
+            stalled(&StreamWatch {
+                since_start: secs(19),
+                has_metadata: false,
+                ..starting
+            }),
+            None,
+            "the file list may still come"
+        );
+        assert_eq!(
+            stalled(&StreamWatch {
+                since_start: secs(20),
+                has_metadata: false,
+                ..starting
+            }),
+            Some(Stall::NoMetadata)
+        );
+    }
+
+    #[test]
     fn gives_up_sooner_the_less_is_buffered() {
         let secs = std::time::Duration::from_secs;
         assert_eq!(stall_timeout(0.0), STALL_TIMEOUT_MIN, "spinner on screen");
@@ -2173,6 +2274,7 @@ mod tests {
             complete: false,
             waiting_on_viewer: false,
             buffer_ahead: 0.0,
+            started: true,
         };
         assert_eq!(stalled(&spinner), Some(Stall::NoData));
         assert_eq!(

@@ -83,6 +83,8 @@ struct StreamTarget {
 struct Failover {
     /// The `play_stream` call it is from.
     attempt: u64,
+    /// The library held the torrent before this stream: failing over keeps it.
+    keep: bool,
     request: StreamRequest,
     candidate: crate::streams::Candidate,
     started: Instant,
@@ -413,6 +415,7 @@ pub async fn run(
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
+        false_end: None,
         stall_cleared_at: None,
         prefetch_yield: false,
         prewarms: Vec::new(),
@@ -649,6 +652,9 @@ struct Controller {
     race_seq: u64,
     pending_seek_after_start: Option<f64>,
     mid_stall_since: Option<Instant>,
+    /// The video that last ended too early: show, file, where, and how many
+    /// times in a row it reloaded there.
+    false_end: Option<(String, usize, f64, u32)>,
     /// When playback last recovered from a stall, to hold fetching ahead a little longer.
     stall_cleared_at: Option<Instant>,
     /// Downloads ahead are paused so the playing episode gets the bandwidth.

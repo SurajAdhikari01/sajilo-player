@@ -141,10 +141,6 @@ async fn stream_file(
     }
 }
 
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the stream becomes the response body, so it must live to the end"
-)]
 async fn serve(
     engine: &Engine,
     torrent_id: usize,
@@ -189,7 +185,7 @@ async fn serve(
     if !complete && !head_only {
         engine.prime(&handle, file_id);
     }
-    let mut stream = handle.stream(file_id).await?;
+    let mut stream = engine.stream(&handle, file_id).await?;
     let len = stream.len();
 
     let range = headers
@@ -266,7 +262,7 @@ static RAR_SETS: std::sync::LazyLock<std::sync::Mutex<HashMap<(usize, usize), Ra
 
 /// Reads the headers of every volume in the set `first` starts (concurrently,
 /// [`rar::HEAD_BYTES`] each) and joins them into the stored file's layout.
-async fn rar_set(handle: &TorrentHandle, first: usize) -> anyhow::Result<RarSet> {
+async fn rar_set(engine: &Engine, handle: &TorrentHandle, first: usize) -> anyhow::Result<RarSet> {
     let key = (handle.id(), first);
     if let Some(set) = RAR_SETS.lock().ok().and_then(|m| m.get(&key).cloned()) {
         return Ok(set);
@@ -286,10 +282,11 @@ async fn rar_set(handle: &TorrentHandle, first: usize) -> anyhow::Result<RarSet>
         .iter()
         .map(|&file_id| {
             let handle = Arc::clone(handle);
+            let engine = engine.clone();
             tokio::spawn(async move {
                 let mut head = Vec::new();
-                handle
-                    .stream(file_id)
+                engine
+                    .stream(&handle, file_id)
                     .await?
                     .take(rar::HEAD_BYTES)
                     .read_to_end(&mut head)
@@ -318,7 +315,7 @@ async fn serve_rar(
     head_only: bool,
     headers: &HeaderMap,
 ) -> anyhow::Result<Response> {
-    let (layout, volumes) = rar_set(handle, first).await?;
+    let (layout, volumes) = rar_set(engine, handle, first).await?;
     let len = layout.len;
     let range = headers
         .get(header::RANGE)
@@ -358,7 +355,7 @@ async fn serve_rar(
     tokio::spawn(async move {
         for (file_id, offset, n) in slices {
             let copied = async {
-                let mut stream = Arc::clone(&handle).stream(file_id).await?;
+                let mut stream = engine.stream(&handle, file_id).await?;
                 stream.seek(SeekFrom::Start(offset)).await?;
                 engine.record_read(torrent_id, file_id, offset);
                 let mut tracked = TrackedRead {

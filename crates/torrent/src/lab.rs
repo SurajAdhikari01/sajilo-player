@@ -42,6 +42,21 @@ pub struct PlayRecord {
     pub watched_secs: f64,
     /// The torrent was fetched while the viewer hovered the card, before the click.
     pub hover_prefetched: bool,
+    /// Playback started part-way in, at a saved position.
+    pub resumed: bool,
+    /// Milliseconds the start-up race ran before this source was played; `None`
+    /// when there was no race (a downloaded copy, a direct link, a manual pick).
+    pub race_ms: Option<u64>,
+    /// Peers connected to the torrent when Play was pressed.
+    pub peers_at_start: u32,
+    /// The torrent's piece size in bytes; a whole piece must arrive before any
+    /// of it can be played.
+    pub piece_len: u32,
+    /// Most torrent streams open at once during this playback.
+    pub open_streams_peak: u32,
+    /// Longest wait, in milliseconds, for the torrent engine to open a stream
+    /// during this playback.
+    pub stream_wait_ms: u64,
 }
 
 /// Human name for a prefetch setting.
@@ -296,9 +311,12 @@ impl Measurement {
         }
     }
 
-    /// The playback position moved.
+    /// The playback position moved. Ignored before the first frame: until then
+    /// the player may still report the previous file's position.
     pub const fn on_position(&mut self, secs: f64) {
-        self.last_pos = secs;
+        if self.started {
+            self.last_pos = secs;
+        }
     }
 
     /// The player started or stopped waiting for data. Waiting before the first
@@ -318,6 +336,13 @@ impl Measurement {
             }
             _ => {}
         }
+    }
+
+    /// Notes the torrent engine's stream peaks over this playback.
+    pub fn on_stream_peaks(&mut self, open: usize, wait_ms: u64) {
+        let open = u32::try_from(open).unwrap_or(u32::MAX);
+        self.record.open_streams_peak = self.record.open_streams_peak.max(open);
+        self.record.stream_wait_ms = self.record.stream_wait_ms.max(wait_ms);
     }
 
     /// Ends the measurement.
@@ -357,6 +382,27 @@ mod measurement_tests {
         assert_eq!(r.stalls, 2);
         assert!((r.stall_secs - 4.0).abs() < 1e-6);
         assert!((r.watched_secs - 120.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn positions_before_the_first_frame_are_not_watch_time() {
+        let t0 = Instant::now();
+        let mut m = Measurement::new(PlayRecord::default(), t0, 0.0);
+        m.on_position(580.0); // the previous file, still reported while loading
+        let r = m.finish(t0 + Duration::from_secs(5));
+        assert_eq!(r.startup_ms, None);
+        assert!(r.watched_secs.abs() < 1e-9);
+    }
+
+    #[test]
+    fn keeps_the_largest_stream_peaks() {
+        let t0 = Instant::now();
+        let mut m = Measurement::new(PlayRecord::default(), t0, 0.0);
+        m.on_stream_peaks(9, 40_000);
+        m.on_stream_peaks(3, 10);
+        let r = m.finish(t0);
+        assert_eq!(r.open_streams_peak, 9);
+        assert_eq!(r.stream_wait_ms, 40_000);
     }
 
     #[test]

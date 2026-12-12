@@ -9,8 +9,9 @@ use crate::streams::Candidate;
 use super::{Controller, Failover, Notice, StreamRequest};
 
 impl Controller {
-    /// Starts watching a torrent stream just chosen. Direct links, copies already
-    /// downloaded and torrents already in the library aren't watched.
+    /// Starts watching a torrent stream just chosen. Direct links and copies
+    /// already downloaded aren't watched. A torrent the library already holds
+    /// is watched too, but failing over leaves its download alone.
     pub(super) fn watch_stream(&mut self, request: &StreamRequest, candidate: &Candidate) {
         let in_library = matches!(
             &candidate.source,
@@ -18,7 +19,8 @@ impl Controller {
                 if self.library.download(hash).is_some()
         );
         let torrent = matches!(candidate.source, crate::streams::Source::Torrent { .. });
-        self.failover = (torrent && !candidate.local && !in_library).then(|| Failover {
+        self.failover = (torrent && !candidate.local).then(|| Failover {
+            keep: in_library,
             attempt: self.attempts,
             request: request.clone(),
             candidate: candidate.clone(),
@@ -132,6 +134,7 @@ impl Controller {
             complete,
             waiting_on_viewer,
             buffer_ahead,
+            started: self.position_trusted,
         };
         match crate::planner::stalled(&watch) {
             Some(stall) => self.fail_over(stall).await,
@@ -169,7 +172,13 @@ impl Controller {
             if self.pending_play.as_ref().is_some_and(|(s, _)| s == id) {
                 self.pending_play = None;
             }
-            self.remove_show(id, true).await?;
+            if failed.keep {
+                // The library's own download: keep it, just stop streaming it.
+                self.playing = self.playing.take().filter(|(s, _)| s != id);
+                self.apply_plan(id).await?;
+            } else {
+                self.remove_show(id, true).await?;
+            }
         }
 
         let same_video = self.streams.title_id == failed.request.title.id
