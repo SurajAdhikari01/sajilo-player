@@ -399,33 +399,17 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             }
         }),
         Id::SubtitleLook => subtitle_style(ui, &mut draft.subtitle_style),
-        Id::LevelLoudness => entry_row(ui, id, |ui| {
-            theme::switch(ui, &mut draft.level_loudness);
-        }),
-        Id::PictureEnhancement => {
-            let (title, description) =
-                index::entry(id).map_or(("", ""), |e| (e.title, e.description));
-            stacked_row(ui, title, description, |ui| {
-                for preset in torrent::player::ShaderPreset::ALL {
-                    if theme::pill(ui, preset.label(), draft.shader_preset == preset).clicked() {
-                        draft.shader_preset = preset;
-                    }
-                }
-            });
-        }
         Id::Anime4k => entry_row(ui, id, |ui| {
             theme::switch(ui, &mut draft.anime_upscale);
         }),
-        Id::SmoothMotion => entry_row(ui, id, |ui| {
-            theme::switch(ui, &mut draft.smooth_motion);
-            if draft.smooth_motion {
-                ui.add_space(8.0);
-                ui.checkbox(&mut draft.smooth_motion_interpolation, "Blend frames")
-                    .on_hover_text("Interpolate between frames. Uses more GPU.");
-            }
-        }),
         // Changed only in the player; search shows where.
-        Id::PictureFit | Id::SubtitleTiming | Id::AudioSync | Id::Speed => {}
+        Id::PictureFit
+        | Id::SubtitleTiming
+        | Id::AudioSync
+        | Id::Speed
+        | Id::LevelLoudness
+        | Id::PictureEnhancement
+        | Id::SmoothMotion => {}
         Id::Folders => folders(ui, snap, actions),
         Id::MediaServers => media_servers(ui, draft, snap, actions),
         Id::Addons => {

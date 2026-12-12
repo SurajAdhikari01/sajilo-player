@@ -280,11 +280,11 @@ pub const ENTRIES: &[Entry] = &[
             "position",
         ],
     ),
-    advanced(
+    in_player(
         Id::LevelLoudness,
-        Tab::Playback,
         "Level loudness",
         "Even out quiet dialogue and loud scenes.",
+        "Player menu → Sound",
         &[
             "volume",
             "dialogue",
@@ -294,11 +294,11 @@ pub const ENTRIES: &[Entry] = &[
             "sound",
         ],
     ),
-    advanced(
+    in_player(
         Id::PictureEnhancement,
-        Tab::Playback,
         "Picture enhancement",
         "Sharp upscales with AMD FSR, Light sharpens with less GPU, Anime uses Anime4K for drawn shows.",
+        "Player menu → Picture",
         &["shader", "upscale", "fsr", "sharpen", "quality", "video"],
     ),
     advanced(
@@ -308,11 +308,11 @@ pub const ENTRIES: &[Entry] = &[
         "Use the Anime picture preset for anime when Picture enhancement is Off. Needs a recent GPU.",
         &["anime", "upscale", "shader"],
     ),
-    advanced(
+    in_player(
         Id::SmoothMotion,
-        Tab::Playback,
         "Smooth motion",
         "Match the video to your screen's refresh rate so pans don't judder. Blend frames for even smoother motion.",
+        "Player menu → Picture",
         &[
             "judder",
             "refresh rate",
@@ -340,7 +340,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::AudioSync,
         "Audio sync",
         "Move the sound earlier or later than the picture.",
-        "Player menu → Audio sync",
+        "Player menu → Sound",
         &["audio delay", "lip sync", "out of sync"],
     ),
     in_player(

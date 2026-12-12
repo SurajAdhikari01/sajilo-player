@@ -42,6 +42,8 @@ pub enum PlayerAction {
     },
     /// Change how the picture fills the player.
     SetFit(torrent::library::VideoFit),
+    /// Change the picture enhancement, smooth motion or loudness levelling.
+    SetPicture(Picture),
     /// Leave the video page (or full screen) while it keeps playing.
     Back,
     /// Change how subtitles look: for this title only (`own`), else everywhere.
@@ -75,6 +77,37 @@ pub enum SleepChoice {
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
+/// The picture and sound choices the player menu changes, as saved in
+/// Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    pub shader: torrent::player::ShaderPreset,
+    pub smooth: bool,
+    pub blend: bool,
+    pub loudness: bool,
+}
+
+impl Picture {
+    /// The choices as `settings` holds them.
+    #[must_use]
+    pub const fn of(settings: &torrent::library::Settings) -> Self {
+        Self {
+            shader: settings.shader_preset,
+            smooth: settings.smooth_motion,
+            blend: settings.smooth_motion_interpolation,
+            loudness: settings.level_loudness,
+        }
+    }
+
+    /// Writes the choices into `settings`.
+    pub const fn apply(self, settings: &mut torrent::library::Settings) {
+        settings.shader_preset = self.shader;
+        settings.smooth_motion = self.smooth;
+        settings.smooth_motion_interpolation = self.blend;
+        settings.level_loudness = self.loudness;
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent per-frame facts the window passes in"
@@ -118,6 +151,8 @@ pub struct VideoFrame<'a> {
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// Picture enhancement, smooth motion and loudness levelling.
+    pub picture: Picture,
     /// The page beside the player has an episode panel: the Episodes button
     /// toggles it instead of opening its own menu.
     pub episode_panel: bool,

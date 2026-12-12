@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and where your films and shows come from (Stremio, an add-on link, a
   folder on this computer, or free live TV). Quality starts on Balanced
   1080p and disk space on 20 GB; both are in Settings.
+- **Picture and sound in the player.** Picture enhancement (Sharp, Light,
+  Anime) and smooth motion are on the player's Picture page; loudness
+  levelling and audio sync share a new Sound page. They left Settings;
+  searching Settings for them says where they are.
 - **Hover cards and the launch screen** wrap descriptions at whole words.
 
 ### Removed

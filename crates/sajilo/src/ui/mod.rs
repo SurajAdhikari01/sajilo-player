@@ -1087,6 +1087,11 @@ impl SajiloApp {
                 settings.video_fit = fit;
                 self.send(Command::UpdateSettings(settings));
             }
+            Action::Video(PlayerAction::SetPicture(picture)) => {
+                let mut settings = (*snap.settings).clone();
+                picture.apply(&mut settings);
+                self.send(Command::UpdateSettings(settings));
+            }
             Action::Video(PlayerAction::SetSubtitleStyle { style, own }) => {
                 let title = if own { playing_title_id(snap) } else { None };
                 if own && title.is_none() {
@@ -3553,6 +3558,7 @@ impl SajiloApp {
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
                                 wheel_volume: snap.settings.wheel_volume,
+                                picture: player_view::Picture::of(&snap.settings),
                                 episode_panel: false,
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
@@ -3609,6 +3615,7 @@ impl SajiloApp {
                             loading_state: snap.loading_state.as_ref(),
                             stats_for_nerds: self.stats_for_nerds,
                             wheel_volume: snap.settings.wheel_volume,
+                            picture: player_view::Picture::of(&snap.settings),
                             episode_panel: false,
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
@@ -3722,6 +3729,7 @@ impl SajiloApp {
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
                                             wheel_volume: snap.settings.wheel_volume,
+                                            picture: player_view::Picture::of(&snap.settings),
                                             episode_panel: false,
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
@@ -3797,6 +3805,7 @@ impl SajiloApp {
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
                 wheel_volume: snap.settings.wheel_volume,
+                picture: player_view::Picture::of(&snap.settings),
                 episode_panel: false,
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,

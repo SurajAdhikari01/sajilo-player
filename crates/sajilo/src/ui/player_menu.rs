@@ -15,7 +15,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2,
 use super::access;
 use super::icons::{self, Icon};
 use super::player_view::{
-    PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
+    Picture, PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
     intro_marker_rows, menu_card, menu_divider, menu_heading, menu_row, screenshot, showing_track,
     subtitle_look, toggle_shortcuts, track_menu,
 };
@@ -35,7 +35,7 @@ enum Page {
     Main,
     Speed,
     Picture,
-    AudioSync,
+    Sound,
     Sleep,
     Intro,
     SubtitleTiming,
@@ -101,15 +101,88 @@ pub fn settings_menu(
                 for (option, title, detail) in FITS {
                     if menu_row(ui, option == video.fit, None, title, detail).clicked() {
                         actions.push(PlayerAction::SetFit(option));
-                        go(ui, id, Page::Main);
                     }
                 }
             });
+            let picture = video.picture;
+            ui.add_space(6.0);
+            menu_heading(ui, "Enhance");
+            menu_card(ui, |ui| {
+                for preset in torrent::player::ShaderPreset::ALL {
+                    if menu_row(
+                        ui,
+                        picture.shader == preset,
+                        None,
+                        preset.label(),
+                        shader_detail(preset),
+                    )
+                    .clicked()
+                    {
+                        actions.push(PlayerAction::SetPicture(Picture {
+                            shader: preset,
+                            ..picture
+                        }));
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            menu_heading(ui, "Motion");
+            menu_card(ui, |ui| {
+                if menu_row(
+                    ui,
+                    picture.smooth,
+                    None,
+                    "Smooth motion",
+                    "Match your screen's refresh rate so pans don't judder",
+                )
+                .clicked()
+                {
+                    actions.push(PlayerAction::SetPicture(Picture {
+                        smooth: !picture.smooth,
+                        ..picture
+                    }));
+                }
+                if picture.smooth
+                    && menu_row(
+                        ui,
+                        picture.blend,
+                        None,
+                        "Blend frames",
+                        "Smoother still; uses more graphics power",
+                    )
+                    .clicked()
+                {
+                    actions.push(PlayerAction::SetPicture(Picture {
+                        blend: !picture.blend,
+                        ..picture
+                    }));
+                }
+            });
+            hint(ui, "Kept for everything you watch.");
         }
-        Page::AudioSync => {
-            if header(ui, "Audio sync", true) {
+        Page::Sound => {
+            if header(ui, "Sound", true) {
                 go(ui, id, Page::Main);
             }
+            let picture = video.picture;
+            menu_card(ui, |ui| {
+                if menu_row(
+                    ui,
+                    picture.loudness,
+                    None,
+                    "Level loudness",
+                    "Quiet voices louder, loud scenes softer",
+                )
+                .clicked()
+                {
+                    actions.push(PlayerAction::SetPicture(Picture {
+                        loudness: !picture.loudness,
+                        ..picture
+                    }));
+                }
+            });
+            ui.add_space(6.0);
+            menu_heading(ui, "Audio sync");
             menu_card(ui, |ui| {
                 adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, "Sound");
             });
@@ -156,12 +229,12 @@ pub fn settings_menu(
                     .iter()
                     .find(|f| f.0 == video.fit)
                     .map_or("Fit", |f| f.1);
-                if nav_row(ui, Icon::Scaling, "Picture", fit).clicked() {
+                let fit = picture_label(fit, video.picture);
+                if nav_row(ui, Icon::Scaling, "Picture", &fit).clicked() {
                     go(ui, id, Page::Picture);
                 }
-                let delay = video.state.audio_delay;
-                if nav_row(ui, Icon::AudioLines, "Audio sync", &delay_label(delay)).clicked() {
-                    go(ui, id, Page::AudioSync);
+                if nav_row(ui, Icon::AudioLines, "Sound", &sound_label(video)).clicked() {
+                    go(ui, id, Page::Sound);
                 }
                 let sleep = sleep_label(video.sleep, std::time::Instant::now())
                     .unwrap_or_else(|| "Off".to_owned());
@@ -504,6 +577,36 @@ pub const PANEL_FILL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246
 // ---------------------------------------------------------------- labels (pure)
 
 /// "Normal" for 1×, else the speed such as "1.25×".
+/// One line on what each enhancement does.
+const fn shader_detail(preset: torrent::player::ShaderPreset) -> &'static str {
+    use torrent::player::ShaderPreset;
+    match preset {
+        ShaderPreset::Off => "The picture as it is",
+        ShaderPreset::Sharp => "Sharper upscaling (AMD FSR)",
+        ShaderPreset::Light => "A lighter sharpen for older computers",
+        ShaderPreset::Anime => "Anime4K, for drawn shows",
+    }
+}
+
+/// "Fit", or "Fit · Sharp" when an enhancement is on.
+fn picture_label(fit: &str, picture: Picture) -> String {
+    if picture.shader == torrent::player::ShaderPreset::Off {
+        fit.to_owned()
+    } else {
+        format!("{fit} · {}", picture.shader.label())
+    }
+}
+
+/// "Levelled" when loudness levelling is on, else the audio delay.
+fn sound_label(video: &VideoFrame<'_>) -> String {
+    let delay = delay_label(video.state.audio_delay);
+    if video.picture.loudness {
+        format!("Levelled · {delay}")
+    } else {
+        delay
+    }
+}
+
 fn speed_label(speed: f64) -> String {
     if (speed - 1.0).abs() < 0.01 {
         "Normal".to_owned()
