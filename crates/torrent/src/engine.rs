@@ -279,17 +279,23 @@ impl tokio::io::AsyncSeek for EngineStream {
 }
 
 /// Opens a counted stream of `file_id` that queues `readahead` bytes past its
-/// read position, logging when librqbit made it wait.
+/// read position, logging when librqbit made it wait. A `background` stream's
+/// pieces come after every player stream's next bytes.
 async fn open_stream(
     counters: &Arc<StreamCounters>,
     handle: TorrentHandle,
     file_id: usize,
     readahead: u64,
+    background: bool,
 ) -> anyhow::Result<EngineStream> {
     use std::sync::atomic::Ordering;
     let asked = std::time::Instant::now();
     let torrent_id = handle.id();
-    let stream = handle.stream_with_readahead(file_id, readahead).await?;
+    let stream = if background {
+        handle.stream_in_background(file_id, readahead).await?
+    } else {
+        handle.stream_with_readahead(file_id, readahead).await?
+    };
     let len = stream.len();
     let inner: std::pin::Pin<Box<dyn ReadSeek>> = Box::pin(stream);
     let waited = asked.elapsed();
@@ -514,7 +520,7 @@ impl Engine {
             .flatten()
             .unwrap_or(0);
         let readahead = crate::planner::play_readahead(len);
-        open_stream(&self.streams, Arc::clone(handle), file_id, readahead).await
+        open_stream(&self.streams, Arc::clone(handle), file_id, readahead, false).await
     }
 
     /// Opens a stream of `file_id` to read about `len` bytes, such as a header,
@@ -529,7 +535,7 @@ impl Engine {
         len: u64,
     ) -> anyhow::Result<EngineStream> {
         let readahead = crate::planner::range_readahead(len);
-        open_stream(&self.streams, Arc::clone(handle), file_id, readahead).await
+        open_stream(&self.streams, Arc::clone(handle), file_id, readahead, false).await
     }
 
     /// Streams open right now.
@@ -1399,7 +1405,9 @@ async fn read_range(
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
     let readahead = crate::planner::range_readahead(range.end - range.start);
-    let mut stream = open_stream(counters, handle, file_id, readahead).await?;
+    // Priming is background: when the player needs these bytes it opens its own
+    // stream, which then comes first.
+    let mut stream = open_stream(counters, handle, file_id, readahead, true).await?;
     stream.seek(std::io::SeekFrom::Start(range.start)).await?;
     let mut left = range.end - range.start;
     let mut buf = vec![0_u8; 256 * 1024];

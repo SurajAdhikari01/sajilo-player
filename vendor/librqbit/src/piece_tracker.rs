@@ -14,9 +14,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How many of the next pieces a stream needs count as urgent: they may be
-/// requested from several peers at once.
-pub const URGENT_PIECES: usize = 4;
+/// How many bytes of the next pieces a stream needs count as urgent: they may
+/// be requested from several peers at once.
+pub const URGENT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Bounds on the urgent piece count: big pieces still get a few, tiny pieces
+/// don't flood the swarm with duplicate requests.
+pub const URGENT_PIECES_MIN: usize = 4;
+pub const URGENT_PIECES_MAX: usize = 32;
+
+/// How many of the next needed pieces are urgent for this piece length:
+/// [`URGENT_BYTES`] worth, within the bounds above. Four 128 KiB pieces are only
+/// about a second of video, so a fixed count left small-piece torrents with
+/// almost no help.
+pub fn urgent_pieces(piece_length: u32) -> usize {
+    let n = URGENT_BYTES.div_ceil(u64::from(piece_length.max(1)));
+    usize::try_from(n)
+        .unwrap_or(usize::MAX)
+        .clamp(URGENT_PIECES_MIN, URGENT_PIECES_MAX)
+}
 
 /// Peers that may download an urgent piece besides its owner.
 pub const MAX_HELPERS: usize = 2;
@@ -139,7 +155,7 @@ impl PieceTracker {
     /// The acquisition strategy is:
     /// 1. Try to steal a piece from a peer that's 10x slower
     /// 2. Walk the priority pieces in order: reserve the first free one, or
-    ///    help with one of the first [`URGENT_PIECES`] if it is taking long
+    ///    help with one of the first [`urgent_pieces`] if it is taking long
     /// 3. Try to reserve a piece from the queue
     /// 4. Try to steal a piece from a peer that's 3x slower
     ///
@@ -162,12 +178,13 @@ impl PieceTracker {
             .peer_avg_time
             .unwrap_or(Duration::ZERO)
             .min(HELP_AFTER_MAX);
+        let urgent_count = urgent_pieces(self.chunks.get_lengths().default_piece_length());
         let mut needed = 0;
         for piece in &mut req.priority_pieces {
             if self.chunks.is_piece_have(piece) {
                 continue;
             }
-            let urgent = needed < URGENT_PIECES;
+            let urgent = needed < urgent_count;
             needed += 1;
             if !(req.peer_has_piece)(piece) {
                 continue;
@@ -878,7 +895,7 @@ mod tests {
     }
 
     fn index(i: u32) -> ValidPieceIndex {
-        Lengths::new(16384 * 20, 16384)
+        Lengths::new(16384 * 64, 16384)
             .unwrap()
             .validate_piece_index(i)
             .unwrap()
@@ -923,34 +940,44 @@ mod tests {
 
     #[test]
     fn only_the_first_needed_pieces_are_urgent() {
-        let file_infos = make_test_file_infos(20);
-        let mut tracker = PieceTracker::new(make_test_chunk_tracker(20));
-        let window: Vec<u32> = (0..10).collect();
-        for p in 0..10 {
+        let file_infos = make_test_file_infos(60);
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(60));
+        let urgent = urgent_pieces(16384);
+        let window: Vec<u32> = (0..u32::try_from(urgent).unwrap() + 6).collect();
+        for p in window.clone() {
             assert!(matches!(
                 acquire(&mut tracker, peer(1), &window, &file_infos),
                 AcquireResult::Reserved(r) if r == index(p)
             ));
         }
-        // Every helper slot of the urgent pieces fills before anything else.
+        // A second peer helps once with each urgent piece, then takes its own.
         let mut helped = Vec::new();
-        for _ in 0..URGENT_PIECES * MAX_HELPERS {
+        for _ in 0..urgent + 1 {
             match acquire(&mut tracker, peer(2), &window, &file_infos) {
                 AcquireResult::Helping(p) => helped.push(p.get()),
-                // One peer helps once per piece, so fresh peers fill the rest.
                 AcquireResult::Reserved(_) => {}
                 other => panic!("{other:?}"),
             }
         }
-        assert_eq!(helped, (0..).take(URGENT_PIECES).collect::<Vec<u32>>());
+        assert_eq!(helped, (0..).take(urgent).collect::<Vec<u32>>());
         assert!(
             tracker
-                .get_inflight(index(URGENT_PIECES.try_into().unwrap()))
+                .get_inflight(index(urgent.try_into().unwrap()))
                 .unwrap()
                 .helpers
                 .is_empty(),
             "pieces past the urgent ones get no helpers"
         );
+    }
+
+    #[test]
+    fn the_urgent_window_is_sized_in_bytes() {
+        assert_eq!(urgent_pieces(16 * 1024), URGENT_PIECES_MAX);
+        assert_eq!(urgent_pieces(128 * 1024), 32);
+        assert_eq!(urgent_pieces(512 * 1024), 8);
+        assert_eq!(urgent_pieces(1024 * 1024), 4);
+        assert_eq!(urgent_pieces(16 * 1024 * 1024), URGENT_PIECES_MIN);
+        assert_eq!(urgent_pieces(0), URGENT_PIECES_MAX);
     }
 
     #[test]

@@ -25,6 +25,11 @@ type StreamId = usize;
 // 32 mb lookahead by default.
 const PER_STREAM_BUF_DEFAULT: u64 = 32 * 1024 * 1024;
 
+/// Bytes right after a foreground stream's position that come before any other
+/// stream's pieces: the player's next seconds beat background reads, as piece
+/// deadlines do in libtorrent.
+const FOREGROUND_FIRST_BYTES: u64 = 16 * 1024 * 1024;
+
 struct StreamState {
     file_id: usize,
     file_len: u64,
@@ -32,6 +37,8 @@ struct StreamState {
     position: u64,
     waker: Option<Waker>,
     readahead: u64,
+    /// A background stream (priming, header reads) yields to foreground ones.
+    background: bool,
 }
 
 impl StreamState {
@@ -67,7 +74,8 @@ impl TorrentStreams {
         }
     }
 
-    // Interleave 1st, 2nd etc pieces from each active stream in turn until they get 1/10th of the file .
+    // Interleave 1st, 2nd etc pieces from each active stream in turn. The first
+    // FOREGROUND_FIRST_BYTES of every foreground stream come before the rest.
     pub(crate) fn iter_next_pieces<'a>(
         &'a self,
         lengths: &'a Lengths,
@@ -90,13 +98,28 @@ impl TorrentStreams {
             }
         }
 
-        let mut all: Vec<_> = self.streams.iter().map(|s| s.queue(lengths)).collect();
+        use rand::seq::SliceRandom;
+        let first = usize::try_from(
+            FOREGROUND_FIRST_BYTES.div_ceil(u64::from(lengths.default_piece_length().max(1))),
+        )
+        .unwrap_or(usize::MAX);
+
+        let mut head: Vec<_> = Vec::new();
+        let mut rest: Vec<_> = Vec::new();
+        for s in self.streams.iter() {
+            if s.background {
+                rest.push(s.queue(lengths).skip(0));
+            } else {
+                head.push(s.queue(lengths).take(first));
+                rest.push(s.queue(lengths).skip(first));
+            }
+        }
 
         // Shuffle to decrease determinism and make queueing fairer.
-        use rand::seq::SliceRandom;
-        all.shuffle(&mut rand::rng());
+        head.shuffle(&mut rand::rng());
+        rest.shuffle(&mut rand::rng());
 
-        Interleave { all: all.into() }
+        Interleave { all: head.into() }.chain(Interleave { all: rest.into() })
     }
 
     pub(crate) fn wake_streams_on_piece_completed(
@@ -345,6 +368,26 @@ impl ManagedTorrent {
         file_id: usize,
         bytes: u64,
     ) -> anyhow::Result<FileStream> {
+        self.stream_with_options(file_id, bytes, false).await
+    }
+
+    /// Same as `stream_with_readahead`, for a read nobody is watching (priming,
+    /// header reads): its pieces come after every foreground stream's next
+    /// bytes.
+    pub async fn stream_in_background(
+        self: Arc<Self>,
+        file_id: usize,
+        bytes: u64,
+    ) -> anyhow::Result<FileStream> {
+        self.stream_with_options(file_id, bytes, true).await
+    }
+
+    async fn stream_with_options(
+        self: Arc<Self>,
+        file_id: usize,
+        bytes: u64,
+        background: bool,
+    ) -> anyhow::Result<FileStream> {
         // Streams need live or paused state, so wait out the initial check
         // of existing data instead of failing while it runs.
         self.wait_until_initialized().await?;
@@ -379,10 +422,11 @@ impl ManagedTorrent {
                 file_len: fd_len,
                 file_abs_offset: fd_offset,
                 readahead: bytes.max(1),
+                background,
             },
         );
 
-        debug!(stream_id = s.stream_id, file_id, "started stream");
+        debug!(stream_id = s.stream_id, file_id, background, "started stream");
 
         Ok(s)
     }

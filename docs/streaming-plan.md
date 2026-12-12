@@ -420,6 +420,16 @@ of them applied (see `vendor/librqbit/SAJILO.md`), patched in through
   3.1–5.8 s, against 3.6–5.5 s before; within noise. These films can't show
   the gain on 8–16 MiB pieces; `lab/plays.jsonl` from real plays will.
 
+**Follow-up 2026-12-12: piece deadlines, libtorrent-style.** Two changes of
+our own in the vendored copy:
+- The urgent window is 4 MiB (4–32 pieces), not four pieces. Four 128 KiB
+  pieces were about a second of video, so small-piece torrents got no helpers.
+- Streams are foreground or background. Every foreground stream's next 16 MiB
+  come before any background piece. Priming reads are background, which is
+  S12's stream priority and stands in for S13's `prioritize_range`.
+- Still not built: re-requesting single late blocks. Helpers fetch the whole
+  late piece instead, which covers the same case at piece granularity.
+
 **S11. Time-critical pieces for the play head** (fixes 2.3, the biggest
 structural win)
 - Every piece under an active stream's read position, plus the next N, is

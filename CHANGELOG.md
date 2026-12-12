@@ -76,6 +76,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Close, with the show's name next to it.
 - **Cast menu lists TVs only.** The phone QR code has its own button; the
   Cast menu shows it only when a narrow window folds that button away.
+- **The video you're watching comes first.** Pre-loading the next episode no
+  longer shares the playing video's bandwidth: its next 16 MiB come before
+  anything else. Small-piece torrents now get help from extra peers for the
+  next 4 MiB instead of only the next four pieces.
 - **Read-ahead sized by the video.** The player's stream fetches about 30 s
   ahead at the file's bitrate (32–256 MiB), so high-bitrate files keep a
   longer buffer. Background reads only fetch the part they need.

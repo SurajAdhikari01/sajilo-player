@@ -10,8 +10,17 @@ points the build here with `[patch.crates-io]`.
 | #693 | `ManagedTorrent::stream_with_readahead(file_id, bytes)` sets how far ahead of a stream pieces are queued (default 32 MiB). |
 | #696 | Up to two other peers help download the first four pieces a stream still needs, so one slow peer can't hold up playback. |
 
+Sajilo's own changes on top, in the spirit of libtorrent's piece deadlines:
+
+- **Urgent window in bytes** (`piece_tracker::urgent_pieces`): the next 4 MiB a
+  stream needs (4–32 pieces) may get helper peers, not a fixed four pieces.
+- **Background streams** (`ManagedTorrent::stream_in_background`): the first
+  16 MiB after every foreground stream's position come before any background
+  stream's pieces. Sajilo's priming reads are background.
+
 The test helper in `src/tests/e2e_stream.rs` merges #777 and #693 by hand.
 The web UI is left out: Sajilo doesn't enable the `webui` feature.
 
 To update: start from the new published crate, reapply whatever these PRs
-still haven't merged, and drop this folder once a release has all three.
+still haven't merged, and drop this folder once a release has all three. Sajilo's own changes would
+then need a new home (an upstream PR, or keeping this copy).
