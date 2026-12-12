@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::engine::{Engine, TorrentHandle};
 use crate::library::now_secs;
-use crate::planner::{self, MID_PLAYBACK_STALL_SECS, RACE_HANDSHAKE_SECS};
+use crate::planner::{self, RACE_HANDSHAKE_SECS};
 use crate::streams::{Candidate, Source};
 
 use super::view::{LoadingPhase, LoadingSnapshot};
@@ -565,12 +565,6 @@ impl Controller {
         self.register(&source, handle, Some(BTreeSet::from([file_id])))
             .await
     }
-}
-
-/// Checks whether a mid-playback stall duration exceeds the failover threshold.
-#[must_use]
-pub fn mid_playback_stalled(stalled_for_secs: f32) -> bool {
-    stalled_for_secs > MID_PLAYBACK_STALL_SECS
 }
 
 /// A magnet as it is; an indexer's download link followed to its magnet, or to a

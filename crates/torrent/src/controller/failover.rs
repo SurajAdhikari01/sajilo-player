@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::library::{Blocked, now_secs};
-use crate::planner::{Stall, StreamWatch};
+use crate::planner::{Freeze, Stall, StreamWatch};
 use crate::streams::Candidate;
 
 use super::{Controller, Failover, Notice, StreamRequest};
@@ -26,6 +26,9 @@ impl Controller {
             loaded: None,
             bytes: 0,
             grew_at: Instant::now(),
+            checked_at: Instant::now(),
+            rate: 0.0,
+            kept_up_at: Instant::now(),
         });
     }
 
@@ -51,19 +54,11 @@ impl Controller {
 
     /// Checks the watched stream, once a second; fails over when it stalled.
     pub(super) async fn check_failover(&mut self) -> anyhow::Result<()> {
-        if self.position_trusted
-            && self
-                .mid_stall_since
-                .is_some_and(|s| super::race::mid_playback_stalled(s.elapsed().as_secs_f32()))
-        {
-            self.mid_stall_since = None;
-            self.pending_seek_after_start = self
-                .player
-                .as_ref()
-                .and_then(crate::player::Player::time_pos)
-                .map(|p| (p - 2.0).max(0.0));
-            return self.fail_over(Stall::NoData).await;
-        }
+        let (buffer_ahead, duration) = self.player.as_ref().map_or((0.0, 0.0), |p| {
+            let state = p.state();
+            let state = state.borrow();
+            (state.cached_secs, state.duration)
+        });
         let Some(failover) = self.failover.as_mut() else {
             return Ok(());
         };
@@ -83,9 +78,21 @@ impl Controller {
                     .iter()
                     .find(|v| v.file_id == *file)
                     .map_or(u64::MAX, |v| v.len);
+                let now = Instant::now();
+                let elapsed = now.duration_since(failover.checked_at).as_secs_f64();
+                if elapsed > 0.0 {
+                    #[expect(clippy::cast_precision_loss, reason = "a byte rate")]
+                    let sample = bytes.saturating_sub(failover.bytes) as f64 / elapsed;
+                    failover.rate = crate::planner::smoothed_rate(failover.rate, sample);
+                }
+                failover.checked_at = now;
                 if bytes > failover.bytes {
                     failover.bytes = bytes;
-                    failover.grew_at = Instant::now();
+                    failover.grew_at = now;
+                }
+                let bitrate = crate::planner::estimated_bitrate_bps(len, Some(duration));
+                if failover.rate >= bitrate {
+                    failover.kept_up_at = now;
                 }
                 complete = bytes >= len;
             }
@@ -93,6 +100,24 @@ impl Controller {
         if complete {
             self.failover = None;
             return Ok(());
+        }
+        if self.position_trusted
+            && let Some(since) = self.mid_stall_since
+        {
+            let freeze = Freeze {
+                frozen_for: since.elapsed().as_secs_f32(),
+                idle_for: failover.grew_at.elapsed().as_secs_f32(),
+                short_for: failover.kept_up_at.elapsed().as_secs_f32(),
+            };
+            if crate::planner::switch_on_freeze(&freeze) {
+                self.mid_stall_since = None;
+                self.pending_seek_after_start = self
+                    .player
+                    .as_ref()
+                    .and_then(crate::player::Player::time_pos)
+                    .map(|p| (p - 2.0).max(0.0));
+                return self.fail_over(Stall::NoData).await;
+            }
         }
         let attempt = failover.attempt;
         let waiting_on_viewer = self.choosing.iter().any(|(choice, _)| {
@@ -106,6 +131,7 @@ impl Controller {
             idle_for: failover.grew_at.elapsed(),
             complete,
             waiting_on_viewer,
+            buffer_ahead,
         };
         match crate::planner::stalled(&watch) {
             Some(stall) => self.fail_over(stall).await,

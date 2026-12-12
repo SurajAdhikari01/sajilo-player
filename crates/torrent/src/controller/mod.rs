@@ -91,6 +91,12 @@ struct Failover {
     /// Bytes of the video on disk at the last check, and when that last grew.
     bytes: u64,
     grew_at: Instant,
+    /// When the last check ran, for the download rate.
+    checked_at: Instant,
+    /// The video's download rate in bytes a second, smoothed.
+    rate: f64,
+    /// When the download last kept up with the video's bitrate.
+    kept_up_at: Instant,
 }
 
 enum CatalogReply {

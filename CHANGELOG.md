@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Slow but healthy sources are no longer abandoned mid-episode.** A freeze
+  moves to the next source after 6 s only when no data is arriving. When data
+  arrives but slower than the video plays, Sajilo waits until that has lasted
+  25 s, and moves on after 30 s of waiting at most.
+- **A stalled source is given up sooner when nothing is buffered.** Instead of
+  a flat 60 s with no new data, the limit is 20 s plus the seconds of video
+  still buffered, up to 60 s, so you stare at a spinner for less time.
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed

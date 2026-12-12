@@ -1091,12 +1091,28 @@ fn contains_words(name: &[String], phrase: &str) -> bool {
 /// How long a stream may go without its torrent's file list before it fails over.
 pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
-/// How long a stream's video may go without a new byte before it fails over,
-/// whether or not any peer is connected.
+/// The longest a stream's video may go without a new byte before it fails over,
+/// whether or not any peer is connected: the limit when plenty is buffered.
 pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The shortest such limit: when the player has nothing buffered and the viewer
+/// is looking at a spinner.
+pub const STALL_TIMEOUT_MIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long a stream may go without a new byte before it fails over.
+///
+/// [`STALL_TIMEOUT_MIN`] plus the `buffer_ahead` seconds of video the player still
+/// holds, at most [`STALL_TIMEOUT`]: the less is left to watch, the sooner it
+/// gives up.
+#[must_use]
+pub fn stall_timeout(buffer_ahead: f64) -> std::time::Duration {
+    let min = STALL_TIMEOUT_MIN.as_secs_f64();
+    let secs = (min + buffer_ahead.max(0.0)).min(STALL_TIMEOUT.as_secs_f64());
+    std::time::Duration::from_secs_f64(secs)
+}
+
 /// What is known about a stream that was just started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamWatch {
     /// Time since the stream was chosen.
     pub since_start: std::time::Duration,
@@ -1108,6 +1124,8 @@ pub struct StreamWatch {
     pub complete: bool,
     /// The viewer is still picking which file is the episode.
     pub waiting_on_viewer: bool,
+    /// Seconds of video the player has buffered ahead of the play head.
+    pub buffer_ahead: f64,
 }
 
 /// Why a stream is given up on.
@@ -1125,7 +1143,7 @@ impl Stall {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NoMetadata => "no peers sent its file list in 45 s",
-            Self::NoData => "nothing downloaded for 60 s",
+            Self::NoData => "it stopped downloading",
         }
     }
 }
@@ -1133,11 +1151,54 @@ impl Stall {
 /// Maximum number of ranked candidates raced in parallel on click-to-play.
 pub const MAX_RACE_CANDIDATES: usize = 3;
 
-/// Seconds allowed for Phase 1 tracker/DHT handshake before dropping 0-peer candidates.
+/// Seconds the loading bar spends on its "racing sources" stretch. Only the bar:
+/// no candidate is dropped for being slow to find peers, and the first to buffer
+/// the start of the video wins.
 pub const RACE_HANDSHAKE_SECS: f32 = 2.0;
 
-/// Mid-playback stall duration (seconds) before silent failover.
+/// Seconds playback may freeze, with no new data arriving, before it moves to the
+/// next stream.
 pub const MID_PLAYBACK_STALL_SECS: f32 = 6.0;
+
+/// Seconds a stream may keep downloading slower than the video plays before a
+/// freeze moves it to the next one: a short dip doesn't cost a healthy swarm.
+pub const SHORTFALL_SWITCH_SECS: f32 = 25.0;
+
+/// Seconds a freeze may last before moving on however fast data arrives.
+pub const FREEZE_MAX_SECS: f32 = 30.0;
+
+/// A playback freeze, seen once a second while the stream is watched.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Freeze {
+    /// Seconds playback has been frozen waiting for data.
+    pub frozen_for: f32,
+    /// Seconds since the video last gained a byte.
+    pub idle_for: f32,
+    /// Seconds the download has stayed slower than the video's bitrate.
+    pub short_for: f32,
+}
+
+/// Whether a freeze mid-video should move playback to the next stream.
+///
+/// Fast when nothing arrives ([`MID_PLAYBACK_STALL_SECS`]); when data arrives but
+/// too slowly, only once that has lasted [`SHORTFALL_SWITCH_SECS`]; and anyway
+/// after [`FREEZE_MAX_SECS`] of waiting.
+#[must_use]
+pub fn switch_on_freeze(freeze: &Freeze) -> bool {
+    if freeze.frozen_for < MID_PLAYBACK_STALL_SECS {
+        return false;
+    }
+    freeze.idle_for >= MID_PLAYBACK_STALL_SECS
+        || freeze.short_for >= SHORTFALL_SWITCH_SECS
+        || freeze.frozen_for >= FREEZE_MAX_SECS
+}
+
+/// The download rate, smoothed: `previous` moved part of the way to `sample`
+/// (both bytes a second), so one slow second doesn't read as a slow swarm.
+#[must_use]
+pub fn smoothed_rate(previous: f64, sample: f64) -> f64 {
+    0.3_f64.mul_add(sample - previous, previous)
+}
 
 /// Estimates stream bitrate in bytes/sec from file size and optional duration.
 #[must_use]
@@ -1358,7 +1419,7 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
     if !watch.has_metadata {
         return (watch.since_start >= METADATA_TIMEOUT).then_some(Stall::NoMetadata);
     }
-    (watch.idle_for >= STALL_TIMEOUT).then_some(Stall::NoData)
+    (watch.idle_for >= stall_timeout(watch.buffer_ahead)).then_some(Stall::NoData)
 }
 
 /// Current VPN guard state for torrent downloads.
@@ -2050,6 +2111,7 @@ mod tests {
             idle_for: secs(10),
             complete: false,
             waiting_on_viewer: false,
+            buffer_ahead: 60.0,
         };
         assert_eq!(stalled(&fresh), None);
         let no_metadata = StreamWatch {
@@ -2090,6 +2152,74 @@ mod tests {
             None,
             "the viewer is picking the file"
         );
+    }
+
+    #[test]
+    fn gives_up_sooner_the_less_is_buffered() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(stall_timeout(0.0), STALL_TIMEOUT_MIN, "spinner on screen");
+        assert_eq!(stall_timeout(-3.0), STALL_TIMEOUT_MIN);
+        assert_eq!(stall_timeout(15.0), secs(35));
+        assert_eq!(stall_timeout(40.0), STALL_TIMEOUT);
+        assert_eq!(
+            stall_timeout(600.0),
+            STALL_TIMEOUT,
+            "never longer than before"
+        );
+        let spinner = StreamWatch {
+            since_start: secs(100),
+            has_metadata: true,
+            idle_for: secs(20),
+            complete: false,
+            waiting_on_viewer: false,
+            buffer_ahead: 0.0,
+        };
+        assert_eq!(stalled(&spinner), Some(Stall::NoData));
+        assert_eq!(
+            stalled(&StreamWatch {
+                buffer_ahead: 30.0,
+                ..spinner
+            }),
+            None,
+            "still watching what is buffered"
+        );
+    }
+
+    #[test]
+    fn a_freeze_spares_a_slow_but_healthy_swarm() {
+        let freeze = |frozen_for, idle_for, short_for| Freeze {
+            frozen_for,
+            idle_for,
+            short_for,
+        };
+        assert!(
+            !switch_on_freeze(&freeze(5.0, 60.0, 60.0)),
+            "too short a freeze"
+        );
+        assert!(switch_on_freeze(&freeze(6.0, 6.0, 6.0)), "nothing arriving");
+        assert!(
+            !switch_on_freeze(&freeze(10.0, 0.0, 10.0)),
+            "a short dip below the bitrate"
+        );
+        assert!(
+            switch_on_freeze(&freeze(10.0, 0.0, SHORTFALL_SWITCH_SECS)),
+            "slow for too long"
+        );
+        assert!(
+            !switch_on_freeze(&freeze(20.0, 0.0, 0.0)),
+            "keeping up: just a hiccup"
+        );
+        assert!(
+            switch_on_freeze(&freeze(FREEZE_MAX_SECS, 0.0, 0.0)),
+            "waited enough"
+        );
+    }
+
+    #[test]
+    fn smooths_the_download_rate() {
+        assert!((smoothed_rate(0.0, 1000.0) - 300.0).abs() < 1e-9);
+        assert!((smoothed_rate(1000.0, 1000.0) - 1000.0).abs() < 1e-9);
+        assert!((smoothed_rate(1000.0, 0.0) - 700.0).abs() < 1e-9);
     }
 
     #[test]
