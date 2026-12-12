@@ -72,7 +72,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | S9 | Streaming: stall blocks expire in 24 h; slow swarms only ranked last | 0.4.3 | done |
 | S10 | Streaming: rank lighter releases first on a slow link | 0.4.3 | done |
 | S11–S12 | Streaming: librqbit fork: time-critical pieces, per-stream read-ahead | 0.5 | todo |
-| S13–S14 | Streaming: keep warm after play, pre-warm the Continue episode | 0.5 | todo |
+| S13–S14 | Streaming: keep warm (already true); next episode primed at 85%; pre-warm/standby use recorded | 0.4.3 | done |
 
 ---
 

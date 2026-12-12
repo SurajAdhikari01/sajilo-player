@@ -1183,6 +1183,31 @@ pub const fn stall_verdict(stall: Stall, peers: u32) -> StallVerdict {
     }
 }
 
+/// How far through an episode the next one must have its opening buffered.
+pub const NEXT_WARM_SHARE: f64 = 0.85;
+
+/// Seconds of the next episode's opening to hold by then.
+pub const NEXT_WARM_SECS: f64 = 30.0;
+
+/// Whether the next episode needs its opening fetched now.
+///
+/// True once playback is [`NEXT_WARM_SHARE`] through a `duration`-second video
+/// while the next one, a `next_len` byte file, holds less than
+/// [`NEXT_WARM_SECS`] of video without a gap from its start (`next_run` bytes).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an estimated byte count, well inside u64"
+)]
+pub fn next_needs_warming(position: f64, duration: f64, next_run: u64, next_len: u64) -> bool {
+    if duration <= 0.0 || position < duration * NEXT_WARM_SHARE {
+        return false;
+    }
+    let want = (estimated_bitrate_bps(next_len, None) * NEXT_WARM_SECS) as u64;
+    next_run < want.min(next_len)
+}
+
 /// Maximum number of ranked candidates raced in parallel on click-to-play.
 pub const MAX_RACE_CANDIDATES: usize = 3;
 
@@ -2496,6 +2521,18 @@ mod tests {
         assert!(race_ready(start.buffer, start, RACE_START_CAP, 12 * MIB));
         // Bytes past a gap don't count.
         assert!(!race_ready(start.buffer - 1, start, RACE_START_CAP, 0));
+    }
+
+    #[test]
+    fn the_next_episode_is_warmed_late_in_this_one() {
+        let len = 1_350_000_000; // 500 kB/s over 45 minutes: 15 MB for 30 s.
+        assert!(!next_needs_warming(1000.0, 2700.0, 0, len), "too early");
+        assert!(next_needs_warming(2400.0, 2700.0, 0, len));
+        assert!(next_needs_warming(2400.0, 2700.0, 14_000_000, len));
+        assert!(!next_needs_warming(2400.0, 2700.0, 15_000_000, len));
+        assert!(!next_needs_warming(2400.0, 0.0, 0, len), "length unknown");
+        // A tiny file only needs itself.
+        assert!(!next_needs_warming(2400.0, 2700.0, 1000, 1000));
     }
 
     #[test]

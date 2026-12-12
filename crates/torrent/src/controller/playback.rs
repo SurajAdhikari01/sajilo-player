@@ -392,6 +392,41 @@ impl Controller {
         }
     }
 
+    /// Late in an episode, fetches the opening of the next one in the same
+    /// torrent when it isn't buffered yet, so it starts at once.
+    pub(super) fn warm_next_episode(&mut self) {
+        let Some((show, file_id)) = self.playing.clone() else {
+            return;
+        };
+        if self.warmed_next.as_ref() == Some(&(show.clone(), file_id)) {
+            return;
+        }
+        let Some((position, duration)) = self.player.as_ref().map(|p| {
+            let state = p.state();
+            let state = state.borrow();
+            (state.position, state.duration)
+        }) else {
+            return;
+        };
+        let Some(loaded) = self.loaded.get(&show) else {
+            return;
+        };
+        let Some(next) = loaded
+            .videos
+            .iter()
+            .skip_while(|v| v.file_id != file_id)
+            .nth(1)
+        else {
+            return;
+        };
+        let run = self.engine.contiguous_from(&loaded.handle, next.file_id, 0);
+        if crate::planner::next_needs_warming(position, duration, run, next.len) {
+            tracing::debug!(show, next = next.file_id, "warming the next episode");
+            self.engine.prime(&loaded.handle, next.file_id);
+            self.warmed_next = Some((show, file_id));
+        }
+    }
+
     /// The video showed its first frame.
     fn on_started(&mut self, show: &str) {
         self.position_trusted = true;
@@ -745,7 +780,20 @@ impl Controller {
 
     /// Forgets the last video's position and file, closes its record, and starts
     /// timing this one.
-    fn start_measurement(&mut self, show: &str, file_id: usize, record: PlayRecord, start: f64) {
+    fn start_measurement(
+        &mut self,
+        show: &str,
+        file_id: usize,
+        mut record: PlayRecord,
+        start: f64,
+    ) {
+        // Whether a pre-warm (`false`) or the standby (`true`) handed it over.
+        let warm = self
+            .warm_start
+            .take_if(|(id, _)| id == show)
+            .map(|(_, standby)| standby);
+        record.hover_prefetched = warm == Some(false);
+        record.standby_used = warm == Some(true);
         self.position_trusted = false;
         self.forget_file();
         self.finish_measurement();

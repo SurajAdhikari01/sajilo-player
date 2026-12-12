@@ -357,6 +357,8 @@ pub async fn run(
         failover: None,
         standby: None,
         link_rate_bps: None,
+        warm_start: None,
+        warmed_next: None,
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
@@ -508,6 +510,11 @@ struct Controller {
     failover: Option<Failover>,
     /// A race's runner-up, kept for a minute to take over should the winner stall.
     standby: Option<race::Standby>,
+    /// The torrent a pre-warm (`false`) or the standby (`true`) just handed to
+    /// playback, for the next play record.
+    warm_start: Option<(String, bool)>,
+    /// The video whose next episode was last primed late in it.
+    warmed_next: Option<(String, usize)>,
     /// The download rate the last stream settled at, in bytes a second, for
     /// ranking releases by whether they'd keep up. Not kept between runs.
     link_rate_bps: Option<f64>,
@@ -1634,6 +1641,7 @@ impl Controller {
         self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_standby().await;
+        self.warm_next_episode();
         self.check_follows();
         self.rescan_when_due();
         self.maybe_poll_vpn();

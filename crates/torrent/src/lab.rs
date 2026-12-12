@@ -40,8 +40,12 @@ pub struct PlayRecord {
     pub stall_secs: f64,
     /// Seconds of video played.
     pub watched_secs: f64,
-    /// The torrent was fetched while the viewer hovered the card, before the click.
+    /// The torrent was fetched while the viewer hovered the card or opened its
+    /// page, before the click.
     pub hover_prefetched: bool,
+    /// A stalled source handed over to the start-up race's runner-up, kept on
+    /// standby.
+    pub standby_used: bool,
     /// Playback started part-way in, at a saved position.
     pub resumed: bool,
     /// Milliseconds the start-up race ran before this source was played; `None`

@@ -435,13 +435,27 @@ of the benefit safely.
 
 The warm median is 0.5 s. Every play that becomes warm is a win.
 
-**S13. Keep torrents warm after a stream**
+**S13. Keep torrents warm after a stream** **Already true; checked 2026-12-12.**
+- A stream's torrent joins the library through `register`, and nothing pauses
+  it when playback stops: only `enforce_seeding_policy` does, and only once the
+  download is complete. So going back and pressing Play again finds it
+  connected. Pre-warms (`PREWARM_TTL`, 20 s) and the S8 standby (60 s) are the
+  only torrents dropped on a timer. `planner::keep_warm` wasn't needed.
 - When a stream ends or the viewer goes back, keep the torrent connected for
   5 minutes, like Stremio's idle reclaim. Re-entering, seeking back or
   replaying is then instant.
 - `planner::keep_warm(since_last_read, disk_budget) -> bool`.
 
-**S14. Pre-warm the episode the viewer will press next**
+**S14. Pre-warm the episode the viewer will press next** **Done 2026-12-12.**
+- Opening a title page already sent `PrewarmTitle`, for `watch::up_next` at
+  its resume point.
+- Built: `Controller.warm_start` notes a torrent a pre-warm or the standby
+  handed over. `play` turns it into `PlayRecord.hover_prefetched` and the new
+  `standby_used`.
+- Built: `planner::next_needs_warming(position, duration, next_run, next_len)`.
+  At 85% through, when the next video in the same torrent holds less than
+  30 s (estimated bitrate) without a gap from its start, `warm_next_episode`
+  calls `Engine::prime` on it, once per video.
 - Opening a title page pre-warms its **Continue** episode at its resume point,
   not only hovering a card. `PlayRecord.hover_prefetched` exists but nothing
   sets it, so how often a pre-warm pays off is unknown today. Set it.

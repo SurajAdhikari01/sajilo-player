@@ -50,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Public trackers.** Ten well-known public trackers are added to every
   torrent that isn't private, so peers and the file list turn up sooner than
   through the DHT alone. You can turn this off in Settings → Advanced → VPN Guard.
-- Playback stats record whether a video resumed, how long the start-up race
+- Playback stats record whether a pre-warm or the standby source was used, whether a video resumed, how long the start-up race
   took, peers at start, piece size, and stream waits.
 - `cargo run -p torrent --example stream_bench` measures stream start-up
   against public test films.
@@ -72,6 +72,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   how fast your connection downloads, releases too big to keep up with it
   rank behind smaller ones of the same quality. It never picks a lower
   resolution for you.
+- **The next episode starts sooner.** Near the end of an episode, Sajilo
+  fetches the opening of the next one in the same torrent if it isn't there
+  yet.
 - **Slow but healthy sources are no longer abandoned mid-episode.** A freeze
   moves to the next source after 6 s only when no data is arriving. When data
   arrives but slower than the video plays, Sajilo waits until that has lasted

@@ -665,6 +665,7 @@ impl Controller {
             return Ok(false);
         }
         tracing::info!(release = %standby.candidate.title, "failing over to the standby");
+        self.warm_start = Some((standby.handle.info_hash().as_string(), true));
         if standby.paused
             && let Err(e) = self.engine.resume(&standby.handle).await
         {
