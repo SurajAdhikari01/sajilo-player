@@ -140,6 +140,23 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             .iter()
             .map(|t| icons::with_label(tab_icon(*t), t.label()))
             .collect();
+        // ⌘1–⌘5 pick a tab.
+        let keys = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+        ];
+        if let Some(picked) = ui.input(|i| {
+            i.modifiers
+                .command
+                .then(|| keys.iter().position(|k| i.key_pressed(*k)))
+                .flatten()
+        }) && let Some(picked) = Tab::ALL.get(picked)
+        {
+            tab = *picked;
+        }
         let selected = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
         if let Some(idx) =
             theme::segmented_tabs(ui, tab_id, &labels, selected, false, true, 0.0, 28.0)

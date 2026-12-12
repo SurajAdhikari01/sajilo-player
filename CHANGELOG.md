@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Subtitles stay off in languages you didn't pick,** even when a file marks
   that track as its default. Forced subtitles (signs, foreign lines) still
   show.
+- **Shortcuts:** ⌘, (Ctrl , on Windows and Linux) opens Settings; ⌘1–⌘5 switch its tabs.
 - **Hover cards and the launch screen** wrap descriptions at whole words.
 
 ### Removed

@@ -1633,7 +1633,10 @@ impl SajiloApp {
                         self.profiles.open();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.settings_button(ui).clicked() {
+                        // ⌘, (Ctrl , elsewhere) opens Settings, as in most apps.
+                        let shortcut =
+                            ui.input(|i| i.modifiers.command && i.key_pressed(Key::Comma));
+                        if self.settings_button(ui).clicked() || shortcut {
                             self.go(Screen::Settings);
                         }
                     });

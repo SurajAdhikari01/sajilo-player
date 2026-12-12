@@ -64,7 +64,12 @@ settings and full screen. Press
 
 Audio and subtitle tracks are one click away. Sajilo remembers your choice
 per title, can show two subtitle languages at once, and can sync subtitles to
-speech.
+speech. Subtitles never switch on in a language you didn't pick.
+
+Anything you judge by eye or ear is changed while you watch: the player's
+**Picture** page has fit, enhancement (sharper upscaling, or Anime4K for
+drawn shows) and smooth motion; **Sound** has loudness levelling and audio
+sync.
 
 ![The Audio & subtitles menu over the playing film](docs/images/subtitles.jpg)
 
@@ -76,23 +81,33 @@ favorites, and hide channels that are offline.
 ![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
 
 ### Settings
+Five tabs (Playback, Sources, Downloads, Profiles, App) show the handful of
+options most people change; everything else is folded under **Advanced** at
+the bottom of each tab. A search box at the top (<kbd>⌘F</kbd>) finds any
+setting by name or by a common word for it, including the ones that live in
+the player menu, and <kbd>⌘K</kbd> finds settings too. <kbd>⌘,</kbd> opens
+Settings; <kbd>⌘1</kbd>–<kbd>⌘5</kbd> switch tabs.
+
 Sources are where everything comes in: local folders and network shares,
 Jellyfin, Emby or Plex servers, WebDAV, Stremio add-ons, or a one-click
 import from Stremio.
 
 ![Settings, Sources tab](docs/images/settings.jpg)
 
-Storage is where binge mode lives: how many episodes to download ahead,
-deleting episodes once watched, a space limit, and a floor of free disk space
-that downloads never go below.
+Downloads is where binge mode lives: how many episodes to download ahead
+(or the whole show), deleting episodes once watched, and a space limit. A
+floor of free disk space, a seeding schedule and the VPN guard are under
+Advanced.
 
-![Settings, Storage tab: download ahead, clean up watched episodes, space limit](docs/images/storage.jpg)
+![Settings, Downloads tab: download ahead, clean up watched episodes, space limit](docs/images/storage.jpg)
 
 ### First start
-A short setup asks where your shows come from, your preferred quality, and
-how much disk to use. Every step can be skipped and changed later.
+One page, two questions: which language you want subtitles in, and where
+your films and shows come from (Stremio, an add-on link, a folder on your
+computer, or free live TV). Quality and disk space start on sensible
+defaults you can change in Settings.
 
-![The welcome screen](docs/images/welcome.jpg)
+![The welcome screen: subtitle language, then four source cards and Start watching](docs/images/welcome.jpg)
 
 ## How it works
 
