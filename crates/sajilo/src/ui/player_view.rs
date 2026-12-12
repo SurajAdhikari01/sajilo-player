@@ -139,6 +139,17 @@ pub struct VideoFrame<'a> {
     pub subsync_status: Option<&'a str>,
     /// Subtitles from speech: models and progress.
     pub whisper: &'a torrent::controller::WhisperView,
+    /// What is playing, shown beside Back while the controls are up.
+    pub heading: &'a PlayerHeading,
+}
+
+/// The name of what is playing, for the top of the player.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerHeading {
+    /// The show or film.
+    pub title: String,
+    /// `S1 · E2  Episode name`, for an episode.
+    pub episode: Option<String>,
 }
 
 /// One episode in the player's episode list.
@@ -332,6 +343,9 @@ pub fn show(
     }
     let mpv = video.mpv;
     let status = Status::from_state(video.state);
+    if !compact && !video.moving && video.texture.is_some() {
+        pause_indicator(ui, rect, &status);
+    }
     if status.waiting && (compact || video.texture.is_some()) {
         if compact {
             let spinner = Rect::from_center_size(rect.center(), vec2(44.0, 44.0));
@@ -615,6 +629,27 @@ fn full_controls(
 
     // Close in the top-right corner.
     let close = Rect::from_min_size(rect.right_top() + vec2(-52.0, 14.0), vec2(38.0, 38.0));
+    let back_width = back_button_width(
+        ui,
+        if fullscreen {
+            "Exit full screen"
+        } else {
+            "Back"
+        },
+    );
+    let heading_left = rect.left() + 18.0 + back_width + 14.0;
+    let heading_right = close.left()
+        - if status.hdr.badge().is_some() {
+            80.0
+        } else {
+            16.0
+        };
+    player_heading(
+        ui,
+        heading_left..=heading_right,
+        rect.top() + 33.0,
+        video.heading,
+    );
     if round_button(ui, close, Icon::X, "Close video").clicked() {
         actions.push(PlayerAction::Close);
     }
@@ -3853,6 +3888,142 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
 }
 
 /// A translucent pill with a back arrow, placed at `min`.
+/// How wide [`back_button`] is with `label`.
+fn back_button_width(ui: &Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), Color32::WHITE)
+        .size()
+        .x
+        + 50.0
+}
+
+/// The show's name, and the episode under it, between `x` at height `center_y`;
+/// cut short with an ellipsis when the window is narrow.
+fn player_heading(
+    ui: &Ui,
+    x: std::ops::RangeInclusive<f32>,
+    center_y: f32,
+    heading: &PlayerHeading,
+) {
+    let width = x.end() - x.start();
+    if heading.title.is_empty() || width < 80.0 {
+        return;
+    }
+    let line = |text: &str, size: f32, color: Color32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            egui::TextFormat {
+                font_id: FontId::proportional(size),
+                color,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let title = line(&heading.title, 16.0, Color32::WHITE);
+    let episode = heading
+        .episode
+        .as_deref()
+        .map(|e| line(e, 13.0, Color32::from_white_alpha(190)));
+    let height = title.size().y + episode.as_ref().map_or(0.0, |e| e.size().y + 1.0);
+    let mut y = center_y - height / 2.0;
+    let painter = ui.painter();
+    let title_height = title.size().y;
+    painter.galley(pos2(*x.start(), y), title, Color32::WHITE);
+    y += title_height + 1.0;
+    if let Some(episode) = episode {
+        painter.galley(pos2(*x.start(), y), episode, Color32::WHITE);
+    }
+}
+
+/// Seconds the play or pause symbol takes to swell and fade after a toggle.
+const PAUSE_PULSE_SECS: f64 = 0.6;
+
+/// A round play or pause symbol in the middle of the video. It swells and
+/// fades each time playback pauses or resumes, however that happened (a
+/// click, Space, a headset button). While paused, a quiet play button stays.
+#[expect(clippy::cast_possible_truncation, reason = "animation fractions")]
+fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
+    let id = egui::Id::NULL.with("sajilo-pause-pulse");
+    let now = ui.input(|i| i.time);
+    // The last paused state seen, and when it last changed.
+    let (was_paused, changed_at) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(Option<bool>, f64)>(id))
+        .unwrap_or((None, f64::NEG_INFINITY));
+    let changed_at = match was_paused {
+        Some(was) if was != status.paused && !status.waiting => now,
+        _ => changed_at,
+    };
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id, (Some(status.paused), changed_at)));
+    if status.waiting {
+        return;
+    }
+    let since = now - changed_at;
+    let pulse = (since < PAUSE_PULSE_SECS).then(|| (since / PAUSE_PULSE_SECS) as f32);
+    let resting = ui
+        .ctx()
+        .animate_bool_with_time(id.with("resting"), status.paused, 0.25);
+    if pulse.is_none() && resting <= 0.0 {
+        return;
+    }
+    if pulse.is_some() {
+        ui.ctx().request_repaint();
+    }
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let base = 36.0;
+    // The pulse: a disc that grows and fades, showing what just happened.
+    if let Some(t) = pulse {
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let fade = 1.0 - t;
+        let radius = base * 0.4f32.mul_add(ease, 1.0);
+        painter.circle_filled(
+            center,
+            radius,
+            Color32::from_black_alpha(alpha(140.0 * fade)),
+        );
+        let icon = if status.paused {
+            Icon::Pause
+        } else {
+            Icon::Play
+        };
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            icons::icon(icon),
+            FontId::proportional(radius * 0.8),
+            Color32::WHITE.gamma_multiply(fade),
+        );
+    }
+    // While paused, a quiet play button stays once the pulse is over.
+    let settle = pulse.unwrap_or(1.0);
+    let shown = resting * settle;
+    if status.paused && shown > 0.0 {
+        let radius = base * 0.1f32.mul_add(shown, 0.9);
+        painter.circle_filled(
+            center,
+            radius,
+            Color32::from_black_alpha(alpha(110.0 * shown)),
+        );
+        painter.circle_stroke(
+            center,
+            radius,
+            Stroke::new(1.5, Color32::from_white_alpha(alpha(60.0 * shown))),
+        );
+        // The play triangle's own weight sits left of its box: nudge it right.
+        painter.text(
+            center + vec2(2.0, 0.0),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Play),
+            FontId::proportional(radius * 0.8),
+            Color32::WHITE.gamma_multiply(shown),
+        );
+    }
+}
+
 fn back_button(ui: &Ui, min: egui::Pos2, label: &str) -> egui::Response {
     let font = FontId::proportional(14.0);
     let text = ui

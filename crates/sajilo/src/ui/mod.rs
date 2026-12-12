@@ -3258,6 +3258,7 @@ impl SajiloApp {
         });
         let has_next = snap.shuffling.is_some() || next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
+        let heading = player_heading(&snap, &drawer);
         let fit = snap.settings.video_fit;
         let marks = snap.marks;
         if let Some(mpv) = self.mpv
@@ -3533,6 +3534,7 @@ impl SajiloApp {
                                 subsync_busy: snap.subsync_busy,
                                 subsync_status: snap.subsync_status.as_deref(),
                                 whisper: &snap.whisper,
+                                heading: &heading,
                             });
                             watch_view::show(
                                 ui,
@@ -3588,6 +3590,7 @@ impl SajiloApp {
                             subsync_busy: snap.subsync_busy,
                             subsync_status: snap.subsync_status.as_deref(),
                             whisper: &snap.whisper,
+                            heading: &heading,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -3700,6 +3703,7 @@ impl SajiloApp {
                                             subsync_busy: snap.subsync_busy,
                                             subsync_status: snap.subsync_status.as_deref(),
                                             whisper: &snap.whisper,
+                                            heading: &heading,
                                         });
                                     title_page::show(
                                         ui,
@@ -3774,6 +3778,7 @@ impl SajiloApp {
                 subsync_busy: snap.subsync_busy,
                 subsync_status: snap.subsync_status.as_deref(),
                 whisper: &snap.whisper,
+                heading: &heading,
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,
@@ -4024,6 +4029,73 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
         episodes.sort_by_key(|e| (e.season, e.episode));
     }
     episodes
+}
+
+/// The show (or film, or channel) playing, and the episode, for the top of
+/// the player.
+fn player_heading(
+    snap: &Snapshot,
+    drawer: &[player_view::DrawerEpisode],
+) -> player_view::PlayerHeading {
+    if let Some(channel) = &snap.now_playing_live {
+        return player_view::PlayerHeading {
+            title: channel.name.clone(),
+            episode: None,
+        };
+    }
+    let episode_line = |season: u32, episode: u32, name: Option<&str>| {
+        let code = format!("S{season} · E{episode}");
+        match name.filter(|n| !n.trim().is_empty()) {
+            Some(name) => format!("{code}  {name}"),
+            None => code,
+        }
+    };
+    if let Some((show_id, _)) = &snap.now_playing {
+        let Some(show) = snap.shows.iter().find(|s| &s.id == show_id) else {
+            return player_view::PlayerHeading::default();
+        };
+        let episode = drawer
+            .iter()
+            .find(|e| e.playing)
+            .map(|e| match (e.season, e.episode) {
+                (Some(season), Some(number)) => episode_line(season, number, e.title.as_deref()),
+                _ => e.title.clone().unwrap_or_else(|| e.label.clone()),
+            });
+        let title = if show.title.is_empty() {
+            &show.name
+        } else {
+            &show.title
+        };
+        return player_view::PlayerHeading {
+            title: title.clone(),
+            episode,
+        };
+    }
+    if let Some((title_id, key)) = &snap.now_playing_direct {
+        let title = snap
+            .titles
+            .iter()
+            .find(|t| &t.id == title_id)
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        let episode = torrent::library::parse_episode_key(key).map(|(season, number)| {
+            let name = snap
+                .detail
+                .title
+                .as_ref()
+                .filter(|t| &t.id == title_id)
+                .and_then(|t| t.metadata.as_ref())
+                .and_then(|m| {
+                    m.episodes
+                        .iter()
+                        .find(|e| e.season == season && e.episode == number)
+                })
+                .map(|e| e.name.as_str());
+            episode_line(season, number, name)
+        });
+        return player_view::PlayerHeading { title, episode };
+    }
+    player_view::PlayerHeading::default()
 }
 
 /// The window's smallest size normally, as `main.rs` sets it.
