@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waiting upstream.
 - **Streams that could stop the download.** An open stream no longer holds one
   of the engine's few slots for writing data.
+- **The window freezing on a Mac short of memory.** Show artwork was kept at
+  full size (some backdrops are over 5000 px wide), and every image seen
+  stayed in memory. Artwork is now shrunk to 1280 px on download (and once
+  for what's already cached), and loaded images are dropped when they pass
+  256 MB.
 
 - **Full screen: other seasons missing from the episode list.** The player's
   episode menu only listed what the playing torrent held, so a one-season

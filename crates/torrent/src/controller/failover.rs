@@ -180,6 +180,7 @@ impl Controller {
             stall.reason(),
             Some(verdict),
         );
+        self.failovers_pending += 1;
         // Anything still loading for it is dropped when it arrives.
         self.attempts += 1;
         let dropped: Vec<String> = self
@@ -236,6 +237,7 @@ impl Controller {
             .then(|| crate::streams::best(&self.streams.candidates).cloned())
             .flatten();
         let Some(next) = next else {
+            self.failovers_pending = 0;
             let text = "That source didn't respond. Pick another version below.".to_owned();
             self.streams.message = Some(text.clone());
             // A spinner begun for the standby that couldn't be used ends here.

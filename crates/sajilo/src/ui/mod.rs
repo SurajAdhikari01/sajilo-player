@@ -302,6 +302,11 @@ impl Screen {
     reason = "independent window flags, each set by its own control"
 )]
 pub struct SajiloApp {
+    /// When loaded images were last measured against their memory budget.
+    images_checked: Instant,
+    /// The screen loaded images were last dropped on. They aren't dropped
+    /// twice on one screen, which could need more than the budget by itself.
+    images_dropped_on: Option<Screen>,
     commands: mpsc::Sender<Command>,
     snapshot: watch::Receiver<Snapshot>,
     screen: Screen,
@@ -406,6 +411,8 @@ impl SajiloApp {
             updater: crate::updater::Updater::new(),
             commands,
             snapshot,
+            images_checked: Instant::now(),
+            images_dropped_on: None,
             screen: Screen::Home,
             shown_screen: (Screen::Home, None),
             season: None,
@@ -3012,6 +3019,9 @@ impl SajiloApp {
     }
 }
 
+/// How often loaded images are measured against their memory budget.
+const IMAGE_CHECK_EVERY: Duration = Duration::from_secs(2);
+
 /// A frame slower than this freezes the window noticeably, so it is logged.
 const SLOW_FRAME: Duration = Duration::from_millis(250);
 
@@ -3025,6 +3035,17 @@ impl eframe::App for SajiloApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
         self.draw(ui, frame);
+        if started.duration_since(self.images_checked) >= IMAGE_CHECK_EVERY {
+            self.images_checked = started;
+            let held = crate::artwork::loaded_bytes(ui.ctx());
+            if held > crate::artwork::LOADED_BUDGET
+                && self.images_dropped_on.as_ref() != Some(&self.screen)
+            {
+                self.images_dropped_on = Some(self.screen.clone());
+                tracing::info!(mib = held / (1024 * 1024), "dropping loaded images");
+                ui.ctx().forget_all_images();
+            }
+        }
         let took = started.elapsed();
         if took > SLOW_FRAME {
             tracing::warn!(

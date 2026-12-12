@@ -359,6 +359,7 @@ pub async fn run(
         link_rate_bps: None,
         warm_start: None,
         warmed_next: None,
+        failovers_pending: 0,
         attempts: 0,
         notice: None,
         auto_subtitled: HashSet::new(),
@@ -515,6 +516,8 @@ struct Controller {
     warm_start: Option<(String, bool)>,
     /// The video whose next episode was last primed late in it.
     warmed_next: Option<(String, usize)>,
+    /// Stalled sources switched away from since the last play started.
+    failovers_pending: u32,
     /// The download rate the last stream settled at, in bytes a second, for
     /// ranking releases by whether they'd keep up. Not kept between runs.
     link_rate_bps: Option<f64>,

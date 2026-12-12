@@ -761,14 +761,21 @@ impl Controller {
         self.lab_records.push(record);
     }
 
-    /// How long the start-up race for `show`'s title has run, if one is running.
-    fn race_ms_for(&self, show: &str) -> Option<u64> {
-        let title_id = &self.library.title_of(show)?.id;
-        let race = self
+    /// How long the start-up race for `show`'s title has run, and how long its
+    /// first file list took, if one is running.
+    fn race_ms_for(&self, show: &str) -> (Option<u64>, Option<u64>) {
+        let Some(title_id) = self.library.title_of(show).map(|t| &t.id) else {
+            return (None, None);
+        };
+        let Some(race) = self
             .loading_race
             .as_ref()
-            .filter(|r| &r.request.title.id == title_id)?;
-        Some(u64::try_from(race.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+            .filter(|r| &r.request.title.id == title_id)
+        else {
+            return (None, None);
+        };
+        let ran = u64::try_from(race.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        (Some(ran), race.metadata_ms)
     }
 
     pub(super) fn strategy(&self) -> String {
@@ -794,6 +801,8 @@ impl Controller {
             .map(|(_, standby)| standby);
         record.hover_prefetched = warm == Some(false);
         record.standby_used = warm == Some(true);
+        record.failovers = std::mem::take(&mut self.failovers_pending);
+        (record.race_ms, record.metadata_ms) = self.race_ms_for(show);
         self.position_trusted = false;
         self.forget_file();
         self.finish_measurement();
@@ -889,7 +898,6 @@ impl Controller {
             ready_fraction: ratio(downloaded, video.len),
             down_mibps_at_start: stats.down_mibps,
             resumed: start > 0.0,
-            race_ms: self.race_ms_for(show),
             peers_at_start: stats.peers,
             piece_len: Engine::piece_len(&loaded.handle).unwrap_or(0),
             ..PlayRecord::default()

@@ -208,8 +208,7 @@ These are measured by `lab/plays.jsonl` and the benchmark in S0.
 **S0. Startup diagnostics and a repeatable benchmark**. **Done 2026-12-12**
 (`PlayRecord`: `resumed`, `race_ms`, `peers_at_start`, `piece_len`,
 `open_streams_peak`, `stream_wait_ms`; position before frame 1 no longer counts
-as watch time; `examples/stream_bench.rs`). Still to add: time to metadata
-and failover count per play.
+as watch time; `examples/stream_bench.rs`, plus `metadata_ms` and `failovers`).
 - Add fields to `PlayRecord` (`lab.rs`):
   - `t_metadata_ms`, `t_first_piece_ms`, `t_race_won_ms`;
   - `candidates_raced`, `winner_rank`, `failovers`;

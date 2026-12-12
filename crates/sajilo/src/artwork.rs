@@ -13,6 +13,29 @@ use tokio::sync::Semaphore;
 /// Downloads at once.
 const WORKERS: usize = 4;
 
+/// The longest side an image is kept at. egui holds every image it has shown
+/// twice, as pixels and as a texture, so a 5000-pixel original costs over
+/// 100 MB; at this size a backdrop costs about 4 MB and still fills the window.
+const MAX_SIDE: u32 = 1280;
+
+/// Memory loaded images may hold (files, pixels and textures) before all are
+/// dropped and the ones on screen load again from disk.
+pub const LOADED_BUDGET: usize = 256 * 1024 * 1024;
+
+/// Bytes egui holds for the images it has loaded: their files, decoded pixels
+/// and textures.
+#[must_use]
+pub fn loaded_bytes(ctx: &egui::Context) -> usize {
+    let loaders = ctx.loaders();
+    let files: usize = loaders.bytes.lock().iter().map(|l| l.byte_size()).sum();
+    let pixels: usize = loaders.image.lock().iter().map(|l| l.byte_size()).sum();
+    let textures: usize = loaders.texture.lock().iter().map(|l| l.byte_size()).sum();
+    files + pixels + textures
+}
+
+/// Marks a cache folder whose older, full-size images were already shrunk.
+const SHRUNK_MARKER: &str = ".shrunk-1280";
+
 struct Cache {
     dir: PathBuf,
     ctx: egui::Context,
@@ -70,6 +93,8 @@ pub fn install(ctx: &egui::Context, dir: PathBuf, runtime: tokio::runtime::Handl
             return;
         }
     };
+    let sweep_dir = dir.clone();
+    runtime.spawn_blocking(move || shrink_cached(&sweep_dir));
     let _already_installed_is_fine = CACHE.set(Cache {
         dir,
         ctx: ctx.clone(),
@@ -152,8 +177,75 @@ async fn download(client: &reqwest::Client, url: &str, path: &Path) -> anyhow::R
     let bytes = response.bytes().await?;
     anyhow::ensure!(!bytes.is_empty(), "empty image");
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || write_atomic(&path, &bytes)).await??;
+    tokio::task::spawn_blocking(move || {
+        let smaller = shrink(&bytes);
+        write_atomic(&path, smaller.as_deref().unwrap_or(&bytes))
+    })
+    .await??;
     Ok(())
+}
+
+/// The size to scale a `width` by `height` image to, or `None` when it already
+/// fits within [`MAX_SIDE`].
+fn fitted(width: u32, height: u32) -> Option<(u32, u32)> {
+    let longest = width.max(height);
+    if longest <= MAX_SIDE {
+        return None;
+    }
+    let scale = |side: u32| {
+        u32::try_from(u64::from(side) * u64::from(MAX_SIDE) / u64::from(longest))
+            .unwrap_or(MAX_SIDE)
+            .max(1)
+    };
+    Some((scale(width), scale(height)))
+}
+
+/// `bytes` re-encoded at most [`MAX_SIDE`] pixels on the longest side, in the
+/// same format; `None` when the image is already small enough or can't be read.
+fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let format = image::guess_format(bytes).ok()?;
+    let image = image::load_from_memory_with_format(bytes, format).ok()?;
+    let (width, height) = fitted(image.width(), image.height())?;
+    let mut small = image.resize(width, height, image::imageops::FilterType::Triangle);
+    if format == image::ImageFormat::Jpeg {
+        small = image::DynamicImage::ImageRgb8(small.to_rgb8());
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut out, format).ok()?;
+    Some(out.into_inner())
+}
+
+/// Shrinks the images cached before [`MAX_SIDE`] applied, once per folder.
+fn shrink_cached(dir: &Path) {
+    let marker = dir.join(SHRUNK_MARKER);
+    if marker.exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut shrunk = 0_usize;
+    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        // Files named `.img` carry no format in their name, so read it from the bytes.
+        let too_big = image::ImageReader::open(&path)
+            .and_then(image::ImageReader::with_guessed_format)
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .is_some_and(|(width, height)| fitted(width, height).is_some());
+        if !too_big {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if let Some(smaller) = shrink(&bytes)
+            && write_atomic(&path, &smaller).is_ok()
+        {
+            shrunk += 1;
+        }
+    }
+    tracing::info!(shrunk, "shrank cached artwork");
+    let _retried_next_start_if_this_fails = std::fs::write(&marker, b"");
 }
 
 /// Writes `bytes` to a `.part` file beside `path` and renames it into place,
@@ -196,6 +288,32 @@ fn fnv1a(text: &str) -> u64 {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn large_images_shrink_to_the_longest_side_limit() {
+        assert_eq!(fitted(1280, 720), None);
+        assert_eq!(fitted(500, 750), None);
+        assert_eq!(fitted(5582, 3140), Some((1280, 720)));
+        assert_eq!(fitted(2000, 3000), Some((853, 1280)));
+        assert_eq!(fitted(100_000, 10), Some((1280, 1)));
+
+        let big = image::DynamicImage::new_rgb8(2560, 1440);
+        let mut png = std::io::Cursor::new(Vec::new());
+        big.write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode test image");
+        let small = shrink(png.get_ref()).expect("shrinks");
+        assert_eq!(
+            image::guess_format(&small).expect("format"),
+            image::ImageFormat::Png
+        );
+        let small = image::load_from_memory(&small).expect("decode");
+        assert_eq!((small.width(), small.height()), (1280, 720));
+        let mut fits = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(640, 360)
+            .write_to(&mut fits, image::ImageFormat::Png)
+            .expect("encode test image");
+        assert!(shrink(fits.get_ref()).is_none());
+    }
 
     #[test]
     fn cache_files_are_stable_and_keep_the_extension() {

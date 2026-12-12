@@ -48,9 +48,23 @@ pub(super) struct LoadingRace {
     pub service_pending: bool,
     /// When the first source was ready to play; the others get a moment more.
     pub ready_at: Option<Instant>,
+    /// Milliseconds until the first source sent its file list.
+    pub metadata_ms: Option<u64>,
 }
 
 impl LoadingRace {
+    /// A source sent its file list: note when the first did, and move the bar
+    /// on from racing to buffering.
+    fn on_metadata(&mut self) {
+        if self.metadata_ms.is_none() {
+            let ms = self.started.elapsed().as_millis();
+            self.metadata_ms = Some(u64::try_from(ms).unwrap_or(u64::MAX));
+        }
+        if matches!(self.phase, LoadingPhase::RacingSources) {
+            self.phase = LoadingPhase::Buffering;
+        }
+    }
+
     /// Where the bar stands for the current phase, `elapsed` seconds in with
     /// the best candidate `buffer_pct` percent buffered.
     fn phase_progress(&self, elapsed: f32, buffer_pct: f32) -> f32 {
@@ -119,6 +133,7 @@ impl Controller {
             buffer_pct: 0.0,
             service_pending: false,
             ready_at: None,
+            metadata_ms: None,
         });
     }
 
@@ -310,6 +325,7 @@ impl Controller {
             buffer_pct: 0.0,
             service_pending,
             ready_at: None,
+            metadata_ms: None,
         });
         Ok(())
     }
@@ -478,8 +494,8 @@ impl Controller {
         if !best_name.is_empty() {
             race.source_name = best_name;
         }
-        if any_has_metadata && matches!(race.phase, LoadingPhase::RacingSources) {
-            race.phase = LoadingPhase::Buffering;
+        if any_has_metadata {
+            race.on_metadata();
         }
 
         let raw = race.phase_progress(elapsed, best_buf_pct);

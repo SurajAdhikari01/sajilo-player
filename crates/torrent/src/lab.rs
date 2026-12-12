@@ -61,6 +61,11 @@ pub struct PlayRecord {
     /// Longest wait, in milliseconds, for the torrent engine to open a stream
     /// during this playback.
     pub stream_wait_ms: u64,
+    /// Milliseconds from the start of the start-up race until a source sent
+    /// its file list; `None` when there was no race.
+    pub metadata_ms: Option<u64>,
+    /// Stalled sources Sajilo switched away from before this one played.
+    pub failovers: u32,
 }
 
 /// Human name for a prefetch setting.
