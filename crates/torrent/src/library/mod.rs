@@ -193,6 +193,12 @@ pub struct Settings {
     /// Optional `socks5://` or `socks5h://` proxy URL for torrent peer & tracker traffic.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub socks5_proxy: String,
+    /// How peers connect: TCP and uTP, or TCP alone. Not shown in Settings;
+    /// for measuring, and for networks where uTP misbehaves.
+    pub peer_transport: crate::engine::PeerTransport,
+    /// Add well-known public trackers to torrents that aren't private, so
+    /// peers turn up sooner. Takes effect on the next start.
+    pub public_trackers: bool,
     /// Optional time window (local hours `0..=23`) when background downloads are allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_schedule: Option<DownloadSchedule>,
@@ -340,6 +346,8 @@ impl Default for Settings {
             notify_reminders: false,
             vpn_interface: None,
             socks5_proxy: String::new(),
+            peer_transport: crate::engine::PeerTransport::default(),
+            public_trackers: true,
             download_schedule: None,
             pause_on_metered: false,
             seeding_policy: SeedingPolicy::Off,

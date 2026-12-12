@@ -246,7 +246,15 @@ and failover count per play.
   plays, and `stream_bench --extra-streams 10` opens the player's stream at
   once.
 
-**S2. Listen for peers, with UPnP and uTP** (fixes 2.2)
+**S2. Listen for peers, with UPnP and uTP** (fixes 2.2). **Done 2026-12-12.**
+- Built: `engine::Network` (bind device, proxy, `PeerTransport`, public
+  trackers) replaces the two loose arguments of `start_with_vpn`.
+  `listener_attempts` lists the fallbacks. The bound port is saved in
+  `session/listen-port`. `Settings.peer_transport` is hidden; to compare,
+  `stream_bench --tcp-only`.
+- First bench (Sintel, 20 s, one run each, 2026-12-12): default 23 peers,
+  18.3 MiB/s; `--tcp-only` 9 peers, 14.6 MiB/s; `--no-trackers` 0 peers at the
+  end, 8.4 MiB/s. File list 1.3–1.6 s in all three. uTP stays on.
 - `SessionOptions.listen = Some(ListenerOptions { mode: TcpAndUtp, listen_addr:
   [::]:<saved port>, enable_upnp_port_forwarding: true, .. })`.
 - Save the port the way the DHT port is saved. If binding fails, try a random
@@ -261,7 +269,11 @@ and failover count per play.
   keep uTP on only if it doesn't hurt.
 - Done when: the bench's median peer count at 10 s is ≥ 1.5× what it is now.
 
-**S3. Bundled public trackers** (fixes part of 2.7)
+**S3. Bundled public trackers** (fixes part of 2.7). **Done 2026-12-12.**
+- Built: `engine::PUBLIC_TRACKERS` through `SessionOptions.trackers`. librqbit
+  9.1 already skips session trackers for private torrents (`make_peer_rx`).
+  Turn off with `Settings.public_trackers` (Settings → Advanced);
+  `stream_bench --no-trackers` compares.
 - A `const DEFAULT_TRACKERS: &[&str]` of about 10 long-lived UDP and HTTPS
   trackers, passed through `SessionOptions.trackers`.
 - Check that librqbit leaves private torrents (`private=1`) alone. If it

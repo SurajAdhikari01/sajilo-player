@@ -229,12 +229,17 @@ pub async fn run(
         .filter(|s| !s.trim().is_empty());
     let socks5_proxy = (!library.settings.socks5_proxy.trim().is_empty())
         .then(|| library.settings.socks5_proxy.clone());
+    let network = crate::engine::Network {
+        bind_device: bind_device.clone(),
+        socks5_proxy,
+        transport: library.settings.peer_transport,
+        public_trackers: library.settings.public_trackers,
+    };
     let (engine, initial_vpn_state) = match Engine::start_with_vpn(
         library.settings.download_dir.clone(),
         data_dir.join("session"),
         &deleted,
-        bind_device.clone(),
-        socks5_proxy.clone(),
+        network.clone(),
     )
     .await
     {
@@ -249,8 +254,10 @@ pub async fn run(
                 library.settings.download_dir.clone(),
                 data_dir.join("session"),
                 &deleted,
-                None,
-                socks5_proxy,
+                crate::engine::Network {
+                    bind_device: None,
+                    ..network
+                },
             )
             .await?;
             (engine, crate::planner::VpnState::PausedByVpn)

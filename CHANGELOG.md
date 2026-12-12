@@ -33,6 +33,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Player: pause and play show in the middle.** A round symbol swells and
+  fades each time playback pauses or resumes, and a quiet play button stays
+  while paused.
+- **Player: what's playing, at the top.** Beside Back, the show's name and
+  the episode (`S1 · E2  Episode name`) show whenever the controls do.
+- **More peers, sooner.** Sajilo now listens for incoming peers, over TCP and
+  uTP, on a port it remembers. It asks the router to open that port (UPnP).
+  Behind a SOCKS5 proxy it still doesn't listen, so nothing gets around the
+  proxy. If the port is taken, it uses another, then TCP alone, then no
+  listener, so it always starts.
+- **Public trackers.** Ten well-known public trackers are added to every
+  torrent that isn't private, so peers and the file list turn up sooner than
+  through the DHT alone. You can turn this off in Settings → Advanced → VPN Guard.
 - Playback stats record whether a video resumed, how long the start-up race
   took, peers at start, piece size, and stream waits.
 - `cargo run -p torrent --example stream_bench` measures stream start-up

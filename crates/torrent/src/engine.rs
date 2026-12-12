@@ -10,7 +10,8 @@ use anyhow::Context as _;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions, DhtSessionConfig,
-    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    ListenerMode, ListenerOptions, ManagedTorrent, Session, SessionOptions,
+    SessionPersistenceConfig, TorrentStatsState,
 };
 
 use crate::episode::{VideoFile, order_episodes};
@@ -35,6 +36,108 @@ pub const STREAM_PERMITS: usize = 64;
 
 /// Opening a stream that waits longer than this for a permit is logged.
 const SLOW_STREAM_OPEN: Duration = Duration::from_secs(1);
+
+/// Public trackers added to every torrent that isn't private.
+///
+/// Long-lived ones that answer quickly. A magnet from an indexer often names few trackers, or
+/// dead ones. These find peers, and the file list, sooner than the DHT alone.
+pub const PUBLIC_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "udp://opentracker.io:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+];
+
+/// How peers connect, in and out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerTransport {
+    /// TCP and uTP: outgoing connections try both and keep the first to answer,
+    /// and peers can reach Sajilo over either.
+    #[default]
+    TcpAndUtp,
+    /// TCP only.
+    Tcp,
+}
+
+/// How the torrent session reaches the network.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Network {
+    /// Network interface to bind all torrent traffic to (a VPN's, say).
+    pub bind_device: Option<String>,
+    /// `socks5://` proxy for peers and trackers. With one set, Sajilo doesn't
+    /// listen for incoming peers: they would arrive around the proxy.
+    pub socks5_proxy: Option<String>,
+    /// How peers connect.
+    pub transport: PeerTransport,
+    /// Add [`PUBLIC_TRACKERS`] to torrents that aren't private.
+    pub public_trackers: bool,
+}
+
+/// The listeners to try in turn: the saved port, any port, TCP alone, then none
+/// at all. A port another app holds, or a network that refuses UDP, never stops
+/// the session from starting.
+fn listener_attempts(
+    transport: PeerTransport,
+    saved_port: Option<u16>,
+) -> Vec<Option<ListenerOptions>> {
+    let listen = |mode: ListenerMode, port: u16| {
+        Some(ListenerOptions {
+            mode,
+            listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
+            enable_upnp_port_forwarding: true,
+            ..ListenerOptions::default()
+        })
+    };
+    let mode = match transport {
+        PeerTransport::TcpAndUtp => ListenerMode::TcpAndUtp,
+        PeerTransport::Tcp => ListenerMode::TcpOnly,
+    };
+    let mut attempts = Vec::new();
+    if let Some(port) = saved_port.filter(|&p| p != 0) {
+        attempts.push(listen(mode, port));
+    }
+    attempts.push(listen(mode, 0));
+    if !matches!(mode, ListenerMode::TcpOnly) {
+        attempts.push(listen(ListenerMode::TcpOnly, 0));
+    }
+    attempts.push(None);
+    attempts
+}
+
+/// The port peers reached Sajilo on last time, so the DHT and trackers keep
+/// pointing at it across restarts.
+async fn saved_listen_port(state_dir: &Path) -> Option<u16> {
+    tokio::fs::read_to_string(state_dir.join(LISTEN_PORT_FILE))
+        .await
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Drops the files Sajilo deleted from the saved piece maps, so librqbit's
+/// sample check doesn't find them missing and re-check whole torrents.
+async fn forget_deleted(state_dir: &Path, deleted: &HashMap<String, BTreeSet<usize>>) {
+    for (info_hash, files) in deleted.iter().filter(|(_, f)| !f.is_empty()) {
+        if let Err(e) = forget_saved_pieces(state_dir, info_hash, files).await {
+            tracing::warn!(
+                info_hash,
+                error = format!("{e:#}"),
+                "updating a saved piece map"
+            );
+        }
+    }
+}
+
+/// Where [`saved_listen_port`] is kept, in the session's state folder.
+const LISTEN_PORT_FILE: &str = "listen-port";
 
 /// A torrent that is loaded in the session.
 pub type TorrentHandle = Arc<ManagedTorrent>;
@@ -277,42 +380,53 @@ impl Engine {
         state_dir: PathBuf,
         deleted: &HashMap<String, BTreeSet<usize>>,
     ) -> anyhow::Result<Self> {
-        Self::start_with_vpn(download_dir, state_dir, deleted, None, None).await
+        let network = Network {
+            public_trackers: true,
+            ..Network::default()
+        };
+        Self::start_with_vpn(download_dir, state_dir, deleted, network).await
     }
 
-    /// Starts a torrent session bound to an optional network interface and/or `socks5h://` proxy.
+    /// Starts a torrent session reaching the network as `network` says: bound
+    /// to an interface and/or through a `socks5h://` proxy, listening for peers
+    /// when there is no proxy.
     ///
     /// # Errors
     /// Fails when a folder cannot be created or the session cannot start (for
-    /// example when the bound device does not exist or no port can be bound).
+    /// example when the bound device does not exist).
     pub async fn start_with_vpn(
         download_dir: PathBuf,
         state_dir: PathBuf,
         deleted: &HashMap<String, BTreeSet<usize>>,
-        bind_device_name: Option<String>,
-        socks5_proxy: Option<String>,
+        network: Network,
     ) -> anyhow::Result<Self> {
+        let Network {
+            bind_device: bind_device_name,
+            socks5_proxy,
+            transport,
+            public_trackers,
+        } = network;
         for dir in [&download_dir, &state_dir] {
             tokio::fs::create_dir_all(dir)
                 .await
                 .with_context(|| format!("creating {}", dir.display()))?;
         }
-        for (info_hash, files) in deleted.iter().filter(|(_, f)| !f.is_empty()) {
-            if let Err(e) = forget_saved_pieces(&state_dir, info_hash, files).await {
-                tracing::warn!(
-                    info_hash,
-                    error = format!("{e:#}"),
-                    "updating a saved piece map"
-                );
-            }
-        }
+        forget_deleted(&state_dir, deleted).await;
         let proxy_url = socks5_proxy
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
         let device = bind_device_name
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let options = |dht_port: Option<u16>| SessionOptions {
+        let trackers: HashSet<reqwest::Url> = if public_trackers {
+            PUBLIC_TRACKERS
+                .iter()
+                .filter_map(|t| t.parse().ok())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let options = |dht_port: Option<u16>, listen: Option<ListenerOptions>| SessionOptions {
             fastresume: true,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(state_dir.clone()),
@@ -324,20 +438,57 @@ impl Engine {
                 ..ConnectionOptions::default()
             }),
             runtime_worker_threads: Some(STREAM_PERMITS),
+            listen,
+            trackers: trackers.clone(),
             ..SessionOptions::default()
         };
-        let session = match Session::new_with_opts(download_dir.clone(), options(None)).await {
-            Ok(session) => session,
-            // The saved DHT port is taken (another copy or another torrent
-            // app): take any free port rather than not starting at all.
-            Err(e) if format!("{e:#}").contains("DHT") => {
-                tracing::warn!(error = format!("{e:#}"), "DHT port busy, using another");
-                Session::new_with_opts(download_dir, options(Some(0)))
-                    .await
-                    .context("starting torrent session")?
-            }
-            Err(e) => return Err(e).context("starting torrent session"),
+        // Through a proxy, peers can't reach Sajilo, and must not try.
+        let listeners = if proxy_url.is_some() {
+            vec![None]
+        } else {
+            listener_attempts(transport, saved_listen_port(&state_dir).await)
         };
+        let mut dht_port = None;
+        let mut listeners = listeners.into_iter().peekable();
+        let session = loop {
+            let listen = listeners.next().flatten();
+            let last = listeners.peek().is_none();
+            match Session::new_with_opts(download_dir.clone(), options(dht_port, listen.clone()))
+                .await
+            {
+                Ok(session) => break session,
+                // The saved DHT port is taken (another copy or another torrent
+                // app): take any free port rather than not starting at all.
+                Err(e) if dht_port.is_none() && format!("{e:#}").contains("DHT") => {
+                    tracing::warn!(error = format!("{e:#}"), "DHT port busy, using another");
+                    dht_port = Some(0);
+                    // Try the same listener again with the new DHT port.
+                    listeners = std::iter::once(listen)
+                        .chain(listeners)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .peekable();
+                }
+                Err(e) if !last && format!("{e:#}").contains("listen") => {
+                    tracing::warn!(
+                        error = format!("{e:#}"),
+                        "can't listen for peers that way; trying the next"
+                    );
+                }
+                Err(e) => return Err(e).context("starting torrent session"),
+            }
+        };
+        if let Some(port) = session.announce_port()
+            && let Err(e) =
+                tokio::fs::write(state_dir.join(LISTEN_PORT_FILE), port.to_string()).await
+        {
+            tracing::warn!(error = %e, "saving the listen port");
+        }
+        tracing::info!(
+            listen = ?session.listen_addr(),
+            trackers = trackers.len(),
+            "torrent session started"
+        );
         Ok(Self {
             session,
             read_heads: Arc::default(),
@@ -1213,6 +1364,51 @@ fn dht_options(state_dir: &Path, port: Option<u16>) -> DhtSessionConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn listening_falls_back_to_any_port_then_tcp_then_nothing() {
+        use super::{ListenerMode, PeerTransport, listener_attempts};
+        let shape = |attempts: Vec<Option<super::ListenerOptions>>| {
+            attempts
+                .into_iter()
+                .map(|a| {
+                    a.map(|l| {
+                        (
+                            matches!(l.mode, ListenerMode::TcpAndUtp),
+                            l.listen_addr.port(),
+                            l.enable_upnp_port_forwarding,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shape(listener_attempts(PeerTransport::TcpAndUtp, Some(51_413))),
+            vec![
+                Some((true, 51_413, true)),
+                Some((true, 0, true)),
+                Some((false, 0, true)),
+                None
+            ]
+        );
+        assert_eq!(
+            shape(listener_attempts(PeerTransport::Tcp, None)),
+            vec![Some((false, 0, true)), None],
+            "TCP alone: no uTP step to drop"
+        );
+        assert_eq!(
+            shape(listener_attempts(PeerTransport::Tcp, Some(0))).len(),
+            2,
+            "a saved 0 is no port"
+        );
+    }
+
+    #[test]
+    fn public_trackers_all_parse() {
+        for tracker in super::PUBLIC_TRACKERS {
+            assert!(tracker.parse::<reqwest::Url>().is_ok(), "{tracker}");
+        }
+    }
+
     #[test]
     fn never_deletes_a_torrent_someone_else_uses() {
         use super::Speculative;

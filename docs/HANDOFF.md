@@ -64,7 +64,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | G3–G4 | Clips, 10-foot mode | 0.10 | todo |
 | S0 | Streaming: startup diagnostics + `stream_bench` (see `docs/streaming-plan.md`) | 0.4.3 | done |
 | S1 | Streaming: stop librqbit stream permits running out (8 permits) | 0.4.3 | done |
-| S2–S3 | Streaming: listen + UPnP + uTP; bundled trackers | 0.4.3 | todo |
+| S2–S3 | Streaming: listen + UPnP + uTP; bundled trackers | 0.4.3 | done |
 | S4 | Streaming: adaptive mpv cache | 0.4.3 | todo |
 | S5–S6 | Streaming: no false "finished"; watchdog on every stream, 20 s / 10 s start-up deadlines | 0.4.3 | done |
 | S7–S10 | Streaming: race on throughput, hot standby, racing failover, expiring blocks | 0.5 | todo |
