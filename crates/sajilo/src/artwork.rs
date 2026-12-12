@@ -94,7 +94,10 @@ pub fn install(ctx: &egui::Context, dir: PathBuf, runtime: tokio::runtime::Handl
         }
     };
     let sweep_dir = dir.clone();
-    runtime.spawn_blocking(move || shrink_cached(&sweep_dir));
+    runtime.spawn_blocking(move || {
+        drop_unreadable(&sweep_dir);
+        shrink_cached(&sweep_dir);
+    });
     let _already_installed_is_fine = CACHE.set(Cache {
         dir,
         ctx: ctx.clone(),
@@ -215,6 +218,19 @@ fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// Deletes files earlier versions named `.img`: egui refuses that extension,
+/// so they never showed. They download again under a name it reads.
+fn drop_unreadable(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "img") {
+            let _gone_already_is_fine = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Shrinks the images cached before [`MAX_SIDE`] applied, once per folder.
 fn shrink_cached(dir: &Path) {
     let marker = dir.join(SHRUNK_MARKER);
@@ -226,7 +242,7 @@ fn shrink_cached(dir: &Path) {
     };
     let mut shrunk = 0_usize;
     for path in entries.filter_map(Result::ok).map(|e| e.path()) {
-        // Files named `.img` carry no format in their name, so read it from the bytes.
+        // Some files carry no format in their name, so read it from the bytes.
         let too_big = image::ImageReader::open(&path)
             .and_then(image::ImageReader::with_guessed_format)
             .ok()
@@ -267,13 +283,22 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// The cache file for `url`: a hash of it, keeping the image's extension.
+/// The cache file for `url`, named after its hash with the image's extension
+/// read from the URL's path (`?utm_source=en.wikipedia.org` is not one). With
+/// none known the file has no extension: egui then reads the format from the
+/// bytes, where an unknown one (`.img`) made it refuse the file.
 fn path_for(dir: &Path, url: &str) -> PathBuf {
-    let ext = url
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name
         .rsplit_once('.')
-        .map(|(_, e)| e)
-        .filter(|e| matches!(*e, "jpg" | "jpeg" | "png" | "webp"))
-        .unwrap_or("img");
-    dir.join(format!("{:016x}.{ext}", fnv1a(url)))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp"));
+    let hash = fnv1a(url);
+    dir.join(ext.map_or_else(
+        || format!("{hash:016x}"),
+        |ext| format!("{hash:016x}.{ext}"),
+    ))
 }
 
 /// FNV-1a: a stable hash, so the same URL maps to the same file across versions.
@@ -329,10 +354,15 @@ mod tests {
             path_for(dir, "https://image.tmdb.org/t/p/w342/abd.jpg")
         );
         assert_eq!(
-            path_for(dir, "https://example.com/poster?size=big")
-                .extension()
-                .and_then(|e| e.to_str()),
-            Some("img")
+            path_for(dir, "https://example.com/poster?size=big").extension(),
+            None
+        );
+        // Wikipedia's poster links end in a query with dots in it.
+        let wiki = "https://upload.wikimedia.org/wikipedia/commons/8/8f/Sintel_poster.jpg\
+                    ?utm_source=en.wikipedia.org&utm_campaign=api";
+        assert_eq!(
+            path_for(dir, wiki).extension().and_then(|e| e.to_str()),
+            Some("jpg")
         );
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
     }

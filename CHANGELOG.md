@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Fixed
 
 - **One slow peer holding up the start of a video.** Each piece came from a
@@ -21,7 +23,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   256 MB.
 - **Sound skipping back during playback** when the app stalled for a moment.
   The audio buffer is now 0.5 s instead of 0.2 s.
-
+- **Library posters that never showed.** Posters found on Wikipedia have links
+  ending in `?utm_source=en.wikipedia.org…`, so the cache took `org…` for the
+  file type and saved them as `.img`, which the image loader refuses. The
+  file type now comes from the link's path, and old `.img` files are cleared
+  so they download again.
+- **Subtitles in the wrong language.** Subtitle files shipped in a torrent went
+  to the player in the torrent's order, so the first one (German, for Sintel)
+  turned on. They now go in the order of your subtitle languages.
+- **"TMDB Synced" in the status bar with no TMDB key.** It now says
+  "Add-on Metadata" when there is no key.
+- **A lowercase "this film" heading** above a film's streams. It now reads
+  "Streams".
 - **Full screen: other seasons missing from the episode list.** The player's
   episode menu only listed what the playing torrent held, so a one-season
   torrent showed no other season. It now lists every episode of the title, as
@@ -582,7 +595,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.3.0...v0.4.0

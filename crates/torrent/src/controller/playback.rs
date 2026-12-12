@@ -265,19 +265,23 @@ impl Controller {
     }
 
     /// Where mpv reads the subtitle files shipped with `file_id`: from disk once
-    /// they started arriving, else through the stream server.
+    /// they started arriving, else through the stream server. Files in the
+    /// viewer's `languages` come first, as mpv turns on the first one.
     fn subtitle_urls(
         &self,
         loaded: &super::Loaded,
         stats: &crate::engine::TransferStats,
         file_id: usize,
+        languages: &str,
     ) -> Vec<String> {
         let torrent_id = loaded.handle.id();
         loaded
             .subtitles
             .get(&file_id)
             .map(|subs| {
-                subs.iter()
+                let mut subs: Vec<_> = subs.iter().collect();
+                subs.sort_by_key(|s| crate::subtitles::bundled_rank(&s.path, languages));
+                subs.into_iter()
                     .map(|s| {
                         let sub_done = stats.file_progress.get(s.file_id).copied().unwrap_or(0);
                         if sub_done > 0
@@ -883,7 +887,8 @@ impl Controller {
             || stream_server::url(self.stream_addr, torrent_id, file_id, &video.path),
             |p| p.to_string_lossy().into_owned(),
         );
-        let subtitle_urls = self.subtitle_urls(loaded, &stats, file_id);
+        let (subtitles, audio) = self.languages_for(self.library.title_of(show));
+        let subtitle_urls = self.subtitle_urls(loaded, &stats, file_id, &subtitles);
         let name = self
             .display_name(show)
             .context("show is not in the library")?;
@@ -904,7 +909,6 @@ impl Controller {
         };
         self.start_measurement(show, file_id, record, start);
 
-        let (subtitles, audio) = self.languages_for(self.library.title_of(show));
         self.apply_subtitle_style();
         self.apply_video_settings();
         if let Some(player) = &self.player {

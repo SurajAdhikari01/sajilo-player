@@ -1998,8 +1998,10 @@ impl SajiloApp {
                 ui.add_space(20.0);
                 let right = if snap.settings.offline_mode || snap.auto_offline {
                     "Offline Mode · Local Files"
-                } else {
+                } else if torrent::metadata::tmdb_key(&snap.settings.tmdb_api_key).is_some() {
                     "TMDB Synced · Direct Play Ready"
+                } else {
+                    "Add-on Metadata · Direct Play Ready"
                 };
                 ui.label(RichText::new(right).size(12.0).color(MUTED));
             });

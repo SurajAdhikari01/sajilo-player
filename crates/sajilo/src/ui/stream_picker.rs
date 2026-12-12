@@ -596,10 +596,10 @@ fn row(
     }
 }
 
-/// `4:2` → `S04E02`; a film's key reads as "this film".
+/// `4:2` → `S04E02`; a film has no episode, so its heading reads "Streams".
 pub fn episode_label(video_key: &str) -> String {
     torrent::library::parse_episode_key(video_key).map_or_else(
-        || "this film".to_owned(),
+        || "Streams".to_owned(),
         |(season, episode)| format!("S{season:02}E{episode:02}"),
     )
 }
