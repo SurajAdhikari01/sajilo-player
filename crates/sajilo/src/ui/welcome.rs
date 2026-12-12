@@ -1,266 +1,335 @@
-//! First-run 3-step Welcome Wizard for new users without configured sources.
+//! First run: one page, two questions (subtitle language, where videos come
+//! from). Quality and disk space start on sensible defaults and live in
+//! Settings.
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use torrent::controller::{Command, Snapshot};
 use torrent::iptv::IptvSource;
+use torrent::local::{Folder, FolderKind};
 use torrent::planner::{DEFAULT_PROFILE, QualityProfile};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{ACCENT, GOOD, MUTED, SURFACE};
+use super::theme::{self, ACCENT, GOOD, MUTED, SURFACE, TEXT};
 
-const SURFACE_LIGHT: Color32 = Color32::from_rgb(30, 32, 42);
-const CORNER: f32 = 12.0;
+/// Disk space for streamed episodes until the viewer picks otherwise.
+const DEFAULT_CACHE_GB: u32 = 20;
 
-/// Persistent UI state for the 3-step onboarding wizard.
+/// The languages offered as one-click choices, with the codes stored in
+/// `subtitle_languages`.
+const LANGUAGES: [(&str, &str); 10] = [
+    ("English", "en,eng,english"),
+    ("Nepali", "ne,nep,nepali"),
+    ("Hindi", "hi,hin,hindi"),
+    ("Spanish", "es,spa,spanish"),
+    ("French", "fr,fre,fra,french"),
+    ("German", "de,ger,deu,german"),
+    ("Portuguese", "pt,por,portuguese"),
+    ("Arabic", "ar,ara,arabic"),
+    ("Japanese", "ja,jpn,japanese"),
+    ("Korean", "ko,kor,korean"),
+];
+
+/// Where videos can come from, one card each.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Stremio,
+    AddonLink,
+    Folder,
+    LiveTv,
+}
+
+/// What the first-run page remembers while it is open.
 pub struct WelcomeState {
-    pub step: usize,
-    pub addon_url: String,
-    pub addon_local: bool,
-    pub iptv_enabled: bool,
-    pub tv_country: Option<String>,
-    pub imported_indexers: Vec<torrent::indexer::Indexer>,
-    pub import_message: Option<String>,
-    pub quality_choice: usize,
-    pub cache_limit_gb: u32,
+    /// Set once the page has shown, so adding a source doesn't close it.
+    pub showing: bool,
     pub completed: bool,
+    /// Index into [`LANGUAGES`], or `None` for no subtitles.
+    language: Option<usize>,
+    open: Option<Source>,
+    addon_url: String,
+    iptv_enabled: bool,
+    tv_country: Option<String>,
 }
 
 impl Default for WelcomeState {
     fn default() -> Self {
         Self {
-            step: 0,
+            showing: false,
+            completed: false,
+            language: Some(0),
+            open: None,
             addon_url: String::new(),
-            addon_local: false,
             iptv_enabled: false,
             tv_country: None,
-            imported_indexers: Vec::new(),
-            import_message: None,
-            quality_choice: 0,
-            cache_limit_gb: 20,
-            completed: false,
         }
     }
 }
 
-/// Renders the skippable 3-step onboarding flow.
+/// Draws the first-run page.
 pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let width = (ui.available_width() - 64.0).clamp(360.0, 680.0);
+    state.showing = true;
+    let width = (ui.available_width() - 64.0).clamp(360.0, 620.0);
     let indent = ((ui.available_width() - width) / 2.0).max(24.0);
 
-    ui.add_space(36.0);
+    ui.add_space(48.0);
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if super::theme::Btn::new("Skip setup", super::theme::Kind::Quiet).size(super::theme::Size::Small).show(ui).clicked() {
-                        state.completed = true;
-                        let mut settings = (*snap.settings).clone();
-                        settings.onboarding_done = true;
-                        actions.push(Action::UpdateSettings(settings));
-                    }
-                });
-            });
+            ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong().color(TEXT));
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Set up where your shows come from, your preferred quality, and how much disk space to use.")
-                    .size(14.0)
+                RichText::new("Two quick questions, then you're watching.")
+                    .size(15.0)
                     .color(MUTED),
             );
-            ui.add_space(18.0);
+            ui.add_space(28.0);
 
-            // Step indicator pills.
+            question(ui, "1", "Subtitles in");
+            ui.add_space(10.0);
+            languages(ui, state);
+            ui.add_space(30.0);
+
+            question(ui, "2", "Where do your films and shows come from?");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Pick any. You can add more later in Settings → Sources.")
+                    .size(13.0)
+                    .color(MUTED),
+            );
+            ui.add_space(12.0);
+            sources(ui, state, snap, actions);
+            ui.add_space(28.0);
+
             ui.horizontal(|ui| {
-                for (idx, label) in ["1. Sources", "2. Quality", "3. Storage"].iter().enumerate() {
-                    let active = state.step == idx;
-                    let fill = if active { ACCENT } else { SURFACE_LIGHT };
-                    let text_color = if active { Color32::WHITE } else { MUTED };
-                    egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(14.0)
-                        .inner_margin(vec2(12.0, 6.0))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(*label).size(12.5).color(text_color).strong());
-                        });
-                    ui.add_space(8.0);
-                }
-            });
-            ui.add_space(18.0);
-
-            egui::Frame::new()
-                .fill(SURFACE)
-                .corner_radius(CORNER)
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
-                .inner_margin(24.0)
-                .show(ui, |ui| match state.step {
-                    0 => step_sources(ui, state, snap, actions),
-                    1 => step_quality(ui, state),
-                    _ => step_storage(ui, state),
-                });
-
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                if state.step > 0 && super::theme::Btn::new("Back", super::theme::Kind::Secondary).size(super::theme::Size::Large).show(ui).clicked() {
-                    state.step -= 1;
-                }
+                let connected = connected_count(state, snap);
+                let note = if connected == 0 {
+                    "Nothing added yet: you can still browse, and add a source when you want to watch."
+                        .to_owned()
+                } else {
+                    String::new()
+                };
+                ui.label(RichText::new(note).size(12.5).color(MUTED));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if state.step < 2 {
-                        if super::theme::primary_button(ui, "Next").clicked() {
-                            state.step += 1;
-                        }
-                    } else if super::theme::primary_button(ui, "Finish setup").clicked() {
-                        finish_wizard(state, snap, actions);
+                    if theme::primary_button(ui, "Start watching").clicked() {
+                        finish(state, snap, actions);
                     }
                 });
             });
+            ui.add_space(48.0);
         });
     });
 }
 
-fn step_sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
-    ui.label(
-        RichText::new("Where should Sajilo look for movies, shows, or channels?")
-            .size(16.0)
-            .strong(),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(
-            "Pick one or more below—you can always change or add more later in Settings.",
-        )
-        .size(13.0)
-        .color(MUTED),
-    );
-    ui.add_space(14.0);
+/// A numbered question heading.
+fn question(ui: &mut Ui, number: &str, text: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 12.0, ACCENT);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            number,
+            egui::FontId::proportional(13.0),
+            Color32::WHITE,
+        );
+        ui.add_space(4.0);
+        ui.label(RichText::new(text).size(17.0).strong().color(TEXT));
+    });
+}
 
-    // 1. Stremio Add-on URL
-    ui.label(RichText::new("Stremio add-on URL").size(13.5).strong());
-    ui.add_space(4.0);
+fn languages(ui: &mut Ui, state: &mut WelcomeState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (i, (name, _)) in LANGUAGES.iter().enumerate() {
+            if theme::pill(ui, name, state.language == Some(i)).clicked() {
+                state.language = Some(i);
+            }
+        }
+        if theme::pill(ui, "No subtitles", state.language.is_none()).clicked() {
+            state.language = None;
+        }
+    });
+}
+
+fn sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let addons = snap.addons.installed.len();
+    let folders = snap.settings.folders.len();
+    let cards = [
+        (
+            Source::Stremio,
+            Icon::Download,
+            "I use Stremio",
+            "Bring over your add-ons, library and where you left off.",
+            (addons > 0).then(|| plural(addons, "add-on")),
+        ),
+        (
+            Source::AddonLink,
+            Icon::Plus,
+            "I have an add-on link",
+            "Paste a link that ends in manifest.json.",
+            None,
+        ),
+        (
+            Source::Folder,
+            Icon::FolderOpen,
+            "Videos on this computer",
+            "Pick a folder; Sajilo finds the films and shows inside.",
+            (folders > 0).then(|| plural(folders, "folder")),
+        ),
+        (
+            Source::LiveTv,
+            Icon::Tv,
+            "Free live TV",
+            "Thousands of public channels from around the world.",
+            state.iptv_enabled.then(|| "On".to_owned()),
+        ),
+    ];
+    for (source, icon, title, line, done) in cards {
+        let open = state.open == Some(source);
+        if card(ui, icon, title, line, done.as_deref(), open) {
+            state.open = if open { None } else { Some(source) };
+        }
+        if open {
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 50,
+                    right: 16,
+                    top: 4,
+                    bottom: 14,
+                })
+                .show(ui, |ui| match source {
+                    Source::Stremio => super::settings::stremio_import_block(ui, snap, actions),
+                    Source::AddonLink => addon_link(ui, state, snap, actions),
+                    Source::Folder => folder(ui, actions),
+                    Source::LiveTv => live_tv(ui, state),
+                });
+        }
+        ui.add_space(8.0);
+    }
+}
+
+/// One source card; true when clicked.
+fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, open: bool) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 62.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let stroke = if open || response.hovered() {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        Stroke::new(1.0, theme::BORDER)
+    };
+    painter.rect(rect, 12, SURFACE, stroke, egui::StrokeKind::Inside);
+    let mid = rect.center().y;
+    painter.text(
+        egui::pos2(rect.left() + 18.0, mid),
+        egui::Align2::LEFT_CENTER,
+        icons::icon(icon),
+        egui::FontId::proportional(18.0),
+        ACCENT,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 50.0, mid - 10.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(15.0),
+        TEXT,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 50.0, mid + 11.0),
+        egui::Align2::LEFT_CENTER,
+        line,
+        egui::FontId::proportional(12.5),
+        MUTED,
+    );
+    let right = egui::pos2(rect.right() - 18.0, mid);
+    if let Some(done) = done {
+        painter.text(
+            right,
+            egui::Align2::RIGHT_CENTER,
+            format!("{}  {done}", icons::icon(Icon::Check)),
+            egui::FontId::proportional(13.0),
+            GOOD,
+        );
+    } else {
+        painter.text(
+            right,
+            egui::Align2::RIGHT_CENTER,
+            icons::icon(if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            }),
+            egui::FontId::proportional(15.0),
+            MUTED,
+        );
+    }
+    response.clicked()
+}
+
+fn addon_link(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.add(
             TextEdit::singleline(&mut state.addon_url)
-                .hint_text("https://.../manifest.json")
-                .desired_width((ui.available_width() - 100.0).max(180.0)),
+                .hint_text("https://…/manifest.json")
+                .desired_width((ui.available_width() - 80.0).max(160.0)),
         );
-        let can_install = !state.addon_url.trim().is_empty() && snap.addons.busy.is_empty();
-        if ui
-            .add_enabled(can_install, egui::Button::new("Add"))
-            .clicked()
-        {
+        let busy = !snap.addons.busy.is_empty();
+        let can_add = !state.addon_url.trim().is_empty() && !busy;
+        let label = if busy { "Adding…" } else { "Add" };
+        if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
             actions.push(Action::Send(Command::InstallAddon {
                 url: state.addon_url.trim().to_owned(),
-                allow_local: state.addon_local,
+                allow_local: false,
             }));
             state.addon_url.clear();
         }
     });
-    if !snap.addons.installed.is_empty() {
-        ui.add_space(4.0);
+    for addon in &snap.addons.installed {
         ui.label(
-            RichText::new(format!("{} add-on(s) added.", snap.addons.installed.len()))
+            RichText::new(format!("{}  {}", icons::icon(Icon::Check), addon.name))
                 .size(12.5)
                 .color(GOOD),
         );
     }
+}
 
-    ui.add_space(14.0);
-    ui.separator();
-    ui.add_space(12.0);
-    super::settings::stremio_import_block(ui, snap, actions);
-
-    ui.add_space(14.0);
-    ui.separator();
-    ui.add_space(12.0);
-
-    // 2. JSON indexer template import
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new("Import a JSON indexer template")
-                    .size(13.5)
-                    .strong(),
-            );
-            ui.label(
-                RichText::new("Load a shared .json search template file from your computer.")
-                    .size(12.5)
-                    .color(MUTED),
-            );
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .button(icons::with_label(Icon::Upload, "Import .json…"))
-                .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("JSON template", &["json"])
-                    .pick_file()
-            {
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => match torrent::indexer::template::import(&text) {
-                        Ok(indexers) => {
-                            let count = indexers.len();
-                            state.imported_indexers.extend(indexers);
-                            state.import_message =
-                                Some(format!("Ready to add {count} indexer(s)."));
-                        }
-                        Err(e) => {
-                            state.import_message = Some(format!("Could not read template: {e}"));
-                        }
-                    },
-                    Err(e) => {
-                        state.import_message = Some(format!("Could not open file: {e}"));
-                    }
-                }
-            }
-        });
-    });
-    if let Some(msg) = &state.import_message {
-        ui.add_space(4.0);
-        ui.label(RichText::new(msg).size(12.5).color(MUTED));
+fn folder(ui: &mut Ui, actions: &mut Vec<Action>) {
+    let pick = theme::Btn::new(
+        &icons::with_label(Icon::FolderOpen, "Choose a folder…"),
+        theme::Kind::Secondary,
+    )
+    .size(theme::Size::Small)
+    .show(ui);
+    if pick.clicked()
+        && let Some(path) = rfd::FileDialog::new().pick_folder()
+    {
+        actions.push(Action::Send(Command::AddFolder(Folder {
+            path,
+            kind: FolderKind::Mixed,
+        })));
+        actions.push(Action::Send(Command::ScanFolders));
     }
+}
 
-    ui.add_space(14.0);
-    ui.separator();
-    ui.add_space(12.0);
-
-    // 3. iptv-org Live TV
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new("Free Live TV (iptv-org directory)")
-                    .size(13.5)
-                    .strong(),
-            );
-            ui.label(
-                RichText::new("Browse thousands of free public TV channels worldwide.")
-                    .size(12.5)
-                    .color(MUTED),
-            );
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if state.iptv_enabled {
-                "Enabled ✓"
-            } else {
-                "Enable Live TV"
-            };
-            if super::theme::pill(ui, label, state.iptv_enabled).clicked() {
-                state.iptv_enabled = !state.iptv_enabled;
-            }
-        });
+fn live_tv(ui: &mut Ui, state: &mut WelcomeState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        let label = if state.iptv_enabled { "On" } else { "Turn on" };
+        if theme::pill(ui, label, state.iptv_enabled).clicked() {
+            state.iptv_enabled = !state.iptv_enabled;
+        }
     });
     if state.iptv_enabled {
-        ui.add_space(10.0);
+        ui.add_space(8.0);
+        ui.label(RichText::new("Channels from").size(12.5).color(MUTED));
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Your region (for Live TV):")
-                    .size(12.5)
-                    .color(MUTED),
-            );
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for (code, label) in [
-                (None, "All"),
+                (None, "Everywhere"),
                 (Some("NP"), "Nepal"),
                 (Some("US"), "US"),
                 (Some("GB"), "UK"),
@@ -269,7 +338,7 @@ fn step_sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions:
                 (Some("AU"), "Australia"),
             ] {
                 let selected = state.tv_country.as_deref() == code;
-                if super::theme::pill(ui, label, selected).clicked() {
+                if theme::pill(ui, label, selected).clicked() {
                     state.tv_country = code.map(str::to_owned);
                 }
             }
@@ -277,112 +346,31 @@ fn step_sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions:
     }
 }
 
-fn step_quality(ui: &mut Ui, state: &mut WelcomeState) {
-    ui.label(
-        RichText::new("Pick your default streaming quality")
-            .size(16.0)
-            .strong(),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new("Sajilo picks the best match automatically. You can always pick another version on any title.")
-            .size(13.0)
-            .color(MUTED),
-    );
-    ui.add_space(14.0);
-
-    let presets = [
-        (
-            "Balanced 1080p (Recommended)",
-            "Sharp HD playback with reasonable file sizes and fast startup.",
-        ),
-        (
-            "Best 4K HDR",
-            "Prefers 2160p, HDR, and surround audio for large displays.",
-        ),
-        (
-            "Data Saver 720p",
-            "Compact files that start quickly and save bandwidth and storage.",
-        ),
-    ];
-    for (idx, (title, desc)) in presets.iter().enumerate() {
-        let selected = state.quality_choice == idx;
-        let fill = if selected {
-            Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 34)
-        } else {
-            SURFACE_LIGHT
-        };
-        let stroke = if selected {
-            Stroke::new(1.5, ACCENT)
-        } else {
-            Stroke::new(1.0, Color32::from_white_alpha(18))
-        };
-        let resp = egui::Frame::new()
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(10.0)
-            .inner_margin(14.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(*title).size(14.5).strong());
-                ui.add_space(2.0);
-                ui.label(RichText::new(*desc).size(12.5).color(MUTED));
-            })
-            .response
-            .interact(egui::Sense::click());
-        if resp.clicked() {
-            state.quality_choice = idx;
-        }
-        ui.add_space(8.0);
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
     }
 }
 
-fn step_storage(ui: &mut Ui, state: &mut WelcomeState) {
-    ui.label(
-        RichText::new("How much disk space can Sajilo use for cached streams?")
-            .size(16.0)
-            .strong(),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new("Older watched files are cleaned up automatically once this limit is reached. Saved offline titles are kept.")
-            .size(13.0)
-            .color(MUTED),
-    );
-    ui.add_space(16.0);
-
-    ui.horizontal(|ui| {
-        for (gb, label) in [
-            (10, "10 GB"),
-            (20, "20 GB (Recommended)"),
-            (50, "50 GB"),
-            (0, "Unlimited"),
-        ] {
-            if super::theme::pill(ui, label, state.cache_limit_gb == gb).clicked() {
-                state.cache_limit_gb = gb;
-            }
-            ui.add_space(6.0);
-        }
-    });
+fn connected_count(state: &WelcomeState, snap: &Snapshot) -> usize {
+    snap.addons.installed.len()
+        + snap.settings.folders.len()
+        + snap.settings.indexers.len()
+        + usize::from(state.iptv_enabled)
 }
 
-fn finish_wizard(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
+fn finish(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) {
     state.completed = true;
     let mut settings = (*snap.settings).clone();
     settings.onboarding_done = true;
-    settings.cache_limit_gb = state.cache_limit_gb;
+    settings.cache_limit_gb = DEFAULT_CACHE_GB;
     settings.tv_country.clone_from(&state.tv_country);
-
-    for idx in &state.imported_indexers {
-        if !settings
-            .indexers
-            .iter()
-            .any(|existing| existing.endpoint() == idx.endpoint())
-        {
-            settings.indexers.push(idx.clone());
-        }
-    }
-
+    settings.subtitle_languages = state
+        .language
+        .and_then(|i| LANGUAGES.get(i))
+        .map_or_else(String::new, |(_, codes)| (*codes).to_owned());
     if state.iptv_enabled
         && !settings
             .iptv_sources
@@ -391,8 +379,7 @@ fn finish_wizard(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Ac
     {
         settings.iptv_sources.push(IptvSource::IptvOrg);
     }
-
-    let profile = preset_profile(state.quality_choice);
+    let profile = balanced_profile();
     if let Some(existing) = settings
         .profiles
         .iter_mut()
@@ -402,7 +389,6 @@ fn finish_wizard(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Ac
     } else {
         settings.profiles.insert(0, profile);
     }
-
     actions.push(Action::UpdateSettings(settings));
     if state.iptv_enabled {
         actions.push(Action::Send(Command::LoadIptv { refresh: false }));
@@ -410,31 +396,34 @@ fn finish_wizard(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Ac
     actions.push(Action::Send(Command::LoadDiscover));
 }
 
-fn preset_profile(choice: usize) -> QualityProfile {
-    match choice {
-        1 => QualityProfile {
-            id: DEFAULT_PROFILE.to_owned(),
-            name: "Best 4K HDR".to_owned(),
-            resolutions: ["2160p", "1080p", "720p"].map(str::to_owned).to_vec(),
-            prefer_words: "HDR, DV, Atmos, x265".to_owned(),
-            reject_words: "CAM, TS, HDCAM".to_owned(),
-            ..QualityProfile::default()
-        },
-        2 => QualityProfile {
-            id: DEFAULT_PROFILE.to_owned(),
-            name: "Data Saver 720p".to_owned(),
-            resolutions: ["720p", "480p", "1080p"].map(str::to_owned).to_vec(),
-            max_size_mb: 2_500,
-            reject_words: "CAM, TS, HDCAM, REMUX".to_owned(),
-            ..QualityProfile::default()
-        },
-        _ => QualityProfile {
-            id: DEFAULT_PROFILE.to_owned(),
-            name: "Balanced 1080p".to_owned(),
-            resolutions: ["1080p", "720p", "2160p"].map(str::to_owned).to_vec(),
-            max_size_mb: 8_000,
-            reject_words: "CAM, TS, HDCAM".to_owned(),
-            ..QualityProfile::default()
-        },
+/// 1080p first, capped at 8 GB, no cam rips: right for most screens and links.
+fn balanced_profile() -> QualityProfile {
+    QualityProfile {
+        id: DEFAULT_PROFILE.to_owned(),
+        name: "Balanced 1080p".to_owned(),
+        resolutions: ["1080p", "720p", "2160p"].map(str::to_owned).to_vec(),
+        max_size_mb: 8_000,
+        reject_words: "CAM, TS, HDCAM".to_owned(),
+        ..QualityProfile::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LANGUAGES, plural};
+
+    #[test]
+    fn every_language_lists_its_two_letter_code_first() {
+        for (name, codes) in LANGUAGES {
+            let first = codes.split(',').next().unwrap_or_default();
+            assert_eq!(first.len(), 2, "{name}");
+            assert!(codes.contains(&name.to_lowercase()), "{name}");
+        }
+    }
+
+    #[test]
+    fn counts_read_naturally() {
+        assert_eq!(plural(1, "folder"), "1 folder");
+        assert_eq!(plural(3, "add-on"), "3 add-ons");
     }
 }

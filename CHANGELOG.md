@@ -20,6 +20,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Settings in the main search.** ⌘K now lists matching settings above
   titles; choosing one opens Settings with that search.
 
+- **A shorter first run.** One page, two questions: your subtitle language,
+  and where your films and shows come from (Stremio, an add-on link, a
+  folder on this computer, or free live TV). Quality starts on Balanced
+  1080p and disk space on 20 GB; both are in Settings.
+- **Hover cards and the launch screen** wrap descriptions at whole words.
+
 ### Removed
 
 - The "Preview on hover" switch, which did nothing.

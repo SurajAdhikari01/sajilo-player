@@ -3482,12 +3482,15 @@ impl SajiloApp {
                     let no_sources = snap.settings.indexers.is_empty()
                         && snap.settings.iptv_sources.is_empty()
                         && snap.addons.installed.is_empty();
+                    // Once shown, it stays until finished, even as sources are added.
                     if !self.welcome.completed
                         && !snap.settings.onboarding_done
-                        && no_sources
-                        && snap.titles.is_empty()
-                        && snap.shows.is_empty()
                         && self.screen == Screen::Home
+                        && (self.welcome.showing
+                            || (no_sources
+                                && snap.settings.folders.is_empty()
+                                && snap.titles.is_empty()
+                                && snap.shows.is_empty()))
                     {
                         ScrollArea::vertical()
                             .id_salt("welcome_scroll")
