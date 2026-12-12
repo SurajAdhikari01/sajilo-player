@@ -35,6 +35,11 @@ pub enum PlayerAction {
     NextEpisode,
     /// Play another episode of the series, by file id.
     PlayEpisode(usize),
+    /// Find streams for an episode the playing torrent doesn't hold, and play it.
+    FindEpisode {
+        season: u32,
+        episode: u32,
+    },
     /// Change how the picture fills the player.
     SetFit(torrent::library::VideoFit),
     /// Leave the video page (or full screen) while it keeps playing.
@@ -137,11 +142,15 @@ pub struct VideoFrame<'a> {
 }
 
 /// One episode in the player's episode list.
+/// The `file_id` of a listed episode that no file of the torrent holds.
+pub const NOT_HELD: usize = usize::MAX;
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts about one row of the list"
 )]
 pub struct DrawerEpisode {
+    /// [`NOT_HELD`] for an episode the playing torrent doesn't have.
     pub file_id: usize,
     /// `S01E02`.
     pub label: String,
@@ -1682,7 +1691,14 @@ fn episode_list(
     for episode in episodes.iter().filter(|e| e.season == season) {
         let row = episode_row(ui, episode, next == Some(episode.file_id));
         if !episode.playing && row.clicked() {
-            actions.push(PlayerAction::PlayEpisode(episode.file_id));
+            if episode.file_id != NOT_HELD {
+                actions.push(PlayerAction::PlayEpisode(episode.file_id));
+            } else if let (Some(season), Some(number)) = (episode.season, episode.episode) {
+                actions.push(PlayerAction::FindEpisode {
+                    season,
+                    episode: number,
+                });
+            }
             ui.close();
         }
     }

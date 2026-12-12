@@ -1046,6 +1046,24 @@ impl SajiloApp {
             Action::Video(PlayerAction::MakeSubtitles(output)) => {
                 self.send(Command::MakeSubtitles(output));
             }
+            Action::Video(PlayerAction::FindEpisode { season, episode }) => {
+                let title = snap.detail.title.as_ref().filter(|t| {
+                    snap.now_playing.as_ref().is_some_and(|(show, _)| {
+                        snap.shows
+                            .iter()
+                            .any(|s| &s.id == show && s.title_id.as_ref() == Some(&t.id))
+                    })
+                });
+                if let Some(title) = title {
+                    self.send(Command::FindStreams(Box::new(
+                        torrent::controller::StreamRequest {
+                            title: title.clone(),
+                            video_key: torrent::library::episode_key(season, episode),
+                            auto_play: true,
+                        },
+                    )));
+                }
+            }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {
                 if let Some((show, _)) = &snap.now_playing {
                     self.send(Command::Play {
@@ -3940,7 +3958,9 @@ fn playing_title_id(snap: &Snapshot) -> Option<String> {
         .map(|(title, _)| title.clone())
 }
 
-/// The playing series' episodes, for the player's episode list.
+/// The playing series' episodes, for the player's episode list. A stream
+/// torrent may hold one season or one episode, so the title's other episodes
+/// are listed too; choosing one of those finds streams for it.
 fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
     let Some((show_id, file_id)) = &snap.now_playing else {
         return Vec::new();
@@ -3948,7 +3968,8 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
     let Some(show) = snap.shows.iter().find(|s| &s.id == show_id) else {
         return Vec::new();
     };
-    show.episodes
+    let mut episodes: Vec<player_view::DrawerEpisode> = show
+        .episodes
         .iter()
         .map(|e| player_view::DrawerEpisode {
             file_id: e.file_id,
@@ -3968,7 +3989,41 @@ fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
             deleted: e.deleted,
             duration: e.duration_secs,
         })
-        .collect()
+        .collect();
+    let metadata = snap
+        .detail
+        .title
+        .as_ref()
+        .filter(|t| show.title_id.as_ref() == Some(&t.id))
+        .and_then(|t| t.metadata.as_ref());
+    if let Some(meta) = metadata
+        && !episodes.is_empty()
+    {
+        for episode in &meta.episodes {
+            let held = episodes
+                .iter()
+                .any(|e| e.season == Some(episode.season) && e.episode == Some(episode.episode));
+            if held {
+                continue;
+            }
+            episodes.push(player_view::DrawerEpisode {
+                file_id: player_view::NOT_HELD,
+                label: format!("S{:02}E{:02}", episode.season, episode.episode),
+                title: Some(episode.name.clone()),
+                watched: false,
+                playing: false,
+                ready: false,
+                season: Some(episode.season),
+                episode: Some(episode.episode),
+                progress: 0.0,
+                downloaded: 0.0,
+                deleted: false,
+                duration: 0.0,
+            });
+        }
+        episodes.sort_by_key(|e| (e.season, e.episode));
+    }
+    episodes
 }
 
 /// The window's smallest size normally, as `main.rs` sets it.
