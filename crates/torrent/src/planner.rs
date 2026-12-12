@@ -1208,6 +1208,39 @@ pub fn next_needs_warming(position: f64, duration: f64, next_run: u64, next_len:
     next_run < want.min(next_len)
 }
 
+/// Seconds of video the player's stream queues ahead of its read position.
+pub const READAHEAD_SECS: f64 = 30.0;
+
+/// The least the player's stream queues ahead: librqbit's own default.
+pub const READAHEAD_MIN: u64 = 32 * 1024 * 1024;
+
+/// The most the player's stream queues ahead, for high-bitrate files.
+pub const READAHEAD_MAX: u64 = 256 * 1024 * 1024;
+
+/// How many bytes the player's stream of a `file_len` byte video queues ahead.
+///
+/// About [`READAHEAD_SECS`] of video at its estimated bitrate, kept between
+/// [`READAHEAD_MIN`] and [`READAHEAD_MAX`].
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an estimated byte count, well inside u64"
+)]
+pub fn play_readahead(file_len: u64) -> u64 {
+    let want = (estimated_bitrate_bps(file_len, None) * READAHEAD_SECS) as u64;
+    want.clamp(READAHEAD_MIN, READAHEAD_MAX)
+}
+
+/// How many bytes a background read of `range_len` bytes queues ahead.
+///
+/// Only the range itself, up to [`READAHEAD_MIN`], so priming reads don't
+/// queue pieces past what they fetch and compete with the play head.
+#[must_use]
+pub fn range_readahead(range_len: u64) -> u64 {
+    range_len.clamp(1, READAHEAD_MIN)
+}
+
 /// Maximum number of ranked candidates raced in parallel on click-to-play.
 pub const MAX_RACE_CANDIDATES: usize = 3;
 
@@ -2533,6 +2566,20 @@ mod tests {
         assert!(!next_needs_warming(2400.0, 0.0, 0, len), "length unknown");
         // A tiny file only needs itself.
         assert!(!next_needs_warming(2400.0, 2700.0, 1000, 1000));
+    }
+
+    #[test]
+    fn the_play_head_reads_ahead_by_bitrate_and_background_reads_by_range() {
+        const MIB: u64 = 1024 * 1024;
+        // 1.35 GB over 45 minutes is 15 MB for 30 s: the floor.
+        assert_eq!(play_readahead(1_350_000_000), READAHEAD_MIN);
+        // 13.5 GB: 150 MB.
+        assert_eq!(play_readahead(13_500_000_000), 150_000_000);
+        assert_eq!(play_readahead(60_000_000_000), READAHEAD_MAX);
+        assert_eq!(play_readahead(0), READAHEAD_MIN);
+        assert_eq!(range_readahead(2 * MIB), 2 * MIB);
+        assert_eq!(range_readahead(500 * MIB), READAHEAD_MIN);
+        assert_eq!(range_readahead(0), 1);
     }
 
     #[test]

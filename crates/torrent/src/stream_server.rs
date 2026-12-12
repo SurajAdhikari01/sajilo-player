@@ -286,7 +286,7 @@ async fn rar_set(engine: &Engine, handle: &TorrentHandle, first: usize) -> anyho
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 engine
-                    .stream(&handle, file_id)
+                    .stream_range(&handle, file_id, rar::HEAD_BYTES)
                     .await?
                     .take(rar::HEAD_BYTES)
                     .read_to_end(&mut head)

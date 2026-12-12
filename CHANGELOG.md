@@ -7,6 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **One slow peer holding up the start of a video.** Each piece came from a
+  single peer, so the first frame waited on whichever peer got it. Now up to
+  two more peers help with the pieces the player needs next. Sajilo builds a
+  patched copy of its torrent engine (librqbit) for this, with fixes still
+  waiting upstream.
+- **Streams that could stop the download.** An open stream no longer holds one
+  of the engine's few slots for writing data.
+
 - **Full screen: other seasons missing from the episode list.** The player's
   episode menu only listed what the playing torrent held, so a one-season
   torrent showed no other season. It now lists every episode of the title, as
@@ -57,6 +65,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Read-ahead sized by the video.** The player's stream fetches about 30 s
+  ahead at the file's bitrate (32–256 MiB), so high-bitrate files keep a
+  longer buffer. Background reads only fetch the part they need.
 - **Faster sources win the start-up race.** A source now counts as ready only
   when it holds the opening of the video without gaps, so one with scattered
   pieces can't win and then stall at once. Once a source is ready, the others

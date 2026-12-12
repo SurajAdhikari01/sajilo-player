@@ -278,20 +278,18 @@ impl tokio::io::AsyncSeek for EngineStream {
     }
 }
 
-/// Opens a counted stream of `file_id`, logging when librqbit made it wait.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the stream is moved into the returned value"
-)]
+/// Opens a counted stream of `file_id` that queues `readahead` bytes past its
+/// read position, logging when librqbit made it wait.
 async fn open_stream(
     counters: &Arc<StreamCounters>,
     handle: TorrentHandle,
     file_id: usize,
+    readahead: u64,
 ) -> anyhow::Result<EngineStream> {
     use std::sync::atomic::Ordering;
     let asked = std::time::Instant::now();
     let torrent_id = handle.id();
-    let stream = handle.stream(file_id).await?;
+    let stream = handle.stream_with_readahead(file_id, readahead).await?;
     let len = stream.len();
     let inner: std::pin::Pin<Box<dyn ReadSeek>> = Box::pin(stream);
     let waited = asked.elapsed();
@@ -499,8 +497,9 @@ impl Engine {
         })
     }
 
-    /// Opens a stream of `file_id` that reads it as it downloads. librqbit
-    /// fetches the pieces ahead of the read position first.
+    /// Opens a stream of `file_id` that reads it as it downloads, for playback.
+    /// librqbit fetches the pieces ahead of the read position first, about
+    /// [`planner::READAHEAD_SECS`](crate::planner::READAHEAD_SECS) of video.
     ///
     /// # Errors
     /// Fails when the torrent has no such file or isn't loaded.
@@ -509,7 +508,28 @@ impl Engine {
         handle: &TorrentHandle,
         file_id: usize,
     ) -> anyhow::Result<EngineStream> {
-        open_stream(&self.streams, Arc::clone(handle), file_id).await
+        let len = handle
+            .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let readahead = crate::planner::play_readahead(len);
+        open_stream(&self.streams, Arc::clone(handle), file_id, readahead).await
+    }
+
+    /// Opens a stream of `file_id` to read about `len` bytes, such as a header,
+    /// that queues no more than that ahead.
+    ///
+    /// # Errors
+    /// Fails when the torrent has no such file or isn't loaded.
+    pub async fn stream_range(
+        &self,
+        handle: &TorrentHandle,
+        file_id: usize,
+        len: u64,
+    ) -> anyhow::Result<EngineStream> {
+        let readahead = crate::planner::range_readahead(len);
+        open_stream(&self.streams, Arc::clone(handle), file_id, readahead).await
     }
 
     /// Streams open right now.
@@ -1378,7 +1398,8 @@ async fn read_range(
     range: Range<u64>,
 ) -> anyhow::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-    let mut stream = open_stream(counters, handle, file_id).await?;
+    let readahead = crate::planner::range_readahead(range.end - range.start);
+    let mut stream = open_stream(counters, handle, file_id, readahead).await?;
     stream.seek(std::io::SeekFrom::Start(range.start)).await?;
     let mut left = range.end - range.start;
     let mut buf = vec![0_u8; 256 * 1024];

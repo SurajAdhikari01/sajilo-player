@@ -405,6 +405,22 @@ librqbit 9.1.0 is the latest release. Patch a fork through
 `[patch.crates-io]`, pinned to a commit, and open PRs to `ikatson/rqbit` so the
 fork can go away later.
 
+**Built 2026-12-12, differently.** Open upstream PRs already covered most of
+S11 and S12, so Sajilo vendors librqbit 9.1.0 in `vendor/librqbit` with three
+of them applied (see `vendor/librqbit/SAJILO.md`), patched in through
+`[patch.crates-io]`. No PRs of our own.
+- #777: an open stream holds no blocking permit, which removes 2.1 at the root.
+- #693: `stream_with_readahead`, used for S12 below.
+- #696: up to two other peers help with the first four pieces a stream still
+  needs, once the piece has been in flight as long as that peer's average
+  (at most 1 s). That is S11's "several peers at once", without re-requests
+  per block.
+- Left out: #702 (steal the play-head piece from a slower peer). It competes
+  with #696 in the same code, so only one of them goes in.
+- Bench (public films, 128–256 KiB pieces, one run each): first 2 MiB in
+  3.1–5.8 s, against 3.6–5.5 s before; within noise. These films can't show
+  the gain on 8–16 MiB pieces; `lab/plays.jsonl` from real plays will.
+
 **S11. Time-critical pieces for the play head** (fixes 2.3, the biggest
 structural win)
 - Every piece under an active stream's read position, plus the next N, is
@@ -416,7 +432,11 @@ structural win)
 - Expected effect: the time to first frame stops depending on a single peer.
   On 8–16 MiB pieces that is roughly a 3–5× cut in time to the first piece.
 
-**S12. Read-ahead per stream, and stream priority**
+**S12. Read-ahead per stream, and stream priority** **Done 2026-12-12 (read-ahead).**
+`Engine::stream` (the player) queues `planner::play_readahead`: 30 s at the
+estimated bitrate, 32–256 MiB. Priming reads and RAR header reads queue only
+their own range (`range_readahead`, at most 32 MiB). No priority levels:
+librqbit has none, and the smaller windows keep priming off the play head.
 - `stream_with_opts(file_id, StreamOpts { readahead_bytes, priority })`.
 - The play head uses `readahead = bitrate × 30 s`, clamped to 32–256 MiB.
   Priming streams are `Background` and only get pieces the play head doesn't
