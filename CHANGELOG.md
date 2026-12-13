@@ -34,6 +34,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Shortcuts:** ⌘, (Ctrl , on Windows and Linux) opens Settings; ⌘1–⌘5 switch its tabs.
 - **Mac menu bar:** Sajilo, File, View, Playback, Window and Help menus. Go to any screen, search, add media, go full screen, control playback, check for updates or report a problem from the top of the screen.
 - **Hover cards and the launch screen** wrap descriptions at whole words.
+- **Install without security prompts:** one line in Terminal or PowerShell
+  (`scripts/install.sh`, `scripts/install.ps1`) installs the latest release
+  with no "Keep anyway", "Open Anyway" or SmartScreen step.
+
+### Fixed
+
+- **Stremio import:** an add-on whose manifest has a `null` field (a missing
+  logo or description) no longer stops the whole import with "invalid type:
+  null". Each add-on is read on its own; one Stremio couldn't store is fetched
+  from the add-on itself, and any that still fail are named. Films you marked
+  watched by hand in Stremio come across as watched. All add-on answers now
+  accept `null` anywhere, as Stremio does.
+- **Deleting what's playing:** removing a title or download from the library
+  while it plays in the mini player now stops it; the sound used to go on.
+- **Many seasons:** a show with more seasons than fit beside "Episodes" gets a
+  season picker instead of pills running under "n of m watched".
+- **Notifications** work on macOS: they come from Sajilo (its name and icon,
+  listed under Sajilo in System Settings → Notifications), show while Sajilo
+  is in front too, and are on by default. "Finished downloads" now sends one;
+  it never did. Settings → App has **Send a test notification**.
 
 ### Removed
 

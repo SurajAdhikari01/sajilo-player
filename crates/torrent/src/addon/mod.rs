@@ -18,7 +18,8 @@
 //! by default.
 //!
 //! Parsing is lenient: unknown fields are ignored and missing ones take defaults,
-//! because add-ons in the wild differ in what they fill in.
+//! because add-ons in the wild differ in what they fill in. A `null` counts as
+//! missing (see [`from_json`]), as it does in Stremio's own client.
 
 pub mod client;
 pub mod store;
@@ -425,6 +426,45 @@ impl Manifest {
     }
 }
 
+/// Reads add-on JSON, treating every `null` as if the field were absent.
+///
+/// Add-ons and Stremio's API send `"logo": null`, `"description": null` and
+/// `[..., null]` freely; with `#[serde(default)]` on every type, dropping them
+/// first means one stray `null` no longer rejects the whole answer.
+///
+/// # Errors
+/// Fails when the text isn't JSON or doesn't fit `T` even without its nulls.
+pub fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    let mut value: serde_json::Value = serde_json::from_str(text)?;
+    drop_nulls(&mut value);
+    serde_json::from_value(value)
+}
+
+/// As [`from_json`], for JSON already read into a value.
+///
+/// # Errors
+/// Fails when the value doesn't fit `T` even without its nulls.
+pub fn from_value<T: serde::de::DeserializeOwned>(
+    mut value: serde_json::Value,
+) -> serde_json::Result<T> {
+    drop_nulls(&mut value);
+    serde_json::from_value(value)
+}
+
+fn drop_nulls(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            map.values_mut().for_each(drop_nulls);
+        }
+        serde_json::Value::Array(items) => {
+            items.retain(|v| !v.is_null());
+            items.iter_mut().for_each(drop_nulls);
+        }
+        _ => {}
+    }
+}
+
 /// The manifest URL for what the viewer pasted: `stremio://` becomes `https://`,
 /// and a base URL gets `/manifest.json`.
 ///
@@ -538,6 +578,25 @@ mod tests {
         "behaviorHints": {"configurable": true, "p2p": true},
         "somethingNew": {"ignored": true}
     }"#;
+
+    #[test]
+    fn nulls_anywhere_count_as_missing() -> anyhow::Result<()> {
+        let manifest: Manifest = from_json(
+            r#"{"id": "x", "name": "X", "version": "1", "description": null, "logo": null,
+                "types": ["movie", null], "resources": ["stream", null],
+                "catalogs": [{"type": "movie", "id": "top", "name": null, "extra": null}],
+                "behaviorHints": {"configurable": null}}"#,
+        )?;
+        assert_eq!(manifest.validate(), Ok(()));
+        assert_eq!(manifest.description, "");
+        assert_eq!(manifest.types, vec!["movie"]);
+        assert_eq!(manifest.catalogs[0].name, "");
+        let answer: StreamAnswer = from_json(
+            r#"{"streams": [{"infoHash": "abc", "name": null, "sources": null, "fileIdx": null}]}"#,
+        )?;
+        assert_eq!(answer.streams.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn reads_manifests_with_mixed_resource_entries() -> anyhow::Result<()> {

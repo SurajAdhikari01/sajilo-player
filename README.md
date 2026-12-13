@@ -19,12 +19,26 @@ Linux.
 
 ## Download
 
-Get the latest build from
-[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest).
+The quickest way is one line in Terminal (macOS) or PowerShell (Windows). It
+downloads the latest release and installs it, with no security prompts to
+click through:
+
+```sh
+# macOS
+curl -fsSL https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows
+irm https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.ps1 | iex
+```
+
+Or download a build yourself from
+[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest):
 
 | Platform | File | Notes |
 |---|---|---|
-| macOS, Apple silicon | `Sajilo-*-macos-arm64.zip` | Not notarized yet: the first time, right-click → **Open**. |
+| macOS, Apple silicon | `Sajilo-*-macos-arm64.zip` | Not notarized yet: the first time, open it, then **System Settings → Privacy & Security → Open Anyway**. |
 | Windows 10/11 | `Sajilo-Setup-*.exe` | Per-user installer. SmartScreen: **More info → Run anyway**. |
 | Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Needs libmpv (`sudo apt install libmpv2`). |
 

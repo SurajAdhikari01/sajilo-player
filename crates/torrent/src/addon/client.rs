@@ -22,8 +22,7 @@ pub async fn get_json<T: DeserializeOwned>(url: &str, allow_local: bool) -> Resu
         .get(parsed)
         .header(reqwest::header::ACCEPT, "application/json");
     let body = crate::indexer::fetch(request).await?;
-    serde_json::from_str(&body)
-        .map_err(|e| SourceError::Malformed(format!("unexpected JSON ({e})")))
+    super::from_json(&body).map_err(|e| SourceError::Malformed(format!("unexpected JSON ({e})")))
 }
 
 /// Fetches and checks a manifest.

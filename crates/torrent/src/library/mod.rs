@@ -180,14 +180,18 @@ pub struct Settings {
     #[serde(default)]
     pub spoiler_hide_titles: bool,
     /// Send an OS notification when a new episode of a followed series airs.
-    #[serde(default)]
+    #[serde(default = "default_on")]
     pub notify_new_episode: bool,
     /// Send an OS notification when a queued download finishes.
-    #[serde(default)]
+    #[serde(default = "default_on")]
     pub notify_ready_download: bool,
     /// Send an OS notification when an episode reminder comes due.
-    #[serde(default)]
+    #[serde(default = "default_on")]
     pub notify_reminders: bool,
+    /// Notifications were switched on once for libraries from before they
+    /// were on by default (0.6).
+    #[serde(default)]
+    pub notify_defaults_applied: bool,
     /// Network interface to bind torrent traffic to and watch (e.g. `utun4`, `wg0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vpn_interface: Option<String>,
@@ -342,9 +346,10 @@ impl Default for Settings {
             min_free_gb: 0,
             spoiler_shield: true,
             spoiler_hide_titles: false,
-            notify_new_episode: false,
-            notify_ready_download: false,
-            notify_reminders: false,
+            notify_new_episode: true,
+            notify_ready_download: true,
+            notify_reminders: true,
+            notify_defaults_applied: true,
             vpn_interface: None,
             socks5_proxy: String::new(),
             peer_transport: crate::engine::PeerTransport::default(),
@@ -380,6 +385,25 @@ impl Default for Settings {
 
 const fn default_spoiler_shield() -> bool {
     true
+}
+
+const fn default_on() -> bool {
+    true
+}
+
+impl Settings {
+    /// Turns notifications on once for a library saved while they were off by
+    /// default; returns whether anything changed. Later choices stick.
+    pub const fn apply_notify_defaults(&mut self) -> bool {
+        if self.notify_defaults_applied {
+            return false;
+        }
+        self.notify_defaults_applied = true;
+        self.notify_new_episode = true;
+        self.notify_ready_download = true;
+        self.notify_reminders = true;
+        true
+    }
 }
 
 impl Settings {

@@ -1761,8 +1761,35 @@ pub fn should_stop_seeding(
     }
 }
 
+/// A download's planned files, as `(bytes done, bytes planned)`, just arrived.
+///
+/// They were incomplete on the last check and are complete now. Nothing fires
+/// on the first check (the app just started) or for an empty plan.
+#[must_use]
+pub const fn just_finished(before: Option<(u64, u64)>, now: (u64, u64)) -> bool {
+    let (done, total) = now;
+    match before {
+        Some((was_done, was_total)) => total > 0 && done >= total && was_done < was_total,
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_download_finishes_once() {
+        // Arriving: not yet.
+        assert!(!just_finished(Some((10, 100)), (50, 100)));
+        // The last bytes land.
+        assert!(just_finished(Some((90, 100)), (100, 100)));
+        // Still complete on the next check: no second notice.
+        assert!(!just_finished(Some((100, 100)), (100, 100)));
+        // Complete when the app starts: nothing new happened.
+        assert!(!just_finished(None, (100, 100)));
+        // Nothing planned.
+        assert!(!just_finished(Some((0, 0)), (0, 0)));
+    }
 
     #[test]
     fn a_slow_swarm_buffers_longer_before_resuming() {

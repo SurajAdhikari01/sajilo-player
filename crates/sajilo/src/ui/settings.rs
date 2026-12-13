@@ -552,11 +552,35 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                 }
             }
         }),
-        Id::Notifications => entry_row(ui, id, |ui| {
-            ui.checkbox(&mut draft.notify_reminders, "Reminders");
-            ui.checkbox(&mut draft.notify_ready_download, "Finished downloads");
-            ui.checkbox(&mut draft.notify_new_episode, "New episodes");
-        }),
+        Id::Notifications => {
+            let was_on =
+                draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
+            entry_row(ui, id, |ui| {
+                ui.checkbox(&mut draft.notify_reminders, "Reminders");
+                ui.checkbox(&mut draft.notify_ready_download, "Finished downloads");
+                ui.checkbox(&mut draft.notify_new_episode, "New episodes");
+            });
+            let on =
+                draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
+            if on {
+                ui.horizontal(|ui| {
+                    if theme::pill(ui, "Send a test notification", false).clicked() {
+                        actions.push(Action::Send(Command::TestNotification));
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Nothing showed up? Allow Sajilo in System Settings → Notifications.",
+                        )
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                });
+            }
+            if on && !was_on {
+                // Ask macOS for permission now, while the viewer is looking.
+                actions.push(Action::Send(Command::TestNotification));
+            }
+        }
         Id::Updates => {
             entry_row(ui, id, |ui| {
                 theme::switch(ui, &mut draft.check_updates);

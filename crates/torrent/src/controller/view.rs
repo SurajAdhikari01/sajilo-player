@@ -427,6 +427,8 @@ pub enum Command {
     },
     /// Fetch an add-on's manifest again, picking up new versions and settings.
     UpdateAddon(String),
+    /// Send a sample system notification (Settings → App → Notifications).
+    TestNotification,
     /// Uninstall an add-on by id.
     RemoveAddon(String),
     /// Switch an add-on on or off.
