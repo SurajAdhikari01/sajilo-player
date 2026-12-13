@@ -178,18 +178,37 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             .iter()
             .filter(move |e| e.tab == tab && e.advanced == advanced && e.place == Place::Settings)
     };
-    card(ui, width, |ui| {
-        for (i, entry) in in_tab(false).enumerate() {
-            if i > 0 {
-                divider(ui);
-            }
-            draw(ui, entry.id, page);
-        }
-    });
-    let advanced: Vec<&index::Entry> = in_tab(true).collect();
-    if advanced.is_empty() {
-        return;
+    if tab == Tab::Sources {
+        sources_overview(ui, width, page);
     }
+    let basics: Vec<&index::Entry> = in_tab(false)
+        .filter(|e| SOURCES.iter().all(|s| s.id != e.id))
+        .collect();
+    if !basics.is_empty() {
+        card(ui, width, |ui| {
+            for (i, entry) in basics.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                draw(ui, entry.id, page);
+            }
+        });
+    }
+    let advanced: Vec<&index::Entry> = in_tab(true).collect();
+    if !advanced.is_empty() {
+        advanced_fold(ui, width, tab, &advanced, page);
+    }
+    reset_tab(ui, width, tab, page.draft);
+}
+
+/// The closed "Advanced" heading under a tab, and its rows when open.
+fn advanced_fold(
+    ui: &mut Ui,
+    width: f32,
+    tab: Tab,
+    advanced: &[&index::Entry],
+    page: &mut Page<'_>,
+) {
     let open_id = ui.make_persistent_id(("settings-advanced", tab.label()));
     let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
     let names: Vec<&str> = advanced.iter().map(|e| e.title).take(3).collect();
@@ -244,7 +263,7 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
         open = !open;
         ui.data_mut(|d| d.insert_temp(open_id, open));
     }
-    ui.add_space(8.0);
+    ui.add_space(if open { 8.0 } else { 16.0 });
     if open {
         card(ui, width, |ui| {
             for (i, entry) in advanced.iter().enumerate() {
@@ -255,6 +274,280 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             }
         });
     }
+}
+
+/// How long "Undo" stays after a tab is reset, in seconds.
+const UNDO_FOR: f64 = 10.0;
+
+/// "Reset this tab" at the foot of a tab, then "Undo" for a few seconds.
+fn reset_tab(ui: &mut Ui, width: f32, tab: Tab, draft: &mut Settings) {
+    let id = egui::Id::NULL.with("settings-reset-undo");
+    let now = ui.input(|i| i.time);
+    let undo = ui
+        .data(|d| d.get_temp::<(String, f64, Settings)>(id))
+        .filter(|(label, at, _)| label == tab.label() && now - at < UNDO_FOR);
+    ui.allocate_ui_with_layout(
+        vec2(width, 32.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if let Some((_, at, before)) = &undo {
+                ui.label(
+                    RichText::new(format!(
+                        "{} settings are back to their defaults.",
+                        tab.label()
+                    ))
+                    .size(13.0)
+                    .color(theme::text_soft()),
+                );
+                if theme::Btn::new(&icons::with_label(Icon::Undo2, "Undo"), theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    index::copy_tab(tab, before, draft);
+                    ui.data_mut(|d| d.remove::<(String, f64, Settings)>(id));
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        (UNDO_FOR - (now - at)).max(0.1),
+                    ));
+            } else {
+                let mut probe = draft.clone();
+                let defaults = Settings::default();
+                if !index::copy_tab(tab, &defaults, &mut probe) {
+                    return;
+                }
+                let changed = probe != *draft;
+                let text = format!("Reset {} to defaults", tab.label());
+                if theme::Btn::new(&icons::with_label(Icon::RotateCcw, &text), theme::Kind::Quiet)
+                    .size(theme::Size::Small)
+                    .enabled(changed)
+                    .show(ui)
+                    .on_hover_text("Puts this tab's choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.")
+                    .clicked()
+                {
+                    let before = draft.clone();
+                    *draft = probe;
+                    ui.data_mut(|d| d.insert_temp(id, (tab.label().to_owned(), now, before)));
+                }
+            }
+        },
+    );
+}
+
+/// One card per kind of source on the Sources tab.
+struct SourceCard {
+    id: Id,
+    icon: Icon,
+    name: &'static str,
+}
+
+const SOURCES: [SourceCard; 5] = [
+    SourceCard {
+        id: Id::Folders,
+        icon: Icon::FolderOpen,
+        name: "Your folders",
+    },
+    SourceCard {
+        id: Id::MediaServers,
+        icon: Icon::Server,
+        name: "Media servers",
+    },
+    SourceCard {
+        id: Id::Addons,
+        icon: Icon::Puzzle,
+        name: "Add-ons",
+    },
+    SourceCard {
+        id: Id::LiveTv,
+        icon: Icon::Radio,
+        name: "Live TV",
+    },
+    SourceCard {
+        id: Id::Debrid,
+        icon: Icon::Zap,
+        name: "Debrid",
+    },
+];
+
+/// "3 folders", "1 folder", or `None` for none.
+fn count(n: usize, one: &str, many: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    }
+}
+
+/// What a source has set up, or `None` when nothing is.
+fn source_status(id: Id, draft: &Settings, snap: &Snapshot) -> Option<String> {
+    match id {
+        Id::Folders => count(draft.folders.len(), "folder", "folders"),
+        Id::MediaServers => count(
+            draft.servers.len() + draft.webdav_shares.len(),
+            "server",
+            "servers",
+        ),
+        Id::Addons => count(snap.addons.installed.len(), "add-on", "add-ons"),
+        Id::LiveTv => count(draft.iptv_sources.len(), "channel list", "channel lists"),
+        Id::Debrid => {
+            let mut names: Vec<&str> = draft
+                .debrid_service
+                .iter()
+                .chain(draft.debrid_accounts.iter().map(|a| &a.service))
+                .map(|s| s.name())
+                .collect();
+            names.dedup();
+            (!names.is_empty()).then(|| names.join(", "))
+        }
+        _ => None,
+    }
+}
+
+/// The Sources tab's top: a card per kind of source saying whether it's set
+/// up, and the one picked opened below. "Add a source" picks one too.
+fn sources_overview(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
+    let open_id = egui::Id::NULL.with("settings-source-open");
+    let mut open: Option<Id> = ui.data(|d| d.get_temp::<Option<Id>>(open_id)).flatten();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Where Sajilo finds things to watch")
+                .size(13.0)
+                .color(theme::muted()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = theme::Btn::new(
+                &icons::with_label(Icon::Plus, "Add a source"),
+                theme::Kind::Primary,
+            )
+            .size(theme::Size::Small)
+            .show(ui);
+            egui::Popup::menu(&button)
+                .align(egui::RectAlign::BOTTOM_END)
+                .gap(6.0)
+                .width(220.0)
+                .show(|ui| {
+                    for source in &SOURCES {
+                        if ui
+                            .button(icons::with_label(source.icon, source.name))
+                            .clicked()
+                        {
+                            open = Some(source.id);
+                        }
+                    }
+                });
+        });
+    });
+    ui.add_space(10.0);
+    let gap = 12.0;
+    let columns = super::home::columns_for(width + gap, 200.0, SOURCES.len());
+    #[expect(clippy::cast_precision_loss, reason = "a handful of columns")]
+    let card_w = gap.mul_add(-((columns - 1) as f32), width) / columns as f32;
+    for chunk in SOURCES.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for source in chunk {
+                let status = source_status(source.id, page.draft, page.snap);
+                if source_card(
+                    ui,
+                    card_w,
+                    source,
+                    status.as_deref(),
+                    open == Some(source.id),
+                )
+                .clicked()
+                {
+                    open = if open == Some(source.id) {
+                        None
+                    } else {
+                        Some(source.id)
+                    };
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+    if let Some(id) = open {
+        ui.add_space(4.0);
+        card(ui, width, |ui| draw(ui, id, page));
+    } else {
+        ui.add_space(12.0);
+    }
+}
+
+/// A source's card: icon, name, and what it has set up.
+fn source_card(
+    ui: &mut Ui,
+    width: f32,
+    source: &SourceCard,
+    status: Option<&str>,
+    open: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 76.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered() || open, 0.12);
+    let painter = ui.painter();
+    let fill = theme::sidebar_bg().lerp_to_gamma(theme::surface_hover(), hover * 0.6);
+    let stroke = if open {
+        egui::Stroke::new(1.5, ACCENT)
+    } else {
+        egui::Stroke::new(1.0, theme::border())
+    };
+    painter.rect(rect, 12, fill, stroke, egui::StrokeKind::Inside);
+    let disc =
+        egui::Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(36.0, 36.0));
+    let tint = if status.is_some() {
+        ACCENT
+    } else {
+        theme::muted()
+    };
+    painter.rect_filled(disc, 10, tint.gamma_multiply(0.14));
+    painter.text(
+        disc.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(source.icon),
+        FontId::proportional(17.0),
+        tint,
+    );
+    let left = disc.right() + 12.0;
+    let room = rect.right() - left - 12.0;
+    if let Some(name) = super::home::fit(
+        ui,
+        source.name,
+        FontId::new(14.5, theme::semibold()),
+        theme::text(),
+        room,
+    ) {
+        painter.galley(pos2(left, rect.center().y - 19.0), name, theme::text());
+    }
+    let (line, color) =
+        status.map_or_else(|| ("Not set up", theme::muted()), |s| (s, theme::good()));
+    let dot = pos2(left + 4.0, rect.center().y + 10.0);
+    if status.is_some() {
+        painter.circle_filled(dot, 3.5, color);
+    }
+    let text_left = if status.is_some() { left + 13.0 } else { left };
+    if let Some(galley) = super::home::fit(
+        ui,
+        line,
+        FontId::proportional(12.5),
+        if status.is_some() {
+            theme::text_soft()
+        } else {
+            color
+        },
+        rect.right() - text_left - 12.0,
+    ) {
+        painter.galley(
+            pos2(text_left, dot.y - galley.size().y / 2.0),
+            galley,
+            theme::muted(),
+        );
+    }
+    response
 }
 
 /// The settings matching `query`, grouped by tab, each working in place.
@@ -340,7 +633,7 @@ fn choice_pills<T: Copy + PartialEq>(ui: &mut Ui, choices: &[(T, &str)], current
     reason = "one arm per setting; each is short and reads best beside the others"
 )]
 fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
-    use torrent::library::choices::{Ahead, Autoplay, Spoilers};
+    use torrent::library::choices::{Ahead, Autoplay, InterfaceSize, IntroSkip, Spoilers};
     let Page {
         draft,
         snap,
@@ -367,11 +660,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             }
         }),
         Id::SkipIntros => entry_row(ui, id, |ui| {
-            if theme::pill(ui, "Automatically", draft.auto_skip).clicked() {
-                draft.auto_skip = true;
-            }
-            if theme::pill(ui, "Show a button", !draft.auto_skip).clicked() {
-                draft.auto_skip = false;
+            if let Some(c) = choice_pills(ui, &reversed(&IntroSkip::CHOICES), IntroSkip::of(draft))
+            {
+                c.apply(draft);
             }
         }),
         Id::Spoilers => entry_row(ui, id, |ui| {
@@ -466,7 +757,10 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             &mut draft.tmdb_api_key,
             "https://www.themoviedb.org/settings/api",
         ),
-        Id::SpaceUsed => storage_usage_bar(ui, draft, snap, actions),
+        Id::SpaceUsed => {
+            storage_usage_bar(ui, draft, snap, actions);
+            space_limit(ui, draft);
+        }
         Id::Ahead => entry_row(ui, id, |ui| {
             if let Some(c) = choice_pills(ui, &reversed(&Ahead::CHOICES), Ahead::of(draft)) {
                 c.apply(draft);
@@ -474,26 +768,6 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         }),
         Id::DeleteWatched => entry_row(ui, id, |ui| {
             theme::switch(ui, &mut draft.delete_watched);
-        }),
-        Id::SpaceLimit => entry_row(ui, id, |ui| {
-            let was_limited = draft.cache_limit_gb > 0;
-            let mut limited = was_limited;
-            theme::switch(ui, &mut limited);
-            if limited != was_limited {
-                draft.cache_limit_gb = if limited { 20 } else { 0 };
-            }
-            if limited {
-                ui.label(
-                    RichText::new(format!("{} GB", draft.cache_limit_gb))
-                        .size(14.0)
-                        .strong(),
-                );
-                ui.add(
-                    egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000)
-                        .logarithmic(true)
-                        .show_value(false),
-                );
-            }
         }),
         Id::DownloadFolder => entry_row(ui, id, |ui| {
             if theme::Btn::new(
@@ -547,14 +821,16 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         Id::Household => household_profiles(ui, snap, actions),
         Id::QualityProfiles => profiles(ui, &mut draft.profiles),
         Id::Blocklist => blocklist(ui, snap, actions),
-        Id::InterfaceSize => entry_row(ui, id, |ui| {
-            for scale in [1.75, 1.5, 1.25, 1.1, 1.0, 0.9, 0.75] {
-                let text = format!("{:.0}%", scale * 100.0);
-                if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
-                    draft.ui_scale = scale;
+        Id::InterfaceSize => {
+            let (title, description) =
+                index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+            stacked_row(ui, title, description, |ui| {
+                let current = InterfaceSize::of(draft);
+                if let Some(c) = choice_pills(ui, &InterfaceSize::CHOICES, current) {
+                    c.apply(draft);
                 }
-            }
-        }),
+            });
+        }
         Id::Notifications => {
             let was_on =
                 draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
@@ -597,9 +873,6 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         }
         Id::BackupSync => backup_and_sync_ui(ui, snap, actions),
         Id::About => about(ui),
-        Id::Compact => entry_row(ui, id, |ui| {
-            theme::switch(ui, &mut draft.compact);
-        }),
         Id::LanStreaming => entry_row(ui, id, |ui| {
             theme::switch(ui, &mut draft.lan_streaming);
         }),
@@ -758,7 +1031,7 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
         parts.push(format!("{} free on disk", theme::format_bytes(free)));
     }
     let subtitle = parts.join(" · ");
-    row(ui, "Watch cache", &subtitle, |ui| {
+    row(ui, "Space used", &subtitle, |ui| {
         if theme::Btn::new(
             &icons::with_label(Icon::Trash2, "Free up space now"),
             theme::Kind::Secondary,
@@ -770,15 +1043,56 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
             actions.push(Action::Send(Command::ClearWatchCache));
         }
     });
-    if limit_bytes > 0 {
-        ui.add_space(6.0);
-        let frac = (used_bytes as f32 / limit_bytes as f32).clamp(0.0, 1.0);
+    // Against the limit, or against the disk when there is none.
+    let whole = if limit_bytes > 0 {
+        Some(limit_bytes)
+    } else {
+        snap.free_space.map(|free| free + used_bytes)
+    };
+    if let Some(whole) = whole.filter(|w| *w > 0) {
+        let frac = (used_bytes as f32 / whole as f32).clamp(0.0, 1.0);
+        let fill = if limit_bytes > 0 && frac > 0.9 {
+            theme::warn()
+        } else {
+            ACCENT
+        };
         ui.add(
-            egui::ProgressBar::new(frac)
+            egui::ProgressBar::new(frac.max(0.004))
                 .desired_height(6.0)
-                .fill(ACCENT),
+                .corner_radius(3)
+                .fill(fill),
         );
+        ui.add_space(4.0);
     }
+}
+
+/// The most downloads may use, as a switch and a slider.
+fn space_limit(ui: &mut Ui, draft: &mut Settings) {
+    row(
+        ui,
+        "Limit",
+        "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.",
+        |ui| {
+            let was_limited = draft.cache_limit_gb > 0;
+            let mut limited = was_limited;
+            theme::switch(ui, &mut limited);
+            if limited != was_limited {
+                draft.cache_limit_gb = if limited { 20 } else { 0 };
+            }
+            if limited {
+                ui.label(
+                    RichText::new(format!("{} GB", draft.cache_limit_gb))
+                        .size(14.0)
+                        .strong(),
+                );
+                ui.add(
+                    egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000)
+                        .logarithmic(true)
+                        .show_value(false),
+                );
+            }
+        },
+    );
 }
 
 fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -3744,16 +4058,33 @@ fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::MdblistList>)
 }
 
 fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &str) {
+    // A key this build already carries (TMDB in release builds) works with
+    // the box left empty.
+    let built_in = title == "TMDB" && torrent::metadata::tmdb_key("").is_some();
+    let empty = key.trim().is_empty();
     row(ui, title, description, |ui| {
-        field(ui, key, "Paste your API key", true);
+        field(
+            ui,
+            key,
+            if built_in {
+                "Optional: your own key"
+            } else {
+                "Paste your API key"
+            },
+            true,
+        );
         ui.add_space(4.0);
-        let (text, color) = if key.trim().is_empty() {
-            ("Not set", theme::muted())
-        } else {
-            ("Key added", theme::good())
+        let (text, color) = match (empty, built_in) {
+            (true, true) => ("Built in", theme::good()),
+            (true, false) => ("Not set", theme::muted()),
+            (false, _) => ("Key added", theme::good()),
         };
         chip(ui, text, color);
     });
+    if built_in {
+        ui.add_space(12.0);
+        return;
+    }
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("No key yet?")

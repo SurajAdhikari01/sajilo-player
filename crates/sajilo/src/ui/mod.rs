@@ -3776,7 +3776,7 @@ impl SajiloApp {
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
                                 intro_source: snap.intro_source,
-                                auto_skip: snap.settings.auto_skip,
+                                skip: torrent::library::choices::IntroSkip::of(&snap.settings),
                                 next_countdown: if snap.settings.autoplay_next {
                                     snap.settings.next_countdown
                                 } else {
@@ -3833,7 +3833,7 @@ impl SajiloApp {
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
                             intro_source: snap.intro_source,
-                            auto_skip: snap.settings.auto_skip,
+                            skip: torrent::library::choices::IntroSkip::of(&snap.settings),
                             next_countdown: if snap.settings.autoplay_next {
                                 snap.settings.next_countdown
                             } else {
@@ -3942,7 +3942,9 @@ impl SajiloApp {
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
                                             intro_source: snap.intro_source,
-                                            auto_skip: snap.settings.auto_skip,
+                                            skip: torrent::library::choices::IntroSkip::of(
+                                                &snap.settings,
+                                            ),
                                             next_countdown: if snap.settings.autoplay_next {
                                                 snap.settings.next_countdown
                                             } else {
@@ -4018,7 +4020,7 @@ impl SajiloApp {
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,
                 intro_source: snap.intro_source,
-                auto_skip: snap.settings.auto_skip,
+                skip: torrent::library::choices::IntroSkip::of(&snap.settings),
                 next_countdown: if snap.settings.autoplay_next {
                     snap.settings.next_countdown
                 } else {

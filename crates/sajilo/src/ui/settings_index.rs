@@ -2,6 +2,8 @@
 //! that tab's Advanced heading, and the words that find it. The Settings page
 //! draws its rows from this table, and Settings search matches against it.
 
+use torrent::library::Settings;
+
 /// A Settings tab.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -72,7 +74,6 @@ pub enum Id {
     SpaceUsed,
     Ahead,
     DeleteWatched,
-    SpaceLimit,
     DownloadFolder,
     DownloadsAtOnce,
     KeepFree,
@@ -87,7 +88,6 @@ pub enum Id {
     Updates,
     BackupSync,
     About,
-    Compact,
     LanStreaming,
     Speech,
 }
@@ -195,8 +195,15 @@ pub const ENTRIES: &[Entry] = &[
         Id::SkipIntros,
         Tab::Playback,
         "Skip intros",
-        "Show a Skip button over intros and recaps, or jump past them on their own.",
-        &["intro", "recap", "credits", "opening", "auto skip"],
+        "Over intros and recaps: play them, show a Skip button, or jump past them on their own.",
+        &[
+            "intro",
+            "recap",
+            "credits",
+            "opening",
+            "auto skip",
+            "skip button",
+        ],
     ),
     basic(
         Id::Spoilers,
@@ -211,7 +218,7 @@ pub const ENTRIES: &[Entry] = &[
             "episode titles",
         ],
     ),
-    basic(
+    advanced(
         Id::FindSubtitles,
         Tab::Playback,
         "Find missing subtitles",
@@ -464,9 +471,17 @@ pub const ENTRIES: &[Entry] = &[
     basic(
         Id::SpaceUsed,
         Tab::Downloads,
-        "Space used",
-        "What Sajilo keeps on disk, and how much is free.",
-        &["storage", "disk", "usage", "cache"],
+        "Space limit",
+        "What Sajilo keeps on disk, how much is free, and the most it may use.",
+        &[
+            "storage",
+            "disk",
+            "usage",
+            "cache size",
+            "quota",
+            "space used",
+            "free up space",
+        ],
     ),
     basic(
         Id::Ahead,
@@ -487,13 +502,6 @@ pub const ENTRIES: &[Entry] = &[
         "Clean up watched episodes",
         "Delete an episode's file once you have watched it.",
         &["delete", "remove", "cleanup", "storage"],
-    ),
-    basic(
-        Id::SpaceLimit,
-        Tab::Downloads,
-        "Space limit",
-        "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.",
-        &["storage", "disk", "cache size", "quota"],
     ),
     basic(
         Id::DownloadFolder,
@@ -579,7 +587,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::InterfaceSize,
         Tab::General,
         "Interface size",
-        "Scales text, posters and controls together.",
+        "Scales text, posters and controls together. Compact keeps 100% with tighter spacing.",
         &[
             "zoom",
             "text size",
@@ -587,6 +595,9 @@ pub const ENTRIES: &[Entry] = &[
             "scale",
             "bigger",
             "smaller",
+            "compact",
+            "density",
+            "spacing",
         ],
     ),
     basic(
@@ -612,7 +623,7 @@ pub const ENTRIES: &[Entry] = &[
             "backup", "restore", "export", "import", "gist", "cloud", "lan sync",
         ],
     ),
-    basic(
+    advanced(
         Id::About,
         Tab::General,
         "About",
@@ -625,13 +636,6 @@ pub const ENTRIES: &[Entry] = &[
             "credits",
             "version",
         ],
-    ),
-    advanced(
-        Id::Compact,
-        Tab::General,
-        "Compact",
-        "Tighter spacing, to fit more on screen.",
-        &["density", "spacing"],
     ),
     advanced(
         Id::LanStreaming,
@@ -654,6 +658,57 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
 ];
+
+/// Copies the values `tab`'s "Reset this tab" puts back from `from` into
+/// `to`: defaults to reset, the values from before to undo. Sources, accounts,
+/// the download folder and privacy settings (VPN guard, proxy) are never
+/// touched. Returns false for a tab with nothing to reset.
+pub fn copy_tab(tab: Tab, from: &Settings, to: &mut Settings) -> bool {
+    match tab {
+        Tab::Playback => {
+            to.subtitle_languages.clone_from(&from.subtitle_languages);
+            to.audio_languages.clone_from(&from.audio_languages);
+            to.autoplay_next = from.autoplay_next;
+            to.next_countdown = from.next_countdown;
+            to.skip_lookup = from.skip_lookup;
+            to.auto_skip = from.auto_skip;
+            to.skip_button = from.skip_button;
+            to.spoiler_shield = from.spoiler_shield;
+            to.spoiler_hide_titles = from.spoiler_hide_titles;
+            to.auto_subtitles = from.auto_subtitles;
+            to.jump_secs = from.jump_secs;
+            to.still_there_after = from.still_there_after;
+            to.wheel_volume = from.wheel_volume;
+            to.fullscreen_screen = from.fullscreen_screen;
+            to.subtitle_style.clone_from(&from.subtitle_style);
+            to.anime_upscale = from.anime_upscale;
+            true
+        }
+        Tab::Downloads => {
+            to.lookahead = from.lookahead;
+            to.prefetch_whole_show = from.prefetch_whole_show;
+            to.delete_watched = from.delete_watched;
+            to.cache_limit_gb = from.cache_limit_gb;
+            to.downloads_at_once = from.downloads_at_once;
+            to.min_free_gb = from.min_free_gb;
+            to.download_schedule.clone_from(&from.download_schedule);
+            to.pause_on_metered = from.pause_on_metered;
+            to.seeding_policy.clone_from(&from.seeding_policy);
+            true
+        }
+        Tab::General => {
+            to.ui_scale = from.ui_scale;
+            to.compact = from.compact;
+            to.notify_new_episode = from.notify_new_episode;
+            to.notify_ready_download = from.notify_ready_download;
+            to.notify_reminders = from.notify_reminders;
+            to.check_updates = from.check_updates;
+            to.lan_streaming = from.lan_streaming;
+            true
+        }
+        Tab::Sources => false,
+    }
+}
 
 /// The entry for `id`.
 pub fn entry(id: Id) -> Option<&'static Entry> {
@@ -780,7 +835,8 @@ mod tests {
     fn synonyms_find_settings_named_otherwise() {
         assert_eq!(ids("captions").first(), Some(&Id::Languages));
         assert!(ids("vpn").contains(&Id::VpnGuard));
-        assert!(ids("disk").contains(&Id::SpaceLimit));
+        assert!(ids("disk").contains(&Id::SpaceUsed));
+        assert_eq!(ids("compact").first(), Some(&Id::InterfaceSize));
         assert!(ids("jellyfin").contains(&Id::MediaServers));
     }
 
@@ -809,6 +865,35 @@ mod tests {
             fit.iter()
                 .any(|e| e.id == Id::PictureFit && matches!(e.place, Place::Player(_)))
         );
+    }
+
+    #[test]
+    fn reset_puts_back_defaults_and_undo_restores_only_that_tab() {
+        let mut changed = Settings {
+            jump_secs: 30,
+            auto_skip: true,
+            cache_limit_gb: 50,
+            ui_scale: 1.5,
+            tmdb_api_key: "mine".to_owned(),
+            vpn_interface: Some("utun3".to_owned()),
+            ..Settings::default()
+        };
+        let before = changed.clone();
+        let defaults = Settings::default();
+        assert!(copy_tab(Tab::Playback, &defaults, &mut changed));
+        assert_eq!(changed.jump_secs, defaults.jump_secs);
+        assert!(!changed.auto_skip);
+        // Other tabs, keys and privacy settings are left alone.
+        assert_eq!(changed.cache_limit_gb, 50);
+        assert_eq!(changed.tmdb_api_key, "mine");
+        assert!(copy_tab(Tab::Downloads, &defaults, &mut changed));
+        assert_eq!(changed.cache_limit_gb, defaults.cache_limit_gb);
+        assert_eq!(changed.vpn_interface.as_deref(), Some("utun3"));
+        // Undo.
+        copy_tab(Tab::Playback, &before, &mut changed);
+        copy_tab(Tab::Downloads, &before, &mut changed);
+        assert_eq!(changed, before);
+        assert!(!copy_tab(Tab::Sources, &defaults, &mut changed));
     }
 
     #[test]

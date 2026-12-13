@@ -267,6 +267,8 @@ pub struct Settings {
     pub skip_lookup: bool,
     /// Skip intros and recaps without asking; otherwise a Skip button shows.
     pub auto_skip: bool,
+    /// Show the Skip button over intros and recaps. Off hides it (S still skips).
+    pub skip_button: bool,
     /// Seconds the "Next episode" card counts down once the credits start
     /// before playing it (with Autoplay on); 0 waits for the end.
     pub next_countdown: u32,
@@ -387,6 +389,7 @@ impl Default for Settings {
             downloads_at_once: 0,
             skip_lookup: true,
             auto_skip: false,
+            skip_button: true,
             next_countdown: 10,
             jump_secs: 10,
         }

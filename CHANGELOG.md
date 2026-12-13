@@ -48,14 +48,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Downloads.** What's on this device shows as a grid of cards with size and
   how long it stays offline; delete sits in the card's corner.
 
-### Fixed
-
-- **Light corners on pictures.** Placeholder colours no longer show through
-  the rounded corners of posters and stills.
-- **Test notification** only shows in development builds.
-- **Updates reopen the app.** After installing an update, the new version
-  now opens by itself. Before, it handed off to the closing copy and quit.
-
 - **Settings, reorganized.** Four tabs (Playback, Sources, Downloads,
   General), each showing the few settings most people change, with the
   rest folded under **Advanced**. Related switches became one choice:
@@ -68,6 +60,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Did you mean" suggestion.
 - **Settings in the main search.** ⌘K now lists matching settings above
   titles; choosing one opens Settings with that search.
+- **Sources as cards.** The Sources tab opens with one card per kind of
+  source (your folders, media servers, add-ons, Live TV, debrid), each
+  saying whether it's set up. Click one to open it, or use **Add a source**.
+- **Skip intros: Off, Show a button, or Automatically.** Off is new and
+  hides the Skip button; S still skips.
+- **Interface size includes Compact,** in place of a separate switch.
+- **Space used and the space limit are one block,** with a bar against
+  the limit, or against the disk when there is none.
+- **Reset to defaults** at the foot of the Playback, Downloads and General
+  tabs, with Undo for 10 seconds. Sources, accounts, the download folder
+  and VPN settings are never reset.
+- **"Built in"** shows beside the TMDB key when the app already has one.
 
 - **A shorter first run.** One page, two questions: your subtitle language,
   and where your films and shows come from (Stremio, an add-on link, a
@@ -80,7 +84,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Subtitles stay off in languages you didn't pick,** even when a file marks
   that track as its default. Forced subtitles (signs, foreign lines) still
   show.
-- **Shortcuts:** ⌘, (Ctrl , on Windows and Linux) opens Settings; ⌘1–⌘5 switch its tabs.
+- **Shortcuts:** ⌘, (Ctrl , on Windows and Linux) opens Settings; ⌘1–⌘4 switch its tabs.
 - **Mac menu bar:** Sajilo, File, View, Playback, Window and Help menus. Go to any screen, search, add media, go full screen, control playback, check for updates or report a problem from the top of the screen.
 - **Hover cards and the launch screen** wrap descriptions at whole words.
 - **Install without security prompts:** one line in Terminal or PowerShell
@@ -101,6 +105,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Light corners on pictures.** Placeholder colours no longer show through
+  the rounded corners of posters and stills.
+- **Test notification** only shows in development builds.
+- **Updates reopen the app.** After installing an update, the new version
+  now opens by itself. Before, it handed off to the closing copy and quit.
 - **Stremio import:** an add-on whose manifest has a `null` field (a missing
   logo or description) no longer stops the whole import with "invalid type:
   null". Each add-on is read on its own; one Stremio couldn't store is fetched
@@ -114,7 +123,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Notifications** work on macOS: they come from Sajilo (its name and icon,
   listed under Sajilo in System Settings → Notifications), show while Sajilo
   is in front too, and are on by default. "Finished downloads" now sends one;
-  it never did. Settings → App has **Send a test notification**.
+  it never did.
 
 ### Removed
 

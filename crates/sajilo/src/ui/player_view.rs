@@ -162,8 +162,8 @@ pub struct VideoFrame<'a> {
     pub intro_marker: Option<(f64, f64)>,
     /// Where the opening being skipped came from.
     pub intro_source: Option<torrent::player::IntroSource>,
-    /// Skip intros and recaps without waiting for a click.
-    pub auto_skip: bool,
+    /// Over intros and recaps: nothing, a Skip button, or skipping by itself.
+    pub skip: torrent::library::choices::IntroSkip,
     /// Seconds the Next episode card counts down from; 0 for no countdown.
     pub next_countdown: u32,
     /// How the playing torrent is doing, for Stats for nerds.
@@ -491,7 +491,7 @@ pub fn show(
         };
         next_episode_prompt(ui, rect, prompt, &status, opacity, &mut actions);
     }
-    if video.auto_skip
+    if video.skip == torrent::library::choices::IntroSkip::Auto
         && !video.moving
         && let Some(end) = auto_skip_target(video.marks, status.position)
     {
@@ -504,6 +504,8 @@ pub fn show(
                 skip_target(video.marks, status.position),
             );
         });
+    }
+    if !small && !video.moving && video.skip != torrent::library::choices::IntroSkip::Off {
         skip_prompt(
             ui,
             rect,
