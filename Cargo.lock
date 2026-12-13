@@ -3458,9 +3458,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lucide-icons"
-version = "1.88.0"
+version = "1.89.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67aecbc9bb33f67c18e9300eeb43323ef396e1c845929d2c2e58e6d878209a02"
+checksum = "1e41890c65e95d103aeadb1afd58384665f3d27f63829f7b39dcfdfd6079cf2a"
 
 [[package]]
 name = "malloc_buf"
