@@ -213,6 +213,7 @@ impl Controller {
                         stamp <= i64::try_from(now_secs()).unwrap_or(i64::MAX)
                     }),
                     time: local.map(|(_, time)| time),
+                    airstamp: episode.airstamp,
                     have: held.contains(&key),
                     watched: title.progress.get(&key).is_some_and(|p| p.watched),
                     key,

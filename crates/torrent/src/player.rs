@@ -1024,6 +1024,10 @@ impl Player {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         mpv.set_property("alang", languages.audio)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // No subtitles in a language the viewer didn't ask for, even when the
+        // file marks that track as default. Forced tracks (signs, foreign
+        // lines) still show. Older mpv lacks the option; that's fine.
+        let _ignored = mpv.set_property("subs-fallback", "no");
         // Reset any Live TV headers so they never leak onto normal playback.
         mpv.set_property("referrer", "")
             .map_err(|e| anyhow::anyhow!("{e}"))?;

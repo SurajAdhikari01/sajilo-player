@@ -14,16 +14,6 @@ use crate::library::{MOVIE_KEY, Progress, TitleKind, episode_key};
 
 const STREMIO_API: &str = "https://api.strem.io/api";
 
-/// One add-on entry returned by Stremio's `addonCollectionGet`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StremioAddon {
-    /// Full manifest URL (`https://.../manifest.json`).
-    pub transport_url: String,
-    /// Add-on manifest payload.
-    pub manifest: Manifest,
-}
-
 /// Watch state inside a Stremio `libraryItem`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -37,6 +27,8 @@ pub struct StremioItemState {
     pub video_id: Option<String>,
     /// How many times the item was watched.
     pub times_watched: Option<u64>,
+    /// 1 when the viewer marked it watched by hand.
+    pub flagged_watched: Option<u64>,
     /// ISO-8601 timestamp of last watch.
     pub last_watched: Option<String>,
 }
@@ -87,6 +79,8 @@ pub struct StremioImportResult {
     pub addons: Vec<InstalledAddon>,
     /// Mapped library titles and progress.
     pub titles: Vec<ImportedTitle>,
+    /// Add-ons that couldn't be read, by name or URL.
+    pub skipped: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +103,93 @@ struct LoginResult {
 
 #[derive(Deserialize)]
 struct AddonCollectionResult {
-    addons: Vec<StremioAddon>,
+    /// Read one by one, so one odd add-on doesn't sink the rest.
+    #[serde(default)]
+    addons: Vec<serde_json::Value>,
+}
+
+/// What reading Stremio's add-on list found.
+#[derive(Debug, Default)]
+struct Collection {
+    /// Add-ons whose stored manifest was usable.
+    ready: Vec<InstalledAddon>,
+    /// `(label, manifest URL)` of add-ons whose stored manifest wasn't, to
+    /// fetch from the add-on itself.
+    refetch: Vec<(String, String)>,
+    /// Entries without a usable URL.
+    skipped: Vec<String>,
+}
+
+/// Sorts Stremio's add-on entries into ready, to-fetch and unusable, leaving
+/// out the built-in ones.
+fn read_collection(entries: Vec<serde_json::Value>) -> Collection {
+    let mut found = Collection::default();
+    for entry in entries {
+        let label = entry
+            .pointer("/manifest/name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let raw_url = entry
+            .get("transportUrl")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let Ok(url) = crate::addon::manifest_url(raw_url) else {
+            found
+                .skipped
+                .push(label.unwrap_or_else(|| "an add-on without a URL".to_owned()));
+            continue;
+        };
+        let stored = entry
+            .get("manifest")
+            .cloned()
+            .and_then(|m| crate::addon::from_value::<Manifest>(m).ok())
+            .filter(|m| m.validate().is_ok());
+        match stored {
+            Some(manifest) if is_builtin_addon(&manifest, &url) => {}
+            Some(manifest) => found.ready.push(InstalledAddon {
+                manifest_url: url,
+                manifest,
+                enabled: true,
+                allow_local: false,
+            }),
+            None if is_builtin_addon(&Manifest::default(), &url) => {}
+            None => found
+                .refetch
+                .push((label.unwrap_or_else(|| url.clone()), url)),
+        }
+    }
+    found
+}
+
+/// Fetches the manifests [`read_collection`] couldn't use; returns the add-ons
+/// and the labels of those that still failed.
+async fn refetch(pending: Vec<(String, String)>) -> (Vec<InstalledAddon>, Vec<String>) {
+    let mut addons = Vec::new();
+    let mut failed = Vec::new();
+    for (label, url) in pending {
+        match fetch_manifest(&url, false).await {
+            Ok(manifest) if is_builtin_addon(&manifest, &url) => {}
+            Ok(manifest) => addons.push(InstalledAddon {
+                manifest_url: url,
+                manifest,
+                enabled: true,
+                allow_local: false,
+            }),
+            Err(e) => {
+                tracing::warn!(addon = %label, error = %e, "Stremio import: add-on unreadable");
+                failed.push(label);
+            }
+        }
+    }
+    (addons, failed)
+}
+
+fn api_error(err: ApiError) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{}",
+        err.message
+            .unwrap_or_else(|| format!("Stremio error {}", err.code.unwrap_or(-1)))
+    )
 }
 
 /// Returns true for Stremio's built-in Cinemeta and local server add-ons that
@@ -215,6 +295,7 @@ pub fn map_library_item(item: &StremioLibraryItem) -> Option<ImportedTitle> {
         )]
         let duration_secs = st.duration.unwrap_or(0) as f64 / 1000.0;
         let watched = st.times_watched.unwrap_or(0) > 0
+            || st.flagged_watched.unwrap_or(0) > 0
             || (duration_secs > 0.0 && position_secs / duration_secs >= 0.85);
         if position_secs <= 0.0 && !watched {
             return None;
@@ -243,33 +324,19 @@ pub fn map_library_item(item: &StremioLibraryItem) -> Option<ImportedTitle> {
     })
 }
 
-/// Parses Stremio's `addonCollectionGet` response JSON into [`InstalledAddon`]s,
-/// filtering out built-in Cinemeta/Local add-ons.
+/// Parses Stremio's `addonCollectionGet` response JSON into the add-ons whose
+/// stored manifest is usable, leaving out built-in Cinemeta/Local add-ons.
 ///
 /// # Errors
 /// Fails when the JSON is malformed or Stremio returned an API error.
 pub fn parse_addon_collection_json(json: &str) -> anyhow::Result<Vec<InstalledAddon>> {
     let env: ApiEnvelope<AddonCollectionResult> =
-        serde_json::from_str(json).context("reading Stremio add-ons response")?;
+        crate::addon::from_json(json).context("reading Stremio add-ons response")?;
     if let Some(err) = env.error {
-        anyhow::bail!(
-            "{}",
-            err.message
-                .unwrap_or_else(|| format!("Stremio error {}", err.code.unwrap_or(-1)))
-        );
+        return Err(api_error(err));
     }
     let result = env.result.context("Stremio returned no add-on list")?;
-    Ok(result
-        .addons
-        .into_iter()
-        .filter(|a| !is_builtin_addon(&a.manifest, &a.transport_url))
-        .map(|a| InstalledAddon {
-            manifest_url: a.transport_url,
-            manifest: a.manifest,
-            enabled: true,
-            allow_local: false,
-        })
-        .collect())
+    Ok(read_collection(result.addons).ready)
 }
 
 /// Parses Stremio's `datastoreGet` response JSON into [`StremioLibraryItem`]s.
@@ -278,13 +345,9 @@ pub fn parse_addon_collection_json(json: &str) -> anyhow::Result<Vec<InstalledAd
 /// Fails when the JSON is malformed or Stremio returned an API error.
 pub fn parse_library_items_json(json: &str) -> anyhow::Result<Vec<StremioLibraryItem>> {
     let env: ApiEnvelope<Vec<StremioLibraryItem>> =
-        serde_json::from_str(json).context("reading Stremio library response")?;
+        crate::addon::from_json(json).context("reading Stremio library response")?;
     if let Some(err) = env.error {
-        anyhow::bail!(
-            "{}",
-            err.message
-                .unwrap_or_else(|| format!("Stremio error {}", err.code.unwrap_or(-1)))
-        );
+        return Err(api_error(err));
     }
     Ok(env.result.unwrap_or_default())
 }
@@ -341,13 +404,9 @@ async fn post_api<B: Serialize + Sync, T: for<'de> Deserialize<'de>>(
         .await
         .with_context(|| format!("reading Stremio {endpoint} response"))?;
     let env: ApiEnvelope<T> =
-        serde_json::from_str(&text).with_context(|| format!("parsing Stremio {endpoint}"))?;
+        crate::addon::from_json(&text).with_context(|| format!("parsing Stremio {endpoint}"))?;
     if let Some(err) = env.error {
-        anyhow::bail!(
-            "{}",
-            err.message
-                .unwrap_or_else(|| format!("Stremio error {}", err.code.unwrap_or(-1)))
-        );
+        return Err(api_error(err));
     }
     env.result
         .with_context(|| format!("Stremio returned no result for {endpoint}"))
@@ -407,16 +466,12 @@ pub async fn import_account(
         (addons.addons, items)
     };
 
-    let addons = addons_raw
-        .into_iter()
-        .filter(|a| !is_builtin_addon(&a.manifest, &a.transport_url))
-        .map(|a| InstalledAddon {
-            manifest_url: a.transport_url,
-            manifest: a.manifest,
-            enabled: true,
-            allow_local: false,
-        })
-        .collect();
+    let collection = read_collection(addons_raw);
+    let (fetched, failed) = refetch(collection.refetch).await;
+    let mut addons = collection.ready;
+    addons.extend(fetched);
+    let mut skipped = collection.skipped;
+    skipped.extend(failed);
 
     let mut titles: Vec<ImportedTitle> = items_raw.iter().filter_map(map_library_item).collect();
     if !tmdb_key.trim().is_empty() {
@@ -430,7 +485,11 @@ pub async fn import_account(
         }
     }
 
-    Ok(StremioImportResult { addons, titles })
+    Ok(StremioImportResult {
+        addons,
+        titles,
+        skipped,
+    })
 }
 
 /// Fetches manifests for an exported JSON list of Stremio add-on URLs.
@@ -439,25 +498,20 @@ pub async fn import_account(
 /// Fails when the JSON is invalid or none of the URLs could be parsed.
 pub async fn import_addon_urls(json: &str) -> anyhow::Result<StremioImportResult> {
     let urls = parse_exported_addons_json(json)?;
-    let mut addons = Vec::new();
+    let mut pending = Vec::new();
+    let mut skipped = Vec::new();
     for url in urls {
-        let Ok(manifest_url) = crate::addon::manifest_url(&url) else {
-            continue;
-        };
-        if let Ok(manifest) = fetch_manifest(&manifest_url, false).await
-            && !is_builtin_addon(&manifest, &manifest_url)
-        {
-            addons.push(InstalledAddon {
-                manifest_url,
-                manifest,
-                enabled: true,
-                allow_local: false,
-            });
+        match crate::addon::manifest_url(&url) {
+            Ok(manifest_url) => pending.push((manifest_url.clone(), manifest_url)),
+            Err(_) => skipped.push(url),
         }
     }
+    let (addons, failed) = refetch(pending).await;
+    skipped.extend(failed);
     Ok(StremioImportResult {
         addons,
         titles: Vec::new(),
+        skipped,
     })
 }
 
@@ -481,7 +535,7 @@ mod tests {
                     },
                     {
                         "transportUrl": "https://torrentio.strem.fun/manifest.json",
-                        "manifest": { "id": "com.stremio.torrentio.addon", "name": "Torrentio", "version": "0.0.15" }
+                        "manifest": { "id": "com.stremio.torrentio.addon", "name": "Torrentio", "version": "0.0.15", "resources": ["stream"] }
                     }
                 ]
             }
@@ -493,6 +547,78 @@ mod tests {
             addons[0].manifest_url,
             "https://torrentio.strem.fun/manifest.json"
         );
+    }
+
+    #[test]
+    fn one_odd_addon_does_not_sink_the_rest() {
+        // A real-world shape: nulls in manifests, one manifest Stremio couldn't
+        // store, a `stremio://` URL, and an entry with no URL at all.
+        let sample = r#"{
+            "result": {
+                "addons": [
+                    {
+                        "transportUrl": "https://a.example/cfg=x/manifest.json",
+                        "manifest": { "id": "a", "name": "A", "version": "1", "logo": null,
+                            "background": null, "description": null,
+                            "resources": ["stream"], "types": ["movie"],
+                            "catalogs": [{"type": "movie", "id": "c", "name": null}] },
+                        "flags": { "official": false, "protected": false }
+                    },
+                    {
+                        "transportUrl": "stremio://b.example/manifest.json",
+                        "manifest": { "id": "b", "name": "B", "version": "2", "resources": ["catalog"] }
+                    },
+                    {
+                        "transportUrl": "https://c.example/manifest.json",
+                        "manifest": { "id": "c", "name": "C", "version": 3 }
+                    },
+                    {
+                        "transportUrl": "https://d.example/manifest.json",
+                        "manifest": null
+                    },
+                    { "manifest": { "id": "e", "name": "E", "version": "1", "resources": ["stream"] } }
+                ]
+            }
+        }"#;
+        let env: ApiEnvelope<AddonCollectionResult> =
+            crate::addon::from_json(sample).expect("parse envelope");
+        let found = read_collection(env.result.expect("result").addons);
+        let ready: Vec<&str> = found.ready.iter().map(|a| a.manifest.id.as_str()).collect();
+        assert_eq!(ready, ["a", "b"]);
+        assert_eq!(
+            found.ready[1].manifest_url,
+            "https://b.example/manifest.json"
+        );
+        let refetch: Vec<&str> = found.refetch.iter().map(|(_, u)| u.as_str()).collect();
+        assert_eq!(
+            refetch,
+            [
+                "https://c.example/manifest.json",
+                "https://d.example/manifest.json"
+            ]
+        );
+        assert_eq!(found.skipped, ["E"]);
+    }
+
+    #[test]
+    fn library_items_with_nulls_and_hand_marked_films() {
+        let sample = r#"{
+            "result": [
+                {
+                    "_id": "tt0111161", "name": "The Shawshank Redemption", "type": "movie",
+                    "poster": null, "removed": false, "temp": false,
+                    "state": { "timeOffset": 0, "duration": 0, "video_id": null,
+                        "timesWatched": 0, "flaggedWatched": 1, "lastWatched": null }
+                },
+                { "_id": "tt1", "name": null, "type": "series", "removed": false, "temp": false },
+                { "_id": "yt_id:abc", "name": "A channel", "type": "channel", "removed": false, "temp": false }
+            ]
+        }"#;
+        let items = parse_library_items_json(sample).expect("parse items");
+        let mapped: Vec<ImportedTitle> = items.iter().filter_map(map_library_item).collect();
+        assert_eq!(mapped.len(), 1);
+        let (_, progress) = mapped[0].progress.as_ref().expect("progress");
+        assert!(progress.watched);
     }
 
     #[test]

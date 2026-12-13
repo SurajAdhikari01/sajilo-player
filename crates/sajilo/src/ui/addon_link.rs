@@ -7,7 +7,7 @@ use torrent::controller::{AddonsView, Command};
 
 use super::SajiloApp;
 use super::icons::{self, Icon};
-use super::theme::{self, GOOD, MUTED};
+use super::theme;
 
 /// The manifest URLs a received link may install: https and plain, as
 /// [`torrent::addon::shareable_url`] allows, without repeats.
@@ -69,7 +69,7 @@ pub fn share_block(ui: &mut Ui, view: &AddonsView) {
             ui.label(
                 RichText::new(format!("Link copied ({} add-ons)", urls.len()))
                     .size(12.5)
-                    .color(GOOD),
+                    .color(theme::good()),
             );
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
@@ -83,7 +83,7 @@ pub fn share_block(ui: &mut Ui, view: &AddonsView) {
                     left_out.join(", ")
                 ))
                 .size(12.0)
-                .color(MUTED),
+                .color(theme::muted()),
             )
             .wrap(),
         );
@@ -115,7 +115,7 @@ impl SajiloApp {
                             "Sajilo doesn't check add-ons. Add them only if you trust whoever sent the link; you can remove them in Settings.",
                         )
                         .size(12.5)
-                        .color(MUTED),
+                        .color(theme::muted()),
                     )
                     .wrap(),
                 );

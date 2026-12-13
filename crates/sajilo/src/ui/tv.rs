@@ -12,7 +12,7 @@ use super::Action;
 use super::access::Named as _;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
-use super::theme::{self, ACCENT, ERROR, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, WARN};
+use super::theme::{self, ACCENT, MARGIN};
 
 const CARD_MIN_WIDTH: f32 = 250.0;
 const CARD_MAX_WIDTH: f32 = 380.0;
@@ -185,7 +185,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.add_space(72.0);
     ui.vertical_centered(|ui| {
         ui.set_max_width(520.0);
-        ui.label(icons::sized(Icon::Tv, 48.0).color(MUTED));
+        ui.label(icons::sized(Icon::Tv, 48.0).color(theme::muted()));
         ui.add_space(14.0);
         ui.label(RichText::new("No Live TV sources yet").size(24.0).strong());
         ui.add_space(8.0);
@@ -194,7 +194,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 "Add the iptv-org public directory or paste an M3U playlist URL or local .m3u path to start watching live channels.",
             )
             .size(14.0)
-            .color(MUTED),
+            .color(theme::muted()),
         );
         ui.add_space(22.0);
 
@@ -211,7 +211,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.label(
             RichText::new("Or add a custom M3U playlist")
                 .size(13.0)
-                .color(MUTED),
+                .color(theme::muted()),
         );
         ui.add_space(8.0);
 
@@ -280,7 +280,7 @@ fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
         ui.label(
             RichText::new(icons::icon(Icon::TriangleAlert))
                 .size(13.5)
-                .color(WARN),
+                .color(theme::warn()),
         );
         let summary = snap
             .tv
@@ -289,7 +289,7 @@ fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
             .map(|(src, msg)| format!("{src}: {msg}"))
             .collect::<Vec<_>>()
             .join(" · ");
-        ui.label(RichText::new(summary).size(12.5).color(WARN));
+        ui.label(RichText::new(summary).size(12.5).color(theme::warn()));
     });
 }
 
@@ -312,13 +312,13 @@ fn filter_bar(
         let search_id = ui.make_persistent_id("tv-channel-search");
         let focused = ui.ctx().memory(|m| m.has_focus(search_id));
         egui::Frame::new()
-            .fill(SURFACE)
+            .fill(theme::surface())
             .stroke(egui::Stroke::new(
                 1.0,
                 if focused {
                     theme::ACCENT
                 } else {
-                    theme::BORDER
+                    theme::border()
                 },
             ))
             .corner_radius(8)
@@ -327,25 +327,33 @@ fn filter_bar(
                 ui.set_height(26.0);
                 ui.set_width(240.0);
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new(icons::icon(Icon::Search))
-                            .size(13.5)
-                            .color(if focused { theme::TEXT } else { MUTED }),
-                    );
+                    ui.label(RichText::new(icons::icon(Icon::Search)).size(13.5).color(
+                        if focused {
+                            theme::text()
+                        } else {
+                            theme::muted()
+                        },
+                    ));
                     ui.add(
                         TextEdit::singleline(&mut filter.query)
                             .id(search_id)
                             .frame(egui::Frame::NONE)
                             .align(egui::Align2::LEFT_CENTER)
                             .font(egui::FontId::proportional(13.5))
-                            .hint_text(RichText::new("Filter channels").size(13.5).color(MUTED))
+                            .hint_text(
+                                RichText::new("Filter channels")
+                                    .size(13.5)
+                                    .color(theme::muted()),
+                            )
                             .desired_width(ui.available_width() - 22.0),
                     );
                     if !filter.query.is_empty()
                         && ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(icons::icon(Icon::X)).size(12.0).color(MUTED),
+                                    RichText::new(icons::icon(Icon::X))
+                                        .size(12.0)
+                                        .color(theme::muted()),
                                 )
                                 .frame(false),
                             )
@@ -584,7 +592,7 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
             } else {
                 "No channels match the current filters."
             };
-            ui.label(RichText::new(msg).size(14.0).color(MUTED));
+            ui.label(RichText::new(msg).size(14.0).color(theme::muted()));
         });
         return;
     }
@@ -644,11 +652,11 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         .is_some_and(|pos| fav_rect.contains(pos));
 
     let fill = if card_resp.hovered() && !fav_hovered {
-        SURFACE_HOVER
+        theme::surface_hover()
     } else if ch.live_verified {
-        theme::SURFACE_HIGHEST
+        theme::surface_highest()
     } else {
-        SURFACE
+        theme::surface()
     };
     ui.painter().rect_filled(rect, 10, fill);
 
@@ -661,7 +669,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
     let badge_bg = if ch.live_verified {
         ACCENT
     } else {
-        theme::SURFACE_HIGHEST
+        theme::surface_highest()
     };
     ui.painter().rect_filled(logo_rect, 8, badge_bg);
     let initial = channel_initials(&ch.name);
@@ -673,7 +681,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         if ch.live_verified {
             Color32::WHITE
         } else {
-            TEXT
+            theme::text()
         },
     );
     if let Some(url) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
@@ -690,8 +698,15 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         vec2(text_width, 22.0),
     );
     let mut title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
-    title_ui
-        .add(egui::Label::new(RichText::new(&ch.name).size(14.5).strong().color(TEXT)).truncate());
+    title_ui.add(
+        egui::Label::new(
+            RichText::new(&ch.name)
+                .size(14.5)
+                .strong()
+                .color(theme::text()),
+        )
+        .truncate(),
+    );
 
     let meta_rect = Rect::from_min_size(
         egui::pos2(text_left, rect.top() + 40.0),
@@ -722,33 +737,33 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
             meta_ui.label(
                 RichText::new(format!("· {}", parts.join(" · ")))
                     .font(FontId::monospace(11.0))
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         }
     } else if ch.offline {
         meta_ui.label(
             RichText::new("OFFLINE")
                 .font(FontId::monospace(11.0))
-                .color(ERROR),
+                .color(theme::error()),
         );
         if !parts.is_empty() {
             meta_ui.label(
                 RichText::new(format!("· {}", parts.join(" · ")))
                     .font(FontId::monospace(11.0))
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         }
     } else if !parts.is_empty() {
         meta_ui.label(
             RichText::new(parts.join(" · "))
                 .font(FontId::monospace(11.0))
-                .color(MUTED),
+                .color(theme::muted()),
         );
     }
 
     // Favorite toggle button: always visible when favorited, shown on hover otherwise.
     let show_fav = ch.favorite || card_resp.hovered() || fav_hovered;
-    let fav_color = if ch.favorite { ACCENT } else { MUTED };
+    let fav_color = if ch.favorite { ACCENT } else { theme::muted() };
     let fav_btn = ui
         .put(
             fav_rect,
@@ -811,14 +826,17 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
     if let Some(logo) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
         theme::paint_cover(ui, logo, logo_rect, 1.0, 10);
     } else {
-        ui.painter()
-            .rect_filled(logo_rect, 10, theme::SURFACE_HIGHEST.gamma_multiply(alpha));
+        ui.painter().rect_filled(
+            logo_rect,
+            10,
+            theme::surface_highest().gamma_multiply(alpha),
+        );
         ui.painter().text(
             logo_rect.center(),
             egui::Align2::CENTER_CENTER,
             channel_initials(&ch.name),
             FontId::proportional(20.0),
-            TEXT.gamma_multiply(alpha),
+            theme::text().gamma_multiply(alpha),
         );
     }
 
@@ -827,7 +845,7 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
         egui::Align2::CENTER_CENTER,
         &ch.name,
         FontId::proportional(17.0),
-        TEXT.gamma_multiply(alpha),
+        theme::text().gamma_multiply(alpha),
     );
 
     // Subtle pulsing/moving thin crimson progress bar.

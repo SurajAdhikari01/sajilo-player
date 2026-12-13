@@ -15,6 +15,7 @@
 //! one, so a crash mid-save leaves the previous library intact. Files from older
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
+pub mod choices;
 pub mod profiles;
 pub mod torrent_files;
 pub mod v1;
@@ -179,14 +180,18 @@ pub struct Settings {
     #[serde(default)]
     pub spoiler_hide_titles: bool,
     /// Send an OS notification when a new episode of a followed series airs.
-    #[serde(default)]
+    #[serde(default = "default_on")]
     pub notify_new_episode: bool,
     /// Send an OS notification when a queued download finishes.
-    #[serde(default)]
+    #[serde(default = "default_on")]
     pub notify_ready_download: bool,
     /// Send an OS notification when an episode reminder comes due.
-    #[serde(default)]
+    #[serde(default = "default_on")]
     pub notify_reminders: bool,
+    /// Notifications were switched on once for libraries from before they
+    /// were on by default (0.6).
+    #[serde(default)]
+    pub notify_defaults_applied: bool,
     /// Network interface to bind torrent traffic to and watch (e.g. `utun4`, `wg0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vpn_interface: Option<String>,
@@ -212,6 +217,9 @@ pub struct Settings {
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
     pub compact: bool,
+    /// Light colours instead of the dark default.
+    #[serde(default)]
+    pub light_theme: bool,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
     /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
@@ -259,6 +267,8 @@ pub struct Settings {
     pub skip_lookup: bool,
     /// Skip intros and recaps without asking; otherwise a Skip button shows.
     pub auto_skip: bool,
+    /// Show the Skip button over intros and recaps. Off hides it (S still skips).
+    pub skip_button: bool,
     /// Seconds the "Next episode" card counts down once the credits start
     /// before playing it (with Autoplay on); 0 waits for the end.
     pub next_countdown: u32,
@@ -300,7 +310,13 @@ pub fn home_dir() -> PathBuf {
 
 impl Default for Settings {
     fn default() -> Self {
-        let movies = home_dir().join(if cfg!(windows) { "Videos" } else { "Movies" });
+        // Where each system's own video apps keep things: ~/Movies on a Mac,
+        // Videos on Windows and Linux.
+        let movies = home_dir().join(if cfg!(target_os = "macos") {
+            "Movies"
+        } else {
+            "Videos"
+        });
         Self {
             download_dir: movies.join("Sajilo"),
             lookahead: 2,
@@ -341,9 +357,10 @@ impl Default for Settings {
             min_free_gb: 0,
             spoiler_shield: true,
             spoiler_hide_titles: false,
-            notify_new_episode: false,
-            notify_ready_download: false,
-            notify_reminders: false,
+            notify_new_episode: true,
+            notify_ready_download: true,
+            notify_reminders: true,
+            notify_defaults_applied: true,
             vpn_interface: None,
             socks5_proxy: String::new(),
             peer_transport: crate::engine::PeerTransport::default(),
@@ -353,6 +370,7 @@ impl Default for Settings {
             seeding_policy: SeedingPolicy::Off,
             ui_scale: 1.0,
             compact: false,
+            light_theme: false,
             video_fit: VideoFit::Fit,
             shader_preset: crate::player::ShaderPreset::Off,
             smooth_motion: false,
@@ -371,6 +389,7 @@ impl Default for Settings {
             downloads_at_once: 0,
             skip_lookup: true,
             auto_skip: false,
+            skip_button: true,
             next_countdown: 10,
             jump_secs: 10,
         }
@@ -379,6 +398,25 @@ impl Default for Settings {
 
 const fn default_spoiler_shield() -> bool {
     true
+}
+
+const fn default_on() -> bool {
+    true
+}
+
+impl Settings {
+    /// Turns notifications on once for a library saved while they were off by
+    /// default; returns whether anything changed. Later choices stick.
+    pub const fn apply_notify_defaults(&mut self) -> bool {
+        if self.notify_defaults_applied {
+            return false;
+        }
+        self.notify_defaults_applied = true;
+        self.notify_new_episode = true;
+        self.notify_ready_download = true;
+        self.notify_reminders = true;
+        true
+    }
 }
 
 impl Settings {

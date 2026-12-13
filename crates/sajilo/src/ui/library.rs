@@ -6,7 +6,7 @@ use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT};
+use super::theme::{self, ACCENT, MARGIN};
 use super::{Action, posters};
 
 const GAP: f32 = 22.0;
@@ -212,79 +212,130 @@ fn show_with_default(
         return;
     }
 
-    ui.add_space(20.0);
+    let pick_id = id.with("pick");
+    let mut pick: Option<String> = ui.data_mut(|d| d.get_temp(pick_id)).flatten();
+    let unfinished: Vec<&TitleView> = titles
+        .iter()
+        .copied()
+        .filter(|t| t.total == 0 || t.watched < t.total)
+        .collect();
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(320.0);
+    let heading = if forced_sort == Some(Sort::OnDisk) {
+        "Downloaded"
+    } else if dedicated {
+        shelf.label()
+    } else {
+        "Library"
+    };
+    let on_disk: u64 = titles.iter().map(|t| t.bytes_on_disk).sum();
+    let going = titles
+        .iter()
+        .filter(|t| t.watched > 0 && t.watched < t.total)
+        .count();
+
+    let mut bar = Vec::new();
+    if on_disk > 0 {
+        bar.push((theme::format_bytes(on_disk), "on this computer".to_owned()));
+    }
+    if going > 0 {
+        bar.push((going.to_string(), "in progress".to_owned()));
+    }
+    theme::publish_bar_stats(ui.ctx(), bar);
+    ui.add_space(28.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(
-            RichText::new(format!("{} titles", titles.len()))
-                .size(13.5)
-                .color(MUTED),
-        );
-        if !dedicated {
-            ui.add_space(12.0);
-            let shelf_count = snap.titles.iter().filter(|t| shelf.keeps(t)).count();
-            egui::ComboBox::from_id_salt(shelf_id.with("combo"))
-                .selected_text(format!("{} ({shelf_count})", shelf.label()))
-                .show_ui(ui, |ui| {
-                    for (option, name) in Shelf::ALL {
-                        let count = snap.titles.iter().filter(|t| option.keeps(t)).count();
-                        ui.selectable_value(&mut shelf, option, format!("{name} ({count})"));
-                    }
-                });
-            ui.add_space(6.0);
-            egui::ComboBox::from_id_salt(id.with("combo"))
-                .selected_text(sort.label())
-                .show_ui(ui, |ui| {
-                    for (option, name) in Sort::ALL {
-                        ui.selectable_value(&mut sort, option, name);
-                    }
-                });
-            ui.add_space(6.0);
-            egui::ComboBox::from_id_salt(src_id.with("combo"))
-                .selected_text(source_filter.label())
-                .show_ui(ui, |ui| {
-                    for (option, name) in SourceFilter::ALL {
-                        ui.selectable_value(&mut source_filter, option, name);
-                    }
-                });
-            let needs_match_count = snap.titles.iter().filter(|t| t.needs_match).count();
-            if needs_match_count > 0 {
-                ui.add_space(6.0);
-                let active = shelf == Shelf::NeedsMatch;
-                let chip_label = icons::with_label(
-                    Icon::Search,
-                    &format!("Needs a match ({needs_match_count})"),
-                );
-                if theme::pill(ui, &chip_label, active)
-                    .on_hover_text("Show local folders that couldn't be matched on TMDB yet")
-                    .clicked()
-                {
-                    shelf = if active {
-                        Shelf::All
-                    } else {
-                        Shelf::NeedsMatch
-                    };
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            let numbers = |ui: &mut Ui| {
+                let word = if titles.len() == 1 { "title" } else { "titles" };
+                theme::two_tone(ui, heading, &format!("{} {word}", titles.len()), 40.0);
+            };
+            let tools = |ui: &mut Ui,
+                         sort: &mut Sort,
+                         source: &mut SourceFilter,
+                         pick: &mut Option<String>| {
+                if !dedicated {
+                    egui::ComboBox::from_id_salt(src_id.with("combo"))
+                        .selected_text(RichText::new(source.label()).size(14.0))
+                        .height(400.0)
+                        .show_ui(ui, |ui| {
+                            for (option, name) in SourceFilter::ALL {
+                                ui.selectable_value(source, option, name);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt(id.with("combo"))
+                        .selected_text(RichText::new(format!("Sort: {}", sort.label())).size(14.0))
+                        .show_ui(ui, |ui| {
+                            for (option, name) in Sort::ALL {
+                                ui.selectable_value(sort, option, name);
+                            }
+                        });
                 }
-            }
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(MARGIN);
-            let unfinished: Vec<&TitleView> = titles
-                .iter()
-                .copied()
-                .filter(|t| t.total == 0 || t.watched < t.total)
-                .collect();
-            if !unfinished.is_empty() {
-                let label = icons::with_label(Icon::Shuffle, "Random pick");
-                let random = theme::Btn::new(&label, theme::Kind::Secondary)
-                    .size(theme::Size::Small)
-                    .show(ui);
-                if random
-                    .on_hover_text("Open a title you haven't finished, at random")
-                    .clicked()
-                    && let Some(pick) = pick_random(&unfinished)
+                if !unfinished.is_empty()
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(icons::with_label(Icon::Shuffle, "Surprise me"))
+                                    .size(14.0)
+                                    .family(theme::semibold())
+                                    .color(theme::bg()),
+                            )
+                            .fill(theme::text())
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(theme::CONTROL_RADIUS)
+                            .min_size(vec2(0.0, theme::CONTROL_H)),
+                        )
+                        .on_hover_text("Pick something you haven't finished")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
                 {
-                    actions.push(Action::OpenLibraryTitle(pick.id.clone()));
+                    *pick = pick_random(&unfinished).map(|t| t.id.clone());
+                }
+            };
+            theme::header_row(ui, 1000.0, numbers, |ui| {
+                tools(ui, &mut sort, &mut source_filter, &mut pick);
+            });
+            if !dedicated {
+                ui.add_space(24.0);
+                let needs_match = snap.titles.iter().any(|t| t.needs_match);
+                let shelves: Vec<(Shelf, &str)> = Shelf::ALL
+                    .into_iter()
+                    .filter(|(option, _)| {
+                        !matches!(option, Shelf::NeedsMatch)
+                            || needs_match
+                            || shelf == Shelf::NeedsMatch
+                    })
+                    .collect();
+                let labels: Vec<String> = shelves
+                    .iter()
+                    .map(|(option, name)| {
+                        let count = snap.titles.iter().filter(|t| option.keeps(t)).count();
+                        format!("{name}  {count}")
+                    })
+                    .collect();
+                let selected = shelves.iter().position(|(o, _)| *o == shelf).unwrap_or(0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(i) = theme::segmented_tabs(
+                        ui,
+                        shelf_id.with("tabs"),
+                        &labels,
+                        selected,
+                        false,
+                        true,
+                        0.0,
+                        44.0,
+                    ) {
+                        shelf = shelves[i].0;
+                    }
+                });
+            }
+            if let Some(chosen) = pick
+                .as_ref()
+                .and_then(|p| snap.titles.iter().find(|t| &t.id == p))
+            {
+                ui.add_space(20.0);
+                if !pick_banner(ui, chosen, &unfinished, &mut pick, actions) {
+                    pick = None;
                 }
             }
         });
@@ -299,8 +350,9 @@ fn show_with_default(
         if !dedicated {
             d.insert_temp(src_id, source_filter);
         }
+        d.insert_temp(pick_id, pick);
     });
-    ui.add_space(20.0);
+    ui.add_space(28.0);
 
     if titles.is_empty() {
         empty_state(ui, shelf, false, snap.titles.is_empty());
@@ -347,15 +399,15 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
         theme::progress_line(ui, line, fraction, ACCENT);
     }
     let chip = if title.keep_downloaded {
-        Some((icons::with_label(Icon::Pin, "Kept"), GOOD))
+        Some((icons::with_label(Icon::Pin, "Kept"), theme::good()))
     } else if title.has_local_file {
-        Some((icons::with_label(Icon::FolderOpen, "File"), GOOD))
+        Some((icons::with_label(Icon::FolderOpen, "File"), theme::good()))
     } else if title.has_server {
         Some((icons::with_label(Icon::ServerCog, "Server"), ACCENT))
     } else if title.bytes_on_disk > 0 {
         Some((
             icons::with_label(Icon::HardDrive, &theme::format_bytes(title.bytes_on_disk)),
-            TEXT,
+            theme::text(),
         ))
     } else {
         None
@@ -414,7 +466,7 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
         && ui
             .button(
                 RichText::new(icons::with_label(Icon::Trash2, "Remove and delete files"))
-                    .color(theme::ERROR),
+                    .color(theme::error()),
             )
             .clicked()
     {
@@ -473,8 +525,8 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
         ui.painter().rect(
             badge,
             18.0,
-            theme::SURFACE,
-            egui::Stroke::new(1.0, theme::BORDER),
+            theme::surface(),
+            egui::Stroke::new(1.0, theme::border()),
             egui::StrokeKind::Inside,
         );
         ui.painter().text(
@@ -482,13 +534,128 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
             egui::Align2::CENTER_CENTER,
             icons::icon(icon),
             FontId::proportional(32.0),
-            MUTED,
+            theme::muted(),
         );
         ui.add_space(16.0);
-        ui.label(RichText::new(title).size(18.0).strong().color(TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(18.0)
+                .strong()
+                .color(theme::text()),
+        );
         ui.add_space(6.0);
-        ui.label(RichText::new(subtitle).size(13.5).color(MUTED));
+        ui.label(RichText::new(subtitle).size(13.5).color(theme::muted()));
     });
+}
+
+/// The red bar for Surprise me: the pick, Play, another, or close. Returns
+/// false when closed.
+fn pick_banner(
+    ui: &mut Ui,
+    title: &TitleView,
+    unfinished: &[&TitleView],
+    pick: &mut Option<String>,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let white = Color32::WHITE;
+    let mut open = true;
+    egui::Frame::new()
+        .fill(ACCENT)
+        .corner_radius(4.0)
+        .inner_margin(vec2(24.0, 20.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let (poster, _) = ui.allocate_exact_size(vec2(52.0, 76.0), egui::Sense::hover());
+                let (top, bottom) = theme::title_colors(&title.name);
+                theme::cover_or_colors(
+                    ui,
+                    title.poster_url.as_deref(),
+                    poster,
+                    2.0 / 3.0,
+                    4,
+                    (top, bottom),
+                );
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    theme::two_tone_in(
+                        ui,
+                        &title.name,
+                        "Tonight\u{2019}s pick from your library",
+                        18.0,
+                        white,
+                        Color32::from_white_alpha(180),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(icons::icon(Icon::X)).size(16.0).color(white),
+                            )
+                            .fill(Color32::from_white_alpha(40))
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(vec2(48.0, 48.0)),
+                        )
+                        .on_hover_text("Close")
+                        .clicked()
+                    {
+                        open = false;
+                    }
+                    if unfinished.len() > 1
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(icons::icon(Icon::Shuffle))
+                                        .size(16.0)
+                                        .color(white),
+                                )
+                                .fill(Color32::from_white_alpha(40))
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(12)
+                                .min_size(vec2(48.0, 48.0)),
+                            )
+                            .on_hover_text("Pick another")
+                            .clicked()
+                    {
+                        let others: Vec<&TitleView> = unfinished
+                            .iter()
+                            .copied()
+                            .filter(|t| t.id != title.id)
+                            .collect();
+                        *pick = pick_random(&others).map(|t| t.id.clone());
+                    }
+                    let play = title.up_next.is_some();
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(if play { "\u{25B6}  Play" } else { "Open" })
+                                    .size(15.0)
+                                    .strong()
+                                    .color(ACCENT),
+                            )
+                            .fill(white)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(vec2(110.0, 48.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        actions.push(if play {
+                            Action::ResumeTitle(title.id.clone())
+                        } else {
+                            Action::OpenLibraryTitle(title.id.clone())
+                        });
+                        open = false;
+                    }
+                });
+            });
+        });
+    open
 }
 
 /// One title at random, seeded from the clock.

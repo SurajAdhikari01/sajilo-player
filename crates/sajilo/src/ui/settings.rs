@@ -8,35 +8,34 @@ use torrent::controller::{AddonView, AddonsView, Command, ServerStatus, Snapshot
 
 use super::Action;
 use super::access::Named as _;
+use super::settings_index::{self as index, Id, Place, Tab};
 use torrent::indexer::{Indexer, Kind};
 use torrent::library::Settings;
 use torrent::planner::QualityProfile;
 use torrent::torznab_server::ServerSettings;
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE};
+use super::theme::{self, ACCENT, MARGIN};
 
 /// Widest the settings column grows, so rows stay easy to scan on big screens.
 const MAX_WIDTH: f32 = 920.0;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum SettingsTab {
-    #[default]
-    Sources,
-    Playback,
-    Storage,
-    Profiles,
-    Advanced,
+/// Icons beside each tab's name.
+const fn tab_icon(tab: Tab) -> Icon {
+    match tab {
+        Tab::Playback => Icon::Play,
+        Tab::Sources => Icon::Puzzle,
+        Tab::Downloads => Icon::Download,
+        Tab::General => Icon::Settings,
+    }
 }
 
-impl SettingsTab {
-    const ALL: [(Self, Icon, &'static str); 5] = [
-        (Self::Sources, Icon::Puzzle, "Sources"),
-        (Self::Playback, Icon::Play, "Playback & Subs"),
-        (Self::Storage, Icon::Download, "Storage"),
-        (Self::Profiles, Icon::SlidersHorizontal, "Profiles"),
-        (Self::Advanced, Icon::ServerCog, "Advanced"),
-    ];
+/// What every entry needs to draw itself.
+struct Page<'a> {
+    draft: &'a mut Settings,
+    snap: &'a Snapshot,
+    updater: &'a mut crate::updater::Updater,
+    actions: &'a mut Vec<Action>,
 }
 
 pub fn show(
@@ -46,408 +45,887 @@ pub fn show(
     updater: &mut crate::updater::Updater,
     actions: &mut Vec<Action>,
 ) {
-    let server_status = &snap.server;
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(MAX_WIDTH);
     ui.add_space(20.0);
     // Centred on wide windows.
     let indent = ((ui.available_width() - width) / 2.0).max(MARGIN);
+    let mut page = Page {
+        draft,
+        snap,
+        updater,
+        actions,
+    };
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            let tab_id = ui.make_persistent_id("settings_active_tab");
-            let mut tab = ui.data_mut(|d| d.get_temp::<SettingsTab>(tab_id).unwrap_or_default());
-            ui.horizontal_wrapped(|ui| {
-                let labels: Vec<String> = SettingsTab::ALL
-                    .iter()
-                    .map(|(_, icon, label)| icons::with_label(*icon, label))
-                    .collect();
-                let selected = SettingsTab::ALL
-                    .iter()
-                    .position(|(opt, _, _)| *opt == tab)
-                    .unwrap_or(0);
-                if let Some(idx) = theme::segmented_tabs(
-                    ui,
-                    tab_id,
-                    &labels,
-                    selected,
-                    false,
-                    true,
-                    0.0,
-                    28.0,
-                ) {
-                    tab = SettingsTab::ALL[idx].0;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Changes are saved automatically")
-                            .size(12.5)
-                            .color(MUTED),
-                    );
-                });
-            });
-            ui.data_mut(|d| d.insert_temp(tab_id, tab));
-            ui.add_space(20.0);
-
-            match tab {
-                SettingsTab::Sources => {
-                    section(ui, width, Icon::Puzzle, "Sources", |ui| {
-                        folders(ui, snap, actions);
-                        divider(ui);
-                        media_servers(ui, draft, snap, actions);
-                        divider(ui);
-                        addons(ui, &snap.addons, actions);
-                        ui.add_space(12.0);
-                        stremio_import_block(ui, snap, actions);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        live_tv(ui, draft, snap, actions);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        debrid(ui, draft, snap);
-                        divider(ui);
-                        trackers_ui(ui, snap, actions);
-                        anime_ui(ui, snap, actions);
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "OpenSubtitles",
-                            "Search and download subtitles while watching.",
-                            &mut draft.opensubtitles_api_key,
-                            "https://www.opensubtitles.com/en/consumers",
-                        );
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "SubDL",
-                            "Optional free SubDL API key (2,000 requests/day) searched alongside OpenSubtitles.",
-                            &mut draft.subdl_api_key,
-                            "https://subdl.com/panel/api",
-                        );
-                        divider(ui);
-                        speech_ui(ui, draft, snap, actions);
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "MDBList",
-                            "Aggregated IMDb, Rotten Tomatoes, Metacritic, Letterboxd and Trakt ratings (cached 7 days) plus custom Home lists.",
-                            &mut draft.mdblist_api_key,
-                            "https://mdblist.com/preferences/",
-                        );
-                        mdblist_lists_ui(ui, &mut draft.mdblist_lists);
-                        divider(ui);
-                        key_row(
-                            ui,
-                            "TMDB",
-                            "Posters, backdrops, episode names and pictures. Release builds include a key; add your own to use it instead.",
-                            &mut draft.tmdb_api_key,
-                            "https://www.themoviedb.org/settings/api",
-                        );
-                    });
-                }
-                SettingsTab::Playback => {
-                    section(ui, width, Icon::Play, "Playback & Subtitles", |ui| {
-                        row(ui, "Autoplay", "Start the next episode when one ends.", |ui| {
-                            theme::switch(ui, &mut draft.autoplay_next);
-                        });
-                        if draft.autoplay_next {
-                            divider(ui);
-                            row(ui, "Next episode countdown", "Once the credits start, count down and play the next episode. Click anywhere else on the video to stay.", |ui| {
-                                for (secs, label) in [(0, "Off"), (5, "5 s"), (10, "10 s"), (15, "15 s")] {
-                                    if theme::pill(ui, label, draft.next_countdown == secs).clicked() {
-                                        draft.next_countdown = secs;
-                                    }
-                                }
-                            });
-                        }
-                        divider(ui);
-                        row(ui, "Jump length", "How far J, L and the round arrow buttons move. The arrow keys always move 5 seconds.", |ui| {
-                            for (secs, label) in [(5, "5 s"), (10, "10 s"), (15, "15 s"), (30, "30 s")] {
-                                if theme::pill(ui, label, draft.jump_secs == secs).clicked() {
-                                    draft.jump_secs = secs;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Look up intros online", "Find intro, recap and credits times on IntroDB, a free community database, for files that don't mark them. Sends the episode's IMDb id.", |ui| {
-                            theme::switch(ui, &mut draft.skip_lookup);
-                        });
-                        divider(ui);
-                        row(ui, "Skip intros automatically", "Jump past intros and recaps without waiting for a click. Off shows a Skip button instead.", |ui| {
-                            theme::switch(ui, &mut draft.auto_skip);
-                        });
-                        divider(ui);
-                        row(ui, "Spoiler shield", "Dim unwatched episode stills and hide synopses until you watch.", |ui| {
-                            theme::switch(ui, &mut draft.spoiler_shield);
-                        });
-                        if draft.spoiler_shield {
-                            divider(ui);
-                            row(ui, "Also hide episode titles", "Show \"Episode N\" instead of episode names for unwatched episodes.", |ui| {
-                                theme::switch(ui, &mut draft.spoiler_hide_titles);
-                            });
-                        }
-                        divider(ui);
-                        row(ui, "Ask \"Still watching?\"", "After this many episodes play on their own with nobody touching anything. 0 never asks.", |ui| {
-                            let mut episodes = draft.still_there_after as usize;
-                            stepper(ui, &mut episodes, 0, 10);
-                            draft.still_there_after = u32::try_from(episodes).unwrap_or(3);
-                        });
-                        divider(ui);
-                        row(ui, "Scroll for volume", "Scroll over the video to turn the volume up or down.", |ui| {
-                            theme::switch(ui, &mut draft.wheel_volume);
-                        });
-                        divider(ui);
-                        row(ui, "Full screen on", "With more than one screen: the one the window is on, or the main one.", |ui| {
-                            use torrent::library::FullscreenScreen;
-                            for (choice, label) in [(FullscreenScreen::Current, "This screen"), (FullscreenScreen::Main, "Main screen")] {
-                                if theme::pill(ui, label, draft.fullscreen_screen == choice).clicked() {
-                                    draft.fullscreen_screen = choice;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Level loudness", "Even out quiet dialogue and loud scenes.", |ui| {
-                            theme::switch(ui, &mut draft.level_loudness);
-                        });
-                        divider(ui);
-                        row(ui, "Picture enhancement", "Sharp upscales with AMD FSR, Light sharpens with less GPU, Anime uses Anime4K for drawn shows.", |ui| {
-                            for preset in torrent::player::ShaderPreset::ALL {
-                                if theme::pill(ui, preset.label(), draft.shader_preset == preset).clicked() {
-                                    draft.shader_preset = preset;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Anime4K for anime", "Use the Anime picture preset for anime when Picture enhancement is Off. Needs a recent GPU.", |ui| {
-                            theme::switch(ui, &mut draft.anime_upscale);
-                        });
-                        divider(ui);
-                        row(ui, "Smooth motion", "Match the video to your screen's refresh rate so pans don't judder.", |ui| {
-                            theme::switch(ui, &mut draft.smooth_motion);
-                        });
-                        if draft.smooth_motion {
-                            divider(ui);
-                            row(ui, "Blend frames", "Interpolate between frames for even smoother motion. Uses more GPU.", |ui| {
-                                theme::switch(ui, &mut draft.smooth_motion_interpolation);
-                            });
-                        }
-                        divider(ui);
-                        row(ui, "LAN streaming", "Allow TVs and phones on your local network to stream from Sajilo (also enabled while casting).", |ui| {
-                            theme::switch(ui, &mut draft.lan_streaming);
-                        });
-                        divider(ui);
-                        row(
-                            ui,
-                            "Find missing subtitles",
-                            "When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.auto_subtitles);
-                            },
-                        );
-                        divider(ui);
-                        subtitle_style(ui, &mut draft.subtitle_style);
-                        divider(ui);
-                        row(ui, "Subtitles", "Preferred first, as language codes such as en, es, ne.", |ui| {
-                            field(ui, &mut draft.subtitle_languages, "en,eng", false);
-                        });
-                        divider(ui);
-                        row(ui, "Audio", "Leave empty to keep each video's original audio.", |ui| {
-                            field(ui, &mut draft.audio_languages, "original", false);
-                        });
-                        divider(ui);
-                        row(ui, "Interface size", "Scales text, posters and controls together.", |ui| {
-                            for scale in [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75] {
-                                let text = format!("{:.0}%", scale * 100.0);
-                                if theme::pill(ui, &text, (draft.ui_scale - scale).abs() < 0.01).clicked() {
-                                    draft.ui_scale = scale;
-                                }
-                            }
-                        });
-                        divider(ui);
-                        row(ui, "Compact", "Tighter spacing, to fit more on screen.", |ui| {
-                            theme::switch(ui, &mut draft.compact);
-                        });
-                        divider(ui);
-                        row(ui, "Preview on hover", "Play a muted clip in a card while the pointer rests on it.", |ui| {
-                            theme::switch(ui, &mut draft.hover_previews);
-                        });
-                    });
-                }
-                SettingsTab::Storage => {
-                    section(ui, width, Icon::Download, "Storage & Offline", |ui| {
-                        storage_usage_bar(ui, draft, snap, actions);
-                        divider(ui);
-                        row(ui, "Download the whole show", "Fetch every episode in the background.", |ui| {
-                            theme::switch(ui, &mut draft.prefetch_whole_show);
-                        });
-                        divider(ui);
-                        row(ui, "Download ahead", "Episodes to fetch after the one you are on. Each show can override this from its ⋯ menu.", |ui| {
-                            ui.add_enabled_ui(!draft.prefetch_whole_show, |ui| stepper(ui, &mut draft.lookahead, 0, 10));
-                        });
-                        divider(ui);
-                        row(ui, "Downloads at once", "How many downloads run together, first on the Downloads page first. 0 runs them all.", |ui| {
-                            stepper(ui, &mut draft.downloads_at_once, 0, 10);
-                        });
-                        divider(ui);
-                        row(ui, "Clean up watched episodes", "Delete an episode's file once you have watched it.", |ui| {
-                            theme::switch(ui, &mut draft.delete_watched);
-                        });
-                        divider(ui);
-                        row(ui, "Space limit", "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.", |ui| {
-                            let was_limited = draft.cache_limit_gb > 0;
-                            let mut limited = was_limited;
-                            theme::switch(ui, &mut limited);
-                            if limited != was_limited {
-                                draft.cache_limit_gb = if limited { 20 } else { 0 };
-                            }
-                            if limited {
-                                ui.label(RichText::new(format!("{} GB", draft.cache_limit_gb)).size(14.0).strong());
-                                ui.add(egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000).logarithmic(true).show_value(false));
-                            }
-                        });
-                        divider(ui);
-                        row(
-                            ui,
-                            "Keep free on disk",
-                            "Pause background downloads if free disk space would drop below this.",
-                            |ui| {
-                                for (label, gb) in [
-                                    ("Off", 0_u32),
-                                    ("5 GB", 5),
-                                    ("10 GB", 10),
-                                    ("20 GB", 20),
-                                    ("50 GB", 50),
-                                ] {
-                                    if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
-                                        draft.min_free_gb = gb;
-                                    }
-                                }
-                            },
-                        );
-                        divider(ui);
-                        row(ui, "Download folder", "Takes effect after Sajilo restarts.", |ui| {
-                            if theme::Btn::new(&icons::with_label(Icon::FolderOpen, "Change…"), theme::Kind::Secondary).size(theme::Size::Small).show(ui).clicked()
-                                && let Some(dir) = rfd::FileDialog::new().set_directory(&draft.download_dir).pick_folder()
-                            {
-                                draft.download_dir = dir;
-                            }
-                            let path = draft.download_dir.display().to_string();
-                            let home = torrent::library::home_dir().display().to_string();
-                            let short = if home.is_empty() { path.clone() } else { path.replacen(&home, "~", 1) };
-                            ui.label(RichText::new(short).size(13.0).color(MUTED)).on_hover_text(path);
-                        });
-                    });
-                    section(ui, width, Icon::Clock, "Schedule & Seeding", |ui| {
-                        schedule_and_seeding(ui, draft);
-                    });
-                }
-                SettingsTab::Profiles => {
-                    section(ui, width, Icon::SlidersHorizontal, "Profiles", |ui| {
-                        household_profiles(ui, snap, actions);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        profiles(ui, &mut draft.profiles);
-                        ui.add_space(12.0);
-                        divider(ui);
-                        blocklist(ui, snap, actions);
-                    });
-                }
-                SettingsTab::Advanced => {
-                    section(ui, width, Icon::Shield, "VPN Guard", |ui| {
-                        vpn_guard(ui, draft, snap, actions);
-                    });
-                    section(ui, width, Icon::ServerCog, "Indexers & JSON templates", |ui| {
-                        indexers(ui, &mut draft.indexers);
-                    });
-                    section(ui, width, Icon::Radio, "Torznab server", |ui| {
-                        server(ui, &mut draft.torznab_server, server_status);
-                    });
-                    section(ui, width, Icon::Bell, "Notifications", |ui| {
-                        row(
-                            ui,
-                            "New episodes",
-                            "Send an OS notification when a followed series airs a new episode.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.notify_new_episode);
-                            },
-                        );
-                        divider(ui);
-                        row(
-                            ui,
-                            "Ready downloads",
-                            "Send an OS notification when a queued download finishes.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.notify_ready_download);
-                            },
-                        );
-                        divider(ui);
-                        row(
-                            ui,
-                            "Reminders",
-                            "Send an OS notification when an episode reminder comes due.",
-                            |ui| {
-                                theme::switch(ui, &mut draft.notify_reminders);
-                            },
-                        );
-                    });
-                    section(ui, width, Icon::RefreshCw, "Updates", |ui| {
-                        row(ui, "Check for updates", "Look for a new version when Sajilo starts and offer to install it.", |ui| {
-                            theme::switch(ui, &mut draft.check_updates);
-                        });
-                        divider(ui);
-                        update_row(ui, updater);
-                    });
-                    section(ui, width, Icon::HardDrive, "Backup & Sync", |ui| {
-                        backup_and_sync_ui(ui, snap, actions);
-                    });
-                    section(ui, width, Icon::Info, "About", |ui| {
-                        row(
-                            ui,
-                            "Diagnostics & logs",
-                            "Crash reports and runtime logs are saved locally in your data folder.",
-                            |ui| {
-                                if theme::Btn::new(
-                                    &icons::with_label(Icon::FolderOpen, "Open log folder"),
-                                    theme::Kind::Secondary,
-                                )
-                                .size(theme::Size::Small)
-                                .show(ui)
-                                .clicked()
-                                {
-                                    crate::logging::open_log_folder();
-                                }
-                                if theme::Btn::new(
-                                    &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
-                                    theme::Kind::Secondary,
-                                )
-                                .size(theme::Size::Small)
-                                .show(ui)
-                                .clicked()
-                                {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                        crate::logging::crash_report_url(),
-                                    ));
-                                }
-                            },
-                        );
-                        divider(ui);
-                        row(
-                            ui,
-                            "Credits",
-                            "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
-                            |ui| {
-                                ui.hyperlink_to(
-                                    "Licenses",
-                                    "https://github.com/SurajAdhikari01/sajilo-player/blob/main/THIRD_PARTY_NOTICES.md",
-                                );
-                            },
-                        );
-                    });
-                }
+            let query_id = egui::Id::NULL.with(QUERY_ID);
+            let mut query = ui.data_mut(|d| d.get_temp::<String>(query_id).unwrap_or_default());
+            search_field(ui, &mut query);
+            ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
+            ui.add_space(16.0);
+            if query.trim().is_empty() {
+                tabs(ui, width, &mut page);
+            } else {
+                results(ui, width, &query, &mut page);
             }
             ui.add_space(40.0);
         });
     });
+}
+
+/// Where the Settings search text is kept between frames.
+pub const QUERY_ID: &str = "settings-search";
+
+/// Opens Settings searching for `query`, as ⌘K's settings results do.
+pub fn search_for(ctx: &egui::Context, query: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(QUERY_ID), query.to_owned()));
+}
+
+fn search_field(ui: &mut Ui, query: &mut String) {
+    let id = egui::Id::NULL.with("settings-search-field");
+    let find = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F));
+    let opened = ui.ctx().memory(|m| m.focused().is_none())
+        && ui.data(|d| d.get_temp::<bool>(id.with("focused-once")).is_none());
+    if find || opened {
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+        ui.data_mut(|d| d.insert_temp(id.with("focused-once"), true));
+    }
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    egui::Frame::new()
+        .fill(theme::surface())
+        .stroke(egui::Stroke::new(
+            1.0,
+            if focused { ACCENT } else { theme::border() },
+        ))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(14, 6))
+        .show(ui, |ui| {
+            ui.set_height(28.0);
+            ui.horizontal_centered(|ui| {
+                ui.label(icons::sized(Icon::Search, 15.0).color(theme::muted()));
+                let response = ui.add(
+                    TextEdit::singleline(query)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text("Search settings")
+                        .font(FontId::proportional(14.5))
+                        .desired_width(ui.available_width() - 30.0),
+                );
+                if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    query.clear();
+                }
+                if !query.is_empty()
+                    && ui
+                        .add(
+                            egui::Button::new(icons::sized(Icon::X, 14.0).color(theme::muted()))
+                                .frame(false),
+                        )
+                        .on_hover_text("Clear")
+                        .clicked()
+                {
+                    query.clear();
+                }
+            });
+        });
+}
+
+fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
+    let tab_id = ui.make_persistent_id("settings_active_tab");
+    let mut tab = ui.data_mut(|d| d.get_temp::<Tab>(tab_id).unwrap_or_default());
+    ui.horizontal_wrapped(|ui| {
+        let labels: Vec<String> = Tab::ALL
+            .iter()
+            .map(|t| icons::with_label(tab_icon(*t), t.label()))
+            .collect();
+        // ⌘1–⌘4 pick a tab.
+        let keys = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+        ];
+        if let Some(picked) = ui.input(|i| {
+            i.modifiers
+                .command
+                .then(|| keys.iter().position(|k| i.key_pressed(*k)))
+                .flatten()
+        }) && let Some(picked) = Tab::ALL.get(picked)
+        {
+            tab = *picked;
+        }
+        let selected = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+        if let Some(idx) =
+            theme::segmented_tabs(ui, tab_id, &labels, selected, false, true, 0.0, 28.0)
+            && let Some(picked) = Tab::ALL.get(idx)
+        {
+            tab = *picked;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new("Changes are saved automatically")
+                    .size(12.5)
+                    .color(theme::muted()),
+            );
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(tab_id, tab));
+    ui.add_space(20.0);
+
+    let in_tab = |advanced: bool| {
+        index::ENTRIES
+            .iter()
+            .filter(move |e| e.tab == tab && e.advanced == advanced && e.place == Place::Settings)
+    };
+    if tab == Tab::Sources {
+        sources_overview(ui, width, page);
+    }
+    let basics: Vec<&index::Entry> = in_tab(false)
+        .filter(|e| SOURCES.iter().all(|s| s.id != e.id))
+        .collect();
+    if !basics.is_empty() {
+        card(ui, width, |ui| {
+            for (i, entry) in basics.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                draw(ui, entry.id, page);
+            }
+        });
+    }
+    let advanced: Vec<&index::Entry> = in_tab(true).collect();
+    if !advanced.is_empty() {
+        advanced_fold(ui, width, tab, &advanced, page);
+    }
+    reset_tab(ui, width, tab, page.draft);
+}
+
+/// The closed "Advanced" heading under a tab, and its rows when open.
+fn advanced_fold(
+    ui: &mut Ui,
+    width: f32,
+    tab: Tab,
+    advanced: &[&index::Entry],
+    page: &mut Page<'_>,
+) {
+    let open_id = ui.make_persistent_id(("settings-advanced", tab.label()));
+    let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let names: Vec<&str> = advanced.iter().map(|e| e.title).take(3).collect();
+    let more = advanced.len().saturating_sub(names.len());
+    let summary = if more > 0 {
+        format!("{} and {more} more", names.join(", "))
+    } else {
+        names.join(", ")
+    };
+    // One row that takes the click, painted rather than built from labels
+    // (selectable labels would catch the click first).
+    let (row, header) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::click());
+    let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if header.hovered() {
+        painter.rect_filled(row.expand2(egui::vec2(6.0, 0.0)), 8, theme::surface());
+    }
+    let mid = row.center().y;
+    painter.text(
+        egui::pos2(row.left(), mid),
+        egui::Align2::LEFT_CENTER,
+        icons::icon(if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        }),
+        FontId::proportional(15.0),
+        theme::muted(),
+    );
+    let title = painter.text(
+        egui::pos2(row.left() + 24.0, mid),
+        egui::Align2::LEFT_CENTER,
+        "Advanced",
+        FontId::proportional(15.0),
+        theme::text(),
+    );
+    if !open {
+        let room = (row.right() - title.right() - 12.0).max(0.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            summary,
+            egui::TextFormat::simple(FontId::proportional(12.5), theme::muted()),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(title.right() + 12.0, mid - galley.size().y / 2.0),
+            galley,
+            theme::muted(),
+        );
+    }
+    if header.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(open_id, open));
+    }
+    ui.add_space(if open { 8.0 } else { 16.0 });
+    if open {
+        card(ui, width, |ui| {
+            for (i, entry) in advanced.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                draw(ui, entry.id, page);
+            }
+        });
+    }
+}
+
+/// How long "Undo" stays after a tab is reset, in seconds.
+const UNDO_FOR: f64 = 10.0;
+
+/// "Reset this tab" at the foot of a tab, then "Undo" for a few seconds.
+fn reset_tab(ui: &mut Ui, width: f32, tab: Tab, draft: &mut Settings) {
+    let id = egui::Id::NULL.with("settings-reset-undo");
+    let now = ui.input(|i| i.time);
+    let undo = ui
+        .data(|d| d.get_temp::<(String, f64, Settings)>(id))
+        .filter(|(label, at, _)| label == tab.label() && now - at < UNDO_FOR);
+    ui.allocate_ui_with_layout(
+        vec2(width, 32.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if let Some((_, at, before)) = &undo {
+                ui.label(
+                    RichText::new(format!(
+                        "{} settings are back to their defaults.",
+                        tab.label()
+                    ))
+                    .size(13.0)
+                    .color(theme::text_soft()),
+                );
+                if theme::Btn::new(&icons::with_label(Icon::Undo2, "Undo"), theme::Kind::Secondary)
+                    .size(theme::Size::Small)
+                    .show(ui)
+                    .clicked()
+                {
+                    index::copy_tab(tab, before, draft);
+                    ui.data_mut(|d| d.remove::<(String, f64, Settings)>(id));
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        (UNDO_FOR - (now - at)).max(0.1),
+                    ));
+            } else {
+                let mut probe = draft.clone();
+                let defaults = Settings::default();
+                if !index::copy_tab(tab, &defaults, &mut probe) {
+                    return;
+                }
+                let changed = probe != *draft;
+                let text = format!("Reset {} to defaults", tab.label());
+                if theme::Btn::new(&icons::with_label(Icon::RotateCcw, &text), theme::Kind::Quiet)
+                    .size(theme::Size::Small)
+                    .enabled(changed)
+                    .show(ui)
+                    .on_hover_text("Puts this tab's choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.")
+                    .clicked()
+                {
+                    let before = draft.clone();
+                    *draft = probe;
+                    ui.data_mut(|d| d.insert_temp(id, (tab.label().to_owned(), now, before)));
+                }
+            }
+        },
+    );
+}
+
+/// One card per kind of source on the Sources tab.
+struct SourceCard {
+    id: Id,
+    icon: Icon,
+    name: &'static str,
+}
+
+const SOURCES: [SourceCard; 5] = [
+    SourceCard {
+        id: Id::Folders,
+        icon: Icon::FolderOpen,
+        name: "Your folders",
+    },
+    SourceCard {
+        id: Id::MediaServers,
+        icon: Icon::Server,
+        name: "Media servers",
+    },
+    SourceCard {
+        id: Id::Addons,
+        icon: Icon::Puzzle,
+        name: "Add-ons",
+    },
+    SourceCard {
+        id: Id::LiveTv,
+        icon: Icon::Radio,
+        name: "Live TV",
+    },
+    SourceCard {
+        id: Id::Debrid,
+        icon: Icon::Zap,
+        name: "Debrid",
+    },
+];
+
+/// "3 folders", "1 folder", or `None` for none.
+fn count(n: usize, one: &str, many: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    }
+}
+
+/// What a source has set up, or `None` when nothing is.
+fn source_status(id: Id, draft: &Settings, snap: &Snapshot) -> Option<String> {
+    match id {
+        Id::Folders => count(draft.folders.len(), "folder", "folders"),
+        Id::MediaServers => count(
+            draft.servers.len() + draft.webdav_shares.len(),
+            "server",
+            "servers",
+        ),
+        Id::Addons => count(snap.addons.installed.len(), "add-on", "add-ons"),
+        Id::LiveTv => count(draft.iptv_sources.len(), "channel list", "channel lists"),
+        Id::Debrid => {
+            let mut names: Vec<&str> = draft
+                .debrid_service
+                .iter()
+                .chain(draft.debrid_accounts.iter().map(|a| &a.service))
+                .map(|s| s.name())
+                .collect();
+            names.dedup();
+            (!names.is_empty()).then(|| names.join(", "))
+        }
+        _ => None,
+    }
+}
+
+/// The Sources tab's top: a card per kind of source saying whether it's set
+/// up, and the one picked opened below. "Add a source" picks one too.
+fn sources_overview(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
+    let open_id = egui::Id::NULL.with("settings-source-open");
+    let mut open: Option<Id> = ui.data(|d| d.get_temp::<Option<Id>>(open_id)).flatten();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Where Sajilo finds things to watch")
+                .size(13.0)
+                .color(theme::muted()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = theme::Btn::new(
+                &icons::with_label(Icon::Plus, "Add a source"),
+                theme::Kind::Primary,
+            )
+            .size(theme::Size::Small)
+            .show(ui);
+            egui::Popup::menu(&button)
+                .align(egui::RectAlign::BOTTOM_END)
+                .gap(6.0)
+                .width(220.0)
+                .show(|ui| {
+                    for source in &SOURCES {
+                        if ui
+                            .button(icons::with_label(source.icon, source.name))
+                            .clicked()
+                        {
+                            open = Some(source.id);
+                        }
+                    }
+                });
+        });
+    });
+    ui.add_space(10.0);
+    let gap = 12.0;
+    let columns = super::home::columns_for(width + gap, 200.0, SOURCES.len());
+    #[expect(clippy::cast_precision_loss, reason = "a handful of columns")]
+    let card_w = gap.mul_add(-((columns - 1) as f32), width) / columns as f32;
+    for chunk in SOURCES.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for source in chunk {
+                let status = source_status(source.id, page.draft, page.snap);
+                if source_card(
+                    ui,
+                    card_w,
+                    source,
+                    status.as_deref(),
+                    open == Some(source.id),
+                )
+                .clicked()
+                {
+                    open = if open == Some(source.id) {
+                        None
+                    } else {
+                        Some(source.id)
+                    };
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+    if let Some(id) = open {
+        ui.add_space(4.0);
+        card(ui, width, |ui| draw(ui, id, page));
+    } else {
+        ui.add_space(12.0);
+    }
+}
+
+/// A source's card: icon, name, and what it has set up.
+fn source_card(
+    ui: &mut Ui,
+    width: f32,
+    source: &SourceCard,
+    status: Option<&str>,
+    open: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 76.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered() || open, 0.12);
+    let painter = ui.painter();
+    let fill = theme::sidebar_bg().lerp_to_gamma(theme::surface_hover(), hover * 0.6);
+    let stroke = if open {
+        egui::Stroke::new(1.5, ACCENT)
+    } else {
+        egui::Stroke::new(1.0, theme::border())
+    };
+    painter.rect(rect, 12, fill, stroke, egui::StrokeKind::Inside);
+    let disc =
+        egui::Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(36.0, 36.0));
+    let tint = if status.is_some() {
+        ACCENT
+    } else {
+        theme::muted()
+    };
+    painter.rect_filled(disc, 10, tint.gamma_multiply(0.14));
+    painter.text(
+        disc.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(source.icon),
+        FontId::proportional(17.0),
+        tint,
+    );
+    let left = disc.right() + 12.0;
+    let room = rect.right() - left - 12.0;
+    if let Some(name) = super::home::fit(
+        ui,
+        source.name,
+        FontId::new(14.5, theme::semibold()),
+        theme::text(),
+        room,
+    ) {
+        painter.galley(pos2(left, rect.center().y - 19.0), name, theme::text());
+    }
+    let (line, color) =
+        status.map_or_else(|| ("Not set up", theme::muted()), |s| (s, theme::good()));
+    let dot = pos2(left + 4.0, rect.center().y + 10.0);
+    if status.is_some() {
+        painter.circle_filled(dot, 3.5, color);
+    }
+    let text_left = if status.is_some() { left + 13.0 } else { left };
+    if let Some(galley) = super::home::fit(
+        ui,
+        line,
+        FontId::proportional(12.5),
+        if status.is_some() {
+            theme::text_soft()
+        } else {
+            color
+        },
+        rect.right() - text_left - 12.0,
+    ) {
+        painter.galley(
+            pos2(text_left, dot.y - galley.size().y / 2.0),
+            galley,
+            theme::muted(),
+        );
+    }
+    response
+}
+
+/// The settings matching `query`, grouped by tab, each working in place.
+fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
+    let found = index::search(query);
+    if found.is_empty() {
+        ui.label(
+            RichText::new(format!("No setting matches “{}”.", query.trim()))
+                .size(14.0)
+                .color(theme::text()),
+        );
+        if let Some(title) = index::did_you_mean(query) {
+            ui.add_space(6.0);
+            if theme::pill(ui, &format!("Did you mean {title}?"), false).clicked() {
+                search_for(ui.ctx(), title);
+            }
+        }
+        return;
+    }
+    for tab in Tab::ALL {
+        let here: Vec<&index::Entry> = found.iter().copied().filter(|e| e.tab == tab).collect();
+        if here.is_empty() {
+            continue;
+        }
+        section(ui, width, tab_icon(tab), tab.label(), |ui| {
+            for (i, entry) in here.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                if entry.advanced {
+                    ui.add_space(10.0);
+                    chip(ui, "Advanced", theme::muted());
+                }
+                match entry.place {
+                    Place::Settings => draw(ui, entry.id, page),
+                    Place::Player(path) => row(ui, entry.title, entry.description, |ui| {
+                        ui.label(
+                            RichText::new(format!("In the player: {path}"))
+                                .size(12.5)
+                                .color(theme::muted()),
+                        );
+                    }),
+                }
+            }
+        });
+    }
+}
+
+/// A card holding rows, with no heading.
+fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(theme::sidebar_bg())
+        .corner_radius(12)
+        .stroke(egui::Stroke::new(1.0, theme::border()))
+        .inner_margin(egui::Margin::symmetric(20, 6))
+        .show(ui, |ui| {
+            ui.set_width(width - 40.0);
+            add(ui);
+        });
+    ui.add_space(24.0);
+}
+
+/// A row for `id`, with its title and description from the settings table.
+fn entry_row(ui: &mut Ui, id: Id, control: impl FnOnce(&mut Ui)) {
+    let (title, description) = index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+    row(ui, title, description, control);
+}
+
+/// Pills for each of `choices`, lighting the one `current` is.
+fn choice_pills<T: Copy + PartialEq>(ui: &mut Ui, choices: &[(T, &str)], current: T) -> Option<T> {
+    let mut picked = None;
+    for (choice, label) in choices {
+        if theme::pill(ui, label, *choice == current).clicked() {
+            picked = Some(*choice);
+        }
+    }
+    picked
+}
+
+/// Draws the setting, or block of settings, `id` names.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per setting; each is short and reads best beside the others"
+)]
+fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
+    use torrent::library::choices::{Ahead, Autoplay, InterfaceSize, IntroSkip, Spoilers};
+    let Page {
+        draft,
+        snap,
+        updater,
+        actions,
+    } = page;
+    let draft: &mut Settings = draft;
+    let snap: &Snapshot = snap;
+    match id {
+        Id::Languages => {
+            let (title, description) =
+                index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+            stacked_row(ui, title, description, |ui| {
+                labeled_field(ui, "Subtitles", &mut draft.subtitle_languages, "en,eng");
+                ui.add_space(16.0);
+                labeled_field(ui, "Audio", &mut draft.audio_languages, "original");
+            });
+        }
+        Id::Autoplay => entry_row(ui, id, |ui| {
+            let choices = Autoplay::CHOICES;
+            // Right to left: the last choice is drawn first.
+            if let Some(c) = choice_pills(ui, &reversed(&choices), Autoplay::of(draft)) {
+                c.apply(draft);
+            }
+        }),
+        Id::SkipIntros => entry_row(ui, id, |ui| {
+            if let Some(c) = choice_pills(ui, &reversed(&IntroSkip::CHOICES), IntroSkip::of(draft))
+            {
+                c.apply(draft);
+            }
+        }),
+        Id::Spoilers => entry_row(ui, id, |ui| {
+            if let Some(c) = choice_pills(ui, &reversed(&Spoilers::CHOICES), Spoilers::of(draft)) {
+                c.apply(draft);
+            }
+        }),
+        Id::FindSubtitles => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.auto_subtitles);
+        }),
+        Id::IntroLookup => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.skip_lookup);
+        }),
+        Id::JumpLength => entry_row(ui, id, |ui| {
+            for (secs, label) in [(30, "30 s"), (15, "15 s"), (10, "10 s"), (5, "5 s")] {
+                if theme::pill(ui, label, draft.jump_secs == secs).clicked() {
+                    draft.jump_secs = secs;
+                }
+            }
+        }),
+        Id::StillWatching => entry_row(ui, id, |ui| {
+            let mut episodes = draft.still_there_after as usize;
+            stepper(ui, &mut episodes, 0, 10);
+            draft.still_there_after = u32::try_from(episodes).unwrap_or(3);
+        }),
+        Id::WheelVolume => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.wheel_volume);
+        }),
+        Id::FullscreenScreen => entry_row(ui, id, |ui| {
+            use torrent::library::FullscreenScreen;
+            for (choice, label) in [
+                (FullscreenScreen::Main, "Main screen"),
+                (FullscreenScreen::Current, "This screen"),
+            ] {
+                if theme::pill(ui, label, draft.fullscreen_screen == choice).clicked() {
+                    draft.fullscreen_screen = choice;
+                }
+            }
+        }),
+        Id::SubtitleLook => subtitle_style(ui, &mut draft.subtitle_style),
+        Id::Anime4k => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.anime_upscale);
+        }),
+        // Changed only in the player; search shows where.
+        Id::PictureFit
+        | Id::SubtitleTiming
+        | Id::AudioSync
+        | Id::Speed
+        | Id::LevelLoudness
+        | Id::PictureEnhancement
+        | Id::SmoothMotion => {}
+        Id::Folders => folders(ui, snap, actions),
+        Id::MediaServers => media_servers(ui, draft, snap, actions),
+        Id::Addons => {
+            addons(ui, &snap.addons, actions);
+            stremio_import_block(ui, snap, actions);
+        }
+        Id::LiveTv => live_tv(ui, draft, snap, actions),
+        Id::Debrid => debrid(ui, draft, snap),
+        Id::Trackers => trackers_ui(ui, snap, actions),
+        Id::Anime => anime_ui(ui, snap, actions),
+        Id::Indexers => indexers(ui, &mut draft.indexers),
+        Id::TorznabServer => server(ui, &mut draft.torznab_server, &snap.server),
+        Id::OpenSubtitlesKey => key_row(
+            ui,
+            "OpenSubtitles",
+            index::entry(id).map_or("", |e| e.description),
+            &mut draft.opensubtitles_api_key,
+            "https://www.opensubtitles.com/en/consumers",
+        ),
+        Id::SubdlKey => key_row(
+            ui,
+            "SubDL",
+            index::entry(id).map_or("", |e| e.description),
+            &mut draft.subdl_api_key,
+            "https://subdl.com/panel/api",
+        ),
+        Id::MdblistKey => {
+            key_row(
+                ui,
+                "MDBList",
+                index::entry(id).map_or("", |e| e.description),
+                &mut draft.mdblist_api_key,
+                "https://mdblist.com/preferences/",
+            );
+            mdblist_lists_ui(ui, &mut draft.mdblist_lists);
+        }
+        Id::TmdbKey => key_row(
+            ui,
+            "TMDB",
+            index::entry(id).map_or("", |e| e.description),
+            &mut draft.tmdb_api_key,
+            "https://www.themoviedb.org/settings/api",
+        ),
+        Id::SpaceUsed => {
+            storage_usage_bar(ui, draft, snap, actions);
+            space_limit(ui, draft);
+        }
+        Id::Ahead => entry_row(ui, id, |ui| {
+            if let Some(c) = choice_pills(ui, &reversed(&Ahead::CHOICES), Ahead::of(draft)) {
+                c.apply(draft);
+            }
+        }),
+        Id::DeleteWatched => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.delete_watched);
+        }),
+        Id::DownloadFolder => entry_row(ui, id, |ui| {
+            if theme::Btn::new(
+                &icons::with_label(Icon::FolderOpen, "Change…"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+                && let Some(dir) = rfd::FileDialog::new()
+                    .set_directory(&draft.download_dir)
+                    .pick_folder()
+            {
+                draft.download_dir = dir;
+            }
+            if theme::Btn::new(
+                crate::logging::show_in_file_manager(),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                crate::logging::open_folder(&draft.download_dir);
+            }
+            ui.label(
+                RichText::new(crate::logging::short_path(&draft.download_dir))
+                    .size(13.0)
+                    .color(theme::muted()),
+            )
+            .on_hover_text(draft.download_dir.display().to_string());
+        }),
+        Id::DownloadsAtOnce => entry_row(ui, id, |ui| {
+            stepper(ui, &mut draft.downloads_at_once, 0, 10);
+        }),
+        Id::KeepFree => entry_row(ui, id, |ui| {
+            for (label, gb) in [
+                ("50 GB", 50_u32),
+                ("20 GB", 20),
+                ("10 GB", 10),
+                ("5 GB", 5),
+                ("Off", 0),
+            ] {
+                if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
+                    draft.min_free_gb = gb;
+                }
+            }
+        }),
+        Id::ScheduleSeeding => schedule_and_seeding(ui, draft),
+        Id::VpnGuard => vpn_guard(ui, draft, snap, actions),
+        Id::Household => household_profiles(ui, snap, actions),
+        Id::QualityProfiles => profiles(ui, &mut draft.profiles),
+        Id::Blocklist => blocklist(ui, snap, actions),
+        Id::InterfaceSize => {
+            let (title, description) =
+                index::entry(id).map_or(("", ""), |e| (e.title, e.description));
+            stacked_row(ui, title, description, |ui| {
+                let current = InterfaceSize::of(draft);
+                if let Some(c) = choice_pills(ui, &InterfaceSize::CHOICES, current) {
+                    c.apply(draft);
+                }
+            });
+        }
+        Id::Notifications => {
+            let was_on =
+                draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
+            entry_row(ui, id, |ui| {
+                ui.checkbox(&mut draft.notify_reminders, "Reminders");
+                ui.checkbox(&mut draft.notify_ready_download, "Finished downloads");
+                ui.checkbox(&mut draft.notify_new_episode, "New episodes");
+            });
+            let on =
+                draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
+            if on && cfg!(target_os = "macos") {
+                ui.horizontal(|ui| {
+                    // A developer's check; release builds ask for permission
+                    // when notifications are first turned on (below).
+                    if cfg!(debug_assertions)
+                        && theme::pill(ui, "Send a test notification", false).clicked()
+                    {
+                        actions.push(Action::Send(Command::TestNotification));
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Not seeing them? Allow Sajilo in System Settings → Notifications.",
+                        )
+                        .size(12.0)
+                        .color(theme::muted()),
+                    );
+                });
+            }
+            if on && !was_on {
+                // Ask macOS for permission now, while the viewer is looking.
+                actions.push(Action::Send(Command::TestNotification));
+            }
+        }
+        Id::Updates => {
+            entry_row(ui, id, |ui| {
+                theme::switch(ui, &mut draft.check_updates);
+            });
+            divider(ui);
+            update_row(ui, updater);
+        }
+        Id::BackupSync => backup_and_sync_ui(ui, snap, actions),
+        Id::About => about(ui),
+        Id::LanStreaming => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.lan_streaming);
+        }),
+        Id::Speech => speech_ui(ui, draft, snap, actions),
+    }
+}
+
+/// `choices` last first: rows lay their controls out right to left.
+fn reversed<T: Copy>(choices: &[(T, &'static str)]) -> Vec<(T, &'static str)> {
+    choices.iter().rev().copied().collect()
+}
+
+fn about(ui: &mut Ui) {
+    row(
+        ui,
+        "Diagnostics & logs",
+        "Crash reports and runtime logs are saved locally in your data folder.",
+        |ui| {
+            if theme::Btn::new(
+                &icons::with_label(Icon::FolderOpen, "Open log folder"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                crate::logging::open_log_folder();
+            }
+            if theme::Btn::new(
+                &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(crate::logging::crash_report_url()));
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
+        "Credits",
+        "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
+        |ui| {
+            ui.hyperlink_to(
+                "Licenses",
+                "https://github.com/SurajAdhikari01/sajilo-player/blob/main/THIRD_PARTY_NOTICES.md",
+            );
+        },
+    );
 }
 
 /// The default subtitle look. A title can have its own, set from the player's
@@ -521,7 +999,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     ui.label(
         RichText::new("To give one title its own look, open the subtitle menu while it plays and tick “Only for this title”.")
             .size(12.0)
-            .color(MUTED),
+            .color(theme::muted()),
     );
 }
 
@@ -553,7 +1031,7 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
         parts.push(format!("{} free on disk", theme::format_bytes(free)));
     }
     let subtitle = parts.join(" · ");
-    row(ui, "Watch cache", &subtitle, |ui| {
+    row(ui, "Space used", &subtitle, |ui| {
         if theme::Btn::new(
             &icons::with_label(Icon::Trash2, "Free up space now"),
             theme::Kind::Secondary,
@@ -565,15 +1043,56 @@ fn storage_usage_bar(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &m
             actions.push(Action::Send(Command::ClearWatchCache));
         }
     });
-    if limit_bytes > 0 {
-        ui.add_space(6.0);
-        let frac = (used_bytes as f32 / limit_bytes as f32).clamp(0.0, 1.0);
+    // Against the limit, or against the disk when there is none.
+    let whole = if limit_bytes > 0 {
+        Some(limit_bytes)
+    } else {
+        snap.free_space.map(|free| free + used_bytes)
+    };
+    if let Some(whole) = whole.filter(|w| *w > 0) {
+        let frac = (used_bytes as f32 / whole as f32).clamp(0.0, 1.0);
+        let fill = if limit_bytes > 0 && frac > 0.9 {
+            theme::warn()
+        } else {
+            ACCENT
+        };
         ui.add(
-            egui::ProgressBar::new(frac)
+            egui::ProgressBar::new(frac.max(0.004))
                 .desired_height(6.0)
-                .fill(ACCENT),
+                .corner_radius(3)
+                .fill(fill),
         );
+        ui.add_space(4.0);
     }
+}
+
+/// The most downloads may use, as a switch and a slider.
+fn space_limit(ui: &mut Ui, draft: &mut Settings) {
+    row(
+        ui,
+        "Limit",
+        "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.",
+        |ui| {
+            let was_limited = draft.cache_limit_gb > 0;
+            let mut limited = was_limited;
+            theme::switch(ui, &mut limited);
+            if limited != was_limited {
+                draft.cache_limit_gb = if limited { 20 } else { 0 };
+            }
+            if limited {
+                ui.label(
+                    RichText::new(format!("{} GB", draft.cache_limit_gb))
+                        .size(14.0)
+                        .strong(),
+                );
+                ui.add(
+                    egui::Slider::new(&mut draft.cache_limit_gb, 10..=2_000)
+                        .logarithmic(true)
+                        .show_value(false),
+                );
+            }
+        },
+    );
 }
 
 fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -582,7 +1101,7 @@ fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.label(
         RichText::new("Separate Continue Watching, Watchlist, and watched history while sharing downloads and sources.")
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
     );
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
@@ -658,7 +1177,7 @@ fn blocklist(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                  right-click a stream in the picker to block it yourself.",
             )
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
         );
         ui.add_space(14.0);
         return;
@@ -702,7 +1221,7 @@ fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 "Search uses the indexers you add here: Torznab APIs (Jackett, Prowlarr or a tracker's own) and torrent RSS feeds that projects publish. Sajilo doesn't include any.",
             )
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
         )
         .wrap(),
     );
@@ -713,7 +1232,7 @@ fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
     for (index, indexer) in list.iter_mut().enumerate() {
         let id = ui.scope_id().with(("indexer", index));
         egui::Frame::new()
-            .fill(Color32::from_white_alpha(5))
+            .fill(theme::wash(5))
             .corner_radius(12)
             .inner_margin(14)
             .show(ui, |ui| {
@@ -792,9 +1311,9 @@ fn templates(ui: &mut Ui, list: &mut Vec<Indexer>) {
     });
     if let Some((text, ok)) = &message {
         ui.label(RichText::new(text.as_str()).size(12.5).color(if *ok {
-            MUTED
+            theme::muted()
         } else {
-            theme::ERROR
+            theme::error()
         }));
     }
     ui.data_mut(|d| match message {
@@ -877,7 +1396,7 @@ fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
                         ("Published", &mut fields.published),
                     ];
                     for (index, (label, value)) in rows.into_iter().enumerate() {
-                        ui.label(RichText::new(label).size(12.5).color(MUTED));
+                        ui.label(RichText::new(label).size(12.5).color(theme::muted()));
                         sized_field(ui, value, "not given", false, 180.0);
                         if index % 2 == 1 {
                             ui.end_row();
@@ -919,7 +1438,7 @@ fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
         ui.label(
             RichText::new(icons::with_label(Icon::TriangleAlert, &problem))
                 .size(12.0)
-                .color(theme::WARN),
+                .color(theme::warn()),
         );
     }
 }
@@ -943,14 +1462,14 @@ fn category_name(id: u32) -> String {
 }
 
 fn hint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::muted())).wrap());
 }
 
 fn labelled(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.add_sized(
             vec2(100.0, 20.0),
-            egui::Label::new(RichText::new(label).size(12.5).color(MUTED)),
+            egui::Label::new(RichText::new(label).size(12.5).color(theme::muted())),
         );
         add(ui);
     });
@@ -1002,7 +1521,7 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
                 "Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust, or open a link a friend shared.",
             )
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
         )
         .wrap(),
     );
@@ -1047,14 +1566,14 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
             ui.label(
                 RichText::new("Loading the manifest…")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         });
     } else if let Some((ok, message)) = &view.message {
         let (icon, color) = if *ok {
-            (Icon::Check, GOOD)
+            (Icon::Check, theme::good())
         } else {
-            (Icon::TriangleAlert, theme::ERROR)
+            (Icon::TriangleAlert, theme::error())
         };
         ui.label(
             RichText::new(icons::with_label(icon, message))
@@ -1070,7 +1589,7 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
     ui.add_space(10.0);
     for addon in &view.installed {
         egui::Frame::new()
-            .fill(Color32::from_white_alpha(5))
+            .fill(theme::wash(5))
             .corner_radius(12)
             .inner_margin(14)
             .show(ui, |ui| {
@@ -1095,7 +1614,7 @@ pub(super) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions: &mut V
         RichText::new("Coming from Stremio? Bring your addons and library.")
             .size(14.5)
             .strong()
-            .color(theme::TEXT),
+            .color(theme::text()),
     );
     ui.add_space(2.0);
     hint(
@@ -1148,11 +1667,11 @@ pub(super) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions: &mut V
 
     if let Some(summary) = &snap.stremio_import.summary {
         ui.add_space(6.0);
-        ui.label(RichText::new(summary).size(12.5).color(GOOD));
+        ui.label(RichText::new(summary).size(12.5).color(theme::good()));
     }
     if let Some(err) = file_err.as_ref().or(snap.stremio_import.error.as_ref()) {
         ui.add_space(6.0);
-        ui.label(RichText::new(err).size(12.5).color(theme::ERROR));
+        ui.label(RichText::new(err).size(12.5).color(theme::error()));
     }
 
     ui.data_mut(|d| {
@@ -1168,9 +1687,9 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&addon.name).size(15.0).strong());
-                ui.label(RichText::new(format!("v{}", addon.version)).size(12.0).color(MUTED));
+                ui.label(RichText::new(format!("v{}", addon.version)).size(12.0).color(theme::muted()));
             });
-            ui.label(RichText::new(&addon.host).size(11.5).color(MUTED))
+            ui.label(RichText::new(&addon.host).size(11.5).color(theme::muted()))
                 .on_hover_text("The full URL is kept private: it can hold the add-on's settings.");
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1213,7 +1732,7 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
             egui::Label::new(
                 RichText::new(addon.description.trim())
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             )
             .wrap(),
         );
@@ -1224,19 +1743,19 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
             chip(ui, resource, ACCENT);
         }
         for kind in &addon.types {
-            chip(ui, kind, MUTED);
+            chip(ui, kind, theme::muted());
         }
         if addon.catalogs > 0 {
-            chip(ui, &format!("{} catalogs", addon.catalogs), MUTED);
+            chip(ui, &format!("{} catalogs", addon.catalogs), theme::muted());
         }
         if addon.p2p {
-            chip(ui, "torrent streams", MUTED);
+            chip(ui, "torrent streams", theme::muted());
         }
         if addon.adult {
-            chip(ui, "adult", theme::ERROR);
+            chip(ui, "adult", theme::error());
         }
         if addon.allow_local {
-            chip(ui, "local network", MUTED);
+            chip(ui, "local network", theme::muted());
         }
     });
     if addon.configuration_required {
@@ -1246,13 +1765,13 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
                 "Needs configuring first: use Configure, then install the URL it gives you.",
             ))
             .size(12.0)
-            .color(theme::WARN),
+            .color(theme::warn()),
         );
     }
     if busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Working…").size(12.5).color(MUTED));
+            ui.label(RichText::new("Working…").size(12.5).color(theme::muted()));
         });
     } else {
         match &addon.test {
@@ -1260,14 +1779,14 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
                 ui.label(
                     RichText::new(icons::with_label(Icon::Check, what))
                         .size(12.5)
-                        .color(GOOD),
+                        .color(theme::good()),
                 );
             }
             Some(Err(why)) => {
                 ui.label(
                     RichText::new(icons::with_label(Icon::TriangleAlert, why))
                         .size(12.5)
-                        .color(theme::ERROR),
+                        .color(theme::error()),
                 );
             }
             None => {}
@@ -1298,10 +1817,10 @@ fn indexer_card(
     let state = test.lock().map(|s| s.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
         let (dot, tip) = match &state {
-            TestState::Untested => (Color32::from_white_alpha(50), "Not tested yet".to_owned()),
-            TestState::Testing => (theme::TEXT, "Testing…".to_owned()),
-            TestState::Passed(what) => (GOOD, what.clone()),
-            TestState::Failed(why) => (theme::ERROR, why.clone()),
+            TestState::Untested => (theme::wash(50), "Not tested yet".to_owned()),
+            TestState::Testing => (theme::text(), "Testing…".to_owned()),
+            TestState::Passed(what) => (theme::good(), what.clone()),
+            TestState::Failed(why) => (theme::error(), why.clone()),
         };
         let (rect, response) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.5, dot);
@@ -1336,7 +1855,11 @@ fn indexer_card(
             }
             ui.add_space(6.0);
             theme::switch(ui, &mut indexer.enabled);
-            ui.label(RichText::new("Use in search").size(12.5).color(MUTED));
+            ui.label(
+                RichText::new("Use in search")
+                    .size(12.5)
+                    .color(theme::muted()),
+            );
             ui.add_space(10.0);
             let testing = matches!(state, TestState::Testing);
             if theme::Btn::new(
@@ -1352,11 +1875,11 @@ fn indexer_card(
         });
     });
     if let Some((text, ok)) = ui.data(|d| d.get_temp::<(String, bool)>(id.with("saved"))) {
-        ui.label(
-            RichText::new(text)
-                .size(12.5)
-                .color(if ok { MUTED } else { theme::ERROR }),
-        );
+        ui.label(RichText::new(text).size(12.5).color(if ok {
+            theme::muted()
+        } else {
+            theme::error()
+        }));
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -1405,7 +1928,7 @@ fn indexer_card(
         ui.label(
             RichText::new(format!("Requests go to {}", indexer.endpoint()))
                 .size(11.5)
-                .color(MUTED),
+                .color(theme::muted()),
         );
     }
     let url = indexer.url.trim();
@@ -1413,14 +1936,14 @@ fn indexer_card(
         ui.label(
             RichText::new("The URL should start with http:// or https://")
                 .size(12.0)
-                .color(theme::ERROR),
+                .color(theme::error()),
         );
     }
     match &state {
         TestState::Testing => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Testing…").size(12.5).color(MUTED));
+                ui.label(RichText::new("Testing…").size(12.5).color(theme::muted()));
             });
         }
         TestState::Passed(what) => {
@@ -1430,14 +1953,14 @@ fn indexer_card(
                     &format!("Connected: {what}"),
                 ))
                 .size(12.5)
-                .color(GOOD),
+                .color(theme::good()),
             );
         }
         TestState::Failed(why) => {
             ui.label(
                 RichText::new(icons::with_label(Icon::TriangleAlert, why))
                     .size(12.5)
-                    .color(theme::ERROR),
+                    .color(theme::error()),
             );
         }
         TestState::Untested => {}
@@ -1560,20 +2083,20 @@ fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &ServerStatus) {
                     &format!("Couldn't start: {why}"),
                 ))
                 .size(12.5)
-                .color(theme::ERROR),
+                .color(theme::error()),
             );
         }
         (Some(url), None) => {
             ui.label(
                 RichText::new(icons::with_label(Icon::Check, &format!("Serving at {url}")))
                     .size(12.5)
-                    .color(GOOD),
+                    .color(theme::good()),
             );
         }
         (None, None) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Starting…").size(12.5).color(MUTED));
+                ui.label(RichText::new("Starting…").size(12.5).color(theme::muted()));
             });
         }
     }
@@ -1652,7 +2175,7 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
             ui.label(
                 RichText::new("Adds every torrent indexer set up in Prowlarr, each with its own switch below. The API key is in Prowlarr under Settings → General.")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1684,7 +2207,7 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 ImportState::Working => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Asking Prowlarr…").size(12.5).color(MUTED));
+                        ui.label(RichText::new("Asking Prowlarr…").size(12.5).color(theme::muted()));
                     });
                 }
                 ImportState::Imported { added, total } => {
@@ -1695,10 +2218,10 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                     } else {
                         format!("Added {added} of {total} indexers from Prowlarr.")
                     };
-                    ui.label(RichText::new(text).size(12.5).color(GOOD));
+                    ui.label(RichText::new(text).size(12.5).color(theme::good()));
                 }
                 ImportState::Failed(why) => {
-                    ui.label(RichText::new(why).size(12.5).color(theme::ERROR));
+                    ui.label(RichText::new(why).size(12.5).color(theme::error()));
                 }
             }
         });
@@ -1708,9 +2231,9 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
 /// A dark rounded text field of a given width.
 fn sized_field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool, width: f32) {
     egui::Frame::new()
-        .fill(theme::SUNKEN)
+        .fill(theme::sunken())
         .corner_radius(10)
-        .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(16)))
+        .stroke(egui::Stroke::new(1.0, theme::wash(16)))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.add(
@@ -1841,6 +2364,133 @@ fn profiles(ui: &mut Ui, list: &mut Vec<QualityProfile>) {
     ui.data_mut(|d| d.insert_temp(editing_id, editing));
 }
 
+/// Plain names for the resolutions, beside their technical ones.
+fn resolution_name(resolution: &str) -> &'static str {
+    match resolution {
+        "2160p" => "4K",
+        "1080p" => "Full HD",
+        "720p" => "HD",
+        "480p" => "SD",
+        _ => "",
+    }
+}
+
+/// What one row of the resolution list asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ResolutionEdit {
+    Up(usize),
+    Down(usize),
+    Toggle(&'static str),
+}
+
+/// Applies a change from the resolution list: moves a chosen one up or down,
+/// or switches one on (to the bottom of the chosen ones) or off.
+fn edit_resolutions(chosen: &mut Vec<String>, edit: ResolutionEdit) {
+    match edit {
+        ResolutionEdit::Up(index) if index > 0 && index < chosen.len() => {
+            chosen.swap(index - 1, index);
+        }
+        ResolutionEdit::Down(index) if index + 1 < chosen.len() => chosen.swap(index, index + 1),
+        ResolutionEdit::Toggle(resolution) => {
+            if let Some(at) = chosen.iter().position(|r| r == resolution) {
+                chosen.remove(at);
+            } else {
+                chosen.push(resolution.to_owned());
+            }
+        }
+        ResolutionEdit::Up(_) | ResolutionEdit::Down(_) => {}
+    }
+}
+
+/// The resolutions as a ranked list: chosen ones first, numbered, with arrows
+/// to reorder and a switch each; the ones switched off follow, greyed.
+fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
+    let mut edit = None;
+    let rows: Vec<(Option<usize>, &'static str)> = chosen
+        .iter()
+        .filter_map(|c| RESOLUTIONS.iter().copied().find(|r| r == c))
+        .enumerate()
+        .map(|(i, r)| (Some(i), r))
+        .chain(
+            RESOLUTIONS
+                .into_iter()
+                .filter(|r| !chosen.iter().any(|c| c == r))
+                .map(|r| (None, r)),
+        )
+        .collect();
+    let count = chosen.len();
+    egui::Frame::new()
+        .fill(theme::surface())
+        .corner_radius(theme::CONTROL_RADIUS)
+        .inner_margin(egui::vec2(6.0, 6.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().min(520.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (rank, resolution) in rows {
+                let on = rank.is_some();
+                ui.horizontal(|ui| {
+                    ui.set_min_height(44.0);
+                    ui.add_space(8.0);
+                    let number = rank.map_or_else(|| "–".to_owned(), |i| (i + 1).to_string());
+                    let (badge, _) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        badge,
+                        8,
+                        if on { theme::ACCENT } else { theme::wash(14) },
+                    );
+                    ui.painter().text(
+                        badge.center(),
+                        egui::Align2::CENTER_CENTER,
+                        number,
+                        egui::FontId::new(13.0, theme::semibold()),
+                        if on { Color32::WHITE } else { theme::muted() },
+                    );
+                    ui.add_space(6.0);
+                    let ink = if on { theme::text() } else { theme::muted() };
+                    ui.label(
+                        RichText::new(resolution_name(resolution))
+                            .size(15.0)
+                            .family(theme::semibold())
+                            .color(ink),
+                    );
+                    ui.label(RichText::new(resolution).size(13.0).color(theme::muted()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        let mut enabled = on;
+                        if theme::switch(ui, &mut enabled) {
+                            edit = Some(ResolutionEdit::Toggle(resolution));
+                        }
+                        if let Some(index) = rank {
+                            ui.add_space(10.0);
+                            let down = ui.add_enabled(
+                                index + 1 < count,
+                                egui::Button::new(icons::icon(Icon::ChevronDown))
+                                    .min_size(egui::vec2(32.0, 32.0))
+                                    .corner_radius(8),
+                            );
+                            if down.on_hover_text("Lower").clicked() {
+                                edit = Some(ResolutionEdit::Down(index));
+                            }
+                            let up = ui.add_enabled(
+                                index > 0,
+                                egui::Button::new(icons::icon(Icon::ChevronUp))
+                                    .min_size(egui::vec2(32.0, 32.0))
+                                    .corner_radius(8),
+                            );
+                            if up.on_hover_text("Prefer it").clicked() {
+                                edit = Some(ResolutionEdit::Up(index));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    if let Some(edit) = edit {
+        edit_resolutions(chosen, edit);
+    }
+}
+
 /// The settings of one profile; true when the viewer asks to delete it.
 fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
     let built_in = profile.id == torrent::planner::DEFAULT_PROFILE;
@@ -1849,47 +2499,17 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
     });
     divider(ui);
     ui.add_space(14.0);
-    ui.label(RichText::new("Resolutions, best first").size(15.0));
+    ui.label(RichText::new("Preferred quality").size(15.0));
     ui.label(
-        RichText::new("Click one to drop it, the arrow to move it up, or + to add it.")
-            .size(12.5)
-            .color(MUTED),
+        RichText::new(
+            "Sajilo plays the first one on this list it can find. Move them with the arrows; \
+             switch off any you never want.",
+        )
+        .size(12.5)
+        .color(theme::muted()),
     );
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        let mut remove = None;
-        let mut raise = None;
-        for (index, resolution) in profile.resolutions.iter().enumerate() {
-            if theme::pill(ui, &format!("{}. {resolution}", index + 1), true)
-                .on_hover_text("Drop it")
-                .clicked()
-            {
-                remove = Some(index);
-            }
-            if index > 0
-                && ui
-                    .small_button(icons::icon(Icon::ArrowLeft))
-                    .on_hover_text("Prefer it over the one before")
-                    .pipe_name("Move earlier")
-                    .clicked()
-            {
-                raise = Some(index);
-            }
-        }
-        for resolution in RESOLUTIONS {
-            if !profile.resolutions.iter().any(|r| r == resolution)
-                && theme::pill(ui, &format!("+ {resolution}"), false).clicked()
-            {
-                profile.resolutions.push(resolution.to_owned());
-            }
-        }
-        if let Some(index) = remove {
-            profile.resolutions.remove(index);
-        }
-        if let Some(index) = raise {
-            profile.resolutions.swap(index - 1, index);
-        }
-    });
+    ui.add_space(10.0);
+    resolution_list(ui, &mut profile.resolutions);
     ui.add_space(14.0);
     divider(ui);
     row(
@@ -1961,7 +2581,7 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
         |ui| {
             delete = ui
                 .button(
-                    RichText::new(icons::with_label(Icon::Trash2, "Delete")).color(theme::ERROR),
+                    RichText::new(icons::with_label(Icon::Trash2, "Delete")).color(theme::error()),
                 )
                 .clicked();
         },
@@ -2054,7 +2674,7 @@ fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
                         ui.label(
                             RichText::new(format!("Require /{p}/"))
                                 .size(12.0)
-                                .color(GOOD),
+                                .color(theme::good()),
                         );
                         if step_button(ui, Icon::X, true).clicked() {
                             drop_req = Some(idx);
@@ -2072,7 +2692,7 @@ fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
                         ui.label(
                             RichText::new(format!("Exclude /{p}/"))
                                 .size(12.0)
-                                .color(theme::WARN),
+                                .color(theme::warn()),
                         );
                         if step_button(ui, Icon::X, true).clicked() {
                             drop_exc = Some(idx);
@@ -2218,13 +2838,18 @@ fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec
 fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.label(icons::sized(icon, 15.0).color(ACCENT));
-        ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(15.0)
+                .strong()
+                .color(theme::text()),
+        );
     });
     ui.add_space(8.0);
     egui::Frame::new()
-        .fill(theme::SIDEBAR_BG)
+        .fill(theme::sidebar_bg())
         .corner_radius(12)
-        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(20, 6))
         .show(ui, |ui| {
             ui.set_width(width - 40.0);
@@ -2243,8 +2868,16 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
         |ui| {
             ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.add_space(12.0);
-                ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
-                ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
+                ui.label(
+                    RichText::new(title)
+                        .size(14.0)
+                        .strong()
+                        .color(theme::text()),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(description).size(12.5).color(theme::muted()))
+                        .wrap(),
+                );
                 ui.add_space(12.0);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), control);
@@ -2256,8 +2889,13 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
 /// rows with more controls than fit beside the text.
 fn stacked_row(ui: &mut Ui, title: &str, description: &str, controls: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
-    ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
-    ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
+    ui.label(
+        RichText::new(title)
+            .size(14.0)
+            .strong()
+            .color(theme::text()),
+    );
+    ui.add(egui::Label::new(RichText::new(description).size(12.5).color(theme::muted())).wrap());
     ui.add_space(10.0);
     ui.horizontal_wrapped(controls);
     ui.add_space(12.0);
@@ -2267,14 +2905,14 @@ fn divider(ui: &Ui) {
     let rect = ui.max_rect();
     let y = ui.cursor().top();
     ui.painter()
-        .hline(rect.x_range(), y, egui::Stroke::new(1.0, theme::BORDER));
+        .hline(rect.x_range(), y, egui::Stroke::new(1.0, theme::border()));
 }
 
 /// − value + with the value in the middle.
 pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
     let enabled = ui.is_enabled();
     egui::Frame::new()
-        .fill(Color32::from_white_alpha(8))
+        .fill(theme::wash(8))
         .corner_radius(10)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2288,7 +2926,11 @@ pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
                     1 => "1 episode".to_owned(),
                     n => format!("{n} episodes"),
                 };
-                let color = if enabled { theme::TEXT } else { MUTED };
+                let color = if enabled {
+                    theme::text()
+                } else {
+                    theme::muted()
+                };
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -2314,13 +2956,12 @@ fn step_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
     );
     let active = enabled && ui.is_enabled();
     if active && response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 10, Color32::from_white_alpha(14));
+        ui.painter().rect_filled(rect, 10, theme::wash(14));
     }
     let color = if active {
-        theme::TEXT
+        theme::text()
     } else {
-        Color32::from_white_alpha(60)
+        theme::wash(60)
     };
     ui.painter().text(
         rect.center(),
@@ -2342,11 +2983,25 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     });
 }
 
+/// A label and its field side by side, centred on one line; the pair wraps
+/// as one piece, so a label never sits on a different line from its box.
+fn labeled_field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
+    let label =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), theme::muted());
+    let size = vec2(label.size().x + 10.0 + 246.0, 38.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(RichText::new(label.text()).size(13.0).color(theme::muted()));
+        field_box(ui, text, hint, false);
+    });
+}
+
 fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(theme::surface())
         .corner_radius(8)
-        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.add(
@@ -2399,9 +3054,9 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
             ui.label(
                 RichText::new(icons::with_label(Icon::ServerCog, &server.name))
                     .size(13.0)
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
-            ui.label(RichText::new(&server.url).size(12.0).color(MUTED));
+            ui.label(RichText::new(&server.url).size(12.0).color(theme::muted()));
             if step_button(ui, Icon::X, true).clicked() {
                 actions.push(Action::Send(Command::RemoveMediaServer(server.id.clone())));
             }
@@ -2479,9 +3134,9 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
     if let Some(msg) = &snap.servers_message {
         ui.add_space(4.0);
         let color = if msg.starts_with("Media server error") {
-            theme::ERROR
+            theme::error()
         } else {
-            GOOD
+            theme::good()
         };
         ui.label(RichText::new(msg).size(12.5).color(color));
     }
@@ -2510,9 +3165,9 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
             ui.label(
                 RichText::new(icons::with_label(Icon::FolderOpen, &share.name))
                     .size(13.0)
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
-            ui.label(RichText::new(&share.url).size(12.0).color(MUTED));
+            ui.label(RichText::new(&share.url).size(12.0).color(theme::muted()));
             if step_button(ui, Icon::X, true).clicked() {
                 actions.push(Action::Send(Command::RemoveWebDavShare(share.id.clone())));
             }
@@ -2561,9 +3216,9 @@ fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
                 });
             }
             if let Some(sched) = &mut draft.download_schedule {
-                ui.label(RichText::new("From").size(13.0).color(MUTED));
+                ui.label(RichText::new("From").size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-start", &mut sched.start_hour);
-                ui.label(RichText::new("to").size(13.0).color(MUTED));
+                ui.label(RichText::new("to").size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-end", &mut sched.end_hour);
             }
         },
@@ -2716,7 +3371,7 @@ fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
                         .password(has_auth),
                 );
                 if let Err(err) = torrent::vpn::validate_socks5_url(&draft.socks5_proxy) {
-                    ui.label(RichText::new(err).size(11.5).color(theme::ERROR));
+                    ui.label(RichText::new(err).size(11.5).color(theme::error()));
                 }
             });
         },
@@ -2770,10 +3425,10 @@ fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                             (None, Some(p)) => format!("SOCKS5 proxy IP: {p}"),
                             (None, None) => "No IP returned".to_owned(),
                         };
-                        ui.label(RichText::new(summary).size(12.0).color(GOOD));
+                        ui.label(RichText::new(summary).size(12.0).color(theme::good()));
                     }
                     IpCheckStatus::Error(err) => {
-                        ui.label(RichText::new(err).size(12.0).color(theme::ERROR));
+                        ui.label(RichText::new(err).size(12.0).color(theme::error()));
                     }
                 }
             });
@@ -2833,7 +3488,7 @@ fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let kind_id = egui::Id::NULL.with("new-folder-kind");
     let mut kind: FolderKind = ui.data(|d| d.get_temp(kind_id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Holds").size(12.5).color(MUTED));
+        ui.label(RichText::new("Holds").size(12.5).color(theme::muted()));
         egui::ComboBox::from_id_salt("new-folder-kind")
             .selected_text(kind.name())
             .show_ui(ui, |ui| {
@@ -2890,7 +3545,7 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Trakt:").size(13.0).strong());
         if snap.trackers.trakt_connected {
-            chip(ui, "Connected", GOOD);
+            chip(ui, "Connected", theme::good());
             if theme::Btn::new("Disconnect", theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
@@ -2945,7 +3600,7 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Simkl:").size(13.0).strong());
         if snap.trackers.simkl_connected {
-            chip(ui, "Connected", GOOD);
+            chip(ui, "Connected", theme::good());
             if theme::Btn::new("Disconnect", theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
@@ -2992,7 +3647,7 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
     if let Some(status) = &snap.trackers.status {
         ui.add_space(4.0);
-        ui.label(RichText::new(status).size(12.0).color(MUTED));
+        ui.label(RichText::new(status).size(12.0).color(theme::muted()));
     }
 
     ui.data_mut(|d| {
@@ -3045,7 +3700,7 @@ fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{name}:")).size(13.0).strong());
             if connected {
-                chip(ui, "Connected", GOOD);
+                chip(ui, "Connected", theme::good());
                 if theme::Btn::new("Disconnect", theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .show(ui)
@@ -3093,7 +3748,7 @@ fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.add_space(4.0);
     }
     if let Some(status) = &anime.status {
-        ui.label(RichText::new(status).size(12.0).color(MUTED));
+        ui.label(RichText::new(status).size(12.0).color(theme::muted()));
     }
     ui.data_mut(|d| {
         for (id, value) in ids.into_iter().zip(text) {
@@ -3130,11 +3785,11 @@ fn speech_ui(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
                     ui.label(
                         RichText::new(format!("Downloading {:.0}% of {size}", done * 100.0))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                 }
                 _ if model.downloaded => {
-                    chip(ui, "Downloaded", GOOD);
+                    chip(ui, "Downloaded", theme::good());
                     if theme::Btn::new("Delete", theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .show(ui)
@@ -3267,13 +3922,13 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
             field(ui, &mut draft.debrid_token, "Paste your API token", true);
             ui.add_space(4.0);
             let (text, color) = match snap.debrid_status.as_deref() {
-                _ if draft.debrid_token.trim().is_empty() => ("Not set", MUTED),
+                _ if draft.debrid_token.trim().is_empty() => ("Not set", theme::muted()),
                 Some(status) if status.starts_with("Signed in as") || status == "Signed in" => {
-                    (status, GOOD)
+                    (status, theme::good())
                 }
-                Some(status) if status.starts_with("Checking") => (status, MUTED),
-                Some(_) => ("Not working", theme::WARN),
-                None => ("Saved", MUTED),
+                Some(status) if status.starts_with("Checking") => (status, theme::muted()),
+                Some(_) => ("Not working", theme::warn()),
+                None => ("Saved", theme::muted()),
             };
             chip(ui, text, color);
         },
@@ -3284,10 +3939,14 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
         && !status.starts_with("Checking")
         && !draft.debrid_token.trim().is_empty()
     {
-        ui.label(RichText::new(status).size(12.0).color(theme::WARN));
+        ui.label(RichText::new(status).size(12.0).color(theme::warn()));
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Where is my token?").size(12.0).color(MUTED));
+        ui.label(
+            RichText::new("Where is my token?")
+                .size(12.0)
+                .color(theme::muted()),
+        );
         ui.hyperlink_to(
             RichText::new(format!("Open {}", service.name())).size(12.0),
             service.token_page(),
@@ -3314,7 +3973,7 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
                 ui.label(
                     RichText::new(format!("Backup #{idx}"))
                         .size(12.5)
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
                 egui::ComboBox::from_id_salt(("debrid-backup-svc", idx))
                     .selected_text(account.service.name())
@@ -3358,11 +4017,11 @@ fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::MdblistList>)
     let mut remove = None;
     for (idx, list) in lists.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&list.name).size(12.5).color(theme::TEXT));
+            ui.label(RichText::new(&list.name).size(12.5).color(theme::text()));
             ui.label(
                 RichText::new(format!("(#{})", list.id))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             if step_button(ui, Icon::X, true).clicked() {
                 remove = Some(idx);
@@ -3399,18 +4058,39 @@ fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::MdblistList>)
 }
 
 fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &str) {
+    // A key this build already carries (TMDB in release builds) works with
+    // the box left empty.
+    let built_in = title == "TMDB" && torrent::metadata::tmdb_key("").is_some();
+    let empty = key.trim().is_empty();
     row(ui, title, description, |ui| {
-        field(ui, key, "Paste your API key", true);
+        field(
+            ui,
+            key,
+            if built_in {
+                "Optional: your own key"
+            } else {
+                "Paste your API key"
+            },
+            true,
+        );
         ui.add_space(4.0);
-        let (text, color) = if key.trim().is_empty() {
-            ("Not set", MUTED)
-        } else {
-            ("Key added", GOOD)
+        let (text, color) = match (empty, built_in) {
+            (true, true) => ("Built in", theme::good()),
+            (true, false) => ("Not set", theme::muted()),
+            (false, _) => ("Key added", theme::good()),
         };
         chip(ui, text, color);
     });
+    if built_in {
+        ui.add_space(12.0);
+        return;
+    }
     ui.horizontal(|ui| {
-        ui.label(RichText::new("No key yet?").size(12.0).color(MUTED));
+        ui.label(
+            RichText::new("No key yet?")
+                .size(12.0)
+                .color(theme::muted()),
+        );
         ui.hyperlink_to(RichText::new("Get a free one").size(12.0), url);
     });
     ui.add_space(12.0);
@@ -3461,7 +4141,7 @@ fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
     if let Some(status) = &snap.sync_status {
         ui.add_space(6.0);
-        ui.label(RichText::new(status).size(12.5).color(MUTED));
+        ui.label(RichText::new(status).size(12.5).color(theme::muted()));
     }
 }
 
@@ -3608,4 +4288,31 @@ fn chip(ui: &mut Ui, text: &str, color: Color32) {
         galley,
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResolutionEdit, edit_resolutions};
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn resolutions_move_and_switch() {
+        let mut chosen = list(&["1080p", "720p", "480p"]);
+        edit_resolutions(&mut chosen, ResolutionEdit::Up(2));
+        assert_eq!(chosen, list(&["1080p", "480p", "720p"]));
+        edit_resolutions(&mut chosen, ResolutionEdit::Down(0));
+        assert_eq!(chosen, list(&["480p", "1080p", "720p"]));
+        // The ends stay put.
+        edit_resolutions(&mut chosen, ResolutionEdit::Up(0));
+        edit_resolutions(&mut chosen, ResolutionEdit::Down(2));
+        assert_eq!(chosen, list(&["480p", "1080p", "720p"]));
+        // Off, then on again at the bottom.
+        edit_resolutions(&mut chosen, ResolutionEdit::Toggle("480p"));
+        assert_eq!(chosen, list(&["1080p", "720p"]));
+        edit_resolutions(&mut chosen, ResolutionEdit::Toggle("2160p"));
+        assert_eq!(chosen, list(&["1080p", "720p", "2160p"]));
+    }
 }

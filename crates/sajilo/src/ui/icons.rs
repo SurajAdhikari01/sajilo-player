@@ -8,14 +8,75 @@ use std::sync::Arc;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, RichText};
 pub use lucide_icons::Icon;
 
-/// Registers the icon font with egui.
+/// Inter, the app's typeface, in the weights the design uses (SIL OFL 1.1,
+/// see `assets/fonts/Inter-LICENSE.txt`).
+const INTER: [(&str, &[u8]); 4] = [
+    (
+        "Inter-Regular",
+        include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+    ),
+    (
+        "Inter-Medium",
+        include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+    ),
+    (
+        "Inter-SemiBold",
+        include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+    ),
+    (
+        "Inter-Bold",
+        include_bytes!("../../assets/fonts/Inter-Bold.ttf"),
+    ),
+];
+
+/// Registers Inter (regular as the body face, plus `medium`, `semibold` and
+/// `bold` families) and the icon font with egui.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
+    for (name, bytes) in INTER {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    }
     fonts.font_data.insert(
         "lucide".to_owned(),
-        Arc::new(FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES)),
+        // Inter's tall x-height made the icons look small beside words: scale them
+        // up a touch and nudge them down so they sit on the text's centre line.
+        Arc::new(
+            FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES).tweak(egui::FontTweak {
+                scale: 1.18,
+                y_offset_factor: 0.07,
+                ..Default::default()
+            }),
+        ),
     );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+    // Whatever egui ships (emoji, symbols) stays as a fallback after Inter.
+    let fallbacks = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(body) = fonts.families.get_mut(&FontFamily::Proportional) {
+        body.insert(0, "Inter-Regular".to_owned());
+    }
+    for (family, face) in [
+        ("medium", "Inter-Medium"),
+        ("semibold", "Inter-SemiBold"),
+        ("bold", "Inter-Bold"),
+    ] {
+        let mut chain = vec![face.to_owned()];
+        chain.extend(fallbacks.iter().cloned());
+        fonts
+            .families
+            .insert(FontFamily::Name(family.into()), chain);
+    }
+    for family in [
+        FontFamily::Proportional,
+        FontFamily::Monospace,
+        FontFamily::Name("medium".into()),
+        FontFamily::Name("semibold".into()),
+        FontFamily::Name("bold".into()),
+    ] {
         fonts
             .families
             .entry(family)

@@ -11,7 +11,7 @@ use super::Action;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
 use super::stream_picker;
-use super::theme::{self, ACCENT, BORDER, MUTED, SURFACE, SURFACE_HOVER, TEXT};
+use super::theme::{self, ACCENT};
 
 const DRAWER_W: f32 = 356.0;
 const DETAILS_H: f32 = 96.0;
@@ -139,10 +139,10 @@ fn details_bar(
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, DETAILS_H), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0, theme::BG);
+    painter.rect_filled(rect, 0, theme::bg());
     painter.line_segment(
         [rect.left_top(), rect.right_top()],
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 
     let playing_ep = show.episodes.iter().find(|e| e.playing);
@@ -177,18 +177,23 @@ fn details_bar(
                 } else {
                     show.title.clone()
                 };
-                ui.label(RichText::new(heading).size(17.0).strong().color(TEXT));
+                ui.label(
+                    RichText::new(heading)
+                        .size(17.0)
+                        .strong()
+                        .color(theme::text()),
+                );
                 if let Some(ep) = playing_ep {
                     if show.is_series {
                         egui::Frame::new()
-                            .fill(SURFACE)
+                            .fill(theme::surface())
                             .corner_radius(5)
                             .inner_margin(vec2(7.0, 2.0))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(&ep.label)
                                         .font(FontId::monospace(11.0))
-                                        .color(MUTED),
+                                        .color(theme::muted()),
                                 );
                             });
                     }
@@ -215,8 +220,10 @@ fn details_bar(
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(overview).size(12.5).color(MUTED))
-                                .wrap(),
+                            egui::Label::new(
+                                RichText::new(overview).size(12.5).color(theme::muted()),
+                            )
+                            .wrap(),
                         );
                     });
             }
@@ -294,10 +301,10 @@ fn episode_drawer(
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(DRAWER_W, height), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0, theme::SIDEBAR_BG);
+    painter.rect_filled(rect, 0, theme::sidebar_bg());
     painter.line_segment(
         [rect.left_top(), rect.left_bottom()],
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 
     // A stream torrent may contain only one episode; the queue belongs to the title.
@@ -377,13 +384,11 @@ fn episode_drawer(
         egui::Align2::LEFT_CENTER,
         heading,
         FontId::proportional(18.0),
-        TEXT,
+        theme::text(),
     );
     // How much of the season is watched: a short bar and the count beside it.
     let track = Rect::from_min_size(pos2(head.left() + 2.0, head.top() + 33.0), vec2(96.0, 4.0));
-    child
-        .painter()
-        .rect_filled(track, 2, Color32::from_white_alpha(24));
+    child.painter().rect_filled(track, 2, theme::wash(24));
     #[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
     let share = if visible.is_empty() {
         0.0
@@ -400,7 +405,7 @@ fn episode_drawer(
         egui::Align2::LEFT_CENTER,
         format!("{watched} of {} watched", visible.len()),
         FontId::proportional(12.0),
-        MUTED,
+        theme::muted(),
     );
     if seasons.len() > 1
         && let Some(idx) = current_season.and_then(|cur| seasons.iter().position(|&s| s == cur))
@@ -464,10 +469,10 @@ fn streams_drawer(
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(DRAWER_W, height), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0, theme::SIDEBAR_BG);
+    painter.rect_filled(rect, 0, theme::sidebar_bg());
     painter.line_segment(
         [rect.left_top(), rect.left_bottom()],
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 
     let inner = rect.shrink2(vec2(16.0, 14.0));
@@ -510,7 +515,7 @@ fn streams_drawer(
             child.label(
                 RichText::new("No alternative streams found for this file.")
                     .size(13.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         }
         return;
@@ -568,7 +573,7 @@ fn drawer_row(
     if ep.playing {
         painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, SURFACE_HOVER.gamma_multiply(hover));
+        painter.rect_filled(rect, 10, theme::surface_hover().gamma_multiply(hover));
     }
     let faded = ep.watched && !ep.playing;
 
@@ -616,7 +621,7 @@ fn drawer_row(
             pos2(thumb.left() + 6.0, thumb.bottom() - 7.0),
             pos2(thumb.right() - 6.0, thumb.bottom() - 4.0),
         );
-        painter.rect_filled(bar, 2, Color32::from_white_alpha(60));
+        painter.rect_filled(bar, 2, theme::wash(60));
         painter.rect_filled(
             Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
             2,
@@ -634,7 +639,10 @@ fn drawer_row(
     let name = ep.title.as_deref().unwrap_or(&ep.file_name);
     let mut job = egui::text::LayoutJob::single_section(
         name.to_owned(),
-        egui::TextFormat::simple(FontId::proportional(14.0), TEXT.gamma_multiply(strength)),
+        egui::TextFormat::simple(
+            FontId::proportional(14.0),
+            theme::text().gamma_multiply(strength),
+        ),
     );
     job.wrap.max_width = text_w;
     job.wrap.max_rows = 2;
@@ -643,8 +651,12 @@ fn drawer_row(
     let meta = painter.layout_job(drawer_meta(ep, strength));
     let block_h = title_h + 4.0 + meta.size().y;
     let title_top = rect.center().y - block_h / 2.0;
-    painter.galley(pos2(text_left, title_top), title, TEXT);
-    painter.galley(pos2(text_left, title_top + title_h + 4.0), meta, MUTED);
+    painter.galley(pos2(text_left, title_top), title, theme::text());
+    painter.galley(
+        pos2(text_left, title_top + title_h + 4.0),
+        meta,
+        theme::muted(),
+    );
 
     // Watched, on disk, or how much is downloaded: the same marks as the player's menu.
     let mark = pos2(rect.right() - 16.0, rect.center().y);
@@ -654,12 +666,12 @@ fn drawer_row(
             egui::Align2::CENTER_CENTER,
             icons::icon(Icon::Check),
             FontId::proportional(15.0),
-            theme::GOOD.gamma_multiply(0.7),
+            theme::good().gamma_multiply(0.7),
         );
     } else if !ep.playing {
-        let faint = Stroke::new(2.0, theme::INFO.gamma_multiply(0.35));
+        let faint = Stroke::new(2.0, theme::info().gamma_multiply(0.35));
         if ep.size > 0 && ep.downloaded >= ep.size && !ep.deleted {
-            painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::GOOD));
+            painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::good()));
         } else {
             painter.circle_stroke(mark, 7.0, faint);
             if ep.size > 0 && ep.downloaded > 0 && !ep.deleted {
@@ -669,7 +681,13 @@ fn drawer_row(
                     reason = "a share of a file size"
                 )]
                 let done = (ep.downloaded as f64 / ep.size as f64) as f32;
-                player_view::progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::INFO));
+                player_view::progress_arc(
+                    painter,
+                    mark,
+                    7.0,
+                    done,
+                    Stroke::new(2.0, theme::info()),
+                );
             }
         }
     }
@@ -701,10 +719,17 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
         .episode
         .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
     let font = FontId::proportional(12.0);
-    let muted = egui::TextFormat::simple(font.clone(), MUTED.gamma_multiply(strength.max(0.8)));
+    let muted = egui::TextFormat::simple(
+        font.clone(),
+        theme::muted().gamma_multiply(strength.max(0.8)),
+    );
     let mut job = egui::text::LayoutJob::default();
     if ep.playing {
-        job.append("Now playing", 0.0, egui::TextFormat::simple(font, TEXT));
+        job.append(
+            "Now playing",
+            0.0,
+            egui::TextFormat::simple(font, theme::text()),
+        );
     } else {
         job.append(&number, 0.0, muted.clone());
     }
@@ -725,9 +750,9 @@ fn round_arrow(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egu
         .interact(rect, ui.scope_id().with(tip), sense)
         .on_hover_text(tip);
     let fill = if enabled && response.hovered() {
-        Color32::from_white_alpha(34)
+        theme::wash(34)
     } else {
-        Color32::from_white_alpha(14)
+        theme::wash(14)
     };
     ui.painter()
         .circle_filled(rect.center(), rect.width() / 2.0, fill);

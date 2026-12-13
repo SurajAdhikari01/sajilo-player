@@ -427,6 +427,8 @@ pub enum Command {
     },
     /// Fetch an add-on's manifest again, picking up new versions and settings.
     UpdateAddon(String),
+    /// Send a sample system notification (Settings → App → Notifications).
+    TestNotification,
     /// Uninstall an add-on by id.
     RemoveAddon(String),
     /// Switch an add-on on or off.
@@ -940,6 +942,8 @@ pub struct UpcomingView {
     pub when: String,
     /// The viewer's clock time it airs at (`9:00 PM`), when known.
     pub time: Option<String>,
+    /// When it airs, seconds since 1970, when the exact time is known.
+    pub airstamp: Option<i64>,
     /// Aired already.
     pub aired: bool,
     /// Downloaded, or on its way.

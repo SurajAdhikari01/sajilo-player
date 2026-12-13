@@ -42,6 +42,8 @@ pub enum PlayerAction {
     },
     /// Change how the picture fills the player.
     SetFit(torrent::library::VideoFit),
+    /// Change the picture enhancement, smooth motion or loudness levelling.
+    SetPicture(Picture),
     /// Leave the video page (or full screen) while it keeps playing.
     Back,
     /// Change how subtitles look: for this title only (`own`), else everywhere.
@@ -75,6 +77,37 @@ pub enum SleepChoice {
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
+/// The picture and sound choices the player menu changes, as saved in
+/// Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    pub shader: torrent::player::ShaderPreset,
+    pub smooth: bool,
+    pub blend: bool,
+    pub loudness: bool,
+}
+
+impl Picture {
+    /// The choices as `settings` holds them.
+    #[must_use]
+    pub const fn of(settings: &torrent::library::Settings) -> Self {
+        Self {
+            shader: settings.shader_preset,
+            smooth: settings.smooth_motion,
+            blend: settings.smooth_motion_interpolation,
+            loudness: settings.level_loudness,
+        }
+    }
+
+    /// Writes the choices into `settings`.
+    pub const fn apply(self, settings: &mut torrent::library::Settings) {
+        settings.shader_preset = self.shader;
+        settings.smooth_motion = self.smooth;
+        settings.smooth_motion_interpolation = self.blend;
+        settings.level_loudness = self.loudness;
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent per-frame facts the window passes in"
@@ -118,6 +151,8 @@ pub struct VideoFrame<'a> {
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// Picture enhancement, smooth motion and loudness levelling.
+    pub picture: Picture,
     /// The page beside the player has an episode panel: the Episodes button
     /// toggles it instead of opening its own menu.
     pub episode_panel: bool,
@@ -127,8 +162,8 @@ pub struct VideoFrame<'a> {
     pub intro_marker: Option<(f64, f64)>,
     /// Where the opening being skipped came from.
     pub intro_source: Option<torrent::player::IntroSource>,
-    /// Skip intros and recaps without waiting for a click.
-    pub auto_skip: bool,
+    /// Over intros and recaps: nothing, a Skip button, or skipping by itself.
+    pub skip: torrent::library::choices::IntroSkip,
     /// Seconds the Next episode card counts down from; 0 for no countdown.
     pub next_countdown: u32,
     /// How the playing torrent is doing, for Stats for nerds.
@@ -456,7 +491,7 @@ pub fn show(
         };
         next_episode_prompt(ui, rect, prompt, &status, opacity, &mut actions);
     }
-    if video.auto_skip
+    if video.skip == torrent::library::choices::IntroSkip::Auto
         && !video.moving
         && let Some(end) = auto_skip_target(video.marks, status.position)
     {
@@ -469,6 +504,8 @@ pub fn show(
                 skip_target(video.marks, status.position),
             );
         });
+    }
+    if !small && !video.moving && video.skip != torrent::library::choices::IntroSkip::Off {
         skip_prompt(
             ui,
             rect,
@@ -676,10 +713,14 @@ fn full_controls(
         .collect();
     let mut x = rect.left() + 16.0;
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
+    // Live TV can't be handed to a TV or phone: the LAN server only serves
+    // torrents and direct streams, so cast and phone are left out.
+    let can_cast = video.live.is_none();
+    let cast_slots = if can_cast { 0.0 } else { -2.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        6.0 + list_slots,
-        4.0 + list_slots,
+        6.0 + list_slots + cast_slots,
+        4.0 + list_slots + cast_slots.max(-1.0),
         &time_widths,
     );
 
@@ -804,7 +845,11 @@ fn full_controls(
     // Right group, laid out from the right edge: full screen, Settings, the
     // mini-player (folded into Settings when narrow), Audio & subtitles, cast,
     // then the episodes or channels.
-    let slots = if fit.fold { 4.0 } else { 6.0 } + list_slots;
+    let slots = if fit.fold {
+        4.0 + cast_slots.max(-1.0)
+    } else {
+        6.0 + cast_slots
+    } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -877,57 +922,59 @@ fn full_controls(
         player_menu::reset(ui, subs_page);
     }
 
-    let cast_label = if fit.fold {
-        "Cast to TV or phone"
-    } else {
-        "Cast to TV"
-    };
-    let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
-    let cast_open_id = cast_btn.id.with("cast-open");
-    let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
-            if !was_open {
-                ui.data_mut(|d| d.insert_temp(cast_open_id, true));
-                actions.push(PlayerAction::DiscoverCastDevices);
-            }
-            // The phone has its own button unless the bar folded it away.
-            cast_menu(ui, video.cast, status.position, fit.fold, actions);
-        });
-    menu_settled(ui.ctx(), cast_shown.as_ref());
-    if cast_shown.is_none() {
-        ui.data_mut(|d| d.remove::<bool>(cast_open_id));
-    }
-
-    if !fit.fold {
-        let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
-        let phone_open_id = phone_btn.id.with("phone-open");
-        let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
+    if can_cast {
+        let cast_label = if fit.fold {
+            "Cast to TV or phone"
+        } else {
+            "Cast to TV"
+        };
+        let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
+        let cast_open_id = cast_btn.id.with("cast-open");
+        let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
+                let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
                 if !was_open {
-                    ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                    ui.data_mut(|d| d.insert_temp(cast_open_id, true));
                     actions.push(PlayerAction::DiscoverCastDevices);
                 }
-                if let Some(url) = &video.cast.watch_url {
-                    let handoff = phone_handoff_url(url, status.position);
-                    menu_card(ui, |ui| phone_card(ui, &handoff));
-                } else {
-                    menu_card(ui, |ui| {
-                        cast_status_row(
-                            ui,
-                            true,
-                            "Preparing phone handoff…",
-                            "Starting local stream on this Wi-Fi",
-                        );
-                    });
-                }
+                // The phone has its own button unless the bar folded it away.
+                cast_menu(ui, video.cast, status.position, fit.fold, actions);
             });
-        menu_settled(ui.ctx(), phone_shown.as_ref());
-        if phone_shown.is_none() {
-            ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+        menu_settled(ui.ctx(), cast_shown.as_ref());
+        if cast_shown.is_none() {
+            ui.data_mut(|d| d.remove::<bool>(cast_open_id));
+        }
+
+        if !fit.fold {
+            let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
+            let phone_open_id = phone_btn.id.with("phone-open");
+            let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
+                    if !was_open {
+                        ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                        actions.push(PlayerAction::DiscoverCastDevices);
+                    }
+                    if let Some(url) = &video.cast.watch_url {
+                        let handoff = phone_handoff_url(url, status.position);
+                        menu_card(ui, |ui| phone_card(ui, &handoff));
+                    } else {
+                        menu_card(ui, |ui| {
+                            cast_status_row(
+                                ui,
+                                true,
+                                "Preparing phone handoff…",
+                                "Starting local stream on this Wi-Fi",
+                            );
+                        });
+                    }
+                });
+            menu_settled(ui.ctx(), phone_shown.as_ref());
+            if phone_shown.is_none() {
+                ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+            }
         }
     }
 
@@ -1239,7 +1286,7 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
             ui.painter().circle(
                 center + vec2(11.0, -11.0),
                 3.5,
-                theme::GOOD,
+                theme::good(),
                 Stroke::new(1.5, Color32::from_rgb(28, 28, 32)),
             );
         }
@@ -1255,7 +1302,7 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
                 center,
                 radius,
                 done,
-                Stroke::new(2.0, theme::INFO.gamma_multiply(0.9)),
+                Stroke::new(2.0, theme::info().gamma_multiply(0.9)),
             );
         }
         Readiness::Streams => {}
@@ -1339,7 +1386,7 @@ fn cast_menu(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.add_space(8.0);
-            ui.label(egui::RichText::new(err).size(12.0).color(theme::ERROR));
+            ui.label(egui::RichText::new(err).size(12.0).color(theme::error()));
         });
     }
     if let Some(url) = cast.watch_url.as_ref().filter(|_| with_phone) {
@@ -1365,7 +1412,7 @@ fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
         Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
     let clicked = if discovering {
         // Painted, not placed: placing it moved everything below it down.
-        egui::Spinner::new().color(theme::MUTED).paint_at(
+        egui::Spinner::new().color(theme::muted()).paint_at(
             ui,
             Rect::from_center_size(button.center(), vec2(18.0, 18.0)),
         );
@@ -1386,7 +1433,7 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
     ui.painter()
         .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
     if looking {
-        egui::Spinner::new().color(theme::MUTED).paint_at(
+        egui::Spinner::new().color(theme::muted()).paint_at(
             ui,
             Rect::from_center_size(icon_box.center(), vec2(20.0, 20.0)),
         );
@@ -1396,7 +1443,7 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
             Align2::CENTER_CENTER,
             icons::icon(Icon::Tv),
             FontId::proportional(16.0),
-            theme::MUTED,
+            theme::muted(),
         );
     }
     let left = icon_box.right() + 12.0;
@@ -1405,14 +1452,14 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.0),
-        theme::TEXT_SOFT,
+        theme::text_soft(),
     );
     ui.painter().text(
         pos2(left, rect.center().y + 10.0),
         Align2::LEFT_CENTER,
         detail,
         FontId::proportional(12.0),
-        theme::MUTED,
+        theme::muted(),
     );
 }
 
@@ -1463,7 +1510,7 @@ fn phone_card(ui: &mut Ui, url: &str) {
             ui.label(
                 egui::RichText::new("Scan with the camera. Your phone must be on the same Wi-Fi.")
                     .size(12.0)
-                    .color(theme::MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(8.0);
             let now = ui.input(|i| i.time);
@@ -1805,7 +1852,7 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Res
     let mut job = egui::text::LayoutJob::simple_singleline(
         episode_subline(episode),
         FontId::proportional(12.0),
-        theme::MUTED.gamma_multiply(strength.max(0.8)),
+        theme::muted().gamma_multiply(strength.max(0.8)),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
     let galley = painter.layout_job(job);
@@ -1819,27 +1866,27 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Res
             Align2::CENTER_CENTER,
             icons::icon(Icon::Check),
             FontId::proportional(15.0),
-            theme::GOOD.gamma_multiply(0.7),
+            theme::good().gamma_multiply(0.7),
         );
     } else if !episode.playing {
         match state {
             // A blue ring fills as it downloads and turns green once it is all there.
             Readiness::Ready => {
-                painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::GOOD));
+                painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::good()));
             }
             Readiness::Downloading(done) => {
                 painter.circle_stroke(
                     mark,
                     7.0,
-                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                    Stroke::new(2.0, theme::info().gamma_multiply(0.35)),
                 );
-                progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::INFO));
+                progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::info()));
             }
             Readiness::Streams => {
                 painter.circle_stroke(
                     mark,
                     7.0,
-                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                    Stroke::new(2.0, theme::info().gamma_multiply(0.35)),
                 );
             }
         }
@@ -1987,8 +2034,8 @@ fn capsule(ui: &Ui, rect: Rect) {
 /// A rounded card that groups a menu's rows, as Settings groups its own.
 pub(super) fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(theme::SIDEBAR_BG)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::sidebar_bg())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(theme::RADIUS_MD)
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
@@ -2008,7 +2055,7 @@ pub(super) fn menu_heading(ui: &mut Ui, text: &str) {
                 .size(11.0)
                 .strong()
                 .extra_letter_spacing(0.8)
-                .color(theme::MUTED),
+                .color(theme::muted()),
         );
     });
     ui.add_space(4.0);
@@ -2107,14 +2154,14 @@ pub(super) fn menu_row(
         let mut job = egui::text::LayoutJob::simple_singleline(
             detail.to_owned(),
             FontId::proportional(11.5),
-            theme::MUTED,
+            theme::muted(),
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
         let detail_galley = ui.painter().layout_job(job);
         ui.painter().galley(
             pos2(left, rect.bottom() - 8.0 - detail_galley.size().y),
             detail_galley,
-            theme::MUTED,
+            theme::muted(),
         );
     }
     response
@@ -2141,7 +2188,7 @@ fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
     let max_width = knob.left() - left - 10.0;
     for (text, size, color, top) in [
         (title, 14.0, Color32::from_white_alpha(230), true),
-        (detail, 11.5, theme::MUTED, false),
+        (detail, 11.5, theme::muted(), false),
     ] {
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.to_owned(),
@@ -2213,7 +2260,7 @@ pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, delay: f64, w
         }
         let (value, _) = ui.allocate_exact_size(vec2(110.0, 30.0), Sense::hover());
         let color = if delay.abs() < 0.05 {
-            theme::TEXT_SOFT
+            theme::text_soft()
         } else {
             Color32::WHITE
         };
@@ -2251,7 +2298,7 @@ pub(super) fn subtitle_look(
             adjust_row(ui, label, |ui| {
                 ui.spacing_mut().slider_width = width(ui);
                 ui.add(egui::Slider::new(value, range).show_value(false));
-                ui.label(egui::RichText::new(text).size(12.5).color(theme::MUTED));
+                ui.label(egui::RichText::new(text).size(12.5).color(theme::muted()));
             });
         };
         let height = 100 - style.position.clamp(50, 100);
@@ -2419,7 +2466,7 @@ pub(super) fn track_menu(
                         "No audio tracks"
                     })
                     .size(12.5)
-                    .color(theme::MUTED),
+                    .color(theme::muted()),
                 );
             });
         }
@@ -3162,7 +3209,7 @@ fn preview(
     let pill_top = track.top() - 52.0;
     let top = if loaded {
         let frame = Rect::from_min_size(pos2(left, pill_top - SIZE.y - 10.0), SIZE);
-        painter.rect_filled(frame, 10, theme::BG);
+        painter.rect_filled(frame, 10, theme::bg());
         if let Some(path) = thumbnail {
             // Paint on the preview's own layer: the controls' layer sits below it, so
             // an image drawn there was hidden behind the dark frame.
@@ -3717,7 +3764,7 @@ fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     painter.rect_stroke(
         box_rect,
         theme::RADIUS_LG,
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
         egui::StrokeKind::Inside,
     );
     let inner = box_rect.shrink(PAD);

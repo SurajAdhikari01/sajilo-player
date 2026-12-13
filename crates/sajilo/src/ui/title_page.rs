@@ -12,7 +12,7 @@ use super::episode_tile;
 use super::home::{backdrop, banner_text};
 use super::icons::{self, Icon};
 use super::player_view::VideoFrame;
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE, SURFACE_HOVER, TEXT, TEXT_SOFT};
+use super::theme::{self, ACCENT, MARGIN};
 use crate::thumbnails::Thumbnailer;
 
 pub fn show(
@@ -53,7 +53,9 @@ pub fn show(
     if show.episodes.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
-            ui.label(RichText::new("This torrent has no playable video files.").color(MUTED));
+            ui.label(
+                RichText::new("This torrent has no playable video files.").color(theme::muted()),
+            );
         });
         return;
     }
@@ -76,10 +78,15 @@ pub fn show(
 
 /// A section's title, with a muted line under it when there is one.
 fn section_heading(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).size(22.0).strong().color(TEXT));
+    ui.label(
+        RichText::new(title)
+            .size(22.0)
+            .strong()
+            .color(theme::text()),
+    );
     if !subtitle.is_empty() {
         ui.add_space(2.0);
-        ui.label(RichText::new(subtitle).size(13.0).color(MUTED));
+        ui.label(RichText::new(subtitle).size(13.0).color(theme::muted()));
     }
 }
 
@@ -153,31 +160,35 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
                 ui.ctx()
                     .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
             let painter = ui.painter();
-            painter.rect_filled(rect, 14, SURFACE.lerp_to_gamma(SURFACE_HOVER, hover));
+            painter.rect_filled(
+                rect,
+                14,
+                theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+            );
             painter.text(
                 pos2(rect.left() + 20.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 icons::icon(Icon::Gauge),
                 FontId::proportional(17.0),
-                MUTED,
+                theme::muted(),
             );
             let title = painter.layout_no_wrap(
                 "Stream details".to_owned(),
                 FontId::proportional(15.0),
-                TEXT,
+                theme::text(),
             );
             let title_width = title.size().x;
             painter.galley(
                 pos2(rect.left() + 46.0, rect.center().y - title.size().y / 2.0),
                 title,
-                TEXT,
+                theme::text(),
             );
             painter.with_clip_rect(rect.shrink(10.0)).text(
                 pos2(rect.left() + 46.0 + title_width + 18.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 summary.join("   ·   "),
                 FontId::proportional(13.0),
-                MUTED,
+                theme::muted(),
             );
             painter.text(
                 pos2(rect.right() - 22.0, rect.center().y),
@@ -188,7 +199,7 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
                     Icon::ChevronDown
                 }),
                 FontId::proportional(17.0),
-                TEXT_SOFT,
+                theme::text_soft(),
             );
             response.clicked()
         })
@@ -223,9 +234,9 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                 ui.spacing_mut().item_spacing.x = gap;
                 stat_tile(ui, tile_width, "Downloaded", &downloaded.0, &downloaded.1, ACCENT);
                 stat_tile(ui, tile_width, "Download", &format!("{:.1}", latest.down_mibps), "MiB/s", ACCENT);
-                stat_tile(ui, tile_width, "Upload", &format!("{:.1}", latest.up_mibps), "MiB/s", UPLOAD);
+                stat_tile(ui, tile_width, "Upload", &format!("{:.1}", latest.up_mibps), "MiB/s", upload());
                 let seeders = if show.peers == 0 { String::from("no seeders") } else { format!("{} seeding", show.seeders) };
-                stat_tile(ui, tile_width, "Peers", &show.peers.to_string(), &format!("{seeders} · {} known", show.seen), GOOD);
+                stat_tile(ui, tile_width, "Peers", &show.peers.to_string(), &format!("{seeders} · {} known", show.seen), theme::good());
             });
             ui.add_space(gap);
 
@@ -233,22 +244,22 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                 panel(ui, width, |ui, inner| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Pieces").size(14.0).strong());
-                        ui.label(RichText::new(&ep.label).size(13.0).color(MUTED));
+                        ui.label(RichText::new(&ep.label).size(13.0).color(theme::muted()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ep.piece_count > 0 {
-                                ui.label(RichText::new(format!("{} × {}", ep.piece_count, theme::format_bytes(u64::from(ep.piece_len)))).size(12.0).color(MUTED));
+                                ui.label(RichText::new(format!("{} × {}", ep.piece_count, theme::format_bytes(u64::from(ep.piece_len)))).size(12.0).color(theme::muted()));
                             }
                         });
                     });
                     ui.add_space(10.0);
                     if ep.pieces.is_empty() {
-                        ui.label(RichText::new("The piece map appears while this episode is downloading or playing.").size(13.0).color(MUTED));
+                        ui.label(RichText::new("The piece map appears while this episode is downloading or playing.").size(13.0).color(theme::muted()));
                     } else {
                         charts::piece_grid(ui, &ep.pieces, ep.read_head, inner);
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             legend(ui, ACCENT, "Downloaded");
-                            legend(ui, charts::EMPTY, "Missing");
+                            legend(ui, charts::empty(), "Missing");
                             legend(ui, Color32::WHITE, "Player position");
                         });
                     }
@@ -268,7 +279,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                     torrent::controller::HISTORY_SECS,
                     &[
                         Series { name: "Down", color: ACCENT, values: history.iter().map(|h| h.down_mibps).collect() },
-                        Series { name: "Up", color: UPLOAD, values: history.iter().map(|h| h.up_mibps).collect() },
+                        Series { name: "Up", color: upload(), values: history.iter().map(|h| h.up_mibps).collect() },
                     ],
                     "MiB/s",
                 );
@@ -279,9 +290,9 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                     190.0,
                     torrent::controller::HISTORY_SECS,
                     &[
-                        Series { name: "Peers", color: GOOD, values: history.iter().map(|h| f64::from(h.peers)).collect() },
+                        Series { name: "Peers", color: theme::good(), values: history.iter().map(|h| f64::from(h.peers)).collect() },
                         Series { name: "Seeders", color: ACCENT, values: history.iter().map(|h| f64::from(h.seeders)).collect() },
-                        Series { name: "Connecting", color: MUTED, values: history.iter().map(|h| f64::from(h.connecting)).collect() },
+                        Series { name: "Connecting", color: theme::muted(), values: history.iter().map(|h| f64::from(h.connecting)).collect() },
                     ],
                     "",
                 );
@@ -291,13 +302,15 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
 }
 
 /// Colour for upload figures.
-const UPLOAD: Color32 = theme::INFO;
+fn upload() -> Color32 {
+    theme::info()
+}
 
 /// A rounded surface with padding; `add` gets the inner width.
 fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
     let padding = 18.0;
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(theme::surface())
         .corner_radius(14)
         .inner_margin(padding)
         .show(ui, |ui| {
@@ -311,36 +324,36 @@ fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
 fn stat_tile(ui: &mut Ui, width: f32, caption: &str, value: &str, note: &str, accent: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 86.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 14, SURFACE);
+    painter.rect_filled(rect, 14, theme::surface());
     painter.circle_filled(pos2(rect.left() + 20.0, rect.top() + 22.0), 3.5, accent);
     painter.text(
         pos2(rect.left() + 30.0, rect.top() + 22.0),
         egui::Align2::LEFT_CENTER,
         caption,
         FontId::proportional(12.0),
-        MUTED,
+        theme::muted(),
     );
     let value_galley =
-        painter.layout_no_wrap(value.to_owned(), FontId::proportional(26.0), theme::TEXT);
+        painter.layout_no_wrap(value.to_owned(), FontId::proportional(26.0), theme::text());
     let value_pos = pos2(
         rect.left() + 16.0,
         rect.bottom() - 18.0 - value_galley.size().y,
     );
     let value_width = value_galley.size().x;
-    painter.galley(value_pos, value_galley, theme::TEXT);
+    painter.galley(value_pos, value_galley, theme::text());
     painter.with_clip_rect(rect.shrink(8.0)).text(
         pos2(value_pos.x + value_width + 8.0, rect.bottom() - 24.0),
         egui::Align2::LEFT_BOTTOM,
         note,
         FontId::proportional(12.0),
-        MUTED,
+        theme::muted(),
     );
 }
 
 fn legend(ui: &mut Ui, color: Color32, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.0, color);
-    ui.label(RichText::new(text).size(12.0).color(MUTED));
+    ui.label(RichText::new(text).size(12.0).color(theme::muted()));
     ui.add_space(10.0);
 }
 
@@ -368,7 +381,7 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
             || "Loading…".to_owned(),
             |p| format!("Checking files on disk…  {:.0}%", p * 100.0),
         );
-        ui.label(RichText::new(text).color(MUTED));
+        ui.label(RichText::new(text).color(theme::muted()));
     });
     if let Some(progress) = show.check_progress {
         ui.add_space(8.0);
@@ -387,7 +400,7 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
             ui.label(
                 RichText::new("Episodes on disk play once the check finishes.")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         });
     }
@@ -404,12 +417,12 @@ fn load_failed(ui: &mut Ui, show: &ShowView, error: &str, actions: &mut Vec<Acti
                 "Couldn't load this torrent",
             ))
             .size(15.0)
-            .color(theme::ERROR),
+            .color(theme::error()),
         );
     });
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.add(Label::new(RichText::new(error).color(MUTED)).wrap());
+        ui.add(Label::new(RichText::new(error).color(theme::muted())).wrap());
     });
     ui.add_space(10.0);
     ui.horizontal(|ui| {
@@ -492,7 +505,7 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
         child.label(
             RichText::new(notes.join("   ·   "))
                 .size(13.0)
-                .color(TEXT_SOFT),
+                .color(theme::text_soft()),
         );
     }
 }
@@ -539,14 +552,14 @@ pub fn season_header(
 ) -> Option<u32> {
     let mut picked = None;
     let full = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 36.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 40.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(row)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.label(RichText::new("Episodes").size(18.0).strong().color(TEXT));
+    child.label(theme::display("Episodes", 22.0, theme::semibold()).color(theme::text()));
     if seasons.len() > 1 {
         child.add_space(16.0);
         let labels: Vec<String> = seasons
@@ -560,18 +573,47 @@ pub fn season_header(
             })
             .collect();
         let selected = seasons.iter().position(|s| *s == current).unwrap_or(0);
-        let season_tabs_id = child.scope_id().with("season-tabs");
-        if let Some(idx) = theme::segmented_tabs(
-            &mut child,
-            season_tabs_id,
-            &labels,
-            selected,
-            false,
-            false,
-            0.0,
-            26.0,
-        ) {
-            picked = Some(seasons[idx]);
+        // Leave room on the right for "n of m watched" and the view toggle.
+        let right = if list_view.is_some() { 230.0 } else { 140.0 };
+        let room = child.available_width() - right;
+        let pad = 2.0f32.mul_add(child.spacing().button_padding.x, 2.0);
+        let needed = labels.iter().fold(6.0, |sum, label| {
+            let galley = child.painter().layout_no_wrap(
+                label.clone(),
+                egui::FontId::proportional(12.5),
+                theme::text(),
+            );
+            sum + galley.size().x + pad
+        });
+        if needed <= room {
+            let season_tabs_id = child.scope_id().with("season-tabs");
+            if let Some(idx) = theme::segmented_tabs(
+                &mut child,
+                season_tabs_id,
+                &labels,
+                selected,
+                false,
+                false,
+                0.0,
+                34.0,
+            ) {
+                picked = Some(seasons[idx]);
+            }
+        } else {
+            // Too many seasons for pills: one picker, as Netflix and Plex do.
+            egui::ComboBox::from_id_salt(child.scope_id().with("season-pick"))
+                .selected_text(RichText::new(format!("Season {current}")).size(13.0))
+                .height(420.0)
+                .show_ui(&mut child, |ui| {
+                    for &number in seasons {
+                        if ui
+                            .selectable_label(number == current, format!("Season {number}"))
+                            .clicked()
+                        {
+                            picked = Some(number);
+                        }
+                    }
+                });
         }
     }
     child.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -585,8 +627,8 @@ pub fn season_header(
                 selected,
                 false,
                 false,
-                28.0,
-                26.0,
+                34.0,
+                34.0,
             ) {
                 *is_list = idx == 0;
             }
@@ -596,7 +638,7 @@ pub fn season_header(
             ui.label(
                 RichText::new(format!("{watched} of {total} watched"))
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         }
     });
@@ -634,7 +676,7 @@ fn tile_for<'a>(
     let state = if ep.playing || ep.deleted {
         None
     } else if ep.size > 0 && ep.downloaded >= ep.size {
-        Some(("Downloaded".to_owned(), GOOD))
+        Some(("Downloaded".to_owned(), theme::good()))
     } else if ep.wanted {
         Some((
             format!(

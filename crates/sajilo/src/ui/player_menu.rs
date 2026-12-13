@@ -15,7 +15,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2,
 use super::access;
 use super::icons::{self, Icon};
 use super::player_view::{
-    PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
+    Picture, PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
     intro_marker_rows, menu_card, menu_divider, menu_heading, menu_row, screenshot, showing_track,
     subtitle_look, toggle_shortcuts, track_menu,
 };
@@ -35,7 +35,7 @@ enum Page {
     Main,
     Speed,
     Picture,
-    AudioSync,
+    Sound,
     Sleep,
     Intro,
     SubtitleTiming,
@@ -101,15 +101,88 @@ pub fn settings_menu(
                 for (option, title, detail) in FITS {
                     if menu_row(ui, option == video.fit, None, title, detail).clicked() {
                         actions.push(PlayerAction::SetFit(option));
-                        go(ui, id, Page::Main);
                     }
                 }
             });
+            let picture = video.picture;
+            ui.add_space(6.0);
+            menu_heading(ui, "Enhance");
+            menu_card(ui, |ui| {
+                for preset in torrent::player::ShaderPreset::ALL {
+                    if menu_row(
+                        ui,
+                        picture.shader == preset,
+                        None,
+                        preset.label(),
+                        shader_detail(preset),
+                    )
+                    .clicked()
+                    {
+                        actions.push(PlayerAction::SetPicture(Picture {
+                            shader: preset,
+                            ..picture
+                        }));
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            menu_heading(ui, "Motion");
+            menu_card(ui, |ui| {
+                if menu_row(
+                    ui,
+                    picture.smooth,
+                    None,
+                    "Smooth motion",
+                    "Match your screen's refresh rate so pans don't judder",
+                )
+                .clicked()
+                {
+                    actions.push(PlayerAction::SetPicture(Picture {
+                        smooth: !picture.smooth,
+                        ..picture
+                    }));
+                }
+                if picture.smooth
+                    && menu_row(
+                        ui,
+                        picture.blend,
+                        None,
+                        "Blend frames",
+                        "Smoother still; uses more graphics power",
+                    )
+                    .clicked()
+                {
+                    actions.push(PlayerAction::SetPicture(Picture {
+                        blend: !picture.blend,
+                        ..picture
+                    }));
+                }
+            });
+            hint(ui, "Kept for everything you watch.");
         }
-        Page::AudioSync => {
-            if header(ui, "Audio sync", true) {
+        Page::Sound => {
+            if header(ui, "Sound", true) {
                 go(ui, id, Page::Main);
             }
+            let picture = video.picture;
+            menu_card(ui, |ui| {
+                if menu_row(
+                    ui,
+                    picture.loudness,
+                    None,
+                    "Level loudness",
+                    "Quiet voices louder, loud scenes softer",
+                )
+                .clicked()
+                {
+                    actions.push(PlayerAction::SetPicture(Picture {
+                        loudness: !picture.loudness,
+                        ..picture
+                    }));
+                }
+            });
+            ui.add_space(6.0);
+            menu_heading(ui, "Audio sync");
             menu_card(ui, |ui| {
                 adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, "Sound");
             });
@@ -148,20 +221,23 @@ pub fn settings_menu(
         Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
             header(ui, "Settings", false);
             menu_card(ui, |ui| {
-                let speed = status.speed;
-                if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
-                    go(ui, id, Page::Speed);
+                // A live channel plays at the live edge: there is nothing to speed up into.
+                if video.live.is_none() {
+                    let speed = status.speed;
+                    if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
+                        go(ui, id, Page::Speed);
+                    }
                 }
                 let fit = FITS
                     .iter()
                     .find(|f| f.0 == video.fit)
                     .map_or("Fit", |f| f.1);
-                if nav_row(ui, Icon::Scaling, "Picture", fit).clicked() {
+                let fit = picture_label(fit, video.picture);
+                if nav_row(ui, Icon::Scaling, "Picture", &fit).clicked() {
                     go(ui, id, Page::Picture);
                 }
-                let delay = video.state.audio_delay;
-                if nav_row(ui, Icon::AudioLines, "Audio sync", &delay_label(delay)).clicked() {
-                    go(ui, id, Page::AudioSync);
+                if nav_row(ui, Icon::AudioLines, "Sound", &sound_label(video)).clicked() {
+                    go(ui, id, Page::Sound);
                 }
                 let sleep = sleep_label(video.sleep, std::time::Instant::now())
                     .unwrap_or_else(|| "Off".to_owned());
@@ -281,36 +357,44 @@ pub fn subtitles_menu(
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);
                 }
-                let sync_label = if video.subsync_busy {
-                    "Syncing to speech..."
-                } else {
-                    "Sync to speech"
-                };
-                if ui
-                    .add_enabled_ui(!video.subsync_busy, |ui| {
-                        action_row(ui, Icon::AudioLines, sync_label, &[])
-                    })
-                    .inner
-                    .clicked()
-                {
-                    actions.push(PlayerAction::SyncSubtitles);
+                // A live channel has no file to sync against, no title to search
+                // subtitles for, and an outside file can't line up with it.
+                let live = video.live.is_some();
+                if !live {
+                    let sync_label = if video.subsync_busy {
+                        "Syncing to speech..."
+                    } else {
+                        "Sync to speech"
+                    };
+                    if ui
+                        .add_enabled_ui(!video.subsync_busy, |ui| {
+                            action_row(ui, Icon::AudioLines, sync_label, &[])
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        actions.push(PlayerAction::SyncSubtitles);
+                    }
                 }
                 let scope = if own { "This title" } else { "All titles" };
                 if nav_row(ui, Icon::Type, "Style", scope).clicked() {
                     go(ui, id, Page::SubtitleStyle);
                 }
-                menu_divider(ui);
-                if action_row(ui, Icon::Search, "Search online", &[]).clicked() {
-                    actions.push(PlayerAction::SearchSubtitles);
-                    ui.close();
-                }
-                if action_row(ui, Icon::FolderOpen, "Load from file", &[]).clicked() {
-                    ui.close();
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
-                        .pick_file()
-                    {
-                        let _ignored = mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                if !live {
+                    menu_divider(ui);
+                    if action_row(ui, Icon::Search, "Search online", &[]).clicked() {
+                        actions.push(PlayerAction::SearchSubtitles);
+                        ui.close();
+                    }
+                    if action_row(ui, Icon::FolderOpen, "Load from file", &[]).clicked() {
+                        ui.close();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
+                            .pick_file()
+                        {
+                            let _ignored =
+                                mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                        }
                     }
                 }
             });
@@ -389,14 +473,14 @@ fn nav_row(ui: &mut Ui, icon: Icon, title: &str, value: &str) -> egui::Response 
         Align2::CENTER_CENTER,
         icons::icon(Icon::ChevronRight),
         FontId::proportional(15.0),
-        theme::MUTED,
+        theme::muted(),
     );
     painter.text(
         pos2(chevron.x - 14.0, rect.center().y),
         Align2::RIGHT_CENTER,
         value,
         FontId::proportional(13.0),
-        theme::MUTED,
+        theme::muted(),
     );
     response
 }
@@ -479,7 +563,7 @@ fn hint(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(text).size(12.0).color(theme::MUTED));
+        ui.label(egui::RichText::new(text).size(12.0).color(theme::muted()));
     });
 }
 
@@ -487,7 +571,7 @@ fn hint(ui: &mut Ui, text: &str) {
 pub fn panel_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL_FILL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(theme::RADIUS_LG)
         .inner_margin(egui::Margin::same(10))
         .shadow(egui::epaint::Shadow {
@@ -504,6 +588,36 @@ pub const PANEL_FILL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246
 // ---------------------------------------------------------------- labels (pure)
 
 /// "Normal" for 1×, else the speed such as "1.25×".
+/// One line on what each enhancement does.
+const fn shader_detail(preset: torrent::player::ShaderPreset) -> &'static str {
+    use torrent::player::ShaderPreset;
+    match preset {
+        ShaderPreset::Off => "The picture as it is",
+        ShaderPreset::Sharp => "Sharper upscaling (AMD FSR)",
+        ShaderPreset::Light => "A lighter sharpen for older computers",
+        ShaderPreset::Anime => "Anime4K, for drawn shows",
+    }
+}
+
+/// "Fit", or "Fit · Sharp" when an enhancement is on.
+fn picture_label(fit: &str, picture: Picture) -> String {
+    if picture.shader == torrent::player::ShaderPreset::Off {
+        fit.to_owned()
+    } else {
+        format!("{fit} · {}", picture.shader.label())
+    }
+}
+
+/// "Levelled" when loudness levelling is on, else the audio delay.
+fn sound_label(video: &VideoFrame<'_>) -> String {
+    let delay = delay_label(video.state.audio_delay);
+    if video.picture.loudness {
+        format!("Levelled · {delay}")
+    } else {
+        delay
+    }
+}
+
 fn speed_label(speed: f64) -> String {
     if (speed - 1.0).abs() < 0.01 {
         "Normal".to_owned()

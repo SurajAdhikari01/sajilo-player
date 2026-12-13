@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, Response, RichText, Sense, Ui, pos2, vec2,
 };
 
-use super::theme::{self, ACCENT, MUTED};
+use super::theme::{self, ACCENT};
 
 pub const CARD_WIDTH: f32 = 320.0;
 pub const CARD_IMAGE_HEIGHT: f32 = CARD_WIDTH * 9.0 / 16.0;
@@ -43,10 +43,17 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
     let image = Rect::from_center_size(image.center(), image.size() * 0.04f32.mul_add(hover, 1.0));
 
     let (top, bottom) = theme::title_colors(card.title);
-    ui.painter().rect_filled(image, RADIUS, bottom);
     if let Some(url) = card.image.url {
-        theme::paint_cover(ui, url, image, card.image.aspect, RADIUS);
+        theme::cover_or_colors(
+            ui,
+            Some(url),
+            image,
+            card.image.aspect,
+            RADIUS,
+            (top, bottom),
+        );
     } else {
+        ui.painter().rect_filled(image, RADIUS, bottom);
         theme::vertical_gradient(ui, image.shrink2(vec2(0.0, f32::from(RADIUS))), top, bottom);
         ui.painter().rect_filled(
             Rect::from_min_size(image.min, vec2(image.width(), f32::from(RADIUS))),
@@ -124,7 +131,14 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
                 FontId::proportional(10.0),
                 Color32::WHITE,
             );
-            ui.add(Label::new(RichText::new(card.subtitle).size(13.5).color(MUTED)).truncate());
+            ui.add(
+                Label::new(
+                    RichText::new(card.subtitle)
+                        .size(13.5)
+                        .color(theme::muted()),
+                )
+                .truncate(),
+            );
         });
     }
     (

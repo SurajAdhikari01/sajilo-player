@@ -1,8 +1,9 @@
 //! Small hand-drawn charts: line charts for swarm history and the piece map.
 
+use super::theme;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::theme::{ACCENT, MUTED, SURFACE};
+use super::theme::ACCENT;
 
 /// One line on a chart.
 pub struct Series<'a> {
@@ -12,7 +13,10 @@ pub struct Series<'a> {
 }
 
 /// Colour of a piece that is not downloaded.
-pub const EMPTY: Color32 = super::theme::BORDER;
+#[must_use]
+pub fn empty() -> Color32 {
+    super::theme::border()
+}
 
 /// A line chart with soft area fills and a shared y axis starting at zero.
 /// `capacity` is how many samples fit across, so a short history grows in from the right.
@@ -27,7 +31,7 @@ pub fn line_chart(
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 14.0, SURFACE);
+    painter.rect_filled(rect, 14.0, theme::surface());
     let pad = 18.0;
 
     // Header: title on the left, latest values as dot + name + value on the right.
@@ -49,9 +53,13 @@ pub fn line_chart(
         x -= value.size().x;
         let y = rect.top() + pad + 1.0;
         painter.galley(pos2(x, y), value, Color32::WHITE);
-        let name = painter.layout_no_wrap(s.name.to_owned(), FontId::proportional(12.0), MUTED);
+        let name = painter.layout_no_wrap(
+            s.name.to_owned(),
+            FontId::proportional(12.0),
+            theme::muted(),
+        );
         x -= name.size().x + 5.0;
-        painter.galley(pos2(x, y), name, MUTED);
+        painter.galley(pos2(x, y), name, theme::muted());
         painter.circle_filled(pos2(x - 8.0, y + 7.5), 3.5, s.color);
         x -= 24.0;
     }
@@ -80,7 +88,7 @@ pub fn line_chart(
             egui::Align2::RIGHT_BOTTOM,
             format_value(top, unit),
             FontId::proportional(10.0),
-            MUTED,
+            theme::muted(),
         );
     }
     let footer_y = rect.bottom() - pad + 4.0;
@@ -89,14 +97,14 @@ pub fn line_chart(
         egui::Align2::LEFT_BOTTOM,
         format!("{} min ago", capacity / 60),
         FontId::proportional(10.0),
-        MUTED,
+        theme::muted(),
     );
     painter.text(
         pos2(plot.right(), footer_y),
         egui::Align2::RIGHT_BOTTOM,
         "now",
         FontId::proportional(10.0),
-        MUTED,
+        theme::muted(),
     );
 
     if top <= 0.0 {
@@ -105,7 +113,7 @@ pub fn line_chart(
             egui::Align2::CENTER_CENTER,
             "No activity yet",
             FontId::proportional(12.0),
-            MUTED,
+            theme::muted(),
         );
         return;
     }
@@ -197,7 +205,7 @@ pub fn piece_grid(ui: &mut Ui, cells: &[u8], read_head: Option<f32>, width: f32)
         )
     };
     for (i, &fill) in cells.iter().enumerate() {
-        let color = EMPTY.lerp_to_gamma(ACCENT, f32::from(fill) / 255.0);
+        let color = empty().lerp_to_gamma(ACCENT, f32::from(fill) / 255.0);
         painter.rect_filled(cell_rect(i), 2.0, color);
     }
     if let Some(head) = head_cell {

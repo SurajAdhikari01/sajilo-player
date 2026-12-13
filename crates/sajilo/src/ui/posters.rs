@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2}
 use torrent::discovery::TitleCard;
 use torrent::library::TitleKind;
 
-use super::theme::{self, MARGIN, MUTED, TEXT};
+use super::theme::{self, MARGIN};
 
 /// Width of a poster card.
 pub const WIDTH: f32 = 168.0;
@@ -96,10 +96,10 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     let image = Rect::from_min_size(outer.min, vec2(width, height));
     let image = Rect::from_center_size(image.center(), image.size() * 0.03f32.mul_add(hover, 1.0));
     let (top, bottom) = theme::title_colors(&card.name);
-    ui.painter().rect_filled(image, RADIUS, bottom);
     if let Some(url) = &card.poster {
-        theme::paint_cover(ui, url, image, 2.0 / 3.0, RADIUS);
+        theme::cover_or_colors(ui, Some(url), image, 2.0 / 3.0, RADIUS, (top, bottom));
     } else {
+        ui.painter().rect_filled(image, RADIUS, bottom);
         theme::vertical_gradient(ui, image.shrink(f32::from(RADIUS)), top, bottom);
         let inner = image.shrink(14.0);
         theme::paint_wrapped(
@@ -107,7 +107,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
             inner.min,
             &card.name,
             FontId::proportional(18.0),
-            TEXT,
+            theme::text(),
             inner.width(),
         );
     }
@@ -124,7 +124,14 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         vec2(width, 50.0),
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
-    child.add(egui::Label::new(egui::RichText::new(&card.name).size(13.5).color(TEXT)).truncate());
+    child.add(
+        egui::Label::new(
+            egui::RichText::new(&card.name)
+                .size(13.5)
+                .color(theme::text()),
+        )
+        .truncate(),
+    );
     let kind = match card.kind {
         TitleKind::Movie => "Film",
         TitleKind::Series => "Series",
@@ -137,7 +144,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         egui::Align2::LEFT_TOP,
         line,
         FontId::proportional(12.0),
-        MUTED,
+        theme::muted(),
     );
     if let Some(rating) = card.rating {
         ui.painter().text(
@@ -145,7 +152,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
             egui::Align2::RIGHT_TOP,
             format!("★ {}.{}", rating / 10, rating % 10),
             FontId::proportional(12.0),
-            super::theme::WARN,
+            super::theme::warn(),
         );
     }
     info_card(ui, row, card, image, response.hovered());
@@ -154,7 +161,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
 
 /// How long the pointer rests on a poster before its info card shows.
 const INFO_AFTER_SECS: f64 = 0.7;
-const INFO_WIDTH: f32 = 280.0;
+const INFO_WIDTH: f32 = 320.0;
 
 /// Whether the info card shows, `rested` seconds after the pointer came to
 /// rest on a poster.
@@ -162,8 +169,9 @@ fn info_due(rested: Option<f64>) -> bool {
     rested.is_some_and(|secs| secs >= INFO_AFTER_SECS)
 }
 
-/// The card beside a poster the pointer rests on: name, year, rating and
-/// what it's about.
+/// The card beside a poster the pointer rests on: the artwork as a banner
+/// that melts into the card, the name over it, a row of chips and what it's
+/// about.
 fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) {
     let id = egui::Id::NULL.with(("poster-info-card", row, &card.id));
     let now = ui.input(|i| i.time);
@@ -180,61 +188,192 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
     if card.overview.trim().is_empty() {
         return;
     }
+    // Fades and slides in over a fifth of a second after it is due.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a fraction between 0 and 1"
+    )]
+    let shown = ((now - since - INFO_AFTER_SECS) / 0.2).clamp(0.0, 1.0) as f32;
+    if shown < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    let ease = 1.0 - (1.0 - shown).powi(3);
     let screen = ui.ctx().content_rect();
-    let left = if poster.right() + 12.0 + INFO_WIDTH <= screen.right() {
-        poster.right() + 12.0
+    let (left, slide) = if poster.right() + INFO_GAP + INFO_WIDTH <= screen.right() {
+        (poster.right() + INFO_GAP, -8.0_f32)
     } else {
-        poster.left() - 12.0 - INFO_WIDTH
+        (poster.left() - INFO_GAP - INFO_WIDTH, 8.0)
     };
+    let left = slide.mul_add(1.0 - ease, left);
+    let pad: f32 = 16.0;
+    let inner = pad.mul_add(-2.0, INFO_WIDTH);
+    let overview = ui.painter().layout_job({
+        let mut job = egui::text::LayoutJob::single_section(
+            card.overview.trim().to_owned(),
+            egui::TextFormat {
+                line_height: Some(19.0),
+                ..egui::TextFormat::simple(FontId::proportional(13.0), theme::text_soft())
+            },
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_rows: 5,
+            // `truncate_at_width` breaks inside words; whole words only.
+            break_anywhere: false,
+            ..egui::text::TextWrapping::truncate_at_width(inner)
+        };
+        job
+    });
+    let name = ui.painter().layout(
+        card.name.clone(),
+        FontId::new(19.0, theme::bold()),
+        theme::text(),
+        inner,
+    );
+    let banner_h = if card.poster.is_some() { 132.0 } else { 0.0 };
+    // The name sits on the banner's lower edge, or at the top without one.
+    let name_top = if banner_h > 0.0 {
+        name.size().y.mul_add(-0.55, banner_h)
+    } else {
+        pad
+    };
+    let chips_top = name_top + name.size().y + 10.0;
+    let chip_h = 22.0;
+    let overview_top = chips_top + chip_h + 12.0;
+    let height = overview_top + overview.size().y + pad;
+    let top = poster
+        .top()
+        .min(screen.bottom() - height - 8.0)
+        .max(screen.top() + 8.0);
+    let alpha = ease;
     egui::Area::new(id.with("area"))
         .order(egui::Order::Tooltip)
-        .fixed_pos(pos2(left, poster.top()))
+        .fixed_pos(pos2(left, top))
         .interactable(false)
         .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
-                .corner_radius(10)
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_width(INFO_WIDTH - 24.0);
-                    ui.label(
-                        egui::RichText::new(&card.name)
-                            .size(15.0)
-                            .strong()
-                            .color(TEXT),
-                    );
-                    let mut line = Vec::new();
-                    if let Some(year) = card.year {
-                        line.push(year.to_string());
-                    }
-                    line.push(
-                        match card.kind {
-                            TitleKind::Movie => "Film",
-                            TitleKind::Series => "Series",
-                        }
-                        .to_owned(),
-                    );
-                    if let Some(rating) = card.rating {
-                        line.push(format!("★ {}.{}", rating / 10, rating % 10));
-                    }
-                    ui.label(
-                        egui::RichText::new(line.join("  ·  "))
-                            .size(12.0)
-                            .color(MUTED),
-                    );
-                    ui.add_space(6.0);
-                    let mut job = egui::text::LayoutJob::single_section(
-                        card.overview.trim().to_owned(),
-                        egui::TextFormat::simple(FontId::proportional(12.5), theme::TEXT_SOFT),
-                    );
-                    job.wrap = egui::text::TextWrapping {
-                        max_rows: 6,
-                        ..egui::text::TextWrapping::truncate_at_width(INFO_WIDTH - 24.0)
-                    };
-                    ui.label(job);
-                });
+            ui.set_opacity(alpha);
+            let (rect, _) = ui.allocate_exact_size(vec2(INFO_WIDTH, height), Sense::hover());
+            let painter = ui.painter();
+            let shadow = egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_black_alpha(70),
+            };
+            painter.add(shadow.as_shape(rect, INFO_RADIUS));
+            painter.rect_filled(rect, INFO_RADIUS, theme::surface());
+            if let Some(url) = &card.poster {
+                let band = Rect::from_min_size(rect.min, vec2(INFO_WIDTH, banner_h));
+                banner(ui, url, band);
+                // Melts into the card from a third of the way down.
+                let melt = Rect::from_min_max(
+                    pos2(band.left(), banner_h.mul_add(0.3, band.top())),
+                    band.max,
+                );
+                theme::vertical_gradient(
+                    ui,
+                    melt,
+                    theme::surface().gamma_multiply(0.0),
+                    theme::surface(),
+                );
+            }
+            let painter = ui.painter();
+            painter.galley(rect.min + vec2(pad, name_top), name, theme::text());
+            // Chips: kind, year, rating.
+            let mut x = rect.left() + pad;
+            let y = rect.top() + chips_top;
+            let kind = match card.kind {
+                TitleKind::Movie => "Film",
+                TitleKind::Series => "Series",
+            };
+            x = chip(
+                painter,
+                pos2(x, y),
+                chip_h,
+                kind,
+                theme::text_soft(),
+                theme::wash(14),
+            ) + 6.0;
+            if let Some(year) = card.year {
+                x = chip(
+                    painter,
+                    pos2(x, y),
+                    chip_h,
+                    &year.to_string(),
+                    theme::text_soft(),
+                    theme::wash(14),
+                ) + 6.0;
+            }
+            if let Some(rating) = card.rating {
+                chip(
+                    painter,
+                    pos2(x, y),
+                    chip_h,
+                    &format!("★ {}.{}", rating / 10, rating % 10),
+                    theme::warn(),
+                    theme::warn().gamma_multiply(0.16),
+                );
+            }
+            painter.galley(
+                rect.min + vec2(pad, overview_top),
+                overview,
+                theme::text_soft(),
+            );
+            painter.rect_stroke(
+                rect,
+                INFO_RADIUS,
+                egui::Stroke::new(1.0, theme::border()),
+                egui::StrokeKind::Inside,
+            );
         });
+}
+
+const INFO_GAP: f32 = 14.0;
+const INFO_RADIUS: u8 = 14;
+
+/// The poster's upper part across the top of the info card: faces and the
+/// title treatment sit there more often than in the middle.
+fn banner(ui: &Ui, url: &str, band: Rect) {
+    let Some(uri) = crate::artwork::uri(url) else {
+        theme::vertical_gradient(ui, band, theme::wash(18), theme::wash(0));
+        return;
+    };
+    // A 2:3 poster seen through a wide band: full width, a slice of height.
+    let visible = (band.height() / band.width()) * (2.0 / 3.0);
+    let from = 0.12_f32.min(1.0 - visible);
+    egui::Image::new(uri)
+        .uv(Rect::from_min_max(
+            pos2(0.0, from),
+            pos2(1.0, from + visible),
+        ))
+        .corner_radius(egui::CornerRadius {
+            nw: INFO_RADIUS,
+            ne: INFO_RADIUS,
+            sw: 0,
+            se: 0,
+        })
+        .show_loading_spinner(false)
+        .paint_at(ui, band);
+}
+
+/// A small rounded label at `pos`; returns its right edge.
+fn chip(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    h: f32,
+    text: &str,
+    color: Color32,
+    fill: Color32,
+) -> f32 {
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::new(12.0, theme::semibold()), color);
+    let rect = Rect::from_min_size(pos, vec2(galley.size().x + 18.0, h));
+    painter.rect_filled(rect, h / 2.0, fill);
+    painter.galley(
+        pos2(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    rect.right()
 }
 
 /// How many cards fit across `width`, with `gap` between them.

@@ -1,10 +1,9 @@
 //! The "Stats for nerds" overlay (I): what mpv decodes and how, how full its
 //! cache is, and how the torrent behind it is doing.
 
+use super::theme;
 use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 use libmpv2::Mpv;
-
-use super::theme::{MUTED, TEXT_SOFT};
 
 /// How the torrent behind the video is doing.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -169,14 +168,14 @@ pub fn paint(ui: &Ui, rect: Rect, mpv: &Mpv, transfer: Option<Transfer>) {
             egui::Align2::LEFT_TOP,
             *label,
             FontId::monospace(11.0),
-            MUTED,
+            theme::muted(),
         );
         ui.painter().text(
             egui::pos2(box_rect.left() + 90.0, y),
             egui::Align2::LEFT_TOP,
             value,
             FontId::monospace(11.0),
-            TEXT_SOFT,
+            theme::text_soft(),
         );
     }
 }

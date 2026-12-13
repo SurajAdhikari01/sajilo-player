@@ -50,6 +50,8 @@ whisper = ["torrent/whisper"]
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = "0.3"
+# The menu bar (File, View, Playback, Window, Help); shares objc2 0.6 above.
+muda = { version = "0.17", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # The window handle souvlaki needs on Windows (already in the tree through eframe).

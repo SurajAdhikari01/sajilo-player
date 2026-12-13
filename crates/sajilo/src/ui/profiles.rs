@@ -10,7 +10,7 @@ use torrent::controller::{Command, ProfileView, Snapshot};
 use torrent::library::profiles::{DEFAULT_PROFILE_ID, pin_hash};
 
 use super::icons::{self, Icon};
-use super::theme::{self, BG, BORDER, ERROR, MUTED, SURFACE, SURFACE_HOVER, TEXT, TEXT_SOFT};
+use super::theme;
 
 /// Avatar colours, picked per profile.
 pub const COLORS: [Color32; 8] = [
@@ -183,7 +183,12 @@ impl Picker {
         } else {
             "Who's watching?"
         };
-        ui.label(RichText::new(heading).size(40.0).strong().color(TEXT));
+        ui.label(
+            RichText::new(heading)
+                .size(40.0)
+                .strong()
+                .color(theme::text()),
+        );
         ui.add_space(40.0);
         let profiles = &snap.household_profiles;
         let add = profiles.len() < MOST;
@@ -260,8 +265,8 @@ impl Picker {
         let mut save_clicked = false;
 
         egui::Frame::new()
-            .fill(theme::SIDEBAR_BG)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(theme::sidebar_bg())
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(16)
             .inner_margin(vec2(28.0, 24.0))
             .show(ui, |ui| {
@@ -270,13 +275,20 @@ impl Picker {
 
                 // Header
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(heading).size(20.0).strong().color(TEXT));
+                    ui.label(
+                        RichText::new(heading)
+                            .size(20.0)
+                            .strong()
+                            .color(theme::text()),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let close = ui.add(
                             egui::Button::new(
-                                RichText::new(icons::icon(Icon::X)).size(16.0).color(MUTED),
+                                RichText::new(icons::icon(Icon::X))
+                                    .size(16.0)
+                                    .color(theme::muted()),
                             )
-                            .fill(SURFACE)
+                            .fill(theme::surface())
                             .stroke(Stroke::NONE)
                             .corner_radius(6)
                             .min_size(vec2(28.0, 28.0)),
@@ -334,11 +346,15 @@ impl Picker {
 
                 ui.add_space(20.0);
                 // Name input
-                ui.label(RichText::new("Profile name").size(12.5).color(MUTED));
+                ui.label(
+                    RichText::new("Profile name")
+                        .size(12.5)
+                        .color(theme::muted()),
+                );
                 ui.add_space(6.0);
                 egui::Frame::new()
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(8)
                     .inner_margin(vec2(12.0, 9.0))
                     .show(ui, |ui| {
@@ -355,8 +371,8 @@ impl Picker {
                 ui.add_space(16.0);
                 // Options card
                 egui::Frame::new()
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(10)
                     .inner_margin(vec2(14.0, 12.0))
                     .show(ui, |ui| {
@@ -372,7 +388,7 @@ impl Picker {
                             ui.allocate_exact_size(vec2(inner_w - 28.0, 1.0), Sense::hover());
                         ui.painter().line_segment(
                             [div.left_center(), div.right_center()],
-                            Stroke::new(1.0, BORDER),
+                            Stroke::new(1.0, theme::border()),
                         );
                         ui.add_space(10.0);
                         option_toggle_row(
@@ -389,8 +405,8 @@ impl Picker {
                                 "Enter 4-digit PIN"
                             };
                             egui::Frame::new()
-                                .fill(BG)
-                                .stroke(Stroke::new(1.0, BORDER))
+                                .fill(theme::bg())
+                                .stroke(Stroke::new(1.0, theme::border()))
                                 .corner_radius(8)
                                 .inner_margin(vec2(12.0, 8.0))
                                 .show(ui, |ui| {
@@ -495,8 +511,8 @@ impl Picker {
         let card_w = 360.0;
 
         egui::Frame::new()
-            .fill(theme::SIDEBAR_BG)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(theme::sidebar_bg())
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(16)
             .inner_margin(vec2(28.0, 28.0))
             .show(ui, |ui| {
@@ -510,11 +526,18 @@ impl Picker {
                     } else {
                         format!("Enter PIN for {}", profile.name)
                     };
-                    ui.label(RichText::new(ask).size(18.0).strong().color(TEXT));
+                    ui.label(RichText::new(ask).size(18.0).strong().color(theme::text()));
                     ui.add_space(18.0);
                     egui::Frame::new()
-                        .fill(SURFACE)
-                        .stroke(Stroke::new(1.0, if wrong { ERROR } else { BORDER }))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(
+                            1.0,
+                            if wrong {
+                                theme::error()
+                            } else {
+                                theme::border()
+                            },
+                        ))
                         .corner_radius(10)
                         .inner_margin(vec2(14.0, 10.0))
                         .show(ui, |ui| {
@@ -537,7 +560,7 @@ impl Picker {
                     ui.label(
                         RichText::new(if wrong { "Wrong PIN. Try again." } else { " " })
                             .size(12.5)
-                            .color(ERROR),
+                            .color(theme::error()),
                     );
                     ui.add_space(14.0);
                     if theme::Btn::new("Cancel", theme::Kind::Secondary)
@@ -592,8 +615,13 @@ fn option_toggle_row(ui: &mut Ui, title: &str, subtitle: &str, on: &mut bool) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).size(13.5).strong().color(TEXT));
-            ui.label(RichText::new(subtitle).size(11.5).color(MUTED));
+            ui.label(
+                RichText::new(title)
+                    .size(13.5)
+                    .strong()
+                    .color(theme::text()),
+            );
+            ui.label(RichText::new(subtitle).size(11.5).color(theme::muted()));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
@@ -604,7 +632,7 @@ fn option_toggle_row(ui: &mut Ui, title: &str, subtitle: &str, on: &mut bool) {
             let t = ui
                 .ctx()
                 .animate_bool_with_time(response.id, *on, theme::HOVER_SECS);
-            let bg = theme::SURFACE_HIGHEST.lerp_to_gamma(theme::ACCENT, t);
+            let bg = theme::surface_highest().lerp_to_gamma(theme::ACCENT, t);
             ui.painter().rect_filled(rect, 11.0, bg);
             let knob_x = t.mul_add(rect.width() - 22.0, rect.left() + 11.0);
             ui.painter()
@@ -677,7 +705,11 @@ fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui:
         Align2::CENTER_TOP,
         name,
         FontId::proportional(16.0),
-        if hovered { TEXT } else { TEXT_SOFT },
+        if hovered {
+            theme::text()
+        } else {
+            theme::text_soft()
+        },
     );
     response
 }
@@ -692,8 +724,19 @@ fn add_tile(ui: &mut Ui) -> egui::Response {
     ui.painter().rect(
         picture,
         14,
-        if hovered { SURFACE_HOVER } else { SURFACE },
-        Stroke::new(1.5, if hovered { Color32::WHITE } else { BORDER }),
+        if hovered {
+            theme::surface_hover()
+        } else {
+            theme::surface()
+        },
+        Stroke::new(
+            1.5,
+            if hovered {
+                Color32::WHITE
+            } else {
+                theme::border()
+            },
+        ),
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
@@ -701,14 +744,22 @@ fn add_tile(ui: &mut Ui) -> egui::Response {
         Align2::CENTER_CENTER,
         icons::icon(Icon::Plus),
         FontId::proportional(48.0),
-        if hovered { TEXT } else { MUTED },
+        if hovered {
+            theme::text()
+        } else {
+            theme::muted()
+        },
     );
     ui.painter().text(
         pos2(rect.center().x, rect.top() + TILE + 16.0),
         Align2::CENTER_TOP,
         "Add profile",
         FontId::proportional(16.0),
-        if hovered { TEXT } else { MUTED },
+        if hovered {
+            theme::text()
+        } else {
+            theme::muted()
+        },
     );
     response
 }
@@ -723,7 +774,7 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
     theme::vertical_gradient(
         ui,
         Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y)),
-        Color32::from_white_alpha(28),
+        theme::wash(28),
         Color32::TRANSPARENT,
     );
     let initial: String = profile
@@ -744,7 +795,7 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
             pos2(rect.center().x, rect.bottom() - 14.0),
             vec2(44.0, 18.0),
         );
-        painter.rect_filled(badge, 9, BG.gamma_multiply(0.85));
+        painter.rect_filled(badge, 9, theme::bg().gamma_multiply(0.85));
         painter.text(
             badge.center(),
             Align2::CENTER_CENTER,
@@ -765,8 +816,8 @@ fn private_session_row(ui: &mut Ui, on: bool, commands: &mut Vec<Command>) {
         Layout::left_to_right(Align::Center),
         |ui| {
             egui::Frame::new()
-                .fill(theme::SIDEBAR_BG)
-                .stroke(Stroke::new(1.0, BORDER))
+                .fill(theme::sidebar_bg())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .corner_radius(12)
                 .inner_margin(vec2(16.0, 10.0))
                 .show(ui, |ui| {
@@ -775,21 +826,21 @@ fn private_session_row(ui: &mut Ui, on: bool, commands: &mut Vec<Command>) {
                         ui.label(
                             RichText::new(icons::icon(Icon::EyeOff))
                                 .size(18.0)
-                                .color(MUTED),
+                                .color(theme::muted()),
                         );
                         ui.vertical(|ui| {
                             ui.label(
                                 RichText::new("Private session")
                                     .size(14.5)
                                     .strong()
-                                    .color(TEXT),
+                                    .color(theme::text()),
                             );
                             ui.label(
                                 RichText::new(
                                     "Nothing you watch is remembered until you turn it off.",
                                 )
                                 .size(12.0)
-                                .color(MUTED),
+                                .color(theme::muted()),
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -805,9 +856,11 @@ fn private_session_row(ui: &mut Ui, on: bool, commands: &mut Vec<Command>) {
 }
 
 pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(profile.name.clone(), FontId::proportional(13.5), TEXT);
+    let galley = ui.painter().layout_no_wrap(
+        profile.name.clone(),
+        FontId::proportional(13.5),
+        theme::text(),
+    );
     let width = (ui.available_width() - 40.0).max(galley.size().x + 68.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let response = response
@@ -818,7 +871,7 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
             "Switch or manage profiles"
         });
     if response.hovered() {
-        ui.painter().rect_filled(rect, 8, SURFACE_HOVER);
+        ui.painter().rect_filled(rect, 8, theme::surface_hover());
     }
     let avatar = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 5.0), vec2(26.0, 26.0));
     let small = ProfileView {
@@ -832,7 +885,7 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
-        TEXT,
+        theme::text(),
     );
     ui.painter().text(
         pos2(rect.right() - 10.0, rect.center().y),
@@ -843,7 +896,11 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
             Icon::ChevronsUpDown
         }),
         FontId::proportional(14.0),
-        if private { theme::ACCENT } else { MUTED },
+        if private {
+            theme::ACCENT
+        } else {
+            theme::muted()
+        },
     );
     response
 }

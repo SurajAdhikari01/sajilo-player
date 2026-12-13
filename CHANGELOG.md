@@ -5,6 +5,130 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A new Home.** The numbers that matter up top (new episodes, airing this
+  week, ready offline, free space), then two big cards: **Continue
+  watching** with Resume and Episodes, and a red **Next to air** card with a
+  live countdown and this week's days. The rest of what you're watching sits
+  in an **Up next** panel, and **Coming up** shows one card per show
+  instead of one per episode, with a link to the full calendar.
+- **Calendar, Following and Library, redesigned to match.**
+  - **Calendar:** the month big at the top, this week's count, and Agenda,
+    Week and Month views. The week shows as seven day columns of cards. A
+    red **Next to air** card with a live countdown sits beside them, with a
+    small month you can click to jump to any week.
+  - **Following:** its own page, one card per show saying whether a new
+    episode is out, when the next one airs, or that no date is set yet.
+    Each card has your progress and one button to play what's next. Filter
+    by New, Airing or No date yet.
+  - **Library:** big numbers for what's on this computer and in progress,
+    shelves as tabs, and **Surprise me**, which shows a pick you can play,
+    swap or close.
+
+- **Numbers in the top bar.** Home, Following, Library, Calendar and
+  Downloads show their few key figures in the top bar, split by thin lines,
+  instead of big blocks on the page.
+- **Movies and Series open with a spotlight.** A large card cycles through
+  five trending titles you don't have yet, with Play and Details.
+- **Title pages, rebuilt.** A faint backdrop, a large poster, genres you can
+  click, square icon buttons for Watchlist, Favorite, Follow, Shuffle,
+  Offline, Trailer and Share, and more room between the download buttons and
+  the episodes.
+- **Poster hover card.** Hovering a poster shows a card with the poster's
+  top as a banner, the name, type, year, rating and a short summary.
+- **Calendar Week and Month.** Both are one rounded panel with thin lines
+  between days. The week shows poster tiles, with a green check on episodes
+  already downloaded; the month shows small poster rows per day.
+- **Home side by side.** Continue watching and Next to air are two separate
+  cards. When Up next and Coming up are short, they share a row as two
+  matching panels.
+- **Streams list.** Each stream is a two-line card: a quality tile, what it
+  is with tags like Top pick, then size, seeders and source.
+- **Downloads.** What's on this device shows as a grid of cards with size and
+  how long it stays offline; delete sits in the card's corner.
+
+- **Settings, reorganized.** Four tabs (Playback, Sources, Downloads,
+  General), each showing the few settings most people change, with the
+  rest folded under **Advanced**. Related switches became one choice:
+  "Play next episode" (Off, At the end, after 5/10/15 s), "Hide spoilers"
+  (Off, Hide pictures, Hide pictures and titles) and "Download ahead"
+  (None, 1, 2, 3 episodes, Whole show).
+- **Search in Settings.** Type in the field at the top (⌘F) to find any
+  setting by its name or a common word for it ("dub", "cache", "vpn"),
+  including the ones that live in the player menu. Misspellings get a
+  "Did you mean" suggestion.
+- **Settings in the main search.** ⌘K now lists matching settings above
+  titles; choosing one opens Settings with that search.
+- **Sources as cards.** The Sources tab opens with one card per kind of
+  source (your folders, media servers, add-ons, Live TV, debrid), each
+  saying whether it's set up. Click one to open it, or use **Add a source**.
+- **Skip intros: Off, Show a button, or Automatically.** Off is new and
+  hides the Skip button; S still skips.
+- **Interface size includes Compact,** in place of a separate switch.
+- **Space used and the space limit are one block,** with a bar against
+  the limit, or against the disk when there is none.
+- **Reset to defaults** at the foot of the Playback, Downloads and General
+  tabs, with Undo for 10 seconds. Sources, accounts, the download folder
+  and VPN settings are never reset.
+- **"Built in"** shows beside the TMDB key when the app already has one.
+
+- **A shorter first run.** One page, two questions: your subtitle language,
+  and where your films and shows come from (Stremio, an add-on link, a
+  folder on this computer, or free live TV). Quality starts on Balanced
+  1080p and disk space on 20 GB; both are in Settings.
+- **Picture and sound in the player.** Picture enhancement (Sharp, Light,
+  Anime) and smooth motion are on the player's Picture page; loudness
+  levelling and audio sync share a new Sound page. They left Settings;
+  searching Settings for them says where they are.
+- **Subtitles stay off in languages you didn't pick,** even when a file marks
+  that track as its default. Forced subtitles (signs, foreign lines) still
+  show.
+- **Shortcuts:** ⌘, (Ctrl , on Windows and Linux) opens Settings; ⌘1–⌘4 switch its tabs.
+- **Mac menu bar:** Sajilo, File, View, Playback, Window and Help menus. Go to any screen, search, add media, go full screen, control playback, check for updates or report a problem from the top of the screen.
+- **Hover cards and the launch screen** wrap descriptions at whole words.
+- **Install without security prompts:** one line in Terminal or PowerShell
+  (`scripts/install.sh`, `scripts/install.ps1`) installs the latest release
+  with no "Keep anyway", "Open Anyway" or SmartScreen step.
+- **See where downloads go.** The first run, the Downloads screen and
+  Settings show the folder, with Change… and Show in Finder/Explorer. On
+  Linux the default is now `~/Videos/Sajilo`, next to other video apps.
+- **One scroll direction per gesture.** A sideways swipe over a row of
+  posters no longer nudges the page up or down, and the other way round.
+- **Light or dark.** The sun/moon button at the top right (or View →
+  Switch Light/Dark on Mac) flips between the dark look and a new light one.
+  Dark stays the default; the choice is remembered.
+- **Privacy policy** in `PRIVACY.md`: no accounts, analytics or telemetry,
+  and a list of every service Sajilo talks to for you.
+- **A disk image for Mac.** Releases include `Sajilo-…-macos-….dmg`; drag
+  Sajilo to Applications. The README leads with the installer files.
+
+### Fixed
+
+- **Light corners on pictures.** Placeholder colours no longer show through
+  the rounded corners of posters and stills.
+- **Test notification** only shows in development builds.
+- **Updates reopen the app.** After installing an update, the new version
+  now opens by itself. Before, it handed off to the closing copy and quit.
+- **Stremio import:** an add-on whose manifest has a `null` field (a missing
+  logo or description) no longer stops the whole import with "invalid type:
+  null". Each add-on is read on its own; one Stremio couldn't store is fetched
+  from the add-on itself, and any that still fail are named. Films you marked
+  watched by hand in Stremio come across as watched. All add-on answers now
+  accept `null` anywhere, as Stremio does.
+- **Deleting what's playing:** removing a title or download from the library
+  while it plays in the mini player now stops it; the sound used to go on.
+- **Many seasons:** a show with more seasons than fit beside "Episodes" gets a
+  season picker instead of pills running under "n of m watched".
+- **Notifications** work on macOS: they come from Sajilo (its name and icon,
+  listed under Sajilo in System Settings → Notifications), show while Sajilo
+  is in front too, and are on by default. "Finished downloads" now sends one;
+  it never did.
+
+### Removed
+
+- The "Preview on hover" switch, which did nothing.
+
 ## [0.5.0] - 2026-12-12
 
 ### Fixed

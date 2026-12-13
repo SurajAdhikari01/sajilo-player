@@ -362,7 +362,10 @@ impl Controller {
                 let have = transfer.file_progress.get(v.file_id).copied().unwrap_or(0);
                 (done + have.min(v.len), total + v.len)
             });
-        self.planned.insert(show_id.to_owned(), planned);
+        let before = self.planned.insert(show_id.to_owned(), planned);
+        if playing.is_none() && planner::just_finished(before, planned) {
+            self.notify_downloaded(show_id);
+        }
         // Paused by the viewer, waiting its turn in the queue, blocked by the
         // free-space guard, or outside the download schedule / on a metered link.
         let remaining = planned.1.saturating_sub(planned.0);
@@ -564,11 +567,32 @@ impl Controller {
         self.dirty = true;
     }
 
+    /// Tells the viewer a download they aren't watching has all its planned
+    /// files, when they asked to hear about it.
+    fn notify_downloaded(&self, show_id: &str) {
+        if !self.library.settings.notify_ready_download {
+            return;
+        }
+        let Some(title) = self.library.title_of(show_id) else {
+            return;
+        };
+        let body = if title.kind == crate::library::TitleKind::Movie {
+            format!("{} is downloaded and ready to watch.", title.name)
+        } else {
+            format!("New episodes of {} are downloaded.", title.name)
+        };
+        crate::notify::send("Ready to watch", &body);
+    }
+
     pub(super) async fn remove_title(
         &mut self,
         title_id: &str,
         delete_files: bool,
     ) -> anyhow::Result<()> {
+        if self.playing_title_id().as_deref() == Some(title_id) {
+            self.cancel_race();
+            self.stop_playing()?;
+        }
         let ids: Vec<String> = self
             .library
             .downloads_of(title_id)
@@ -578,13 +602,6 @@ impl Controller {
             self.remove_show(&id, delete_files).await?;
         }
         self.library.remove_title(title_id);
-        if self
-            .playing_direct
-            .as_ref()
-            .is_some_and(|(t, _)| t == title_id)
-        {
-            self.playing_direct = None;
-        }
         self.dirty = true;
         Ok(())
     }
@@ -685,7 +702,10 @@ impl Controller {
         delete_files: bool,
     ) -> anyhow::Result<()> {
         if self.playing.as_ref().is_some_and(|(s, _)| s == show_id) {
-            self.playing = None;
+            // Stop mpv too: clearing `playing` alone left its buffered audio
+            // playing after the picture went.
+            self.cancel_race();
+            self.stop_playing()?;
         }
         if let Some(loaded) = self.loaded.remove(show_id) {
             self.engine.remove(&loaded.handle, delete_files).await?;

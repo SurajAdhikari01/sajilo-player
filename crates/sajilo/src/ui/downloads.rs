@@ -7,9 +7,11 @@ use torrent::controller::{Command, ShowView, Snapshot, TitleView};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT, WARN};
+use super::theme::{self, ACCENT, MARGIN};
 
-const ROW_HEIGHT: f32 = 100.0;
+const ROW_HEIGHT: f32 = 112.0;
+const CARD_RADIUS: u8 = 12;
+const STORED_CARD_H: f32 = 132.0;
 const THUMB: egui::Vec2 = vec2(48.0, 72.0);
 
 /// Where a download stands, for its row.
@@ -39,7 +41,6 @@ const fn state(show: &ShowView) -> State {
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.add_space(20.0);
-    header(ui, snap, actions);
     let active: Vec<(usize, &ShowView)> = snap
         .shows
         .iter()
@@ -51,23 +52,42 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .iter()
         .filter(|s| state(s) == State::Done && s.planned.1 > 0)
         .collect();
+    let stored_bytes: u64 = stored.iter().map(|s| s.planned.1).sum();
+    let mut bar = Vec::new();
+    if !active.is_empty() {
+        bar.push((active.len().to_string(), "downloading".to_owned()));
+        let speed: f64 = active.iter().map(|(_, s)| s.down_mibps).sum();
+        if speed > 0.05 {
+            bar.push((format!("{:.1} MB/s", speed * 1.048_576), "down".to_owned()));
+        }
+    }
+    bar.push((
+        theme::format_bytes(stored_bytes),
+        "on this device".to_owned(),
+    ));
+    if let Some(free) = snap.free_space {
+        bar.push((theme::format_bytes(free), "free".to_owned()));
+    }
+    theme::publish_bar_stats(ui.ctx(), bar);
+    header(ui, snap, actions);
     if active.is_empty() && stored.is_empty() {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
-            ui.label(icons::sized(Icon::Download, 40.0).color(MUTED));
+            ui.label(icons::sized(Icon::Download, 40.0).color(theme::muted()));
             ui.add_space(10.0);
             ui.label(RichText::new("Nothing downloaded yet").size(18.0).strong());
             ui.label(
                 RichText::new(
                     "Open a series and choose Download season or Download next, or save a title for offline.",
                 )
-                .color(MUTED),
+                .color(theme::muted()),
             );
         });
         return;
     }
     if !active.is_empty() {
-        section(ui, "Downloading", active.len());
+        let word = if active.len() == 1 { "title" } else { "titles" };
+        section(ui, "Downloading", &format!("{} {word}", active.len()));
         for (n, (_, show)) in active.iter().enumerate() {
             // Places in the whole queue, finished downloads included.
             let neighbours = (
@@ -81,10 +101,17 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.add_space(18.0);
     }
     if !stored.is_empty() {
-        section(ui, "On this device", stored.len());
-        for show in stored {
-            stored_row(ui, snap, show, actions);
-        }
+        let word = if stored.len() == 1 { "title" } else { "titles" };
+        section(
+            ui,
+            "On this device",
+            &format!(
+                "{} {word} · {}",
+                stored.len(),
+                theme::format_bytes(stored_bytes)
+            ),
+        );
+        stored_grid(ui, snap, &stored, actions);
     }
     ui.add_space(30.0);
 }
@@ -92,17 +119,16 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        if let Some(free) = snap.free_space {
-            let low = !torrent::planner::fits_on_disk(Some(free), 0);
-            ui.label(
-                RichText::new(icons::with_label(
-                    Icon::HardDrive,
-                    &format!("{} free", theme::format_bytes(free)),
-                ))
-                .size(13.5)
-                .color(if low { WARN } else { MUTED }),
-            )
-            .on_hover_text(snap.settings.download_dir.display().to_string());
+        if theme::Btn::new(
+            &icons::with_label(Icon::FolderOpen, crate::logging::show_in_file_manager()),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui)
+        .on_hover_text(snap.settings.download_dir.display().to_string())
+        .clicked()
+        {
+            crate::logging::open_folder(&snap.settings.download_dir);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(MARGIN);
@@ -115,7 +141,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     "Download at once".to_owned()
                 })
                 .size(13.0)
-                .color(MUTED),
+                .color(theme::muted()),
             )
             .on_hover_text(
                 "How many downloads run together, first in the list first. 0 runs them all.",
@@ -127,16 +153,16 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             }
         });
     });
-    ui.add_space(12.0);
+    ui.add_space(20.0);
 }
 
-fn section(ui: &mut Ui, heading: &str, count: usize) {
+/// A section's two-tone heading: what, then how many.
+fn section(ui: &mut Ui, heading: &str, detail: &str) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(RichText::new(heading).size(17.0).strong().color(TEXT));
-        ui.label(RichText::new(count.to_string()).size(13.0).color(MUTED));
+        theme::two_tone(ui, heading, detail, 22.0);
     });
-    ui.add_space(6.0);
+    ui.add_space(14.0);
 }
 
 /// The episodes a download is fetching or holds, for its row.
@@ -176,11 +202,14 @@ fn row_frame(
         pos2(rect.left() + MARGIN, rect.top() + 6.0),
         pos2(rect.right() - MARGIN, rect.bottom() - 6.0),
     );
-    if response.hovered() {
-        ui.painter().rect_filled(inner, 10, theme::SURFACE_HOVER);
-    } else {
-        ui.painter().rect_filled(inner, 10, theme::SURFACE);
-    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    ui.painter().rect_filled(
+        inner,
+        CARD_RADIUS,
+        theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+    );
     let thumb_height = inner.height() - 16.0;
     let thumb = Rect::from_center_size(
         pos2(
@@ -189,11 +218,14 @@ fn row_frame(
         ),
         vec2(THUMB.x * thumb_height / THUMB.y, thumb_height),
     );
-    if let Some(url) = poster {
-        theme::paint_cover(ui, url, thumb, 2.0 / 3.0, 6);
-    } else {
-        ui.painter().rect_filled(thumb, 6, theme::SURFACE_HIGHEST);
-    }
+    theme::cover_or_colors(
+        ui,
+        poster,
+        thumb,
+        2.0 / 3.0,
+        8,
+        theme::title_colors(&show.title),
+    );
     let text_left = thumb.right() + 14.0;
     let buttons_width = 200.0;
     let text_rect = Rect::from_min_max(
@@ -206,17 +238,24 @@ fn row_frame(
             .layout(Layout::top_down(Align::Min)),
     );
     text.add(
-        egui::Label::new(RichText::new(&show.title).size(15.0).strong().color(TEXT)).truncate(),
+        egui::Label::new(
+            RichText::new(&show.title)
+                .font(egui::FontId::new(16.0, theme::semibold()))
+                .color(theme::text()),
+        )
+        .truncate(),
     );
     if !lines.0.is_empty() {
-        text.add(egui::Label::new(RichText::new(lines.0).size(12.5).color(MUTED)).truncate());
+        text.add(
+            egui::Label::new(RichText::new(lines.0).size(12.5).color(theme::muted())).truncate(),
+        );
     }
     text.add(egui::Label::new(lines.1).truncate());
     if let Some((fraction, color)) = progress {
         // Under the text, wherever its last line ended.
         let top = (text.min_rect().bottom() + 6.0).min(inner.bottom() - 8.0);
         let bar = Rect::from_min_size(pos2(text_left, top), vec2(text_rect.width(), 4.0));
-        ui.painter().rect_filled(bar, 2, theme::SURFACE_HIGHEST);
+        ui.painter().rect_filled(bar, 2, theme::surface_highest());
         theme::progress_line(ui, bar, fraction, color);
     }
     let button_rect = Rect::from_min_max(
@@ -272,9 +311,11 @@ fn download_row(
             || "Loading…".to_owned(),
             |p| format!("Checking files · {:.0}%", p * 100.0),
         ))
-        .color(MUTED),
-        State::Paused => RichText::new(format!("Paused · {amount}")).color(WARN),
-        State::Queued => RichText::new(format!("Waiting its turn · {amount}")).color(MUTED),
+        .color(theme::muted()),
+        State::Paused => RichText::new(format!("Paused · {amount}")).color(theme::warn()),
+        State::Queued => {
+            RichText::new(format!("Waiting its turn · {amount}")).color(theme::muted())
+        }
         State::Downloading | State::Done => show.error.as_ref().map_or_else(
             || {
                 RichText::new(format!(
@@ -282,15 +323,15 @@ fn download_row(
                     show.down_mibps * 1.048_576,
                     show.peers
                 ))
-                .color(GOOD)
+                .color(theme::good())
             },
-            |error| RichText::new(error).color(theme::ERROR),
+            |error| RichText::new(error).color(theme::error()),
         ),
     }
     .size(12.5);
     let color = match state {
-        State::Paused => WARN,
-        State::Queued | State::Checking => MUTED,
+        State::Paused => theme::warn(),
+        State::Queued | State::Checking => theme::muted(),
         State::Downloading | State::Done => ACCENT,
     };
     let response = row_frame(
@@ -339,48 +380,164 @@ fn download_row(
     confirm_delete(ui, show, "Cancel this download?", actions);
 }
 
-fn stored_row(ui: &mut Ui, snap: &Snapshot, show: &ShowView, actions: &mut Vec<Action>) {
-    let title = title_of(snap, show);
+/// How long a title stays offline, and whether that's running out.
+fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
+    let t = title.filter(|t| t.keep_downloaded)?;
     let now = torrent::library::now_secs();
-    let mut line = theme::format_bytes(show.planned.1);
-    let mut color = MUTED;
-    if let Some(t) = title.filter(|t| t.keep_downloaded) {
-        line.push_str("  ·  ");
-        match t.offline_until {
-            Some(until) => {
-                let label = torrent::planner::expires_label(until, now);
-                if matches!(
-                    torrent::planner::offline_state(Some(until), now),
-                    torrent::planner::OfflineState::ExpiresSoon(_)
-                        | torrent::planner::OfflineState::Expired
-                ) {
-                    color = WARN;
+    Some(t.offline_until.map_or_else(
+        || ("Kept offline".to_owned(), false),
+        |until| {
+            let soon = matches!(
+                torrent::planner::offline_state(Some(until), now),
+                torrent::planner::OfflineState::ExpiresSoon(_)
+                    | torrent::planner::OfflineState::Expired
+            );
+            (
+                format!("Offline · {}", torrent::planner::expires_label(until, now)),
+                soon,
+            )
+        },
+    ))
+}
+
+/// What's on this device as cards in a grid, as many across as fit.
+fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut Vec<Action>) {
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
+    let gap: f32 = 16.0;
+    let columns = super::home::columns_for(width, 360.0, 4);
+    #[expect(clippy::cast_precision_loss, reason = "a few columns")]
+    let card_w = gap.mul_add(-((columns - 1) as f32), width) / columns as f32;
+    for row in stored.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.spacing_mut().item_spacing.x = gap;
+            for show in row {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(card_w, STORED_CARD_H), Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if stored_card(ui, snap, show, rect, &response) {
+                    ui.data_mut(|d| d.insert_temp(confirm_id(&show.id), true));
+                } else if response.clicked() {
+                    open_title(snap, show, actions);
                 }
-                line.push_str("Kept offline · ");
-                line.push_str(&label);
+                confirm_delete(ui, show, "Delete these files?", actions);
             }
-            None => line.push_str("Kept offline"),
-        }
+        });
+        ui.add_space(gap);
     }
-    let response = row_frame(
+}
+
+/// One title on this device: poster, name, episodes, then its size and how
+/// long it's kept, with a delete button in the corner. True when delete was
+/// clicked.
+fn stored_card(
+    ui: &Ui,
+    snap: &Snapshot,
+    show: &ShowView,
+    rect: Rect,
+    response: &egui::Response,
+) -> bool {
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CARD_RADIUS,
+        theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+    );
+    let poster = Rect::from_min_size(
+        rect.min + vec2(12.0, 12.0),
+        vec2((STORED_CARD_H - 24.0) * 2.0 / 3.0, STORED_CARD_H - 24.0),
+    );
+    theme::cover_or_colors(
         ui,
-        show,
         show.poster_url.as_deref(),
-        (
-            &episodes_line(show, true),
-            RichText::new(line).size(12.5).color(color),
-        ),
-        None,
-        |ui| {
-            if icon_button(ui, Icon::Trash2, "Delete from this device", true) {
-                ui.data_mut(|d| d.insert_temp(confirm_id(&show.id), true));
-            }
+        poster,
+        2.0 / 3.0,
+        8,
+        theme::title_colors(&show.title),
+    );
+    // Delete, top right.
+    let bin = Rect::from_min_size(
+        pos2(rect.right() - 44.0, rect.top() + 10.0),
+        vec2(32.0, 32.0),
+    );
+    let bin_response = ui
+        .interact(bin, response.id.with("delete"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Delete from this device");
+    let bin_response = super::access::button(bin_response, "Delete from this device");
+    if bin_response.hovered() {
+        painter.rect_filled(bin, 8, theme::error().gamma_multiply(0.15));
+    }
+    painter.text(
+        bin.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(Icon::Trash2),
+        egui::FontId::proportional(16.0),
+        if bin_response.hovered() {
+            theme::error()
+        } else {
+            theme::muted().gamma_multiply(0.4f32.mul_add(hover, 0.6))
         },
     );
-    if response.clicked() {
-        open_title(snap, show, actions);
+    let left = poster.right() + 16.0;
+    let text_w = (bin.left() - 8.0 - left).max(40.0);
+    if let Some(name) = super::home::fit(
+        ui,
+        &show.title,
+        egui::FontId::new(16.0, theme::semibold()),
+        theme::text(),
+        text_w,
+    ) {
+        painter.galley(pos2(left, poster.top() + 4.0), name, theme::text());
     }
-    confirm_delete(ui, show, "Delete these files?", actions);
+    let episodes = episodes_line(show, true);
+    let episodes = if show.is_series {
+        episodes
+    } else if episodes.is_empty() {
+        "Film".to_owned()
+    } else {
+        format!("Film · {episodes}")
+    };
+    if let Some(line) = super::home::fit(
+        ui,
+        &episodes,
+        egui::FontId::proportional(13.0),
+        theme::muted(),
+        rect.right() - 16.0 - left,
+    ) {
+        painter.galley(pos2(left, poster.top() + 28.0), line, theme::muted());
+    }
+    // Chips along the bottom: size, then how long it's kept.
+    let chip_y = poster.bottom() - 24.0;
+    let mut x = left;
+    let mut chip = |text: String, color: egui::Color32, fill: egui::Color32| {
+        let galley =
+            painter.layout_no_wrap(text, egui::FontId::new(12.0, theme::semibold()), color);
+        let r = Rect::from_min_size(pos2(x, chip_y), vec2(galley.size().x + 16.0, 24.0));
+        if r.right() > rect.right() - 12.0 {
+            return;
+        }
+        painter.rect_filled(r, 6, fill);
+        painter.galley(
+            pos2(r.left() + 8.0, r.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        x = r.right() + 8.0;
+    };
+    chip(
+        theme::format_bytes(show.planned.1),
+        theme::text_soft(),
+        theme::wash(14),
+    );
+    if let Some((line, soon)) = offline_line(title_of(snap, show)) {
+        let color = if soon { theme::warn() } else { theme::good() };
+        chip(line, color, color.gamma_multiply(0.14));
+    }
+    bin_response.clicked()
 }
 
 fn confirm_id(id: &str) -> egui::Id {
@@ -403,7 +560,7 @@ fn confirm_delete(ui: &Ui, show: &ShowView, question: &str, actions: &mut Vec<Ac
                 "{} is deleted from this device. What you watched is kept.",
                 show.title
             ))
-            .color(MUTED),
+            .color(theme::muted()),
         );
         ui.add_space(14.0);
         ui.horizontal(|ui| {

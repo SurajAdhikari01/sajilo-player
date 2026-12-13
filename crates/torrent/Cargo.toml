@@ -51,6 +51,11 @@ tracing.workspace = true
 # whisper.cpp is MIT. GPU: Metal on macOS, Vulkan on Windows and Linux; no CUDA.
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", optional = true, features = ["metal", "tracing_backend"] }
+# Native notifications (notify.rs); same objc2 0.6 family as the app's menu bar.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-user-notifications = "0.3"
+block2 = "0.6"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 whisper-rs = { version = "0.16", optional = true, features = ["vulkan", "tracing_backend"] }

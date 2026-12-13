@@ -222,7 +222,14 @@ pub async fn run(
     if let Some(report) = &loaded.migrated {
         tracing::info!("library migrated to version 2:\n{report}");
     }
-    let library = loaded.library;
+    let mut library = loaded.library;
+    let notify_defaults = library.settings.apply_notify_defaults();
+    if library.settings.notify_new_episode
+        || library.settings.notify_ready_download
+        || library.settings.notify_reminders
+    {
+        crate::notify::prepare();
+    }
     let deleted = deleted_files(&library);
     let bind_device = library
         .settings
@@ -309,7 +316,7 @@ pub async fn run(
         scanning: false,
         last_scan: Instant::now(),
         offline_roots: HashSet::new(),
-        dirty: false,
+        dirty: notify_defaults,
         save_task: None,
         last_save: Instant::now(),
         snapshot,
@@ -1143,6 +1150,10 @@ impl Controller {
             } => self.cloud_sync_pull(passphrase, gist_token, gist_id),
             Command::StartLanSync => self.start_lan_sync(),
             Command::StopLanSync => self.stop_lan_sync(),
+            Command::TestNotification => crate::notify::send(
+                "Notifications are on",
+                "Sajilo will tell you about new episodes, finished downloads and reminders.",
+            ),
             Command::PairLanSync { addr, pin } => self.pair_lan_sync(addr, pin),
             Command::SyncTrackers => self.sync_trackers(),
             Command::StartAniListAuth { client_id } => self.start_anilist_auth(&client_id),
@@ -1954,9 +1965,20 @@ impl Controller {
                     self.dirty = true;
                 }
                 self.stremio_import.error = None;
-                self.stremio_import.summary = Some(format!(
-                    "Imported {addons_added} addons, {titles_added} titles, progress for {progress_updated}"
-                ));
+                let mut summary = format!(
+                    "Added {}, {} and progress for {}.",
+                    count(addons_added, "add-on", "add-ons"),
+                    count(titles_added, "title", "titles"),
+                    count(progress_updated, "title", "titles"),
+                );
+                if !imported.skipped.is_empty() {
+                    summary = format!(
+                        "{summary} Couldn't read {}: {}.",
+                        count(imported.skipped.len(), "add-on", "add-ons"),
+                        imported.skipped.join(", ")
+                    );
+                }
+                self.stremio_import.summary = Some(summary);
             }
             Err(err) => {
                 self.stremio_import.summary = None;
@@ -1964,6 +1986,11 @@ impl Controller {
             }
         }
     }
+}
+
+/// "1 add-on", "3 add-ons".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The installed add-ons, or none when the list can't be read.

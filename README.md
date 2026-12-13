@@ -19,14 +19,41 @@ Linux.
 
 ## Download
 
-Get the latest build from
-[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest).
+Get the installer for your computer from
+[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest):
 
-| Platform | File | Notes |
+| Computer | Download | Install |
 |---|---|---|
-| macOS, Apple silicon | `Sajilo-*-macos-arm64.zip` | Not notarized yet: the first time, right-click → **Open**. |
-| Windows 10/11 | `Sajilo-Setup-*.exe` | Per-user installer. SmartScreen: **More info → Run anyway**. |
-| Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Needs libmpv (`sudo apt install libmpv2`). |
+| Mac (Apple silicon) | `Sajilo-*-macos-arm64.dmg` | Open it and drag **Sajilo** to **Applications**. |
+| Windows 10/11 | `Sajilo-Setup-*.exe` | Double-click it. Installs for you only, no admin needed. |
+| Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Unpack and run `sajilo`. Needs libmpv (`sudo apt install libmpv2`). |
+
+**The first time you open it.** Sajilo isn't signed by Apple or Microsoft
+yet, so each system asks once whether you trust it:
+
+- **Mac:** macOS says it can't check Sajilo. Click **Done**, open
+  **System Settings → Privacy & Security**, scroll down and click
+  **Open Anyway**.
+- **Windows:** if your browser asks, choose **Keep**. If a blue "Windows
+  protected your PC" box appears, click **More info → Run anyway**.
+
+<details>
+<summary>Skip those prompts: install from Terminal or PowerShell instead</summary>
+
+One line downloads the same release and installs it. Files fetched this way
+aren't marked as downloaded from the internet, so neither system asks.
+
+```sh
+# Mac: paste into Terminal
+curl -fsSL https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows: paste into PowerShell
+irm https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.ps1 | iex
+```
+
+</details>
 
 Installed copies check for updates on start and can update themselves. Linux
 copies managed by a package manager, Flatpak, Snap or AppImage link to the
@@ -63,7 +90,12 @@ settings and full screen. Press
 
 Audio and subtitle tracks are one click away. Sajilo remembers your choice
 per title, can show two subtitle languages at once, and can sync subtitles to
-speech.
+speech. Subtitles never switch on in a language you didn't pick.
+
+Anything you judge by eye or ear is changed while you watch: the player's
+**Picture** page has fit, enhancement (sharper upscaling, or Anime4K for
+drawn shows) and smooth motion; **Sound** has loudness levelling and audio
+sync.
 
 ![The Audio & subtitles menu over the playing film](docs/images/subtitles.jpg)
 
@@ -75,23 +107,33 @@ favorites, and hide channels that are offline.
 ![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
 
 ### Settings
+Four tabs (Playback, Sources, Downloads, General) show the handful of
+options most people change; everything else is folded under **Advanced** at
+the bottom of each tab. A search box at the top (<kbd>⌘F</kbd>) finds any
+setting by name or by a common word for it, including the ones that live in
+the player menu, and <kbd>⌘K</kbd> finds settings too. <kbd>⌘,</kbd> opens
+Settings; <kbd>⌘1</kbd>–<kbd>⌘5</kbd> switch tabs.
+
 Sources are where everything comes in: local folders and network shares,
 Jellyfin, Emby or Plex servers, WebDAV, Stremio add-ons, or a one-click
 import from Stremio.
 
 ![Settings, Sources tab](docs/images/settings.jpg)
 
-Storage is where binge mode lives: how many episodes to download ahead,
-deleting episodes once watched, a space limit, and a floor of free disk space
-that downloads never go below.
+Downloads is where binge mode lives: how many episodes to download ahead
+(or the whole show), deleting episodes once watched, and a space limit. A
+floor of free disk space, a seeding schedule and the VPN guard are under
+Advanced.
 
-![Settings, Storage tab: download ahead, clean up watched episodes, space limit](docs/images/storage.jpg)
+![Settings, Downloads tab: download ahead, clean up watched episodes, space limit](docs/images/storage.jpg)
 
 ### First start
-A short setup asks where your shows come from, your preferred quality, and
-how much disk to use. Every step can be skipped and changed later.
+One page, two questions: which language you want subtitles in, and where
+your films and shows come from (Stremio, an add-on link, a folder on your
+computer, or free live TV). Quality and disk space start on sensible
+defaults you can change in Settings.
 
-![The welcome screen](docs/images/welcome.jpg)
+![The welcome screen: subtitle language, then four source cards and Start watching](docs/images/welcome.jpg)
 
 ## How it works
 
@@ -246,6 +288,7 @@ on your computer. Sajilo contacts only the services you use: metadata (TMDB,
 TVmaze, Wikipedia), subtitles (OpenSubtitles, with your key), intro times
 (IntroDB, sent the episode's IMDb id; can be turned off in Settings), the
 sources you add, and GitHub for update checks.
+Full details: [PRIVACY.md](PRIVACY.md).
 
 ## Legal
 

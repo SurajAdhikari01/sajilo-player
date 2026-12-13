@@ -1,4 +1,5 @@
-//! Optional OS-native desktop notifications (`B5`) with zero external crates.
+//! Optional OS-native desktop notifications (`B5`): the system notification
+//! centre on macOS, toasts on Windows, `notify-send` elsewhere.
 
 /// Sends a best-effort, non-blocking OS notification.
 pub fn send(title: &str, body: &str) {
@@ -9,8 +10,27 @@ pub fn send(title: &str, body: &str) {
     });
 }
 
+/// Asks the system for permission to notify, once, so the prompt appears
+/// when the viewer turns notifications on rather than at the first episode.
+#[cfg(target_os = "macos")]
+pub fn prepare() {
+    tokio::task::spawn_blocking(|| {
+        let _ = mac::ready();
+    });
+}
+
+/// Elsewhere nothing needs asking for ahead of time.
+#[cfg(not(target_os = "macos"))]
+pub const fn prepare() {}
+
 #[cfg(target_os = "macos")]
 fn send_os(title: &str, body: &str) -> std::io::Result<()> {
+    if mac::ready() {
+        mac::post(title, body);
+        return Ok(());
+    }
+    // Not running from Sajilo.app (a development build): the system's
+    // notification centre needs a bundle, so fall back to AppleScript.
     let args = osascript_args(title, body);
     let _ = std::process::Command::new("osascript")
         .args(args)
@@ -42,6 +62,105 @@ fn send_os(title: &str, body: &str) -> std::io::Result<()> {
         .stderr(std::process::Stdio::null())
         .status()?;
     Ok(())
+}
+
+/// Notifications through `UNUserNotificationCenter`, shown as coming from
+/// Sajilo, with its icon, and listed under Sajilo in System Settings.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "the notification centre's delegate is an Objective-C class"
+)]
+mod mac {
+    use std::sync::OnceLock;
+
+    use block2::{DynBlock, RcBlock};
+    use objc2::rc::Retained;
+    use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AllocAnyThread as _, define_class, msg_send};
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSound,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+
+    define_class!(
+        /// Lets banners show while Sajilo is the front app too; by default
+        /// macOS hides an app's own notifications while it's in front.
+        #[unsafe(super(NSObject))]
+        #[name = "SajiloNotificationDelegate"]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                handler: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                handler.call((UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound,));
+            }
+        }
+    );
+
+    impl Delegate {
+        fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(());
+            // SAFETY: NSObject's `init` on a freshly allocated object.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// Whether native notifications can be used: Sajilo runs from its app
+    /// bundle (the centre throws without one). Sets up the delegate and asks
+    /// for permission the first time.
+    pub fn ready() -> bool {
+        static READY: OnceLock<bool> = OnceLock::new();
+        *READY.get_or_init(|| {
+            if NSBundle::mainBundle().bundleIdentifier().is_none() {
+                return false;
+            }
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let delegate = Delegate::new();
+            center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            // The centre holds its delegate weakly; keep ours for the app's life.
+            std::mem::forget(delegate);
+            let answered = RcBlock::new(|granted: Bool, _error: *mut NSError| {
+                tracing::info!(granted = granted.as_bool(), "notification permission");
+            });
+            center.requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                &answered,
+            );
+            true
+        })
+    }
+
+    pub fn post(title: &str, body: &str) {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let id = NSString::from_str(&format!("sajilo-{nanos}"));
+        let request =
+            UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+        let done = RcBlock::new(|error: *mut NSError| {
+            if !error.is_null() {
+                tracing::warn!("macOS refused a notification (permission off?)");
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .addNotificationRequest_withCompletionHandler(&request, Some(&done));
+    }
 }
 
 /// Builds `osascript` arguments passing `title` and `body` via `argv` without script interpolation.
