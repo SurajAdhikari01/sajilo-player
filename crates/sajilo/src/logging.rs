@@ -70,18 +70,45 @@ pub fn init(data_dir: &Path) {
 
 /// Opens the log folder in the OS file manager.
 pub fn open_log_folder() {
-    let dir = log_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    open_folder(&log_dir());
+}
+
+/// Opens `dir` in Finder, Explorer or the desktop's file manager, creating it
+/// first so a folder nothing was saved to yet still opens.
+pub fn open_folder(dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
     #[cfg(target_os = "windows")]
-    let res = std::process::Command::new("explorer").arg(&dir).spawn();
+    let res = std::process::Command::new("explorer").arg(dir).spawn();
     #[cfg(target_os = "macos")]
-    let res = std::process::Command::new("open").arg(&dir).spawn();
+    let res = std::process::Command::new("open").arg(dir).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    let res = std::process::Command::new("xdg-open").arg(dir).spawn();
 
     if let Err(err) = res {
-        tracing::warn!(error = %err, path = %dir.display(), "couldn't open log folder");
+        tracing::warn!(error = %err, path = %dir.display(), "couldn't open a folder");
     }
+}
+
+/// "Show in Finder", "Show in Explorer" or "Show in Files".
+#[must_use]
+pub const fn show_in_file_manager() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else if cfg!(windows) {
+        "Show in Explorer"
+    } else {
+        "Show in Files"
+    }
+}
+
+/// `path` with the home folder shortened to `~`.
+#[must_use]
+pub fn short_path(path: &std::path::Path) -> String {
+    let home = torrent::library::home_dir();
+    path.strip_prefix(&home).map_or_else(
+        |_| path.display().to_string(),
+        |rest| format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+    )
 }
 
 /// Builds a pre-filled GitHub new-issue URL for reporting a crash.

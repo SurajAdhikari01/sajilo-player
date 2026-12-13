@@ -50,6 +50,8 @@ pub struct WelcomeState {
     addon_url: String,
     iptv_enabled: bool,
     tv_country: Option<String>,
+    /// A folder picked here instead of the default.
+    download_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for WelcomeState {
@@ -62,6 +64,7 @@ impl Default for WelcomeState {
             addon_url: String::new(),
             iptv_enabled: false,
             tv_country: None,
+            download_dir: None,
         }
     }
 }
@@ -100,7 +103,9 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             );
             ui.add_space(12.0);
             sources(ui, state, snap, actions);
-            ui.add_space(28.0);
+            ui.add_space(24.0);
+            save_to(ui, state, snap);
+            ui.add_space(24.0);
 
             ui.horizontal(|ui| {
                 let connected = connected_count(state, snap);
@@ -120,6 +125,61 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             ui.add_space(48.0);
         });
     });
+}
+
+/// Where downloads go, with a way to change it and to open it.
+fn save_to(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot) {
+    let dir = state
+        .download_dir
+        .clone()
+        .unwrap_or_else(|| snap.settings.download_dir.clone());
+    egui::Frame::new()
+        .fill(theme::SURFACE)
+        .corner_radius(theme::RADIUS_MD)
+        .inner_margin(vec2(14.0, 10.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icons::icon(Icon::FolderOpen))
+                        .size(16.0)
+                        .color(MUTED),
+                );
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Downloads are saved to")
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                    ui.label(
+                        RichText::new(crate::logging::short_path(&dir))
+                            .size(14.0)
+                            .color(TEXT),
+                    )
+                    .on_hover_text(dir.display().to_string());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::Btn::new("Change…", theme::Kind::Secondary)
+                        .size(theme::Size::Small)
+                        .show(ui)
+                        .clicked()
+                        && let Some(picked) =
+                            rfd::FileDialog::new().set_directory(&dir).pick_folder()
+                    {
+                        state.download_dir = Some(picked);
+                    }
+                    if theme::Btn::new(
+                        crate::logging::show_in_file_manager(),
+                        theme::Kind::Secondary,
+                    )
+                    .size(theme::Size::Small)
+                    .show(ui)
+                    .clicked()
+                    {
+                        crate::logging::open_folder(&dir);
+                    }
+                });
+            });
+        });
 }
 
 /// A numbered question heading.
@@ -367,6 +427,9 @@ fn finish(state: &mut WelcomeState, snap: &Snapshot, actions: &mut Vec<Action>) 
     settings.onboarding_done = true;
     settings.cache_limit_gb = DEFAULT_CACHE_GB;
     settings.tv_country.clone_from(&state.tv_country);
+    if let Some(dir) = state.download_dir.take() {
+        settings.download_dir = dir;
+    }
     settings.subtitle_languages = state
         .language
         .and_then(|i| LANGUAGES.get(i))

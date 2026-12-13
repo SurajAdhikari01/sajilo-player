@@ -119,10 +119,20 @@ jobs:
           xcrun stapler staple dist/Sajilo.app
       - name: Zip
         run: cd dist && ditto -c -k --keepParent Sajilo.app "Sajilo-${GITHUB_REF_NAME}-macos-${ARCH}.zip"
+      - name: Disk image (open, drag Sajilo to Applications)
+        run: |
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          ditto dist/Sajilo.app "$stage/Sajilo.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Sajilo -srcfolder "$stage" -fs HFS+ -format UDZO \
+            "dist/Sajilo-${GITHUB_REF_NAME}-macos-${ARCH}.dmg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: macos-arm64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.dmg
 
   windows:
     name: Windows (x64)
@@ -214,8 +224,8 @@ jobs:
           cat > notes.md <<'EOF'
           ## Downloads
 
-          - **macOS:** `Sajilo-*-macos-arm64.zip` (Apple silicon) — unzip and move Sajilo to Applications. It is not notarized, so the first time right-click it and choose **Open** (or run `xattr -dr com.apple.quarantine /Applications/Sajilo.app`).
-          - **Windows (x64):** `Sajilo-Setup-*.exe` — per-user installer (no admin required), creates Start Menu shortcut and supports automatic in-app updates. SmartScreen may warn because the installer is unsigned: choose **More info → Run anyway**.
+          - **macOS:** `Sajilo-*-macos-arm64.dmg` (Apple silicon) — open it and drag Sajilo to Applications. It is not notarized yet, so the first time macOS stops it: open **System Settings → Privacy & Security** and click **Open Anyway**. No prompt at all: `curl -fsSL https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.sh | sh`
+          - **Windows (x64):** `Sajilo-Setup-*.exe` — per-user installer (no admin required), creates Start Menu shortcut and supports automatic in-app updates. SmartScreen may warn because the installer is unsigned: choose **More info → Run anyway**. No prompt at all: `irm https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.ps1 | iex` in PowerShell.
           - **Linux (x64):** `Sajilo-*-linux-x64.tar.gz` — needs libmpv (`sudo apt install libmpv2` or your distro's mpv package).
 
           Seek-bar thumbnails need `ffmpeg` on your PATH.

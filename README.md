@@ -19,28 +19,41 @@ Linux.
 
 ## Download
 
-The quickest way is one line in Terminal (macOS) or PowerShell (Windows). It
-downloads the latest release and installs it, with no security prompts to
-click through:
+Get the installer for your computer from
+[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest):
+
+| Computer | Download | Install |
+|---|---|---|
+| Mac (Apple silicon) | `Sajilo-*-macos-arm64.dmg` | Open it and drag **Sajilo** to **Applications**. |
+| Windows 10/11 | `Sajilo-Setup-*.exe` | Double-click it. Installs for you only, no admin needed. |
+| Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Unpack and run `sajilo`. Needs libmpv (`sudo apt install libmpv2`). |
+
+**The first time you open it.** Sajilo isn't signed by Apple or Microsoft
+yet, so each system asks once whether you trust it:
+
+- **Mac:** macOS says it can't check Sajilo. Click **Done**, open
+  **System Settings → Privacy & Security**, scroll down and click
+  **Open Anyway**.
+- **Windows:** if your browser asks, choose **Keep**. If a blue "Windows
+  protected your PC" box appears, click **More info → Run anyway**.
+
+<details>
+<summary>Skip those prompts: install from Terminal or PowerShell instead</summary>
+
+One line downloads the same release and installs it. Files fetched this way
+aren't marked as downloaded from the internet, so neither system asks.
 
 ```sh
-# macOS
+# Mac: paste into Terminal
 curl -fsSL https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows
+# Windows: paste into PowerShell
 irm https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.ps1 | iex
 ```
 
-Or download a build yourself from
-[Releases](https://github.com/SurajAdhikari01/sajilo-player/releases/latest):
-
-| Platform | File | Notes |
-|---|---|---|
-| macOS, Apple silicon | `Sajilo-*-macos-arm64.zip` | Not notarized yet: the first time, open it, then **System Settings → Privacy & Security → Open Anyway**. |
-| Windows 10/11 | `Sajilo-Setup-*.exe` | Per-user installer. SmartScreen: **More info → Run anyway**. |
-| Linux x64 | `Sajilo-*-linux-x64.tar.gz` | Needs libmpv (`sudo apt install libmpv2`). |
+</details>
 
 Installed copies check for updates on start and can update themselves. Linux
 copies managed by a package manager, Flatpak, Snap or AppImage link to the

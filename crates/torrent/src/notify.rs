@@ -12,12 +12,16 @@ pub fn send(title: &str, body: &str) {
 
 /// Asks the system for permission to notify, once, so the prompt appears
 /// when the viewer turns notifications on rather than at the first episode.
+#[cfg(target_os = "macos")]
 pub fn prepare() {
-    #[cfg(target_os = "macos")]
     tokio::task::spawn_blocking(|| {
         let _ = mac::ready();
     });
 }
+
+/// Elsewhere nothing needs asking for ahead of time.
+#[cfg(not(target_os = "macos"))]
+pub const fn prepare() {}
 
 #[cfg(target_os = "macos")]
 fn send_os(title: &str, body: &str) -> std::io::Result<()> {

@@ -37,6 +37,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Install without security prompts:** one line in Terminal or PowerShell
   (`scripts/install.sh`, `scripts/install.ps1`) installs the latest release
   with no "Keep anyway", "Open Anyway" or SmartScreen step.
+- **See where downloads go.** The first run, the Downloads screen and
+  Settings show the folder, with Change… and Show in Finder/Explorer. On
+  Linux the default is now `~/Videos/Sajilo`, next to other video apps.
+- **One scroll direction per gesture.** A sideways swipe over a row of
+  posters no longer nudges the page up or down, and the other way round.
+- **A disk image for Mac.** Releases include `Sajilo-…-macos-….dmg`; drag
+  Sajilo to Applications. The README leads with the installer files.
 
 ### Fixed
 

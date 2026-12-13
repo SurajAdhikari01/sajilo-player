@@ -513,15 +513,22 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             {
                 draft.download_dir = dir;
             }
-            let path = draft.download_dir.display().to_string();
-            let home = torrent::library::home_dir().display().to_string();
-            let short = if home.is_empty() {
-                path.clone()
-            } else {
-                path.replacen(&home, "~", 1)
-            };
-            ui.label(RichText::new(short).size(13.0).color(MUTED))
-                .on_hover_text(path);
+            if theme::Btn::new(
+                crate::logging::show_in_file_manager(),
+                theme::Kind::Secondary,
+            )
+            .size(theme::Size::Small)
+            .show(ui)
+            .clicked()
+            {
+                crate::logging::open_folder(&draft.download_dir);
+            }
+            ui.label(
+                RichText::new(crate::logging::short_path(&draft.download_dir))
+                    .size(13.0)
+                    .color(MUTED),
+            )
+            .on_hover_text(draft.download_dir.display().to_string());
         }),
         Id::DownloadsAtOnce => entry_row(ui, id, |ui| {
             stepper(ui, &mut draft.downloads_at_once, 0, 10);

@@ -305,7 +305,13 @@ pub fn home_dir() -> PathBuf {
 
 impl Default for Settings {
     fn default() -> Self {
-        let movies = home_dir().join(if cfg!(windows) { "Videos" } else { "Movies" });
+        // Where each system's own video apps keep things: ~/Movies on a Mac,
+        // Videos on Windows and Linux.
+        let movies = home_dir().join(if cfg!(target_os = "macos") {
+            "Movies"
+        } else {
+            "Videos"
+        });
         Self {
             download_dir: movies.join("Sajilo"),
             lookahead: 2,

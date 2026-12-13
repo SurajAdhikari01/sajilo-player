@@ -104,6 +104,18 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             )
             .on_hover_text(snap.settings.download_dir.display().to_string());
         }
+        ui.add_space(8.0);
+        if theme::Btn::new(
+            &icons::with_label(Icon::FolderOpen, crate::logging::show_in_file_manager()),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui)
+        .on_hover_text(snap.settings.download_dir.display().to_string())
+        .clicked()
+        {
+            crate::logging::open_folder(&snap.settings.download_dir);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(MARGIN);
             let mut at_once = snap.settings.downloads_at_once;

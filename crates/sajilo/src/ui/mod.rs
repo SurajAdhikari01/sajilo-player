@@ -18,6 +18,7 @@ mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
+mod scroll_lock;
 mod search;
 mod settings;
 mod settings_index;
@@ -310,6 +311,8 @@ impl Screen {
     reason = "independent window flags, each set by its own control"
 )]
 pub struct SajiloApp {
+    /// One direction per scroll gesture (see `scroll_lock`).
+    scroll_lock: scroll_lock::ScrollLock,
     /// When loaded images were last measured against their memory budget.
     images_checked: Instant,
     /// The screen loaded images were last dropped on. They aren't dropped
@@ -415,6 +418,7 @@ impl SajiloApp {
         // Home opens first; start fetching its browse rows.
         let _full_queue_is_retried_on_next_visit = commands.try_send(Command::LoadDiscover);
         Self {
+            scroll_lock: scroll_lock::ScrollLock::default(),
             preview,
             updater: crate::updater::Updater::new(),
             commands,
@@ -3108,6 +3112,11 @@ impl eframe::App for SajiloApp {
     /// launches (eframe's `persist_window`); egui's own memory is not.
     fn persist_egui_memory(&self) -> bool {
         false
+    }
+
+    /// Locks each scroll gesture to one direction before egui sees it.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.scroll_lock.apply(raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
