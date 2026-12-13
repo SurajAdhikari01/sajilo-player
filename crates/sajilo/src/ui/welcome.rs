@@ -10,7 +10,7 @@ use torrent::planner::{DEFAULT_PROFILE, QualityProfile};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MUTED, SURFACE, TEXT};
+use super::theme::{self, ACCENT};
 
 /// Disk space for streamed episodes until the viewer picks otherwise.
 const DEFAULT_CACHE_GB: u32 = 20;
@@ -80,12 +80,12 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong().color(TEXT));
+            ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong().color(theme::text()));
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Two quick questions, then you're watching.")
                     .size(15.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(28.0);
 
@@ -99,7 +99,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             ui.label(
                 RichText::new("Pick any. You can add more later in Settings → Sources.")
                     .size(13.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(12.0);
             sources(ui, state, snap, actions);
@@ -115,7 +115,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
                 } else {
                     String::new()
                 };
-                ui.label(RichText::new(note).size(12.5).color(MUTED));
+                ui.label(RichText::new(note).size(12.5).color(theme::muted()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::primary_button(ui, "Start watching").clicked() {
                         finish(state, snap, actions);
@@ -134,7 +134,7 @@ fn save_to(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot) {
         .clone()
         .unwrap_or_else(|| snap.settings.download_dir.clone());
     egui::Frame::new()
-        .fill(theme::SURFACE)
+        .fill(theme::surface())
         .corner_radius(theme::RADIUS_MD)
         .inner_margin(vec2(14.0, 10.0))
         .show(ui, |ui| {
@@ -142,18 +142,18 @@ fn save_to(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot) {
                 ui.label(
                     RichText::new(icons::icon(Icon::FolderOpen))
                         .size(16.0)
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new("Downloads are saved to")
                             .size(12.5)
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                     ui.label(
                         RichText::new(crate::logging::short_path(&dir))
                             .size(14.0)
-                            .color(TEXT),
+                            .color(theme::text()),
                     )
                     .on_hover_text(dir.display().to_string());
                 });
@@ -195,7 +195,7 @@ fn question(ui: &mut Ui, number: &str, text: &str) {
             Color32::WHITE,
         );
         ui.add_space(4.0);
-        ui.label(RichText::new(text).size(17.0).strong().color(TEXT));
+        ui.label(RichText::new(text).size(17.0).strong().color(theme::text()));
     });
 }
 
@@ -279,9 +279,9 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, op
     let stroke = if open || response.hovered() {
         Stroke::new(1.0, ACCENT)
     } else {
-        Stroke::new(1.0, theme::BORDER)
+        Stroke::new(1.0, theme::border())
     };
-    painter.rect(rect, 12, SURFACE, stroke, egui::StrokeKind::Inside);
+    painter.rect(rect, 12, theme::surface(), stroke, egui::StrokeKind::Inside);
     let mid = rect.center().y;
     painter.text(
         egui::pos2(rect.left() + 18.0, mid),
@@ -295,14 +295,14 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, op
         egui::Align2::LEFT_CENTER,
         title,
         egui::FontId::proportional(15.0),
-        TEXT,
+        theme::text(),
     );
     painter.text(
         egui::pos2(rect.left() + 50.0, mid + 11.0),
         egui::Align2::LEFT_CENTER,
         line,
         egui::FontId::proportional(12.5),
-        MUTED,
+        theme::muted(),
     );
     let right = egui::pos2(rect.right() - 18.0, mid);
     if let Some(done) = done {
@@ -311,7 +311,7 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, op
             egui::Align2::RIGHT_CENTER,
             format!("{}  {done}", icons::icon(Icon::Check)),
             egui::FontId::proportional(13.0),
-            GOOD,
+            theme::good(),
         );
     } else {
         painter.text(
@@ -323,7 +323,7 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, op
                 Icon::ChevronRight
             }),
             egui::FontId::proportional(15.0),
-            MUTED,
+            theme::muted(),
         );
     }
     response.clicked()
@@ -351,7 +351,7 @@ fn addon_link(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &
         ui.label(
             RichText::new(format!("{}  {}", icons::icon(Icon::Check), addon.name))
                 .size(12.5)
-                .color(GOOD),
+                .color(theme::good()),
         );
     }
 }
@@ -384,7 +384,11 @@ fn live_tv(ui: &mut Ui, state: &mut WelcomeState) {
     });
     if state.iptv_enabled {
         ui.add_space(8.0);
-        ui.label(RichText::new("Channels from").size(12.5).color(MUTED));
+        ui.label(
+            RichText::new("Channels from")
+                .size(12.5)
+                .color(theme::muted()),
+        );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);

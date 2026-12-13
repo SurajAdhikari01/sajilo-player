@@ -7,7 +7,7 @@ use torrent::controller::{Command, ShowView, Snapshot, TitleView};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT, WARN};
+use super::theme::{self, ACCENT, MARGIN};
 
 const ROW_HEIGHT: f32 = 100.0;
 const THUMB: egui::Vec2 = vec2(48.0, 72.0);
@@ -54,14 +54,14 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     if active.is_empty() && stored.is_empty() {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
-            ui.label(icons::sized(Icon::Download, 40.0).color(MUTED));
+            ui.label(icons::sized(Icon::Download, 40.0).color(theme::muted()));
             ui.add_space(10.0);
             ui.label(RichText::new("Nothing downloaded yet").size(18.0).strong());
             ui.label(
                 RichText::new(
                     "Open a series and choose Download season or Download next, or save a title for offline.",
                 )
-                .color(MUTED),
+                .color(theme::muted()),
             );
         });
         return;
@@ -100,7 +100,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     &format!("{} free", theme::format_bytes(free)),
                 ))
                 .size(13.5)
-                .color(if low { WARN } else { MUTED }),
+                .color(if low { theme::warn() } else { theme::muted() }),
             )
             .on_hover_text(snap.settings.download_dir.display().to_string());
         }
@@ -127,7 +127,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     "Download at once".to_owned()
                 })
                 .size(13.0)
-                .color(MUTED),
+                .color(theme::muted()),
             )
             .on_hover_text(
                 "How many downloads run together, first in the list first. 0 runs them all.",
@@ -145,8 +145,17 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 fn section(ui: &mut Ui, heading: &str, count: usize) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(RichText::new(heading).size(17.0).strong().color(TEXT));
-        ui.label(RichText::new(count.to_string()).size(13.0).color(MUTED));
+        ui.label(
+            RichText::new(heading)
+                .size(17.0)
+                .strong()
+                .color(theme::text()),
+        );
+        ui.label(
+            RichText::new(count.to_string())
+                .size(13.0)
+                .color(theme::muted()),
+        );
     });
     ui.add_space(6.0);
 }
@@ -189,9 +198,9 @@ fn row_frame(
         pos2(rect.right() - MARGIN, rect.bottom() - 6.0),
     );
     if response.hovered() {
-        ui.painter().rect_filled(inner, 10, theme::SURFACE_HOVER);
+        ui.painter().rect_filled(inner, 10, theme::surface_hover());
     } else {
-        ui.painter().rect_filled(inner, 10, theme::SURFACE);
+        ui.painter().rect_filled(inner, 10, theme::surface());
     }
     let thumb_height = inner.height() - 16.0;
     let thumb = Rect::from_center_size(
@@ -204,7 +213,7 @@ fn row_frame(
     if let Some(url) = poster {
         theme::paint_cover(ui, url, thumb, 2.0 / 3.0, 6);
     } else {
-        ui.painter().rect_filled(thumb, 6, theme::SURFACE_HIGHEST);
+        ui.painter().rect_filled(thumb, 6, theme::surface_highest());
     }
     let text_left = thumb.right() + 14.0;
     let buttons_width = 200.0;
@@ -218,17 +227,25 @@ fn row_frame(
             .layout(Layout::top_down(Align::Min)),
     );
     text.add(
-        egui::Label::new(RichText::new(&show.title).size(15.0).strong().color(TEXT)).truncate(),
+        egui::Label::new(
+            RichText::new(&show.title)
+                .size(15.0)
+                .strong()
+                .color(theme::text()),
+        )
+        .truncate(),
     );
     if !lines.0.is_empty() {
-        text.add(egui::Label::new(RichText::new(lines.0).size(12.5).color(MUTED)).truncate());
+        text.add(
+            egui::Label::new(RichText::new(lines.0).size(12.5).color(theme::muted())).truncate(),
+        );
     }
     text.add(egui::Label::new(lines.1).truncate());
     if let Some((fraction, color)) = progress {
         // Under the text, wherever its last line ended.
         let top = (text.min_rect().bottom() + 6.0).min(inner.bottom() - 8.0);
         let bar = Rect::from_min_size(pos2(text_left, top), vec2(text_rect.width(), 4.0));
-        ui.painter().rect_filled(bar, 2, theme::SURFACE_HIGHEST);
+        ui.painter().rect_filled(bar, 2, theme::surface_highest());
         theme::progress_line(ui, bar, fraction, color);
     }
     let button_rect = Rect::from_min_max(
@@ -284,9 +301,11 @@ fn download_row(
             || "Loading…".to_owned(),
             |p| format!("Checking files · {:.0}%", p * 100.0),
         ))
-        .color(MUTED),
-        State::Paused => RichText::new(format!("Paused · {amount}")).color(WARN),
-        State::Queued => RichText::new(format!("Waiting its turn · {amount}")).color(MUTED),
+        .color(theme::muted()),
+        State::Paused => RichText::new(format!("Paused · {amount}")).color(theme::warn()),
+        State::Queued => {
+            RichText::new(format!("Waiting its turn · {amount}")).color(theme::muted())
+        }
         State::Downloading | State::Done => show.error.as_ref().map_or_else(
             || {
                 RichText::new(format!(
@@ -294,15 +313,15 @@ fn download_row(
                     show.down_mibps * 1.048_576,
                     show.peers
                 ))
-                .color(GOOD)
+                .color(theme::good())
             },
-            |error| RichText::new(error).color(theme::ERROR),
+            |error| RichText::new(error).color(theme::error()),
         ),
     }
     .size(12.5);
     let color = match state {
-        State::Paused => WARN,
-        State::Queued | State::Checking => MUTED,
+        State::Paused => theme::warn(),
+        State::Queued | State::Checking => theme::muted(),
         State::Downloading | State::Done => ACCENT,
     };
     let response = row_frame(
@@ -355,7 +374,7 @@ fn stored_row(ui: &mut Ui, snap: &Snapshot, show: &ShowView, actions: &mut Vec<A
     let title = title_of(snap, show);
     let now = torrent::library::now_secs();
     let mut line = theme::format_bytes(show.planned.1);
-    let mut color = MUTED;
+    let mut color = theme::muted();
     if let Some(t) = title.filter(|t| t.keep_downloaded) {
         line.push_str("  ·  ");
         match t.offline_until {
@@ -366,7 +385,7 @@ fn stored_row(ui: &mut Ui, snap: &Snapshot, show: &ShowView, actions: &mut Vec<A
                     torrent::planner::OfflineState::ExpiresSoon(_)
                         | torrent::planner::OfflineState::Expired
                 ) {
-                    color = WARN;
+                    color = theme::warn();
                 }
                 line.push_str("Kept offline · ");
                 line.push_str(&label);
@@ -415,7 +434,7 @@ fn confirm_delete(ui: &Ui, show: &ShowView, question: &str, actions: &mut Vec<Ac
                 "{} is deleted from this device. What you watched is kept.",
                 show.title
             ))
-            .color(MUTED),
+            .color(theme::muted()),
         );
         ui.add_space(14.0);
         ui.horizontal(|ui| {

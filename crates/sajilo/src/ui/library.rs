@@ -6,7 +6,7 @@ use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT};
+use super::theme::{self, ACCENT, MARGIN};
 use super::{Action, posters};
 
 const GAP: f32 = 22.0;
@@ -218,7 +218,7 @@ fn show_with_default(
         ui.label(
             RichText::new(format!("{} titles", titles.len()))
                 .size(13.5)
-                .color(MUTED),
+                .color(theme::muted()),
         );
         if !dedicated {
             ui.add_space(12.0);
@@ -347,15 +347,15 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
         theme::progress_line(ui, line, fraction, ACCENT);
     }
     let chip = if title.keep_downloaded {
-        Some((icons::with_label(Icon::Pin, "Kept"), GOOD))
+        Some((icons::with_label(Icon::Pin, "Kept"), theme::good()))
     } else if title.has_local_file {
-        Some((icons::with_label(Icon::FolderOpen, "File"), GOOD))
+        Some((icons::with_label(Icon::FolderOpen, "File"), theme::good()))
     } else if title.has_server {
         Some((icons::with_label(Icon::ServerCog, "Server"), ACCENT))
     } else if title.bytes_on_disk > 0 {
         Some((
             icons::with_label(Icon::HardDrive, &theme::format_bytes(title.bytes_on_disk)),
-            TEXT,
+            theme::text(),
         ))
     } else {
         None
@@ -414,7 +414,7 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
         && ui
             .button(
                 RichText::new(icons::with_label(Icon::Trash2, "Remove and delete files"))
-                    .color(theme::ERROR),
+                    .color(theme::error()),
             )
             .clicked()
     {
@@ -473,8 +473,8 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
         ui.painter().rect(
             badge,
             18.0,
-            theme::SURFACE,
-            egui::Stroke::new(1.0, theme::BORDER),
+            theme::surface(),
+            egui::Stroke::new(1.0, theme::border()),
             egui::StrokeKind::Inside,
         );
         ui.painter().text(
@@ -482,12 +482,17 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
             egui::Align2::CENTER_CENTER,
             icons::icon(icon),
             FontId::proportional(32.0),
-            MUTED,
+            theme::muted(),
         );
         ui.add_space(16.0);
-        ui.label(RichText::new(title).size(18.0).strong().color(TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(18.0)
+                .strong()
+                .color(theme::text()),
+        );
         ui.add_space(6.0);
-        ui.label(RichText::new(subtitle).size(13.5).color(MUTED));
+        ui.label(RichText::new(subtitle).size(13.5).color(theme::muted()));
     });
 }
 

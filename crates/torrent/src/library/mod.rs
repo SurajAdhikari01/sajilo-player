@@ -217,6 +217,9 @@ pub struct Settings {
     pub ui_scale: f32,
     /// Tighter spacing, to fit more on screen.
     pub compact: bool,
+    /// Light colours instead of the dark default.
+    #[serde(default)]
+    pub light_theme: bool,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
     /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
@@ -365,6 +368,7 @@ impl Default for Settings {
             seeding_policy: SeedingPolicy::Off,
             ui_scale: 1.0,
             compact: false,
+            light_theme: false,
             video_fit: VideoFit::Fit,
             shader_preset: crate::player::ShaderPreset::Off,
             smooth_motion: false,

@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2}
 use torrent::discovery::TitleCard;
 use torrent::library::TitleKind;
 
-use super::theme::{self, MARGIN, MUTED, TEXT};
+use super::theme::{self, MARGIN};
 
 /// Width of a poster card.
 pub const WIDTH: f32 = 168.0;
@@ -107,7 +107,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
             inner.min,
             &card.name,
             FontId::proportional(18.0),
-            TEXT,
+            theme::text(),
             inner.width(),
         );
     }
@@ -124,7 +124,14 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         vec2(width, 50.0),
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
-    child.add(egui::Label::new(egui::RichText::new(&card.name).size(13.5).color(TEXT)).truncate());
+    child.add(
+        egui::Label::new(
+            egui::RichText::new(&card.name)
+                .size(13.5)
+                .color(theme::text()),
+        )
+        .truncate(),
+    );
     let kind = match card.kind {
         TitleKind::Movie => "Film",
         TitleKind::Series => "Series",
@@ -137,7 +144,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         egui::Align2::LEFT_TOP,
         line,
         FontId::proportional(12.0),
-        MUTED,
+        theme::muted(),
     );
     if let Some(rating) = card.rating {
         ui.painter().text(
@@ -145,7 +152,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
             egui::Align2::RIGHT_TOP,
             format!("★ {}.{}", rating / 10, rating % 10),
             FontId::proportional(12.0),
-            super::theme::WARN,
+            super::theme::warn(),
         );
     }
     info_card(ui, row, card, image, response.hovered());
@@ -192,8 +199,8 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
         .interactable(false)
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .fill(theme::surface())
+                .stroke(egui::Stroke::new(1.0, theme::border()))
                 .corner_radius(10)
                 .inner_margin(12)
                 .show(ui, |ui| {
@@ -202,7 +209,7 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
                         egui::RichText::new(&card.name)
                             .size(15.0)
                             .strong()
-                            .color(TEXT),
+                            .color(theme::text()),
                     );
                     let mut line = Vec::new();
                     if let Some(year) = card.year {
@@ -221,12 +228,12 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
                     ui.label(
                         egui::RichText::new(line.join("  ·  "))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                     ui.add_space(6.0);
                     let mut job = egui::text::LayoutJob::single_section(
                         card.overview.trim().to_owned(),
-                        egui::TextFormat::simple(FontId::proportional(12.5), theme::TEXT_SOFT),
+                        egui::TextFormat::simple(FontId::proportional(12.5), theme::text_soft()),
                     );
                     job.wrap = egui::text::TextWrapping {
                         max_rows: 6,

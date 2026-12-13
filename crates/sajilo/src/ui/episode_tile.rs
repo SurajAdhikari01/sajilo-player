@@ -5,7 +5,7 @@
 use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT, TEXT_SOFT};
+use super::theme::{self, ACCENT, MARGIN};
 
 /// Narrowest a tile gets before the grid drops a column.
 const MIN_WIDTH: f32 = 290.0;
@@ -104,7 +104,7 @@ pub fn list<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T, f32))
                     pos2(line.left() + MARGIN, line.center().y),
                     pos2(line.right() - MARGIN, line.center().y),
                 ],
-                Stroke::new(1.0, theme::BORDER.gamma_multiply(0.6)),
+                Stroke::new(1.0, theme::border().gamma_multiply(0.6)),
             );
         }
     }
@@ -131,10 +131,10 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         painter.rect_filled(
             rect,
             8,
-            theme::SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, hover),
+            theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
         );
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 8, theme::SURFACE.gamma_multiply(hover));
+        painter.rect_filled(rect, 8, theme::surface().gamma_multiply(hover));
     }
 
     let num_x = rect.left() + 20.0;
@@ -147,7 +147,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
             if tile.up_next || tile.playing {
                 ACCENT
             } else {
-                MUTED
+                theme::muted()
             },
         );
     }
@@ -232,7 +232,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     let meta_color = if tile.up_next || tile.playing {
         ACCENT
     } else {
-        MUTED
+        theme::muted()
     };
     let meta_galley = painter.layout_no_wrap(meta_str, FontId::monospace(12.0), meta_color);
     let meta_w = meta_galley.size().x;
@@ -247,13 +247,13 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     let mut title_job = egui::text::LayoutJob::simple(
         tile.name.clone(),
         FontId::proportional(15.0),
-        TEXT,
+        theme::text(),
         title_max_w,
     );
     title_job.wrap.max_rows = 1;
     let title_galley = painter.layout_job(title_job);
     let title_w = title_galley.size().x;
-    painter.galley(pos2(text_left, title_y), title_galley, TEXT);
+    painter.galley(pos2(text_left, title_y), title_galley, theme::text());
 
     let row_tag = if tile.playing {
         Some("PLAYING")
@@ -280,7 +280,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
             overview,
             pos2(text_left, title_y + 26.0),
             text_width.min(680.0),
-            MUTED,
+            theme::muted(),
         );
     }
 
@@ -449,21 +449,25 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         job.append(
             &format!("{n}.  "),
             0.0,
-            egui::TextFormat::simple(FontId::proportional(15.5), MUTED),
+            egui::TextFormat::simple(FontId::proportional(15.5), theme::muted()),
         );
     }
     job.append(
         &tile.name,
         0.0,
-        egui::TextFormat::simple(FontId::proportional(15.5), TEXT),
+        egui::TextFormat::simple(FontId::proportional(15.5), theme::text()),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let top = thumb.bottom() + 12.0;
-    painter.galley(pos2(rect.left(), top), painter.layout_job(job), TEXT);
+    painter.galley(
+        pos2(rect.left(), top),
+        painter.layout_job(job),
+        theme::text(),
+    );
 
     // Details, then the state in its colour.
     let mut job = egui::text::LayoutJob::default();
-    let muted = egui::TextFormat::simple(FontId::proportional(12.5), MUTED);
+    let muted = egui::TextFormat::simple(FontId::proportional(12.5), theme::muted());
     job.append(&tile.details.join("  ·  "), 0.0, muted.clone());
     if let Some((text, color)) = &tile.state {
         if !tile.details.is_empty() {
@@ -479,7 +483,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     painter.galley(
         pos2(rect.left(), top + 24.0),
         painter.layout_job(job),
-        MUTED,
+        theme::muted(),
     );
 
     if let Some(overview) = tile.overview.filter(|o| !o.is_empty()) {
@@ -489,7 +493,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
             overview,
             pos2(rect.left(), top + 46.0),
             width,
-            TEXT_SOFT.gamma_multiply(0.85),
+            theme::text_soft().gamma_multiply(0.85),
         );
     }
 
@@ -530,11 +534,19 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
 
 fn draw_hidden_thumb_overlay(painter: &egui::Painter, thumb: Rect) {
     let text = "Hidden until you watch";
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.5), TEXT_SOFT);
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(11.5),
+        theme::text_soft(),
+    );
     let pad = vec2(14.0, 8.0);
     let pill = Rect::from_center_size(thumb.center(), galley.size() + pad);
     painter.rect_filled(pill, 99, Color32::from_black_alpha(190));
-    painter.galley(pill.center() - galley.size() / 2.0, galley, TEXT_SOFT);
+    painter.galley(
+        pill.center() - galley.size() / 2.0,
+        galley,
+        theme::text_soft(),
+    );
 }
 
 fn draw_synopsis(
@@ -563,7 +575,11 @@ fn draw_synopsis(
     } else {
         let label_rect = Rect::from_min_size(pos, vec2(width.min(200.0), 22.0));
         let resp = ui.interact(label_rect, reveal_id, Sense::click());
-        let text_color = if resp.hovered() { TEXT } else { MUTED };
+        let text_color = if resp.hovered() {
+            theme::text()
+        } else {
+            theme::muted()
+        };
         ui.painter().text(
             pos,
             egui::Align2::LEFT_TOP,
@@ -593,7 +609,7 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let fill = if on {
-        GOOD.gamma_multiply(0.15f32.mul_add(hover, 0.85))
+        theme::good().gamma_multiply(0.15f32.mul_add(hover, 0.85))
     } else {
         Color32::BLACK.gamma_multiply(0.15f32.mul_add(hover, 0.55))
     };
@@ -602,7 +618,7 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
     let color = if on {
         Color32::WHITE
     } else {
-        TEXT.gamma_multiply(0.3f32.mul_add(hover, 0.7))
+        theme::text().gamma_multiply(0.3f32.mul_add(hover, 0.7))
     };
     ui.painter().text(
         rect.center(),

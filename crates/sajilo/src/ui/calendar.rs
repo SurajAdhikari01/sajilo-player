@@ -8,7 +8,7 @@ use torrent::controller::{Snapshot, UpcomingView};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE, TEXT, TEXT_SOFT};
+use super::theme::{self, ACCENT, MARGIN};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum CalendarMode {
@@ -110,13 +110,18 @@ fn header_bar(ui: &mut Ui, today: i64, mode: &mut CalendarMode, offset: &mut i64
                 format!("{} {y}", month_name(m))
             }
         };
-        ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(15.0)
+                .strong()
+                .color(theme::text()),
+        );
     });
 }
 
 fn empty_state(ui: &mut Ui) {
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(theme::surface())
         .corner_radius(12.0)
         .inner_margin(24.0)
         .show(ui, |ui| {
@@ -124,13 +129,13 @@ fn empty_state(ui: &mut Ui) {
                 RichText::new("No upcoming episodes yet")
                     .size(16.0)
                     .strong()
-                    .color(TEXT),
+                    .color(theme::text()),
             );
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Follow a series to see its airing schedule here.")
                     .size(13.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         });
 }
@@ -164,7 +169,11 @@ fn week_grid(
                 ui.set_width(width - DATE_WIDTH - 18.0);
                 if items.is_empty() {
                     ui.add_space(14.0);
-                    ui.label(RichText::new("Nothing airs").size(12.5).color(MUTED));
+                    ui.label(
+                        RichText::new("Nothing airs")
+                            .size(12.5)
+                            .color(theme::muted()),
+                    );
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
@@ -204,14 +213,14 @@ fn date_badge(ui: &mut Ui, day: i64, today: i64) {
         egui::Align2::LEFT_TOP,
         if is_today { "TODAY" } else { weekday },
         egui::FontId::proportional(11.5),
-        if is_today { ACCENT } else { MUTED },
+        if is_today { ACCENT } else { theme::muted() },
     );
     let color = if is_today {
         ACCENT
     } else if day < today {
-        TEXT_SOFT
+        theme::text_soft()
     } else {
-        TEXT
+        theme::text()
     };
     painter.text(
         egui::pos2(rect.left(), rect.top() + 16.0),
@@ -231,12 +240,12 @@ fn status_of(ep: &UpcomingView) -> (Color32, String) {
             .map_or_else(|| word.to_owned(), |t| format!("{word} · {t}"))
     };
     if ep.have {
-        (GOOD, "In your library".to_owned())
+        (theme::good(), "In your library".to_owned())
     } else if ep.aired {
         (ACCENT, at("Out now"))
     } else {
         (
-            MUTED,
+            theme::muted(),
             ep.time
                 .as_ref()
                 .map_or_else(|| "Airs this day".to_owned(), |t| format!("Airs at {t}")),
@@ -262,7 +271,7 @@ fn episode_card(ui: &mut Ui, ep: &UpcomingView) -> egui::Response {
     ui.painter().rect_filled(
         rect,
         10.0,
-        SURFACE.lerp_to_gamma(theme::SURFACE_HIGHEST, hover),
+        theme::surface().lerp_to_gamma(theme::surface_highest(), hover),
     );
     let poster = egui::Rect::from_min_size(rect.min, vec2(CARD.y * 2.0 / 3.0, CARD.y));
     if let Some(url) = &ep.poster_url {
@@ -278,7 +287,10 @@ fn episode_card(ui: &mut Ui, ep: &UpcomingView) -> egui::Response {
         |name| format!("{}  ·  {name}", ep.label),
     );
     let mut y = rect.top() + 10.0;
-    for (text, size, tint) in [(ep.title.clone(), 14.0, TEXT), (line, 12.0, MUTED)] {
+    for (text, size, tint) in [
+        (ep.title.clone(), 14.0, theme::text()),
+        (line, 12.0, theme::muted()),
+    ] {
         let galley = ui.fonts_mut(|f| {
             let mut job = egui::text::LayoutJob::single_section(
                 text,
@@ -337,7 +349,7 @@ fn month_grid(
             egui::Align2::LEFT_CENTER,
             if short { &name[..1] } else { name },
             egui::FontId::proportional(12.0),
-            MUTED,
+            theme::muted(),
         );
     }
     ui.add_space(6.0);
@@ -383,7 +395,7 @@ fn day_cell(
     } else {
         egui::Stroke::new(1.0, Color32::from_white_alpha(12))
     };
-    ui.painter().rect_filled(rect, 10.0, SURFACE);
+    ui.painter().rect_filled(rect, 10.0, theme::surface());
     ui.painter()
         .rect_stroke(rect, 10.0, stroke, egui::StrokeKind::Inside);
     let pad = if rect.width() < 80.0 { 5.0 } else { 8.0 };
@@ -399,9 +411,9 @@ fn day_cell(
     let color = if is_today {
         ACCENT
     } else if day < today {
-        MUTED
+        theme::muted()
     } else {
-        TEXT_SOFT
+        theme::text_soft()
     };
     cell.label(
         RichText::new(date.to_string())
@@ -434,7 +446,7 @@ fn day_cell(
                             .map_or_else(|| ep.title.clone(), |t| format!("{t}  {}", ep.title)),
                     )
                     .size(11.5)
-                    .color(TEXT),
+                    .color(theme::text()),
                 )
                 .truncate()
                 .fill(chip_color.gamma_multiply(0.18))
@@ -465,7 +477,7 @@ fn day_cell(
         cell.label(
             RichText::new(format!("+{} more", hidden.len()))
                 .size(11.5)
-                .color(MUTED),
+                .color(theme::muted()),
         )
         .on_hover_text(names.join("\n"));
     }

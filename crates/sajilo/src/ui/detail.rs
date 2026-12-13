@@ -14,7 +14,7 @@ use super::Action;
 use super::episode_tile;
 use super::icons::{self, Icon};
 use super::stream_picker;
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, TEXT};
+use super::theme::{self, ACCENT, MARGIN};
 
 pub fn show(
     ui: &mut Ui,
@@ -56,7 +56,7 @@ pub fn show(
                     "This title isn't rated for kids, so it can't be played on a Kids profile.",
                 ))
                 .size(14.0)
-                .color(theme::WARN),
+                .color(theme::warn()),
             );
         });
         return;
@@ -67,7 +67,7 @@ pub fn show(
             ui.label(
                 RichText::new(format!("Couldn't load all details: {error}"))
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         });
     }
@@ -102,7 +102,7 @@ pub fn show(
                             .and_then(torrent::library::parse_episode_key)
                             .map(|(s, e)| format!("Where to watch S{s} · E{e}"))
                             .unwrap_or_default();
-                        ui.label(RichText::new(name).size(22.0).strong().color(TEXT));
+                        ui.label(RichText::new(name).size(22.0).strong().color(theme::text()));
                         ui.add_space(10.0);
                     }
                     picker(ui, snap, title, selected.as_deref(), actions);
@@ -359,7 +359,7 @@ fn up_next(
         } else {
             format!("{note} · {source}")
         };
-        ui.label(RichText::new(text).size(13.0).color(MUTED));
+        ui.label(RichText::new(text).size(13.0).color(theme::muted()));
     });
     ui.add_space(14.0);
 }
@@ -417,7 +417,7 @@ fn picker(
 ) {
     let Some(key) = selected else {
         ui.add_space(12.0);
-        ui.label(RichText::new("Pick an episode to see where to watch it.").color(MUTED));
+        ui.label(RichText::new("Pick an episode to see where to watch it.").color(theme::muted()));
         return;
     };
     let request = StreamRequest {
@@ -489,7 +489,12 @@ fn header(
         pos2(rect.right() - MARGIN, rect.bottom()),
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
-    child.label(RichText::new(&title.name).size(30.0).strong().color(TEXT));
+    child.label(
+        RichText::new(&title.name)
+            .size(30.0)
+            .strong()
+            .color(theme::text()),
+    );
     let mut line = Vec::new();
     if let Some(year) = meta.year {
         line.push(year.to_string());
@@ -502,12 +507,16 @@ fn header(
         line.push(format!("★ {rating:.1}"));
     }
     child.horizontal(|ui| {
-        ui.label(RichText::new(line.join("  ·  ")).size(14.0).color(MUTED));
+        ui.label(
+            RichText::new(line.join("  ·  "))
+                .size(14.0)
+                .color(theme::muted()),
+        );
         if in_library {
             ui.label(
                 RichText::new(icons::with_label(Icon::Check, "In your library"))
                     .size(13.0)
-                    .color(GOOD),
+                    .color(theme::good()),
             );
         }
         if loading {
@@ -615,7 +624,7 @@ fn header(
             &mut child,
             &meta.overview,
             14.0,
-            TEXT.gamma_multiply(0.85),
+            theme::text().gamma_multiply(0.85),
             3,
         );
     }
@@ -676,12 +685,19 @@ fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: &mut Vec<Ac
         ui.set_min_width(440.0);
         ui.set_max_width(520.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Fix match").size(18.0).strong().color(TEXT));
+            ui.label(
+                RichText::new("Fix match")
+                    .size(18.0)
+                    .strong()
+                    .color(theme::text()),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(icons::icon(Icon::X)).size(14.0).color(MUTED),
+                            RichText::new(icons::icon(Icon::X))
+                                .size(14.0)
+                                .color(theme::muted()),
                         )
                         .frame(false),
                     )
@@ -695,7 +711,7 @@ fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: &mut Vec<Ac
         ui.label(
             RichText::new(format!("Choose the TMDB entry for \"{}\".", title.name))
                 .size(13.0)
-                .color(MUTED),
+                .color(theme::muted()),
         );
         ui.add_space(10.0);
 
@@ -725,13 +741,17 @@ fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: &mut Vec<Ac
         if snap.title_search.loading && matches.is_empty() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Searching TMDB…").size(13.0).color(MUTED));
+                ui.label(
+                    RichText::new("Searching TMDB…")
+                        .size(13.0)
+                        .color(theme::muted()),
+                );
             });
         } else if matches.is_empty() {
             ui.label(
                 RichText::new("No TMDB matches yet. Try another search.")
                     .size(13.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         } else {
             egui::ScrollArea::vertical()
@@ -770,7 +790,7 @@ fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Res
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 8, theme::SURFACE_HIGHEST);
+        ui.painter().rect_filled(rect, 8, theme::surface_highest());
     }
     let poster_rect = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(38.0, 56.0));
     if let Some(url) = card.poster.as_deref().and_then(crate::artwork::uri) {
@@ -779,7 +799,7 @@ fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Res
             .paint_at(ui, poster_rect);
     } else {
         ui.painter()
-            .rect_filled(poster_rect, 4, theme::SURFACE_HIGHEST);
+            .rect_filled(poster_rect, 4, theme::surface_highest());
     }
     let text_left = poster_rect.right() + 12.0;
     ui.painter().text(
@@ -787,7 +807,7 @@ fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Res
         egui::Align2::LEFT_CENTER,
         &card.name,
         FontId::proportional(14.0),
-        TEXT,
+        theme::text(),
     );
     let kind = match card.kind {
         TitleKind::Movie => "Film",
@@ -801,7 +821,7 @@ fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Res
         egui::Align2::LEFT_CENTER,
         sub,
         FontId::proportional(12.0),
-        MUTED,
+        theme::muted(),
     );
     response
 }
@@ -866,7 +886,7 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
             if let Some(url) = &member.profile_url {
                 theme::paint_cover(ui, url, img_rect, 2.0 / 3.0, 10);
             } else {
-                ui.painter().rect_filled(img_rect, 12, theme::SURFACE);
+                ui.painter().rect_filled(img_rect, 12, theme::surface());
                 let initials: String = member
                     .name
                     .split_whitespace()
@@ -878,7 +898,7 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
                     egui::Align2::CENTER_CENTER,
                     initials,
                     FontId::proportional(24.0),
-                    MUTED,
+                    theme::muted(),
                 );
             }
             if response.hovered() {
@@ -894,7 +914,7 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
                 egui::Align2::LEFT_TOP,
                 &member.name,
                 FontId::proportional(13.0),
-                TEXT,
+                theme::text(),
             );
             if !member.role.is_empty() {
                 ui.painter().text(
@@ -902,7 +922,7 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
                     egui::Align2::LEFT_TOP,
                     &member.role,
                     FontId::proportional(11.5),
-                    MUTED,
+                    theme::muted(),
                 );
             }
             if response.clicked() {
@@ -984,7 +1004,7 @@ fn episodes(
                     RichText::new(
                         "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
                     )
-                    .color(MUTED),
+                    .color(theme::muted()),
                 );
             });
         }
@@ -1078,7 +1098,7 @@ fn episodes(
             Some(v) if v.deleted => None,
             Some(v) => Some(match downloaded(snap, v) {
                 Some(f) if f < 0.999 => (format!("Downloading {:.0}%", f * 100.0), ACCENT),
-                _ => ("Downloaded".to_owned(), GOOD),
+                _ => ("Downloaded".to_owned(), theme::good()),
             }),
             None => None,
         };
@@ -1257,7 +1277,7 @@ fn download_buttons(
                 theme::format_bytes(needed),
                 theme::format_bytes(snap.free_space.unwrap_or(0)),
             ))
-            .color(MUTED),
+            .color(theme::muted()),
         );
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -1363,7 +1383,7 @@ fn extras_row(
     }
     let copied: Option<f64> = ui.data(|d| d.get_temp(egui::Id::NULL.with("share-copied")));
     if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {
-        ui.label(RichText::new("Link copied").size(12.5).color(GOOD));
+        ui.label(RichText::new("Link copied").size(12.5).color(theme::good()));
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
     }

@@ -942,6 +942,8 @@ pub struct UpcomingView {
     pub when: String,
     /// The viewer's clock time it airs at (`9:00 PM`), when known.
     pub time: Option<String>,
+    /// When it airs, seconds since 1970, when the exact time is known.
+    pub airstamp: Option<i64>,
     /// Aired already.
     pub aired: bool,
     /// Downloaded, or on its way.

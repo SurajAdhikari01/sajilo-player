@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, Response, RichText, Sense, Ui, pos2, vec2,
 };
 
-use super::theme::{self, ACCENT, MUTED};
+use super::theme::{self, ACCENT};
 
 pub const CARD_WIDTH: f32 = 320.0;
 pub const CARD_IMAGE_HEIGHT: f32 = CARD_WIDTH * 9.0 / 16.0;
@@ -124,7 +124,14 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
                 FontId::proportional(10.0),
                 Color32::WHITE,
             );
-            ui.add(Label::new(RichText::new(card.subtitle).size(13.5).color(MUTED)).truncate());
+            ui.add(
+                Label::new(
+                    RichText::new(card.subtitle)
+                        .size(13.5)
+                        .color(theme::muted()),
+                )
+                .truncate(),
+            );
         });
     }
     (

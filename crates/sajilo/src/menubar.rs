@@ -19,6 +19,7 @@ pub enum MenuCommand {
     Downloads,
     Search,
     FullScreen,
+    Appearance,
     PlayPause,
     NextEpisode,
     Back10,
@@ -29,7 +30,7 @@ pub enum MenuCommand {
 }
 
 /// Every command with the id its menu item carries.
-const IDS: [(&str, MenuCommand); 18] = [
+const IDS: [(&str, MenuCommand); 19] = [
     ("settings", MenuCommand::Settings),
     ("check-updates", MenuCommand::CheckUpdates),
     ("add-media", MenuCommand::AddMedia),
@@ -41,6 +42,7 @@ const IDS: [(&str, MenuCommand); 18] = [
     ("downloads", MenuCommand::Downloads),
     ("search", MenuCommand::Search),
     ("full-screen", MenuCommand::FullScreen),
+    ("appearance", MenuCommand::Appearance),
     ("play-pause", MenuCommand::PlayPause),
     ("next-episode", MenuCommand::NextEpisode),
     ("back-10", MenuCommand::Back10),
@@ -167,6 +169,7 @@ mod mac {
                 &sep(),
                 &item("Search", MenuCommand::Search, Some(cmd(Code::KeyK))),
                 &sep(),
+                &item("Switch Light/Dark", MenuCommand::Appearance, None),
                 &item(
                     "Enter Full Screen",
                     MenuCommand::FullScreen,

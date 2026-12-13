@@ -15,7 +15,7 @@ use torrent::planner::QualityProfile;
 use torrent::torznab_server::ServerSettings;
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MARGIN, MUTED, SURFACE};
+use super::theme::{self, ACCENT, MARGIN};
 
 /// Widest the settings column grows, so rows stay easy to scan on big screens.
 const MAX_WIDTH: f32 = 920.0;
@@ -94,17 +94,17 @@ fn search_field(ui: &mut Ui, query: &mut String) {
     }
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(theme::surface())
         .stroke(egui::Stroke::new(
             1.0,
-            if focused { ACCENT } else { theme::BORDER },
+            if focused { ACCENT } else { theme::border() },
         ))
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(14, 6))
         .show(ui, |ui| {
             ui.set_height(28.0);
             ui.horizontal_centered(|ui| {
-                ui.label(icons::sized(Icon::Search, 15.0).color(MUTED));
+                ui.label(icons::sized(Icon::Search, 15.0).color(theme::muted()));
                 let response = ui.add(
                     TextEdit::singleline(query)
                         .id(id)
@@ -120,7 +120,7 @@ fn search_field(ui: &mut Ui, query: &mut String) {
                 if !query.is_empty()
                     && ui
                         .add(
-                            egui::Button::new(icons::sized(Icon::X, 14.0).color(MUTED))
+                            egui::Button::new(icons::sized(Icon::X, 14.0).color(theme::muted()))
                                 .frame(false),
                         )
                         .on_hover_text("Clear")
@@ -168,7 +168,7 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             ui.label(
                 RichText::new("Changes are saved automatically")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         });
     });
@@ -207,7 +207,7 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
     let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
     if header.hovered() {
-        painter.rect_filled(row.expand2(egui::vec2(6.0, 0.0)), 8, SURFACE);
+        painter.rect_filled(row.expand2(egui::vec2(6.0, 0.0)), 8, theme::surface());
     }
     let mid = row.center().y;
     painter.text(
@@ -219,27 +219,27 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             Icon::ChevronRight
         }),
         FontId::proportional(15.0),
-        MUTED,
+        theme::muted(),
     );
     let title = painter.text(
         egui::pos2(row.left() + 24.0, mid),
         egui::Align2::LEFT_CENTER,
         "Advanced",
         FontId::proportional(15.0),
-        theme::TEXT,
+        theme::text(),
     );
     if !open {
         let room = (row.right() - title.right() - 12.0).max(0.0);
         let mut job = egui::text::LayoutJob::single_section(
             summary,
-            egui::TextFormat::simple(FontId::proportional(12.5), MUTED),
+            egui::TextFormat::simple(FontId::proportional(12.5), theme::muted()),
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let galley = painter.layout_job(job);
         painter.galley(
             egui::pos2(title.right() + 12.0, mid - galley.size().y / 2.0),
             galley,
-            MUTED,
+            theme::muted(),
         );
     }
     if header.clicked() {
@@ -266,7 +266,7 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
         ui.label(
             RichText::new(format!("No setting matches “{}”.", query.trim()))
                 .size(14.0)
-                .color(theme::TEXT),
+                .color(theme::text()),
         );
         if let Some(title) = index::did_you_mean(query) {
             ui.add_space(6.0);
@@ -288,7 +288,7 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
                 }
                 if entry.advanced {
                     ui.add_space(10.0);
-                    chip(ui, "Advanced", MUTED);
+                    chip(ui, "Advanced", theme::muted());
                 }
                 match entry.place {
                     Place::Settings => draw(ui, entry.id, page),
@@ -296,7 +296,7 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
                         ui.label(
                             RichText::new(format!("In the player: {path}"))
                                 .size(12.5)
-                                .color(MUTED),
+                                .color(theme::muted()),
                         );
                     }),
                 }
@@ -308,9 +308,9 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
 /// A card holding rows, with no heading.
 fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(theme::SIDEBAR_BG)
+        .fill(theme::sidebar_bg())
         .corner_radius(12)
-        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(20, 6))
         .show(ui, |ui| {
             ui.set_width(width - 40.0);
@@ -356,10 +356,10 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             let (title, description) =
                 index::entry(id).map_or(("", ""), |e| (e.title, e.description));
             stacked_row(ui, title, description, |ui| {
-                ui.label(RichText::new("Subtitles").size(13.0).color(MUTED));
+                ui.label(RichText::new("Subtitles").size(13.0).color(theme::muted()));
                 field(ui, &mut draft.subtitle_languages, "en,eng", false);
                 ui.add_space(12.0);
-                ui.label(RichText::new("Audio").size(13.0).color(MUTED));
+                ui.label(RichText::new("Audio").size(13.0).color(theme::muted()));
                 field(ui, &mut draft.audio_languages, "original", false);
             });
         }
@@ -526,7 +526,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             ui.label(
                 RichText::new(crate::logging::short_path(&draft.download_dir))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             )
             .on_hover_text(draft.download_dir.display().to_string());
         }),
@@ -579,7 +579,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                             "Nothing showed up? Allow Sajilo in System Settings → Notifications.",
                         )
                         .size(12.0)
-                        .color(MUTED),
+                        .color(theme::muted()),
                     );
                 });
             }
@@ -726,7 +726,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     ui.label(
         RichText::new("To give one title its own look, open the subtitle menu while it plays and tick “Only for this title”.")
             .size(12.0)
-            .color(MUTED),
+            .color(theme::muted()),
     );
 }
 
@@ -787,7 +787,7 @@ fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.label(
         RichText::new("Separate Continue Watching, Watchlist, and watched history while sharing downloads and sources.")
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
     );
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
@@ -863,7 +863,7 @@ fn blocklist(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                  right-click a stream in the picker to block it yourself.",
             )
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
         );
         ui.add_space(14.0);
         return;
@@ -907,7 +907,7 @@ fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 "Search uses the indexers you add here: Torznab APIs (Jackett, Prowlarr or a tracker's own) and torrent RSS feeds that projects publish. Sajilo doesn't include any.",
             )
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
         )
         .wrap(),
     );
@@ -918,7 +918,7 @@ fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
     for (index, indexer) in list.iter_mut().enumerate() {
         let id = ui.scope_id().with(("indexer", index));
         egui::Frame::new()
-            .fill(Color32::from_white_alpha(5))
+            .fill(theme::wash(5))
             .corner_radius(12)
             .inner_margin(14)
             .show(ui, |ui| {
@@ -997,9 +997,9 @@ fn templates(ui: &mut Ui, list: &mut Vec<Indexer>) {
     });
     if let Some((text, ok)) = &message {
         ui.label(RichText::new(text.as_str()).size(12.5).color(if *ok {
-            MUTED
+            theme::muted()
         } else {
-            theme::ERROR
+            theme::error()
         }));
     }
     ui.data_mut(|d| match message {
@@ -1082,7 +1082,7 @@ fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
                         ("Published", &mut fields.published),
                     ];
                     for (index, (label, value)) in rows.into_iter().enumerate() {
-                        ui.label(RichText::new(label).size(12.5).color(MUTED));
+                        ui.label(RichText::new(label).size(12.5).color(theme::muted()));
                         sized_field(ui, value, "not given", false, 180.0);
                         if index % 2 == 1 {
                             ui.end_row();
@@ -1124,7 +1124,7 @@ fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
         ui.label(
             RichText::new(icons::with_label(Icon::TriangleAlert, &problem))
                 .size(12.0)
-                .color(theme::WARN),
+                .color(theme::warn()),
         );
     }
 }
@@ -1148,14 +1148,14 @@ fn category_name(id: u32) -> String {
 }
 
 fn hint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::muted())).wrap());
 }
 
 fn labelled(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.add_sized(
             vec2(100.0, 20.0),
-            egui::Label::new(RichText::new(label).size(12.5).color(MUTED)),
+            egui::Label::new(RichText::new(label).size(12.5).color(theme::muted())),
         );
         add(ui);
     });
@@ -1207,7 +1207,7 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
                 "Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust, or open a link a friend shared.",
             )
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
         )
         .wrap(),
     );
@@ -1252,14 +1252,14 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
             ui.label(
                 RichText::new("Loading the manifest…")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         });
     } else if let Some((ok, message)) = &view.message {
         let (icon, color) = if *ok {
-            (Icon::Check, GOOD)
+            (Icon::Check, theme::good())
         } else {
-            (Icon::TriangleAlert, theme::ERROR)
+            (Icon::TriangleAlert, theme::error())
         };
         ui.label(
             RichText::new(icons::with_label(icon, message))
@@ -1275,7 +1275,7 @@ fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) {
     ui.add_space(10.0);
     for addon in &view.installed {
         egui::Frame::new()
-            .fill(Color32::from_white_alpha(5))
+            .fill(theme::wash(5))
             .corner_radius(12)
             .inner_margin(14)
             .show(ui, |ui| {
@@ -1300,7 +1300,7 @@ pub(super) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions: &mut V
         RichText::new("Coming from Stremio? Bring your addons and library.")
             .size(14.5)
             .strong()
-            .color(theme::TEXT),
+            .color(theme::text()),
     );
     ui.add_space(2.0);
     hint(
@@ -1353,11 +1353,11 @@ pub(super) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions: &mut V
 
     if let Some(summary) = &snap.stremio_import.summary {
         ui.add_space(6.0);
-        ui.label(RichText::new(summary).size(12.5).color(GOOD));
+        ui.label(RichText::new(summary).size(12.5).color(theme::good()));
     }
     if let Some(err) = file_err.as_ref().or(snap.stremio_import.error.as_ref()) {
         ui.add_space(6.0);
-        ui.label(RichText::new(err).size(12.5).color(theme::ERROR));
+        ui.label(RichText::new(err).size(12.5).color(theme::error()));
     }
 
     ui.data_mut(|d| {
@@ -1373,9 +1373,9 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&addon.name).size(15.0).strong());
-                ui.label(RichText::new(format!("v{}", addon.version)).size(12.0).color(MUTED));
+                ui.label(RichText::new(format!("v{}", addon.version)).size(12.0).color(theme::muted()));
             });
-            ui.label(RichText::new(&addon.host).size(11.5).color(MUTED))
+            ui.label(RichText::new(&addon.host).size(11.5).color(theme::muted()))
                 .on_hover_text("The full URL is kept private: it can hold the add-on's settings.");
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1418,7 +1418,7 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
             egui::Label::new(
                 RichText::new(addon.description.trim())
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             )
             .wrap(),
         );
@@ -1429,19 +1429,19 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
             chip(ui, resource, ACCENT);
         }
         for kind in &addon.types {
-            chip(ui, kind, MUTED);
+            chip(ui, kind, theme::muted());
         }
         if addon.catalogs > 0 {
-            chip(ui, &format!("{} catalogs", addon.catalogs), MUTED);
+            chip(ui, &format!("{} catalogs", addon.catalogs), theme::muted());
         }
         if addon.p2p {
-            chip(ui, "torrent streams", MUTED);
+            chip(ui, "torrent streams", theme::muted());
         }
         if addon.adult {
-            chip(ui, "adult", theme::ERROR);
+            chip(ui, "adult", theme::error());
         }
         if addon.allow_local {
-            chip(ui, "local network", MUTED);
+            chip(ui, "local network", theme::muted());
         }
     });
     if addon.configuration_required {
@@ -1451,13 +1451,13 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
                 "Needs configuring first: use Configure, then install the URL it gives you.",
             ))
             .size(12.0)
-            .color(theme::WARN),
+            .color(theme::warn()),
         );
     }
     if busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Working…").size(12.5).color(MUTED));
+            ui.label(RichText::new("Working…").size(12.5).color(theme::muted()));
         });
     } else {
         match &addon.test {
@@ -1465,14 +1465,14 @@ fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &mut Vec<Acti
                 ui.label(
                     RichText::new(icons::with_label(Icon::Check, what))
                         .size(12.5)
-                        .color(GOOD),
+                        .color(theme::good()),
                 );
             }
             Some(Err(why)) => {
                 ui.label(
                     RichText::new(icons::with_label(Icon::TriangleAlert, why))
                         .size(12.5)
-                        .color(theme::ERROR),
+                        .color(theme::error()),
                 );
             }
             None => {}
@@ -1503,10 +1503,10 @@ fn indexer_card(
     let state = test.lock().map(|s| s.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
         let (dot, tip) = match &state {
-            TestState::Untested => (Color32::from_white_alpha(50), "Not tested yet".to_owned()),
-            TestState::Testing => (theme::TEXT, "Testing…".to_owned()),
-            TestState::Passed(what) => (GOOD, what.clone()),
-            TestState::Failed(why) => (theme::ERROR, why.clone()),
+            TestState::Untested => (theme::wash(50), "Not tested yet".to_owned()),
+            TestState::Testing => (theme::text(), "Testing…".to_owned()),
+            TestState::Passed(what) => (theme::good(), what.clone()),
+            TestState::Failed(why) => (theme::error(), why.clone()),
         };
         let (rect, response) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.5, dot);
@@ -1541,7 +1541,11 @@ fn indexer_card(
             }
             ui.add_space(6.0);
             theme::switch(ui, &mut indexer.enabled);
-            ui.label(RichText::new("Use in search").size(12.5).color(MUTED));
+            ui.label(
+                RichText::new("Use in search")
+                    .size(12.5)
+                    .color(theme::muted()),
+            );
             ui.add_space(10.0);
             let testing = matches!(state, TestState::Testing);
             if theme::Btn::new(
@@ -1557,11 +1561,11 @@ fn indexer_card(
         });
     });
     if let Some((text, ok)) = ui.data(|d| d.get_temp::<(String, bool)>(id.with("saved"))) {
-        ui.label(
-            RichText::new(text)
-                .size(12.5)
-                .color(if ok { MUTED } else { theme::ERROR }),
-        );
+        ui.label(RichText::new(text).size(12.5).color(if ok {
+            theme::muted()
+        } else {
+            theme::error()
+        }));
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -1610,7 +1614,7 @@ fn indexer_card(
         ui.label(
             RichText::new(format!("Requests go to {}", indexer.endpoint()))
                 .size(11.5)
-                .color(MUTED),
+                .color(theme::muted()),
         );
     }
     let url = indexer.url.trim();
@@ -1618,14 +1622,14 @@ fn indexer_card(
         ui.label(
             RichText::new("The URL should start with http:// or https://")
                 .size(12.0)
-                .color(theme::ERROR),
+                .color(theme::error()),
         );
     }
     match &state {
         TestState::Testing => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Testing…").size(12.5).color(MUTED));
+                ui.label(RichText::new("Testing…").size(12.5).color(theme::muted()));
             });
         }
         TestState::Passed(what) => {
@@ -1635,14 +1639,14 @@ fn indexer_card(
                     &format!("Connected: {what}"),
                 ))
                 .size(12.5)
-                .color(GOOD),
+                .color(theme::good()),
             );
         }
         TestState::Failed(why) => {
             ui.label(
                 RichText::new(icons::with_label(Icon::TriangleAlert, why))
                     .size(12.5)
-                    .color(theme::ERROR),
+                    .color(theme::error()),
             );
         }
         TestState::Untested => {}
@@ -1765,20 +1769,20 @@ fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &ServerStatus) {
                     &format!("Couldn't start: {why}"),
                 ))
                 .size(12.5)
-                .color(theme::ERROR),
+                .color(theme::error()),
             );
         }
         (Some(url), None) => {
             ui.label(
                 RichText::new(icons::with_label(Icon::Check, &format!("Serving at {url}")))
                     .size(12.5)
-                    .color(GOOD),
+                    .color(theme::good()),
             );
         }
         (None, None) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Starting…").size(12.5).color(MUTED));
+                ui.label(RichText::new("Starting…").size(12.5).color(theme::muted()));
             });
         }
     }
@@ -1857,7 +1861,7 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
             ui.label(
                 RichText::new("Adds every torrent indexer set up in Prowlarr, each with its own switch below. The API key is in Prowlarr under Settings → General.")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1889,7 +1893,7 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 ImportState::Working => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Asking Prowlarr…").size(12.5).color(MUTED));
+                        ui.label(RichText::new("Asking Prowlarr…").size(12.5).color(theme::muted()));
                     });
                 }
                 ImportState::Imported { added, total } => {
@@ -1900,10 +1904,10 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                     } else {
                         format!("Added {added} of {total} indexers from Prowlarr.")
                     };
-                    ui.label(RichText::new(text).size(12.5).color(GOOD));
+                    ui.label(RichText::new(text).size(12.5).color(theme::good()));
                 }
                 ImportState::Failed(why) => {
-                    ui.label(RichText::new(why).size(12.5).color(theme::ERROR));
+                    ui.label(RichText::new(why).size(12.5).color(theme::error()));
                 }
             }
         });
@@ -1913,9 +1917,9 @@ fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
 /// A dark rounded text field of a given width.
 fn sized_field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool, width: f32) {
     egui::Frame::new()
-        .fill(theme::SUNKEN)
+        .fill(theme::sunken())
         .corner_radius(10)
-        .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(16)))
+        .stroke(egui::Stroke::new(1.0, theme::wash(16)))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.add(
@@ -2058,7 +2062,7 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
     ui.label(
         RichText::new("Click one to drop it, the arrow to move it up, or + to add it.")
             .size(12.5)
-            .color(MUTED),
+            .color(theme::muted()),
     );
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -2166,7 +2170,7 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
         |ui| {
             delete = ui
                 .button(
-                    RichText::new(icons::with_label(Icon::Trash2, "Delete")).color(theme::ERROR),
+                    RichText::new(icons::with_label(Icon::Trash2, "Delete")).color(theme::error()),
                 )
                 .clicked();
         },
@@ -2259,7 +2263,7 @@ fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
                         ui.label(
                             RichText::new(format!("Require /{p}/"))
                                 .size(12.0)
-                                .color(GOOD),
+                                .color(theme::good()),
                         );
                         if step_button(ui, Icon::X, true).clicked() {
                             drop_req = Some(idx);
@@ -2277,7 +2281,7 @@ fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
                         ui.label(
                             RichText::new(format!("Exclude /{p}/"))
                                 .size(12.0)
-                                .color(theme::WARN),
+                                .color(theme::warn()),
                         );
                         if step_button(ui, Icon::X, true).clicked() {
                             drop_exc = Some(idx);
@@ -2423,13 +2427,18 @@ fn live_tv(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut Vec
 fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.label(icons::sized(icon, 15.0).color(ACCENT));
-        ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(15.0)
+                .strong()
+                .color(theme::text()),
+        );
     });
     ui.add_space(8.0);
     egui::Frame::new()
-        .fill(theme::SIDEBAR_BG)
+        .fill(theme::sidebar_bg())
         .corner_radius(12)
-        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(20, 6))
         .show(ui, |ui| {
             ui.set_width(width - 40.0);
@@ -2448,8 +2457,16 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
         |ui| {
             ui.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.add_space(12.0);
-                ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
-                ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
+                ui.label(
+                    RichText::new(title)
+                        .size(14.0)
+                        .strong()
+                        .color(theme::text()),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(description).size(12.5).color(theme::muted()))
+                        .wrap(),
+                );
                 ui.add_space(12.0);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), control);
@@ -2461,8 +2478,13 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
 /// rows with more controls than fit beside the text.
 fn stacked_row(ui: &mut Ui, title: &str, description: &str, controls: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
-    ui.label(RichText::new(title).size(14.0).strong().color(theme::TEXT));
-    ui.add(egui::Label::new(RichText::new(description).size(12.5).color(MUTED)).wrap());
+    ui.label(
+        RichText::new(title)
+            .size(14.0)
+            .strong()
+            .color(theme::text()),
+    );
+    ui.add(egui::Label::new(RichText::new(description).size(12.5).color(theme::muted())).wrap());
     ui.add_space(10.0);
     ui.horizontal_wrapped(controls);
     ui.add_space(12.0);
@@ -2472,14 +2494,14 @@ fn divider(ui: &Ui) {
     let rect = ui.max_rect();
     let y = ui.cursor().top();
     ui.painter()
-        .hline(rect.x_range(), y, egui::Stroke::new(1.0, theme::BORDER));
+        .hline(rect.x_range(), y, egui::Stroke::new(1.0, theme::border()));
 }
 
 /// − value + with the value in the middle.
 pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
     let enabled = ui.is_enabled();
     egui::Frame::new()
-        .fill(Color32::from_white_alpha(8))
+        .fill(theme::wash(8))
         .corner_radius(10)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2493,7 +2515,11 @@ pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
                     1 => "1 episode".to_owned(),
                     n => format!("{n} episodes"),
                 };
-                let color = if enabled { theme::TEXT } else { MUTED };
+                let color = if enabled {
+                    theme::text()
+                } else {
+                    theme::muted()
+                };
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -2519,13 +2545,12 @@ fn step_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
     );
     let active = enabled && ui.is_enabled();
     if active && response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 10, Color32::from_white_alpha(14));
+        ui.painter().rect_filled(rect, 10, theme::wash(14));
     }
     let color = if active {
-        theme::TEXT
+        theme::text()
     } else {
-        Color32::from_white_alpha(60)
+        theme::wash(60)
     };
     ui.painter().text(
         rect.center(),
@@ -2549,9 +2574,9 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
 
 fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(theme::surface())
         .corner_radius(8)
-        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.add(
@@ -2604,9 +2629,9 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
             ui.label(
                 RichText::new(icons::with_label(Icon::ServerCog, &server.name))
                     .size(13.0)
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
-            ui.label(RichText::new(&server.url).size(12.0).color(MUTED));
+            ui.label(RichText::new(&server.url).size(12.0).color(theme::muted()));
             if step_button(ui, Icon::X, true).clicked() {
                 actions.push(Action::Send(Command::RemoveMediaServer(server.id.clone())));
             }
@@ -2684,9 +2709,9 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
     if let Some(msg) = &snap.servers_message {
         ui.add_space(4.0);
         let color = if msg.starts_with("Media server error") {
-            theme::ERROR
+            theme::error()
         } else {
-            GOOD
+            theme::good()
         };
         ui.label(RichText::new(msg).size(12.5).color(color));
     }
@@ -2715,9 +2740,9 @@ fn media_servers(ui: &mut Ui, draft: &Settings, snap: &Snapshot, actions: &mut V
             ui.label(
                 RichText::new(icons::with_label(Icon::FolderOpen, &share.name))
                     .size(13.0)
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
-            ui.label(RichText::new(&share.url).size(12.0).color(MUTED));
+            ui.label(RichText::new(&share.url).size(12.0).color(theme::muted()));
             if step_button(ui, Icon::X, true).clicked() {
                 actions.push(Action::Send(Command::RemoveWebDavShare(share.id.clone())));
             }
@@ -2766,9 +2791,9 @@ fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
                 });
             }
             if let Some(sched) = &mut draft.download_schedule {
-                ui.label(RichText::new("From").size(13.0).color(MUTED));
+                ui.label(RichText::new("From").size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-start", &mut sched.start_hour);
-                ui.label(RichText::new("to").size(13.0).color(MUTED));
+                ui.label(RichText::new("to").size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-end", &mut sched.end_hour);
             }
         },
@@ -2921,7 +2946,7 @@ fn vpn_guard(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
                         .password(has_auth),
                 );
                 if let Err(err) = torrent::vpn::validate_socks5_url(&draft.socks5_proxy) {
-                    ui.label(RichText::new(err).size(11.5).color(theme::ERROR));
+                    ui.label(RichText::new(err).size(11.5).color(theme::error()));
                 }
             });
         },
@@ -2975,10 +3000,10 @@ fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                             (None, Some(p)) => format!("SOCKS5 proxy IP: {p}"),
                             (None, None) => "No IP returned".to_owned(),
                         };
-                        ui.label(RichText::new(summary).size(12.0).color(GOOD));
+                        ui.label(RichText::new(summary).size(12.0).color(theme::good()));
                     }
                     IpCheckStatus::Error(err) => {
-                        ui.label(RichText::new(err).size(12.0).color(theme::ERROR));
+                        ui.label(RichText::new(err).size(12.0).color(theme::error()));
                     }
                 }
             });
@@ -3038,7 +3063,7 @@ fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let kind_id = egui::Id::NULL.with("new-folder-kind");
     let mut kind: FolderKind = ui.data(|d| d.get_temp(kind_id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Holds").size(12.5).color(MUTED));
+        ui.label(RichText::new("Holds").size(12.5).color(theme::muted()));
         egui::ComboBox::from_id_salt("new-folder-kind")
             .selected_text(kind.name())
             .show_ui(ui, |ui| {
@@ -3095,7 +3120,7 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Trakt:").size(13.0).strong());
         if snap.trackers.trakt_connected {
-            chip(ui, "Connected", GOOD);
+            chip(ui, "Connected", theme::good());
             if theme::Btn::new("Disconnect", theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
@@ -3150,7 +3175,7 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Simkl:").size(13.0).strong());
         if snap.trackers.simkl_connected {
-            chip(ui, "Connected", GOOD);
+            chip(ui, "Connected", theme::good());
             if theme::Btn::new("Disconnect", theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
@@ -3197,7 +3222,7 @@ fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
     if let Some(status) = &snap.trackers.status {
         ui.add_space(4.0);
-        ui.label(RichText::new(status).size(12.0).color(MUTED));
+        ui.label(RichText::new(status).size(12.0).color(theme::muted()));
     }
 
     ui.data_mut(|d| {
@@ -3250,7 +3275,7 @@ fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{name}:")).size(13.0).strong());
             if connected {
-                chip(ui, "Connected", GOOD);
+                chip(ui, "Connected", theme::good());
                 if theme::Btn::new("Disconnect", theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .show(ui)
@@ -3298,7 +3323,7 @@ fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.add_space(4.0);
     }
     if let Some(status) = &anime.status {
-        ui.label(RichText::new(status).size(12.0).color(MUTED));
+        ui.label(RichText::new(status).size(12.0).color(theme::muted()));
     }
     ui.data_mut(|d| {
         for (id, value) in ids.into_iter().zip(text) {
@@ -3335,11 +3360,11 @@ fn speech_ui(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot, actions: &mut V
                     ui.label(
                         RichText::new(format!("Downloading {:.0}% of {size}", done * 100.0))
                             .size(12.0)
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                 }
                 _ if model.downloaded => {
-                    chip(ui, "Downloaded", GOOD);
+                    chip(ui, "Downloaded", theme::good());
                     if theme::Btn::new("Delete", theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .show(ui)
@@ -3472,13 +3497,13 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
             field(ui, &mut draft.debrid_token, "Paste your API token", true);
             ui.add_space(4.0);
             let (text, color) = match snap.debrid_status.as_deref() {
-                _ if draft.debrid_token.trim().is_empty() => ("Not set", MUTED),
+                _ if draft.debrid_token.trim().is_empty() => ("Not set", theme::muted()),
                 Some(status) if status.starts_with("Signed in as") || status == "Signed in" => {
-                    (status, GOOD)
+                    (status, theme::good())
                 }
-                Some(status) if status.starts_with("Checking") => (status, MUTED),
-                Some(_) => ("Not working", theme::WARN),
-                None => ("Saved", MUTED),
+                Some(status) if status.starts_with("Checking") => (status, theme::muted()),
+                Some(_) => ("Not working", theme::warn()),
+                None => ("Saved", theme::muted()),
             };
             chip(ui, text, color);
         },
@@ -3489,10 +3514,14 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
         && !status.starts_with("Checking")
         && !draft.debrid_token.trim().is_empty()
     {
-        ui.label(RichText::new(status).size(12.0).color(theme::WARN));
+        ui.label(RichText::new(status).size(12.0).color(theme::warn()));
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Where is my token?").size(12.0).color(MUTED));
+        ui.label(
+            RichText::new("Where is my token?")
+                .size(12.0)
+                .color(theme::muted()),
+        );
         ui.hyperlink_to(
             RichText::new(format!("Open {}", service.name())).size(12.0),
             service.token_page(),
@@ -3519,7 +3548,7 @@ fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
                 ui.label(
                     RichText::new(format!("Backup #{idx}"))
                         .size(12.5)
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
                 egui::ComboBox::from_id_salt(("debrid-backup-svc", idx))
                     .selected_text(account.service.name())
@@ -3563,11 +3592,11 @@ fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::MdblistList>)
     let mut remove = None;
     for (idx, list) in lists.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&list.name).size(12.5).color(theme::TEXT));
+            ui.label(RichText::new(&list.name).size(12.5).color(theme::text()));
             ui.label(
                 RichText::new(format!("(#{})", list.id))
                     .size(12.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             if step_button(ui, Icon::X, true).clicked() {
                 remove = Some(idx);
@@ -3608,14 +3637,18 @@ fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut String, url: &
         field(ui, key, "Paste your API key", true);
         ui.add_space(4.0);
         let (text, color) = if key.trim().is_empty() {
-            ("Not set", MUTED)
+            ("Not set", theme::muted())
         } else {
-            ("Key added", GOOD)
+            ("Key added", theme::good())
         };
         chip(ui, text, color);
     });
     ui.horizontal(|ui| {
-        ui.label(RichText::new("No key yet?").size(12.0).color(MUTED));
+        ui.label(
+            RichText::new("No key yet?")
+                .size(12.0)
+                .color(theme::muted()),
+        );
         ui.hyperlink_to(RichText::new("Get a free one").size(12.0), url);
     });
     ui.add_space(12.0);
@@ -3666,7 +3699,7 @@ fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
     if let Some(status) = &snap.sync_status {
         ui.add_space(6.0);
-        ui.label(RichText::new(status).size(12.5).color(MUTED));
+        ui.label(RichText::new(status).size(12.5).color(theme::muted()));
     }
 }
 

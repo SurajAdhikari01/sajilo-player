@@ -7,6 +7,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A new Home.** The numbers that matter up top (new episodes, airing this
+  week, ready offline, free space), then two big cards: **Continue
+  watching** with Resume and Episodes, and a red **Next to air** card with a
+  live countdown and this week's days. The rest of what you're watching sits
+  in an **Up next** panel, and **Coming up** shows one card per show
+  instead of one per episode, with a link to the full calendar.
+
+### Fixed
+
+- **Updates reopen the app.** After installing an update, the new version
+  now opens by itself. Before, it handed off to the closing copy and quit.
+
 - **Settings, reorganized.** Five tabs (Playback, Sources, Downloads,
   Profiles, App), each showing the few settings most people change, with the
   rest folded under **Advanced**. Related switches became one choice:
@@ -42,6 +54,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Linux the default is now `~/Videos/Sajilo`, next to other video apps.
 - **One scroll direction per gesture.** A sideways swipe over a row of
   posters no longer nudges the page up or down, and the other way round.
+- **Light or dark.** The sun/moon button at the top right (or View →
+  Switch Light/Dark on Mac) flips between the dark look and a new light one.
+  Dark stays the default; the choice is remembered.
+- **Privacy policy** in `PRIVACY.md`: no accounts, analytics or telemetry,
+  and a list of every service Sajilo talks to for you.
 - **A disk image for Mac.** Releases include `Sajilo-…-macos-….dmg`; drag
   Sajilo to Applications. The README leads with the installer files.
 

@@ -49,7 +49,7 @@ use torrent::controller::{Command, Snapshot};
 use torrent::library::Settings;
 use torrent::subtitles::SubtitleQuery;
 
-use theme::{ACCENT, BG, ERROR, MARGIN, MUTED, TEXT};
+use theme::{ACCENT, MARGIN};
 
 /// Set by View → Search to focus the search field.
 const FOCUS_SEARCH: &str = "menu-focus-search";
@@ -111,6 +111,8 @@ pub enum Action {
     },
     /// Resume or continue a library title from Home.
     ResumeTitle(String),
+    /// Go to another screen.
+    Go(Screen),
     /// Play a random episode of a library title and keep shuffling.
     Shuffle(String),
     /// Play one of the viewer's own files: title id and video key.
@@ -141,6 +143,8 @@ pub enum Action {
         lookahead: Option<usize>,
     },
     UpdateSettings(Settings),
+    /// Switch between the dark and light looks.
+    ToggleAppearance,
     /// Refresh the list of local network interfaces for VPN Guard.
     RefreshNetworkInterfaces,
     /// Run an opt-in IP leak check against `api.ipify.org`.
@@ -263,7 +267,7 @@ fn ease(t: f32) -> f32 {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-enum Screen {
+pub enum Screen {
     Home,
     Series,
     Movies,
@@ -349,7 +353,7 @@ pub struct SajiloApp {
     /// A title page to open on a given video (title id, video key).
     detail_focus: Option<(String, String)>,
     /// The UI scale and density last applied.
-    look: Option<(f32, bool)>,
+    look: Option<(f32, bool, bool)>,
     /// The app icon, for the top bar.
     logo: Option<egui::TextureHandle>,
     /// The picture fit last given to mpv.
@@ -685,6 +689,7 @@ impl SajiloApp {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
             }
+            M::Appearance => actions.push(Action::ToggleAppearance),
             M::Shortcuts => player_view::toggle_shortcuts(ctx),
             M::ReportProblem => ctx.open_url(egui::OpenUrl::new_tab(REPORT_URL)),
             M::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -1385,6 +1390,8 @@ impl SajiloApp {
                 self.send(Command::PlayStream { request, candidate });
             }
             Action::UpdateSettings(settings) => self.send(Command::UpdateSettings(settings)),
+            Action::ToggleAppearance => self.toggle_appearance(snap),
+            Action::Go(screen) => self.go(screen),
             Action::RefreshNetworkInterfaces => self.send(Command::RefreshNetworkInterfaces),
             Action::CheckIpLeak => self.send(Command::CheckIpLeak),
             Action::RetryLaunch => self.retry_launch(snap),
@@ -1529,8 +1536,13 @@ impl SajiloApp {
                 egui::Image::new((logo.id(), tile.size())).paint_at(ui, tile);
                 ui.add_space(6.0);
                 let word = ui.add(
-                    egui::Label::new(RichText::new("Sajilo").size(20.0).strong().color(TEXT))
-                        .sense(egui::Sense::click()),
+                    egui::Label::new(
+                        RichText::new("Sajilo")
+                            .size(20.0)
+                            .strong()
+                            .color(theme::text()),
+                    )
+                    .sense(egui::Sense::click()),
                 );
                 if tile_response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1560,27 +1572,29 @@ impl SajiloApp {
             let stroke = if focused {
                 egui::Stroke::new(1.0, ACCENT)
             } else {
-                egui::Stroke::new(1.0, theme::BORDER)
+                egui::Stroke::new(1.0, theme::border())
             };
             egui::Frame::new()
-                .fill(theme::SURFACE)
+                .fill(theme::surface())
                 .stroke(stroke)
                 .corner_radius(8)
                 .inner_margin(vec2(10.0, 4.0))
                 .show(ui, |ui| {
                     ui.set_height(26.0);
                     ui.horizontal_centered(|ui| {
-                        ui.label(
-                            RichText::new(icons::icon(Icon::Search))
-                                .size(13.5)
-                                .color(if focused { TEXT } else { MUTED }),
-                        );
+                        ui.label(RichText::new(icons::icon(Icon::Search)).size(13.5).color(
+                            if focused {
+                                theme::text()
+                            } else {
+                                theme::muted()
+                            },
+                        ));
                         let search = ui.add(
                             TextEdit::singleline(&mut self.title_search.query)
                                 .id(search_id)
                                 .frame(Frame::NONE)
                                 .align(Align2::LEFT_CENTER)
-                                .hint_text(RichText::new("Search").size(13.0).color(MUTED))
+                                .hint_text(RichText::new("Search").size(13.0).color(theme::muted()))
                                 .font(egui::FontId::proportional(13.0))
                                 .desired_width(
                                     (ui.available_width()
@@ -1595,7 +1609,7 @@ impl SajiloApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if self.title_search.query.is_empty() {
                                 egui::Frame::new()
-                                    .fill(theme::SURFACE_HIGHEST)
+                                    .fill(theme::surface_highest())
                                     .corner_radius(4)
                                     .inner_margin(vec2(5.0, 2.0))
                                     .show(ui, |ui| {
@@ -1603,13 +1617,15 @@ impl SajiloApp {
                                             RichText::new(shortcut_search_chip())
                                                 .size(10.5)
                                                 .monospace()
-                                                .color(MUTED),
+                                                .color(theme::muted()),
                                         );
                                     });
                             } else if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(icons::icon(Icon::X)).size(12.0).color(MUTED),
+                                        RichText::new(icons::icon(Icon::X))
+                                            .size(12.0)
+                                            .color(theme::muted()),
                                     )
                                     .frame(false),
                                 )
@@ -1670,7 +1686,7 @@ impl SajiloApp {
                 RichText::new("COLLECTIONS")
                     .size(11.0)
                     .strong()
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(6.0);
             let watchlist_count = snap.titles.iter().filter(|t| t.watchlist).count();
@@ -1717,6 +1733,44 @@ impl SajiloApp {
                 }
             });
         });
+    }
+
+    /// Sun/moon button at the top right: flips between the dark and light looks.
+    fn appearance_toggle(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let light = snap.settings.light_theme;
+        let (icon, tip) = if light {
+            (Icon::Moon, "Switch to dark")
+        } else {
+            (Icon::Sun, "Switch to light")
+        };
+        let clicked = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(icons::icon(icon))
+                        .size(16.0)
+                        .color(theme::text()),
+                )
+                .fill(theme::surface())
+                .stroke(egui::Stroke::new(1.0, theme::border()))
+                .corner_radius(8)
+                .min_size(vec2(32.0, 32.0)),
+            )
+            .on_hover_text(tip)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked();
+        if clicked {
+            self.toggle_appearance(snap);
+        }
+    }
+
+    /// Saves the other look; the theme follows on the next frame.
+    fn toggle_appearance(&mut self, snap: &Snapshot) {
+        let mut settings = Settings::clone(&snap.settings);
+        settings.light_theme = !settings.light_theme;
+        if let Some(draft) = &mut self.settings_draft {
+            draft.light_theme = settings.light_theme;
+        }
+        self.send(Command::UpdateSettings(settings));
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, player_page: bool) {
@@ -1779,10 +1833,20 @@ impl SajiloApp {
                         if Self::breadcrumb_link(ui, kind_label).clicked() {
                             self.go(kind_screen);
                         }
-                        ui.label(RichText::new("/").size(15.0).color(MUTED));
-                        ui.label(RichText::new(&t.name).size(16.0).strong().color(TEXT));
+                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
+                        ui.label(
+                            RichText::new(&t.name)
+                                .size(16.0)
+                                .strong()
+                                .color(theme::text()),
+                        );
                     } else {
-                        ui.label(RichText::new("Title").size(18.0).strong().color(TEXT));
+                        ui.label(
+                            RichText::new("Title")
+                                .size(18.0)
+                                .strong()
+                                .color(theme::text()),
+                        );
                     }
                 }
                 Screen::Title(id) => {
@@ -1805,7 +1869,7 @@ impl SajiloApp {
                         if Self::breadcrumb_link(ui, kind_label).clicked() {
                             self.go(kind_screen);
                         }
-                        ui.label(RichText::new("/").size(15.0).color(MUTED));
+                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
                         let playing_ep = s.episodes.iter().find(|e| e.playing);
                         let title_target = s.title_id.clone();
                         let title_card = title_target.as_deref().and_then(|tid| {
@@ -1825,21 +1889,31 @@ impl SajiloApp {
                                     self.go(Screen::Detail(tid));
                                 }
                             } else {
-                                ui.label(RichText::new(&s.title).size(15.0).color(MUTED));
+                                ui.label(RichText::new(&s.title).size(15.0).color(theme::muted()));
                             }
-                            ui.label(RichText::new("/").size(15.0).color(MUTED));
+                            ui.label(RichText::new("/").size(15.0).color(theme::muted()));
                             let ep_name = ep.title.as_deref().unwrap_or(&ep.file_name);
                             ui.label(
                                 RichText::new(format!("{} · {ep_name}", ep.label))
                                     .size(16.0)
                                     .strong()
-                                    .color(TEXT),
+                                    .color(theme::text()),
                             );
                         } else {
-                            ui.label(RichText::new(&s.title).size(16.0).strong().color(TEXT));
+                            ui.label(
+                                RichText::new(&s.title)
+                                    .size(16.0)
+                                    .strong()
+                                    .color(theme::text()),
+                            );
                         }
                     } else {
-                        ui.label(RichText::new("Playing").size(18.0).strong().color(TEXT));
+                        ui.label(
+                            RichText::new("Playing")
+                                .size(18.0)
+                                .strong()
+                                .color(theme::text()),
+                        );
                     }
                 }
                 other => {
@@ -1859,7 +1933,12 @@ impl SajiloApp {
                         Screen::Genre(_) => "Genre",
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
-                    ui.label(RichText::new(label).size(18.0).strong().color(TEXT));
+                    ui.label(
+                        RichText::new(label)
+                            .size(18.0)
+                            .strong()
+                            .color(theme::text()),
+                    );
                 }
             }
             if self.screen == Screen::Tv && !snap.tv.channels.is_empty() {
@@ -1876,12 +1955,15 @@ impl SajiloApp {
                 ui.label(
                     RichText::new(count_text)
                         .font(egui::FontId::monospace(11.5))
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(MARGIN);
+                if !player_page {
+                    self.appearance_toggle(ui, snap);
+                }
                 if player_page
                     && let Screen::Title(id) = &self.screen
                     && let Some(show) =
@@ -1904,21 +1986,21 @@ impl SajiloApp {
                         ui.data_mut(|d| d.get_temp(tab_id)).unwrap_or_default();
                     let top_bar_btn = |label: String, active: bool| {
                         egui::Button::new(RichText::new(label).size(13.0).color(if active {
-                            TEXT
+                            theme::text()
                         } else {
-                            MUTED
+                            theme::muted()
                         }))
                         .fill(if active {
-                            theme::SURFACE_HIGHEST
+                            theme::surface_highest()
                         } else {
-                            theme::SURFACE
+                            theme::surface()
                         })
                         .stroke(egui::Stroke::new(
                             1.0,
                             if active {
-                                theme::TEXT.gamma_multiply(0.18)
+                                theme::text().gamma_multiply(0.18)
                             } else {
-                                theme::BORDER
+                                theme::border()
                             },
                         ))
                         .corner_radius(8)
@@ -2002,9 +2084,9 @@ impl SajiloApp {
         let resp = ui
             .add(
                 egui::Label::new(RichText::new(text).size(15.0).color(if prev_hover {
-                    TEXT
+                    theme::text()
                 } else {
-                    MUTED
+                    theme::muted()
                 }))
                 .sense(egui::Sense::click()),
             )
@@ -2028,12 +2110,12 @@ impl SajiloApp {
                     "Streaming · {} peers · {:.1} MiB/s",
                     ls.peers, ls.speed_mbps
                 );
-                ui.label(RichText::new(left).size(12.0).color(MUTED));
+                ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(20.0);
                     let right = format!("Buffer: {:.0}% · {:.0}s", ls.buffer_pct, ls.elapsed_secs);
-                    ui.label(RichText::new(right).size(12.0).color(MUTED));
+                    ui.label(RichText::new(right).size(12.0).color(theme::muted()));
                 });
                 return;
             }
@@ -2048,7 +2130,7 @@ impl SajiloApp {
                         show.peers, show.down_mibps
                     )
                 };
-                ui.label(RichText::new(left).size(12.0).color(MUTED));
+                ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(20.0);
@@ -2062,7 +2144,7 @@ impl SajiloApp {
                         }
                     });
                     let right = format!("Buffer: {pct:.0}% · {} seeders", show.seeders);
-                    ui.label(RichText::new(right).size(12.0).color(MUTED));
+                    ui.label(RichText::new(right).size(12.0).color(theme::muted()));
                 });
                 return;
             }
@@ -2072,7 +2154,7 @@ impl SajiloApp {
                 snap.titles.len(),
                 theme::format_bytes(total_bytes)
             );
-            ui.label(RichText::new(left).size(12.0).color(MUTED));
+            ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(20.0);
@@ -2083,7 +2165,7 @@ impl SajiloApp {
                 } else {
                     "Add-on Metadata · Direct Play Ready"
                 };
-                ui.label(RichText::new(right).size(12.0).color(MUTED));
+                ui.label(RichText::new(right).size(12.0).color(theme::muted()));
             });
         });
     }
@@ -2098,7 +2180,7 @@ impl SajiloApp {
         let fill = if active {
             ACCENT.gamma_multiply(0.22)
         } else {
-            theme::SURFACE.lerp_to_gamma(theme::BORDER, hover)
+            theme::surface().lerp_to_gamma(theme::border(), hover)
         };
         ui.painter().rect_filled(rect, 8, fill);
         ui.painter().text(
@@ -2106,7 +2188,7 @@ impl SajiloApp {
             Align2::CENTER_CENTER,
             icons::icon(Icon::Settings),
             egui::FontId::proportional(17.0),
-            if active { ACCENT } else { Color32::WHITE },
+            if active { ACCENT } else { theme::text() },
         );
         response
             .on_hover_text("Settings")
@@ -2118,7 +2200,7 @@ impl SajiloApp {
         ui.vertical_centered(|ui| {
             if !snap.ready {
                 ui.spinner();
-                ui.label(RichText::new("Starting…").color(MUTED));
+                ui.label(RichText::new("Starting…").color(theme::muted()));
                 return;
             }
             ui.label(icons::sized(Icon::Clapperboard, 64.0).color(ACCENT));
@@ -2129,7 +2211,7 @@ impl SajiloApp {
                     "Add a magnet link or a .torrent file, or drop one onto this window.",
                 )
                 .size(15.0)
-                .color(MUTED),
+                .color(theme::muted()),
             );
             ui.add_space(16.0);
             for name in &snap.adding {
@@ -2159,9 +2241,9 @@ impl SajiloApp {
         let mut close = false;
         let mut submit = None;
         let frame = Frame::new()
-            .fill(theme::SURFACE)
+            .fill(theme::surface())
             .corner_radius(20)
-            .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(14)))
+            .stroke(egui::Stroke::new(1.0, theme::wash(14)))
             .inner_margin(28.0)
             .shadow(egui::Shadow {
                 offset: [0, 18],
@@ -2193,14 +2275,16 @@ impl SajiloApp {
                         ui.label(
                             RichText::new("From a magnet link, a torrent URL or a .torrent file")
                                 .size(13.0)
-                                .color(MUTED),
+                                .color(theme::muted()),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(icons::sized(Icon::X, 16.0).color(MUTED))
-                                    .frame(false),
+                                egui::Button::new(
+                                    icons::sized(Icon::X, 16.0).color(theme::muted()),
+                                )
+                                .frame(false),
                             )
                             .on_hover_text("Close (Esc)")
                             .pipe_name("Close")
@@ -2222,15 +2306,15 @@ impl SajiloApp {
                 let field_id = egui::Id::NULL.with("sajilo-add-field");
                 let focused = ui.memory(|m| m.has_focus(field_id));
                 let border = if !looks_valid {
-                    theme::ERROR
+                    theme::error()
                 } else if focused {
                     ACCENT.gamma_multiply(0.8)
                 } else {
-                    Color32::from_white_alpha(18)
+                    theme::wash(18)
                 };
                 let mut entered = false;
                 Frame::new()
-                    .fill(theme::SUNKEN)
+                    .fill(theme::sunken())
                     .corner_radius(12)
                     .stroke(egui::Stroke::new(1.0, border))
                     .inner_margin(egui::Margin::symmetric(14, 0))
@@ -2239,7 +2323,7 @@ impl SajiloApp {
                             vec2(ui.available_width(), 48.0),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui.label(icons::sized(Icon::Link2, 16.0).color(MUTED));
+                                ui.label(icons::sized(Icon::Link2, 16.0).color(theme::muted()));
                                 let field = ui.add(
                                     TextEdit::singleline(&mut self.link)
                                         .id(field_id)
@@ -2261,11 +2345,13 @@ impl SajiloApp {
                     });
                 ui.add_space(6.0);
                 let hint = if looks_valid {
-                    RichText::new(shortcut_paste_hint()).size(12.0).color(MUTED)
+                    RichText::new(shortcut_paste_hint())
+                        .size(12.0)
+                        .color(theme::muted())
                 } else {
                     RichText::new("That doesn't look like a magnet link or a torrent URL.")
                         .size(12.0)
-                        .color(theme::ERROR)
+                        .color(theme::error())
                 };
                 ui.label(hint);
                 ui.add_space(18.0);
@@ -2280,11 +2366,11 @@ impl SajiloApp {
                         ui.painter().hline(
                             rect.x_range(),
                             rect.center().y,
-                            egui::Stroke::new(1.0, Color32::from_white_alpha(16)),
+                            egui::Stroke::new(1.0, theme::wash(16)),
                         );
                     };
                     rule(ui);
-                    ui.label(RichText::new("or").size(12.0).color(MUTED));
+                    ui.label(RichText::new("or").size(12.0).color(theme::muted()));
                     rule(ui);
                 });
                 ui.add_space(14.0);
@@ -2303,10 +2389,7 @@ impl SajiloApp {
                     14,
                     ACCENT.gamma_multiply(0.08f32.mul_add(hot, 0.04)),
                 );
-                let stroke = egui::Stroke::new(
-                    1.2,
-                    Color32::from_white_alpha(30).lerp_to_gamma(ACCENT, hot),
-                );
+                let stroke = egui::Stroke::new(1.2, theme::wash(30).lerp_to_gamma(ACCENT, hot));
                 let corners = zone.shrink(1.0);
                 let outline = [
                     corners.left_top(),
@@ -2324,14 +2407,14 @@ impl SajiloApp {
                     Align2::CENTER_CENTER,
                     icons::icon(Icon::FileUp),
                     egui::FontId::proportional(22.0),
-                    Color32::from_gray(170).lerp_to_gamma(ACCENT, hot),
+                    theme::muted().lerp_to_gamma(ACCENT, hot),
                 );
                 ui.painter().text(
                     zone.center() + vec2(0.0, 16.0),
                     Align2::CENTER_CENTER,
                     "Choose a .torrent file, or drop one here",
                     egui::FontId::proportional(13.0),
-                    theme::TEXT,
+                    theme::text(),
                 );
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2346,11 +2429,11 @@ impl SajiloApp {
 
                 // Footer: tip on the left, actions on the right.
                 ui.horizontal(|ui| {
-                    ui.label(icons::sized(Icon::Info, 13.0).color(MUTED));
+                    ui.label(icons::sized(Icon::Info, 13.0).color(theme::muted()));
                     ui.label(
                         RichText::new("Season packs work best (S01E02 names)")
                             .size(12.0)
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = !link.is_empty() && looks_valid;
@@ -2416,7 +2499,7 @@ impl SajiloApp {
                         choice.files.len(),
                         theme::format_bytes(total)
                     ))
-                    .color(MUTED),
+                    .color(theme::muted()),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -2478,7 +2561,7 @@ impl SajiloApp {
                                 let mut on = picked.contains(&file.file_id);
                                 let mut text = RichText::new(name);
                                 if !on {
-                                    text = text.color(MUTED);
+                                    text = text.color(theme::muted());
                                 }
                                 if ui
                                     .checkbox(&mut on, text)
@@ -2493,7 +2576,8 @@ impl SajiloApp {
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
-                                        RichText::new(theme::format_bytes(file.len)).color(MUTED),
+                                        RichText::new(theme::format_bytes(file.len))
+                                            .color(theme::muted()),
                                     );
                                     if let Some(episode) = &file.episode {
                                         ui.label(RichText::new(episode).strong().color(ACCENT));
@@ -2599,7 +2683,7 @@ impl SajiloApp {
                     }
                 });
                 if let Some(error) = &search.error {
-                    ui.colored_label(ERROR, error);
+                    ui.colored_label(theme::error(), error);
                     if snap.settings.opensubtitles_api_key.trim().is_empty() {
                         ui.hyperlink_to(
                             "Get a free key at opensubtitles.com",
@@ -2613,8 +2697,8 @@ impl SajiloApp {
                         ui.horizontal(|ui| {
                             let tag = egui::RichText::new(hit.language.to_uppercase())
                                 .strong()
-                                .color(Color32::WHITE)
-                                .background_color(theme::SURFACE_HOVER);
+                                .color(theme::text())
+                                .background_color(theme::surface_hover());
                             ui.label(tag);
                             ui.vertical(|ui| {
                                 ui.set_width(340.0);
@@ -2632,12 +2716,16 @@ impl SajiloApp {
                                 if hit.hearing_impaired {
                                     details.push_str(" · hearing impaired");
                                 }
-                                ui.label(egui::RichText::new(details).size(11.5).color(MUTED));
+                                ui.label(
+                                    egui::RichText::new(details)
+                                        .size(11.5)
+                                        .color(theme::muted()),
+                                );
                             });
                             if search.added == Some(hit.file_id) {
                                 ui.label(
                                     egui::RichText::new(icons::with_label(Icon::Check, "Added"))
-                                        .color(theme::GOOD),
+                                        .color(theme::good()),
                                 );
                             } else if ui
                                 .add_enabled(!search.loading, egui::Button::new("Use"))
@@ -2666,7 +2754,7 @@ impl SajiloApp {
                     ui.label(
                         egui::RichText::new("The video keeps playing while subtitles load.")
                             .size(11.5)
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                 });
             });
@@ -2760,10 +2848,10 @@ impl SajiloApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(theme::SURFACE)
+                    .fill(theme::surface())
                     .corner_radius(16)
                     .inner_margin(18)
-                    .stroke((1.0, Color32::from_white_alpha(18)))
+                    .stroke((1.0, theme::wash(18)))
                     .shadow(egui::Shadow {
                         offset: [0, 8],
                         blur: 28,
@@ -2785,7 +2873,7 @@ impl SajiloApp {
                                         || format!("You have {VERSION}. Updating takes a minute and restarts the app."),
                                         |how| format!("You have {VERSION}. {how}"),
                                     );
-                                    ui.add(egui::Label::new(RichText::new(note).size(12.5).color(MUTED)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(note).size(12.5).color(theme::muted())).wrap());
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
                                         if release.manual.is_some() {
@@ -2824,13 +2912,13 @@ impl SajiloApp {
                                     ui.label(
                                         RichText::new("Sajilo will restart when it's ready.")
                                             .size(12.5)
-                                            .color(MUTED),
+                                            .color(theme::muted()),
                                     );
                                 }
                                 State::Failed { message, page_url } => {
                                     ui.label(RichText::new("Update failed").size(15.0).strong());
                                     ui.add(
-                                        egui::Label::new(RichText::new(message).size(12.5).color(MUTED))
+                                        egui::Label::new(RichText::new(message).size(12.5).color(theme::muted()))
                                             .wrap(),
                                     );
                                     ui.add_space(8.0);
@@ -2865,18 +2953,18 @@ impl SajiloApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(theme::SURFACE)
+                    .fill(theme::surface())
                     .corner_radius(12)
                     .inner_margin(egui::Margin::symmetric(14, 9))
-                    .stroke((1.0, theme::ERROR.linear_multiply(0.55)))
+                    .stroke((1.0, theme::error().linear_multiply(0.55)))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(icons::sized(Icon::Shield, 15.0).color(theme::ERROR));
+                            ui.label(icons::sized(Icon::Shield, 15.0).color(theme::error()));
                             ui.label(
                                 RichText::new("VPN is off: downloads paused")
                                     .size(13.0)
-                                    .color(TEXT),
+                                    .color(theme::text()),
                             );
                         });
                     });
@@ -2913,10 +3001,10 @@ impl SajiloApp {
             .show(ctx, |ui| {
                 ui.multiply_opacity(slide);
                 let resp = Frame::new()
-                    .fill(theme::SURFACE_HIGHEST)
+                    .fill(theme::surface_highest())
                     .corner_radius(12)
                     .inner_margin(vec2(14.0, 11.0))
-                    .stroke((1.0, theme::BORDER.lerp_to_gamma(theme::WARN, 0.28)))
+                    .stroke((1.0, theme::border().lerp_to_gamma(theme::warn(), 0.28)))
                     .shadow(egui::Shadow {
                         offset: [0, 6],
                         blur: 18,
@@ -2930,17 +3018,17 @@ impl SajiloApp {
                             let (badge, _) =
                                 ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
                             ui.painter()
-                                .rect_filled(badge, 8, theme::WARN.gamma_multiply(0.16));
+                                .rect_filled(badge, 8, theme::warn().gamma_multiply(0.16));
                             ui.painter().text(
                                 badge.center(),
                                 Align2::CENTER_CENTER,
                                 icons::icon(Icon::RefreshCw),
                                 egui::FontId::proportional(14.0),
-                                theme::WARN,
+                                theme::warn(),
                             );
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&notice.text).size(13.0).color(TEXT),
+                                    RichText::new(&notice.text).size(13.0).color(theme::text()),
                                 )
                                 .wrap(),
                             );
@@ -2957,7 +3045,9 @@ impl SajiloApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(icons::icon(Icon::X)).size(13.0).color(MUTED),
+                                        RichText::new(icons::icon(Icon::X))
+                                            .size(13.0)
+                                            .color(theme::muted()),
                                     )
                                     .frame(false),
                                 )
@@ -2977,7 +3067,7 @@ impl SajiloApp {
                         vec2(bar_w, 2.0),
                     );
                     ui.painter()
-                        .rect_filled(bar, 1.0, theme::WARN.gamma_multiply(0.7));
+                        .rect_filled(bar, 1.0, theme::warn().gamma_multiply(0.7));
                 }
             });
         if let Some(command) = command {
@@ -3023,7 +3113,7 @@ impl SajiloApp {
         let remaining = (1.0 - age / 8.0).clamp(0.0, 1.0);
         let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
         let is_error = snap.last_error.as_deref() == Some(message) || mpv_warning == Some(message);
-        let accent = if is_error { ERROR } else { ACCENT };
+        let accent = if is_error { theme::error() } else { ACCENT };
         let icon = if is_error {
             Icon::CircleAlert
         } else {
@@ -3035,10 +3125,10 @@ impl SajiloApp {
             .show(ctx, |ui| {
                 ui.multiply_opacity(slide);
                 let resp = Frame::new()
-                    .fill(theme::SURFACE_HIGHEST)
+                    .fill(theme::surface_highest())
                     .corner_radius(12)
                     .inner_margin(vec2(14.0, 11.0))
-                    .stroke((1.0, theme::BORDER.lerp_to_gamma(accent, 0.30)))
+                    .stroke((1.0, theme::border().lerp_to_gamma(accent, 0.30)))
                     .shadow(egui::Shadow {
                         offset: [0, 6],
                         blur: 18,
@@ -3061,14 +3151,18 @@ impl SajiloApp {
                                 accent,
                             );
                             ui.add(
-                                egui::Label::new(RichText::new(message).size(13.0).color(TEXT))
-                                    .wrap(),
+                                egui::Label::new(
+                                    RichText::new(message).size(13.0).color(theme::text()),
+                                )
+                                .wrap(),
                             );
                             ui.add_space(4.0);
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(icons::icon(Icon::X)).size(13.0).color(MUTED),
+                                        RichText::new(icons::icon(Icon::X))
+                                            .size(13.0)
+                                            .color(theme::muted()),
                                     )
                                     .frame(false),
                                 )
@@ -3260,10 +3354,11 @@ impl SajiloApp {
         let look = (
             snap.settings.ui_scale.clamp(0.75, 1.75),
             snap.settings.compact,
+            snap.settings.light_theme,
         );
         if snap.ready && self.look != Some(look) {
             self.look = Some(look);
-            theme::apply(&ctx, look.1);
+            theme::apply(&ctx, look.1, look.2);
             ctx.set_zoom_factor(look.0);
         }
         if let Some(preview) = &mut self.preview {
@@ -3504,8 +3599,8 @@ impl SajiloApp {
                     .exact_size(248.0)
                     .frame(
                         Frame::new()
-                            .fill(theme::SIDEBAR_BG)
-                            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                            .fill(theme::sidebar_bg())
+                            .stroke(egui::Stroke::new(1.0, theme::border()))
                             .inner_margin(vec2(14.0, 14.0)),
                     )
                     .show(ui, |ui| {
@@ -3517,8 +3612,12 @@ impl SajiloApp {
                 .exact_size(56.0)
                 .frame(
                     Frame::new()
-                        .fill(if player_page { theme::SIDEBAR_BG } else { BG })
-                        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                        .fill(if player_page {
+                            theme::sidebar_bg()
+                        } else {
+                            theme::bg()
+                        })
+                        .stroke(egui::Stroke::new(1.0, theme::border()))
                         .inner_margin(vec2(0.0, 12.0)),
                 )
                 .show(ui, |ui| self.toolbar(ui, &snap, player_page));
@@ -3527,14 +3626,14 @@ impl SajiloApp {
                 .exact_size(40.0)
                 .frame(
                     Frame::new()
-                        .fill(theme::SIDEBAR_BG)
-                        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::sidebar_bg())
+                        .stroke(egui::Stroke::new(1.0, theme::border()))
                         .inner_margin(vec2(0.0, 11.0)),
                 )
                 .show(ui, |ui| Self::status_bar(ui, &snap, player_show));
 
             CentralPanel::no_frame()
-                .frame(Frame::new().fill(BG))
+                .frame(Frame::new().fill(theme::bg()))
                 .show(ui, |ui| {
                     ui.set_clip_rect(ui.max_rect());
                     let startup_fade = ctx.animate_bool_with_time(
@@ -3976,8 +4075,8 @@ fn timer_card(
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .fill(theme::surface())
+                .stroke(egui::Stroke::new(1.0, theme::border()))
                 .corner_radius(16)
                 .inner_margin(vec2(18.0, 14.0))
                 .shadow(egui::epaint::Shadow {
@@ -3990,7 +4089,7 @@ fn timer_card(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         ui.label(RichText::new(icons::icon(icon)).size(20.0).color(ACCENT));
-                        ui.label(RichText::new(text).size(15.5).strong().color(TEXT));
+                        ui.label(RichText::new(text).size(15.5).strong().color(theme::text()));
                         ui.add_space(8.0);
                         if theme::primary_button(ui, yes).clicked() {
                             answer = Some(true);
@@ -4355,18 +4454,18 @@ fn sidebar_nav_item(
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if active {
-        ui.painter().rect_filled(rect, 8, theme::SURFACE_HIGHEST);
+        ui.painter().rect_filled(rect, 8, theme::surface_highest());
     } else if hover > 0.0 {
         ui.painter()
-            .rect_filled(rect, 8, theme::SURFACE.gamma_multiply(hover));
+            .rect_filled(rect, 8, theme::surface().gamma_multiply(hover));
     }
     let color = if active {
-        TEXT
+        theme::text()
     } else {
-        theme::TEXT_SOFT.lerp_to_gamma(TEXT, hover)
+        theme::text_soft().lerp_to_gamma(theme::text(), hover)
     };
     let icon_color = if active && label == "Watchlist" {
-        theme::WARN
+        theme::warn()
     } else {
         color
     };
@@ -4390,7 +4489,7 @@ fn sidebar_nav_item(
             Align2::RIGHT_CENTER,
             count.to_string(),
             egui::FontId::monospace(11.5),
-            MUTED,
+            theme::muted(),
         );
     }
     response

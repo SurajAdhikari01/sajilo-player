@@ -135,6 +135,7 @@ fn main() -> anyhow::Result<()> {
 
     let controller = runtime.spawn({
         let snapshot_tx = snapshot_tx;
+        let data_dir = data_dir.clone();
         async move {
             if let Err(e) = Box::pin(controller::run(
                 data_dir,
@@ -171,7 +172,7 @@ fn main() -> anyhow::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             artwork::install(&cc.egui_ctx, artwork_dir, runtime_handle);
             ui::icons::install(&cc.egui_ctx);
-            ui::theme::apply(&cc.egui_ctx, false);
+            ui::theme::apply(&cc.egui_ctx, false, false);
             inbox.attach(&cc.egui_ctx);
             // Again once the app has launched, in case AppKit replaced it.
             url_scheme::listen(&mailbox);
@@ -205,7 +206,10 @@ fn main() -> anyhow::Result<()> {
         let _timed_out_is_fine = tokio::time::timeout(Duration::from_secs(5), controller).await;
     });
     // An update was installed: start the new version now that the library is saved.
+    // Give up the single-instance lock first, or the new version would hand
+    // itself to this closing copy and quit.
     if let Some(installed) = updater::RELAUNCH.get() {
+        single_instance::release(&data_dir);
         installed.relaunch()?;
     }
     runtime.shutdown_timeout(Duration::from_millis(500));

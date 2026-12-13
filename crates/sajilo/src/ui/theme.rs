@@ -4,38 +4,154 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontId, Image, Pos2, Rect, Stroke, Ui, Vec2, epaint::Mesh, pos2,
     vec2,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use torrent::controller::{EpisodeView, ShowView};
 
-// Native Desktop Obsidian: #10131A canvas, #191C23 sidebar, #1D2027 cards, #E5484D crimson.
-/// The window background (`#10131A`).
-pub const BG: Color32 = Color32::from_rgb(16, 19, 26);
-/// Sidebar & status bar background (`#191C23`).
-pub const SIDEBAR_BG: Color32 = Color32::from_rgb(25, 28, 35);
-/// Cards, rows and controls (`#1D2027`).
-pub const SURFACE: Color32 = Color32::from_rgb(29, 32, 39);
-/// Active navigation item / highest surface (`#32353C`).
-pub const SURFACE_HIGHEST: Color32 = Color32::from_rgb(50, 53, 60);
+// Two palettes: Obsidian dark (#10131A canvas, #1D2027 cards) and a light one
+// (#F3F0F1 canvas, white cards); crimson #E5484D in both.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Switches every colour below between the dark and light palettes.
+pub fn set_light(light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+}
+
+/// Whether the light palette is in use.
+#[must_use]
+pub fn is_light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+fn pick(dark: Color32, light: Color32) -> Color32 {
+    if is_light() { light } else { dark }
+}
+
+/// The window background.
+#[must_use]
+pub fn bg() -> Color32 {
+    pick(
+        Color32::from_rgb(16, 19, 26),
+        Color32::from_rgb(243, 240, 241),
+    )
+}
+/// Sidebar and status bar background.
+#[must_use]
+pub fn sidebar_bg() -> Color32 {
+    pick(
+        Color32::from_rgb(25, 28, 35),
+        Color32::from_rgb(236, 231, 233),
+    )
+}
+/// Cards, rows and controls.
+#[must_use]
+pub fn surface() -> Color32 {
+    pick(Color32::from_rgb(29, 32, 39), Color32::WHITE)
+}
+/// Active navigation item / highest surface.
+#[must_use]
+pub fn surface_highest() -> Color32 {
+    pick(
+        Color32::from_rgb(50, 53, 60),
+        Color32::from_rgb(255, 228, 231),
+    )
+}
 /// A surface under the pointer.
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(39, 42, 49);
-/// Text fields and wells, set into the page (`#0B0E15`).
-pub const SUNKEN: Color32 = Color32::from_rgb(11, 14, 21);
-/// Hairlines around cards and controls (`#2D3038`).
-pub const BORDER: Color32 = Color32::from_rgb(45, 48, 56);
-pub const TEXT: Color32 = Color32::from_rgb(224, 226, 236);
-/// Body copy such as descriptions: a step below headings (`#C4C6D0`).
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(196, 198, 208);
-pub const MUTED: Color32 = Color32::from_rgb(142, 144, 154);
+#[must_use]
+pub fn surface_hover() -> Color32 {
+    pick(
+        Color32::from_rgb(39, 42, 49),
+        Color32::from_rgb(248, 244, 246),
+    )
+}
+/// Text fields and wells, set into the page.
+#[must_use]
+pub fn sunken() -> Color32 {
+    pick(
+        Color32::from_rgb(11, 14, 21),
+        Color32::from_rgb(234, 229, 232),
+    )
+}
+/// Hairlines around cards and controls.
+#[must_use]
+pub fn border() -> Color32 {
+    pick(
+        Color32::from_rgb(45, 48, 56),
+        Color32::from_rgb(226, 220, 223),
+    )
+}
+/// Headings and main text.
+#[must_use]
+pub fn text() -> Color32 {
+    pick(
+        Color32::from_rgb(224, 226, 236),
+        Color32::from_rgb(23, 23, 28),
+    )
+}
+/// Body copy such as descriptions: a step below headings.
+#[must_use]
+pub fn text_soft() -> Color32 {
+    pick(
+        Color32::from_rgb(196, 198, 208),
+        Color32::from_rgb(74, 69, 76),
+    )
+}
+/// Secondary text and icons.
+#[must_use]
+pub fn muted() -> Color32 {
+    pick(
+        Color32::from_rgb(142, 144, 154),
+        Color32::from_rgb(128, 121, 130),
+    )
+}
+/// A faint tint over the page for hairlines and quiet fills: white on the
+/// dark look, black on the light one, at roughly the same strength.
+#[must_use]
+pub fn wash(alpha: u8) -> Color32 {
+    if is_light() {
+        Color32::from_black_alpha(alpha.saturating_add(alpha / 2))
+    } else {
+        Color32::from_white_alpha(alpha)
+    }
+}
 pub const ACCENT: Color32 = Color32::from_rgb(229, 72, 77);
 /// The accent, darkened for fills behind white text.
 #[expect(dead_code, reason = "palette token kept for dark accents")]
 pub const ACCENT_DEEP: Color32 = Color32::from_rgb(177, 33, 45);
-pub const GOOD: Color32 = Color32::from_rgb(52, 211, 153);
+/// Done, downloaded, healthy.
+#[must_use]
+pub fn good() -> Color32 {
+    pick(
+        Color32::from_rgb(52, 211, 153),
+        Color32::from_rgb(14, 150, 104),
+    )
+}
 /// Emerald, darkened for fills behind white text.
 pub const GOOD_DEEP: Color32 = Color32::from_rgb(16, 122, 87);
-pub const WARN: Color32 = Color32::from_rgb(245, 181, 70);
-pub const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
+/// Needs attention.
+#[must_use]
+pub fn warn() -> Color32 {
+    pick(
+        Color32::from_rgb(245, 181, 70),
+        Color32::from_rgb(183, 121, 31),
+    )
+}
+/// Failed.
+#[must_use]
+pub fn error() -> Color32 {
+    pick(
+        Color32::from_rgb(248, 113, 113),
+        Color32::from_rgb(214, 48, 54),
+    )
+}
 /// Upload and other secondary data.
-pub const INFO: Color32 = Color32::from_rgb(122, 167, 255);
+#[must_use]
+pub fn info() -> Color32 {
+    pick(
+        Color32::from_rgb(122, 167, 255),
+        Color32::from_rgb(47, 111, 224),
+    )
+}
 
 /// Page side margin.
 pub const MARGIN: f32 = 28.0;
@@ -48,38 +164,43 @@ pub const RADIUS_LG: u8 = 14;
 /// How long hover and press feedback takes to settle, in seconds.
 pub const HOVER_SECS: f32 = 0.14;
 
-/// The obsidian dark theme: flat surfaces with hairline borders, crimson only for
-/// what matters. `compact` tightens spacing.
-pub fn apply(ctx: &egui::Context, compact: bool) {
-    ctx.set_theme(egui::Theme::Dark);
+/// Flat surfaces with hairline borders, crimson only for what matters: the
+/// obsidian dark palette, or the light one. `compact` tightens spacing.
+pub fn apply(ctx: &egui::Context, compact: bool, light: bool) {
+    set_light(light);
+    ctx.set_theme(if light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
-        v.panel_fill = BG;
-        v.window_fill = SURFACE;
-        v.extreme_bg_color = SUNKEN;
-        v.faint_bg_color = SURFACE;
-        v.code_bg_color = SUNKEN;
-        v.override_text_color = Some(TEXT);
+        v.panel_fill = bg();
+        v.window_fill = surface();
+        v.extreme_bg_color = sunken();
+        v.faint_bg_color = surface();
+        v.code_bg_color = sunken();
+        v.override_text_color = Some(text());
         v.window_corner_radius = CornerRadius::same(RADIUS_LG);
         v.menu_corner_radius = CornerRadius::same(RADIUS_MD);
-        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.window_stroke = Stroke::new(1.0, border());
         v.window_shadow = egui::epaint::Shadow {
             offset: [0, 12],
             blur: 32,
             spread: 0,
-            color: Color32::from_black_alpha(110),
+            color: Color32::from_black_alpha(if light { 40 } else { 110 }),
         };
         v.popup_shadow = egui::epaint::Shadow {
             offset: [0, 8],
             blur: 20,
             spread: 0,
-            color: Color32::from_black_alpha(90),
+            color: Color32::from_black_alpha(if light { 30 } else { 90 }),
         };
         v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
         v.hyperlink_color = ACCENT;
-        v.warn_fg_color = WARN;
-        v.error_fg_color = ERROR;
+        v.warn_fg_color = warn();
+        v.error_fg_color = error();
         for w in [
             &mut v.widgets.inactive,
             &mut v.widgets.hovered,
@@ -90,21 +211,28 @@ pub fn apply(ctx: &egui::Context, compact: bool) {
             w.corner_radius = CornerRadius::same(RADIUS_SM);
             w.expansion = 0.0;
         }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        v.widgets.noninteractive.weak_bg_fill = SURFACE;
-        v.widgets.inactive.weak_bg_fill = SURFACE;
-        v.widgets.inactive.bg_fill = SURFACE_HOVER;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_SOFT);
-        v.widgets.hovered.weak_bg_fill = SURFACE_HOVER;
-        v.widgets.hovered.bg_fill = SURFACE_HOVER;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(62, 70, 84));
-        v.widgets.hovered.fg_stroke = Stroke::new(1.5, TEXT);
-        v.widgets.active.weak_bg_fill = SURFACE_HOVER;
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
+        v.widgets.noninteractive.weak_bg_fill = surface();
+        v.widgets.inactive.weak_bg_fill = surface();
+        v.widgets.inactive.bg_fill = surface_hover();
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, border());
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, text_soft());
+        v.widgets.hovered.weak_bg_fill = surface_hover();
+        v.widgets.hovered.bg_fill = surface_hover();
+        v.widgets.hovered.bg_stroke = Stroke::new(
+            1.0,
+            if light {
+                Color32::from_rgb(205, 197, 201)
+            } else {
+                Color32::from_rgb(62, 70, 84)
+            },
+        );
+        v.widgets.hovered.fg_stroke = Stroke::new(1.5, text());
+        v.widgets.active.weak_bg_fill = surface_hover();
         v.widgets.active.bg_fill = ACCENT;
         v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-        v.widgets.open.weak_bg_fill = SURFACE_HOVER;
-        v.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
+        v.widgets.open.weak_bg_fill = surface_hover();
+        v.widgets.open.bg_stroke = Stroke::new(1.0, border());
         if compact {
             style.spacing.button_padding = vec2(10.0, 4.0);
             style.spacing.item_spacing = vec2(8.0, 5.0);
@@ -238,6 +366,58 @@ pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
     }
 }
 
+/// A thin line for progress: solid up to `fraction`, a crimson dot there,
+/// then dotted to the end. `rect` is the line's whole box (about 14 px tall).
+pub fn dot_line(ui: &Ui, rect: Rect, fraction: f32, ink: Color32) {
+    let painter = ui.painter();
+    let y = rect.center().y;
+    let at = rect.width().mul_add(fraction.clamp(0.0, 1.0), rect.left());
+    if at > rect.left() {
+        painter.line_segment([pos2(rect.left(), y), pos2(at, y)], Stroke::new(2.0, ink));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small positive dot count"
+    )]
+    let dots = ((rect.right() - at - 8.0) / 5.0).ceil().max(0.0) as usize;
+    for i in 0..dots {
+        #[expect(clippy::cast_precision_loss, reason = "a small dot index")]
+        let x = (i as f32).mul_add(5.0, at + 8.0);
+        painter.circle_filled(pos2(x, y), 1.0, wash(70));
+    }
+    painter.circle_filled(pos2(at, y), 4.0, ACCENT);
+}
+
+/// A soft wash from the card colour to rose, behind a panel of rows.
+pub fn rose_panel(ui: &Ui, rect: Rect) {
+    let rose = if is_light() {
+        Color32::from_rgb(255, 228, 232)
+    } else {
+        surface().lerp_to_gamma(ACCENT, 0.14)
+    };
+    horizontal_gradient(ui, rect, surface(), rose);
+}
+
+/// A heading in two tones: a bold word over a soft grey one.
+pub fn two_tone(ui: &mut Ui, top: &str, bottom: &str, size: f32) {
+    two_tone_in(ui, top, bottom, size, text(), muted());
+}
+
+/// [`two_tone`] in chosen colours, for headings on a coloured card.
+pub fn two_tone_in(
+    ui: &mut Ui,
+    top: &str,
+    bottom: &str,
+    size: f32,
+    strong: Color32,
+    soft: Color32,
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.label(egui::RichText::new(top).size(size).strong().color(strong));
+    ui.label(egui::RichText::new(bottom).size(size).strong().color(soft));
+}
+
 /// A rounded filter or sort chip; filled with the accent when selected.
 pub fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     let kind = if selected { Kind::Primary } else { Kind::Chip };
@@ -283,6 +463,8 @@ pub enum Size {
     Medium,
     /// 44 px: the hero actions on a page.
     Large,
+    /// 52 px: the one big action on Home.
+    Hero,
 }
 
 impl Size {
@@ -292,6 +474,7 @@ impl Size {
             Self::Small => 32.0,
             Self::Medium => 36.0,
             Self::Large => 44.0,
+            Self::Hero => 52.0,
         }
     }
 
@@ -301,6 +484,7 @@ impl Size {
             Self::Small => 13.0,
             Self::Medium => 13.5,
             Self::Large => 15.0,
+            Self::Hero => 16.0,
         }
     }
 
@@ -309,6 +493,7 @@ impl Size {
             Self::Chip => 14,
             Self::Small | Self::Medium => RADIUS_SM,
             Self::Large => RADIUS_MD,
+            Self::Hero => 12,
         }
     }
 }
@@ -353,14 +538,14 @@ impl<'a> Btn<'a> {
     fn colors(&self) -> (Color32, Stroke, Color32) {
         match self.kind {
             Kind::Primary => (ACCENT, Stroke::NONE, Color32::WHITE),
-            Kind::Secondary => (SURFACE_HOVER, Stroke::new(1.0, BORDER), TEXT),
-            Kind::Quiet => (Color32::TRANSPARENT, Stroke::NONE, TEXT_SOFT),
+            Kind::Secondary => (surface_hover(), Stroke::new(1.0, border()), text()),
+            Kind::Quiet => (Color32::TRANSPARENT, Stroke::NONE, text_soft()),
             Kind::Danger => (
                 Color32::TRANSPARENT,
-                Stroke::new(1.0, ERROR.gamma_multiply(0.45)),
-                ERROR,
+                Stroke::new(1.0, error().gamma_multiply(0.45)),
+                error(),
             ),
-            Kind::Chip => (SURFACE, Stroke::NONE, TEXT),
+            Kind::Chip => (surface(), Stroke::NONE, text()),
         }
     }
 
@@ -370,7 +555,7 @@ impl<'a> Btn<'a> {
         let mut text = egui::RichText::new(self.text)
             .size(self.size.text())
             .color(color);
-        if matches!(self.kind, Kind::Primary) || self.size == Size::Large {
+        if matches!(self.kind, Kind::Primary) || matches!(self.size, Size::Large | Size::Hero) {
             text = text.strong();
         }
         let response = ui.add_enabled(
@@ -427,7 +612,7 @@ pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
 #[expect(dead_code, reason = "helper kept for show status badges")]
 pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
     if show.loading {
-        return Some(("Loading".to_owned(), SURFACE_HOVER));
+        return Some(("Loading".to_owned(), surface_hover()));
     }
     let ep = next_episode(show)?;
     if ep.playing {
@@ -643,11 +828,11 @@ pub fn segmented_tabs(
 ) -> Option<usize> {
     let mut clicked = None;
     let mut frame = egui::Frame::new()
-        .fill(SURFACE)
+        .fill(surface())
         .corner_radius(8)
         .inner_margin(vec2(3.0, 3.0));
     if border {
-        frame = frame.stroke(egui::Stroke::new(1.0, BORDER));
+        frame = frame.stroke(egui::Stroke::new(1.0, self::border()));
     }
     frame.show(ui, |ui| {
         let origin_x = ui.cursor().min.x;
@@ -659,8 +844,8 @@ pub fn segmented_tabs(
             let t = ui
                 .ctx()
                 .animate_bool_with_time(id.with(("tab-text", idx)), active, 0.14);
-            let active_color = if accent { Color32::WHITE } else { TEXT };
-            let color = MUTED.lerp_to_gamma(active_color, t);
+            let active_color = if accent { Color32::WHITE } else { text() };
+            let color = muted().lerp_to_gamma(active_color, t);
             let resp = ui
                 .add(
                     egui::Button::new(egui::RichText::new(label).size(12.5).color(color))
@@ -690,7 +875,7 @@ pub fn segmented_tabs(
                 pos2(origin_x + rel_x, target.min.y),
                 vec2(w, target.height()),
             );
-            let fill = if accent { ACCENT } else { SURFACE_HIGHEST };
+            let fill = if accent { ACCENT } else { surface_highest() };
             ui.painter()
                 .set(pill_slot, egui::Shape::rect_filled(sliding, 6.0, fill));
         }
@@ -717,7 +902,7 @@ pub fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
     let t = ui
         .ctx()
         .animate_bool_with_time(id.with("switch"), on, HOVER_SECS);
-    let track = SURFACE_HIGHEST.lerp_to_gamma(ACCENT, t);
+    let track = surface_highest().lerp_to_gamma(ACCENT, t);
     ui.painter().rect_filled(rect, 11, track);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
     ui.painter()
@@ -742,7 +927,7 @@ pub fn shimmer_rect_staggered(
         .mul_add(SHIMMER_SPEED, -stagger * std::f32::consts::TAU)
         .sin()
         .mul_add(0.5, 0.5);
-    let fill = SURFACE.lerp_to_gamma(SURFACE_HIGHEST, phase * 0.7);
+    let fill = surface().lerp_to_gamma(surface_highest(), phase * 0.7);
     ui.painter().rect_filled(rect, radius.into(), fill);
 }
 
@@ -790,9 +975,9 @@ pub fn color_swatches(ui: &mut Ui, current: u32, colors: &[(u32, &str)]) -> Opti
         let ring = if selected {
             egui::Stroke::new(2.0, ACCENT)
         } else if response.hovered() {
-            egui::Stroke::new(1.5, TEXT_SOFT)
+            egui::Stroke::new(1.5, text_soft())
         } else {
-            egui::Stroke::new(1.0, BORDER)
+            egui::Stroke::new(1.0, border())
         };
         ui.painter().circle_stroke(rect.center(), 10.5, ring);
         let response = response

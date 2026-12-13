@@ -13,7 +13,7 @@ use torrent::library::TitleKind;
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, MARGIN, MUTED};
+use super::theme::{self, MARGIN};
 use super::{carousel, library, posters};
 
 /// Space between posters in a row.
@@ -104,7 +104,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 } else {
                     format!("{count} rows hidden.")
                 })
-                .color(MUTED),
+                .color(theme::muted()),
             );
             if ui
                 .button(icons::with_label(Icon::Eye, "Show them"))
@@ -125,7 +125,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spinner();
-            ui.label(RichText::new("Loading TMDB…").color(MUTED));
+            ui.label(RichText::new("Loading TMDB…").color(theme::muted()));
         });
     }
     let no_tmdb = snap.settings.tmdb_api_key.trim().is_empty()
@@ -170,7 +170,7 @@ fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowCh
             ),
             (Icon::EyeOff, true, "Hide this row", RowChange::Hide),
         ] {
-            let color = MUTED.gamma_multiply(shown);
+            let color = theme::muted().gamma_multiply(shown);
             let button =
                 egui::Button::new(RichText::new(icons::icon(icon)).color(color)).frame(false);
             if ui
@@ -235,6 +235,6 @@ pub fn poster(
 fn note(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(RichText::new(text).color(MUTED));
+        ui.label(RichText::new(text).color(theme::muted()));
     });
 }

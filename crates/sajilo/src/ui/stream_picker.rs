@@ -7,7 +7,7 @@ use torrent::streams::{Candidate, Source};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, GOOD, MUTED, SURFACE, TEXT};
+use super::theme::{self, ACCENT};
 
 const ROW_HEIGHT: f32 = 62.0;
 
@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                     streams.profile
                 ))
                 .size(12.5)
-                .color(MUTED),
+                .color(theme::muted()),
             );
             if theme::pill(ui, "Let me choose", false)
                 .on_hover_text("Keep this list open instead of playing the best stream.")
@@ -76,7 +76,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             ui.label(
                 RichText::new("Asking add-ons and indexers…")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         } else {
             let fits = streams
@@ -93,7 +93,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                     streams.profile
                 )
             };
-            ui.label(RichText::new(text).size(12.5).color(MUTED));
+            ui.label(RichText::new(text).size(12.5).color(theme::muted()));
         }
         if !streams.failures.is_empty() {
             let names: Vec<&str> = streams.failures.iter().map(|(n, _)| n.as_str()).collect();
@@ -108,7 +108,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                     &format!("{} didn't answer", names.join(", ")),
                 ))
                 .size(12.5)
-                .color(theme::ERROR),
+                .color(theme::error()),
             )
             .on_hover_text(why.join("\n"));
         }
@@ -159,7 +159,9 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
     ui.add_space(6.0);
     ui.checkbox(
         &mut show_raw,
-        RichText::new("Show file names").size(12.0).color(MUTED),
+        RichText::new("Show file names")
+            .size(12.0)
+            .color(theme::muted()),
     );
     ui.data_mut(|d| {
         d.insert_temp(id, filter);
@@ -190,7 +192,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         } else {
             "Install a stream add-on or add an indexer in Settings to find streams."
         };
-        ui.label(RichText::new(hint).color(MUTED));
+        ui.label(RichText::new(hint).color(theme::muted()));
     }
 }
 
@@ -231,14 +233,14 @@ fn row(
         .map(|why| {
             (
                 format!("Blocked: {why} (right-click to unblock)"),
-                theme::ERROR,
+                theme::error(),
             )
         })
         .or_else(|| {
             candidate
                 .rejected
                 .as_ref()
-                .map(|why| (format!("Not in profile: {why}"), theme::WARN))
+                .map(|why| (format!("Not in profile: {why}"), theme::warn()))
         });
 
     let height = if compact {
@@ -311,9 +313,12 @@ fn row(
         card_hovered,
         theme::HOVER_SECS,
     );
-    ui.painter()
-        .rect_filled(rect, 10, SURFACE.lerp_to_gamma(theme::SURFACE_HOVER, hover));
-    let border_color = theme::BORDER.lerp_to_gamma(TEXT.gamma_multiply(0.28), hover);
+    ui.painter().rect_filled(
+        rect,
+        10,
+        theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+    );
+    let border_color = theme::border().lerp_to_gamma(theme::text().gamma_multiply(0.28), hover);
     ui.painter().rect_stroke(
         rect,
         10,
@@ -323,13 +328,13 @@ fn row(
 
     // Subtle 2.5px left vertical accent rail.
     let rail_color = if candidate.local {
-        GOOD
+        theme::good()
     } else if quality == "4K" {
-        theme::WARN
+        theme::warn()
     } else if index == 0 {
         ACCENT
     } else {
-        theme::BORDER
+        theme::border()
     };
     let rail = Rect::from_min_max(
         pos2(rect.left() + 1.5, rect.top() + 7.0),
@@ -340,9 +345,9 @@ fn row(
     // Quality badge.
     let badge = Rect::from_min_size(pos2(rect.left() + 12.0, rect.top() + 8.0), vec2(48.0, 22.0));
     let badge_color = match quality {
-        "4K" => theme::WARN,
+        "4K" => theme::warn(),
         "1080p" => ACCENT,
-        _ => MUTED,
+        _ => theme::muted(),
     };
     ui.painter()
         .rect_filled(badge, 6, badge_color.gamma_multiply(0.16));
@@ -370,15 +375,21 @@ fn row(
     }
     let size = candidate.size.map_or_else(String::new, theme::format_bytes);
     let (swarm, swarm_color) = match (&candidate.source, candidate.seeders) {
-        (Source::Http { .. }, _) => (icons::with_label(Icon::Zap, "Direct"), GOOD),
-        (Source::Usenet { .. }, _) => (icons::with_label(Icon::Zap, "Usenet"), TEXT),
-        (_, Some(0)) => (format!("{} 0", icons::icon(Icon::ArrowUp)), theme::ERROR),
+        (Source::Http { .. }, _) => (icons::with_label(Icon::Zap, "Direct"), theme::good()),
+        (Source::Usenet { .. }, _) => (icons::with_label(Icon::Zap, "Usenet"), theme::text()),
+        (_, Some(0)) => (format!("{} 0", icons::icon(Icon::ArrowUp)), theme::error()),
         (_, Some(n)) => (
             format!("{} {n}", icons::icon(Icon::ArrowUp)),
-            if n >= 10 { GOOD } else { TEXT },
+            if n >= 10 {
+                theme::good()
+            } else {
+                theme::text()
+            },
         ),
-        (_, None) if candidate.local => (icons::with_label(Icon::HardDrive, "On disk"), GOOD),
-        (_, None) => ("—".to_owned(), MUTED),
+        (_, None) if candidate.local => {
+            (icons::with_label(Icon::HardDrive, "On disk"), theme::good())
+        }
+        (_, None) => ("—".to_owned(), theme::muted()),
     };
 
     if compact {
@@ -390,15 +401,18 @@ fn row(
             pos2((play.left() - 6.0).max(meta_x), rect.top() + 34.0),
         ));
         if candidate.local {
-            let cached_galley =
-                meta_clip.layout_no_wrap("Cached".to_owned(), FontId::proportional(11.0), GOOD);
+            let cached_galley = meta_clip.layout_no_wrap(
+                "Cached".to_owned(),
+                FontId::proportional(11.0),
+                theme::good(),
+            );
             let pill_w = cached_galley.size().x + 12.0;
             let pill_rect = Rect::from_min_size(pos2(meta_x, meta_y - 10.0), vec2(pill_w, 20.0));
-            meta_clip.rect_filled(pill_rect, 6, GOOD.gamma_multiply(0.16));
+            meta_clip.rect_filled(pill_rect, 6, theme::good().gamma_multiply(0.16));
             meta_clip.rect_stroke(
                 pill_rect,
                 6,
-                egui::Stroke::new(1.0, GOOD.gamma_multiply(0.35)),
+                egui::Stroke::new(1.0, theme::good().gamma_multiply(0.35)),
                 egui::StrokeKind::Inside,
             );
             meta_clip.galley(
@@ -407,17 +421,17 @@ fn row(
                     cached_galley.size().y.mul_add(-0.5, meta_y),
                 ),
                 cached_galley,
-                GOOD,
+                theme::good(),
             );
             meta_x += pill_w + 8.0;
         }
         if !size.is_empty() {
-            let galley = meta_clip.layout_no_wrap(size, FontId::proportional(12.0), MUTED);
+            let galley = meta_clip.layout_no_wrap(size, FontId::proportional(12.0), theme::muted());
             let w = galley.size().x;
             meta_clip.galley(
                 pos2(meta_x, galley.size().y.mul_add(-0.5, meta_y)),
                 galley,
-                MUTED,
+                theme::muted(),
             );
             meta_x += w + 8.0;
         }
@@ -469,9 +483,9 @@ fn row(
         child
             .add(
                 egui::Label::new(RichText::new(&row2).size(12.5).color(if show_raw {
-                    TEXT
+                    theme::text()
                 } else {
-                    MUTED
+                    theme::muted()
                 }))
                 .truncate(),
             )
@@ -540,9 +554,16 @@ fn row(
                 egui::Align2::LEFT_BOTTOM,
                 tags.join("  ·  "),
                 FontId::proportional(11.5),
-                warning
-                    .as_ref()
-                    .map_or_else(|| if candidate.local { GOOD } else { MUTED }, |(_, c)| *c),
+                warning.as_ref().map_or_else(
+                    || {
+                        if candidate.local {
+                            theme::good()
+                        } else {
+                            theme::muted()
+                        }
+                    },
+                    |(_, c)| *c,
+                ),
             );
         }
 
@@ -551,7 +572,7 @@ fn row(
             egui::Align2::RIGHT_CENTER,
             size,
             FontId::proportional(13.0),
-            TEXT,
+            theme::text(),
         );
         ui.painter().text(
             pos2(stats_right, rect.center().y),
@@ -571,9 +592,9 @@ fn row(
         )
     } else {
         (
-            theme::SURFACE_HIGHEST.lerp_to_gamma(ACCENT, hover),
-            egui::Stroke::new(1.0, theme::BORDER.lerp_to_gamma(ACCENT, hover)),
-            TEXT.lerp_to_gamma(Color32::WHITE, hover),
+            theme::surface_highest().lerp_to_gamma(ACCENT, hover),
+            egui::Stroke::new(1.0, theme::border().lerp_to_gamma(ACCENT, hover)),
+            theme::text().lerp_to_gamma(Color32::WHITE, hover),
         )
     };
     ui.painter().rect_filled(play, play_radius, play_fill);

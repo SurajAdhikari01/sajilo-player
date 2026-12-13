@@ -6,7 +6,7 @@ use torrent::discovery::TitleCard;
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, MARGIN, MUTED};
+use super::theme::{self, MARGIN};
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>) {
     let genre = &snap.genre;
@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new(icons::with_label(Icon::TriangleAlert, error)).color(theme::ERROR),
+                RichText::new(icons::with_label(Icon::TriangleAlert, error)).color(theme::error()),
             );
         });
         return;
@@ -37,7 +37,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         ui.add_space(20.0);
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
-            ui.label(RichText::new("Nothing found in this genre.").color(MUTED));
+            ui.label(RichText::new("Nothing found in this genre.").color(theme::muted()));
         });
     }
     ui.add_space(30.0);

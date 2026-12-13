@@ -16,7 +16,7 @@ use super::Action;
 use super::discover::Owned;
 use super::icons::{self, Icon};
 use super::library;
-use super::theme::{self, MARGIN, MUTED};
+use super::theme::{self, MARGIN};
 
 /// Widest the results column grows.
 const MAX_WIDTH: f32 = 1200.0;
@@ -104,7 +104,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
                 ui.label(
                     RichText::new("Type a film or series in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together.")
                         .size(14.0)
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
             } else {
                 settings_found(ui, query, actions);
@@ -127,7 +127,7 @@ fn settings_found(ui: &mut Ui, query: &str, actions: &mut Vec<Action>) {
         ui.label(
             RichText::new(icons::with_label(Icon::Settings, "Settings"))
                 .size(13.0)
-                .color(MUTED),
+                .color(theme::muted()),
         );
         for entry in found.iter().take(SHOWN) {
             if theme::pill(ui, entry.title, false)
@@ -242,7 +242,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             ui.label(
                 RichText::new(format!("{n} title{}", plural(n)))
                     .size(13.0)
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
         }
         for (name, why) in &search.failures {
@@ -252,7 +252,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                     &format!("{name} failed"),
                 ))
                 .size(13.0)
-                .color(theme::ERROR),
+                .color(theme::error()),
             )
             .on_hover_text(why);
         }
@@ -274,8 +274,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         ui.add_space(6.0);
         let (bar, _) =
             ui.allocate_exact_size(eframe::egui::vec2(width, 2.5), eframe::egui::Sense::hover());
-        ui.painter()
-            .rect_filled(bar, 1.5, eframe::egui::Color32::from_rgb(0x25, 0x2B, 0x37));
+        ui.painter().rect_filled(bar, 1.5, theme::border());
         let seg_w = (width * 0.25).clamp(80.0, 220.0);
         let x = (width - seg_w).mul_add((phase * std::f32::consts::PI).sin(), bar.left());
         ui.painter().rect_filled(
@@ -302,7 +301,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         ui.label(
             RichText::new("Release builds search TMDB out of the box. Otherwise add a TMDB key or a catalog add-on in Settings.")
                 .size(12.5)
-                .color(MUTED),
+                .color(theme::muted()),
         );
     }
     if let Some(genre) = &search.genre {
@@ -442,7 +441,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                     let base_border = eframe::egui::Color32::from_white_alpha(55);
 
                     let info_fill = base_fill
-                        .lerp_to_gamma(theme::SURFACE_HIGHEST, info_hover)
+                        .lerp_to_gamma(theme::surface_highest(), info_hover)
                         .gamma_multiply(hover_alpha);
                     let info_border = base_border
                         .lerp_to_gamma(eframe::egui::Color32::from_white_alpha(204), info_hover)
@@ -513,9 +512,9 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     } else if !busy && cards.is_empty() {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
-            ui.label(icons::sized(Icon::SearchX, 40.0).color(MUTED));
+            ui.label(icons::sized(Icon::SearchX, 40.0).color(theme::muted()));
             ui.label(RichText::new("No titles found").size(18.0));
-            ui.label(RichText::new("Try another spelling.").color(MUTED));
+            ui.label(RichText::new("Try another spelling.").color(theme::muted()));
         });
     }
 }
@@ -537,7 +536,7 @@ fn filter_bar(ui: &mut Ui, cards: &[TitleCard], filter: &mut Filter) {
             }
         }
         ui.add_space(16.0);
-        ui.label(RichText::new("Sort").size(12.5).color(MUTED));
+        ui.label(RichText::new("Sort").size(12.5).color(theme::muted()));
         for (label, order) in [
             ("Best match", Order::Best),
             ("Newest", Order::Newest),

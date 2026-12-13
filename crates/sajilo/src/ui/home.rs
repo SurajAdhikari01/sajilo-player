@@ -1,12 +1,13 @@
-//! Home screen: a banner, then your own rows (Continue watching,
-//! Upcoming, Watchlist), then rows to browse from TMDB and your add-ons.
+//! Home screen: the numbers that matter, a Continue card beside the next
+//! episode to air, Up next, one card per followed show, the watchlist, then
+//! rows to browse from TMDB and your add-ons.
 
 use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
 use super::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, BG, MARGIN, MUTED};
+use super::theme::{self, ACCENT, MARGIN};
 use super::widgets;
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -15,32 +16,28 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         indented(ui, |ui| {
             ui.add_space(16.0);
             egui::Frame::new()
-                .fill(theme::SURFACE)
+                .fill(theme::surface())
                 .corner_radius(10.0)
                 .inner_margin(vec2(14.0, 10.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(icons::with_label(
-                                Icon::HardDrive,
-                                if snap.settings.offline_mode {
-                                    "Offline Mode — showing titles ready on this device."
-                                } else {
-                                    "No internet connection detected — showing titles ready offline."
-                                },
-                            ))
-                            .size(13.0)
-                            .color(MUTED),
-                        );
-                    });
+                    ui.label(
+                        RichText::new(icons::with_label(
+                            Icon::HardDrive,
+                            if snap.settings.offline_mode {
+                                "Offline Mode — showing titles ready on this device."
+                            } else {
+                                "No internet connection detected — showing titles ready offline."
+                            },
+                        ))
+                        .size(13.0)
+                        .color(theme::muted()),
+                    );
                 });
         });
-    } else {
-        ui.add_space(20.0);
     }
+    ui.add_space(28.0);
 
-    // One row for what to watch next, part-way through or the next episode,
-    // the latest first, as streaming apps do.
+    // What to watch next, part-way through or the next episode, latest first.
     let mut going: Vec<&TitleView> = snap
         .titles
         .iter()
@@ -49,10 +46,23 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         })
         .collect();
     going.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
-    continue_row(ui, &going, actions);
-    if !offline {
-        upcoming(ui, &snap.upcoming, actions);
-    }
+    let today = torrent::calendar::today();
+    let now = i64::try_from(torrent::library::now_secs()).unwrap_or(i64::MAX);
+    let upcoming: &[UpcomingView] = if offline { &[] } else { &snap.upcoming };
+
+    stats(ui, snap, upcoming, today);
+    ui.add_space(28.0);
+    hero(
+        ui,
+        going.first().copied(),
+        next_to_air(upcoming, now),
+        upcoming,
+        (today, now),
+        actions,
+    );
+    up_next(ui, going.get(1..).unwrap_or_default(), actions);
+    coming_up(ui, upcoming, actions);
+
     let mut watchlist: Vec<&TitleView> = snap
         .titles
         .iter()
@@ -69,7 +79,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         indented(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(format!("Adding {name}…")).color(MUTED));
+                ui.label(RichText::new(format!("Adding {name}…")).color(theme::muted()));
             });
         });
     }
@@ -97,7 +107,6 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     storage_strip(ui, snap);
     ui.add_space(48.0);
 }
-
 fn storage_strip_text(
     used_bytes: u64,
     limit_gb: u32,
@@ -144,7 +153,7 @@ fn storage_strip(ui: &mut Ui, snap: &Snapshot) {
         ui.label(
             RichText::new(icons::with_label(Icon::HardDrive, &text))
                 .size(12.5)
-                .color(MUTED),
+                .color(theme::muted()),
         );
     });
 }
@@ -258,7 +267,7 @@ pub fn backdrop(ui: &Ui, show: &ShowView, rect: Rect) {
         pos2(rect.left(), rect.height().mul_add(-0.4, rect.bottom())),
         rect.max,
     );
-    theme::vertical_gradient(ui, fade, Color32::TRANSPARENT, BG);
+    theme::vertical_gradient(ui, fade, Color32::TRANSPARENT, theme::bg());
 }
 
 /// Display title, details line and description.
@@ -267,14 +276,14 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
     let meta = theme::meta_line(show);
     if !meta.is_empty() {
         ui.add_space(4.0);
-        ui.label(RichText::new(meta).size(15.0).color(theme::TEXT_SOFT));
+        ui.label(RichText::new(meta).size(15.0).color(theme::text_soft()));
     }
     if !show.overview.is_empty() {
         ui.add_space(10.0);
         let mut job = egui::text::LayoutJob::simple(
             show.overview.clone(),
             FontId::proportional(16.0),
-            theme::TEXT_SOFT,
+            theme::text_soft(),
             ui.available_width(),
         );
         job.wrap.max_rows = overview_lines;
@@ -282,318 +291,482 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
     }
 }
 
-/// The followed series' calendar: a card per episode, from the last few days
-/// to the coming weeks, each with its poster, day and whether it's out.
-/// Episodes already watched drop out.
-fn upcoming(ui: &mut Ui, episodes: &[UpcomingView], actions: &mut Vec<Action>) {
-    let list: Vec<&UpcomingView> = episodes.iter().filter(|e| !e.watched).take(20).collect();
-    if list.is_empty() {
+/// Corner radius of Home's cards: nearly square, as in the design.
+const CARD_RADIUS: u8 = 6;
+/// `max` scaled by an animation's 0–1 progress, as an alpha.
+fn fade(max: f32, t: f32) -> u8 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=255"
+    )]
+    let alpha = (max * t).clamp(0.0, 255.0) as u8;
+    alpha
+}
+
+/// Space between the two hero cards.
+const HERO_GAP: f32 = 16.0;
+
+/// Width of the page between its margins.
+fn content_width(ui: &Ui) -> f32 {
+    2.0f32.mul_add(-MARGIN, ui.available_width()).max(280.0)
+}
+
+/// The numbers that matter, big: new episodes, airing this week, ready
+/// offline and free space. A number that is zero and says nothing is left out.
+fn stats(ui: &mut Ui, snap: &Snapshot, upcoming: &[UpcomingView], today: i64) {
+    let new_episodes = upcoming.iter().filter(|e| e.aired && !e.watched).count();
+    let this_week = upcoming
+        .iter()
+        .filter(|e| (today..today + 7).contains(&e.day))
+        .count();
+    let ready = snap.titles.iter().filter(|t| t.bytes_on_disk > 0).count();
+    let mut items: Vec<(&str, &str, String)> = Vec::new();
+    if new_episodes > 0 {
+        items.push(("New", "episodes", new_episodes.to_string()));
+    }
+    if !upcoming.is_empty() {
+        items.push(("Airing", "this week", this_week.to_string()));
+    }
+    if ready > 0 {
+        items.push(("Ready", "offline", ready.to_string()));
+    }
+    if let Some(free) = snap.free_space {
+        items.push(("Free", "space", theme::format_bytes(free)));
+    }
+    if items.is_empty() {
         return;
     }
-    widgets::section_header(ui, "Upcoming", None);
-    super::carousel::show(ui, "upcoming", 14.0, UPCOMING_SIZE.y / 2.0, |ui| {
-        for episode in list {
-            if upcoming_card(ui, episode).clicked() {
-                actions.push(Action::OpenEpisode {
-                    title: episode.title_id.clone(),
-                    key: episode.key.clone(),
+    indented(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 52.0;
+            for (top, bottom, number) in &items {
+                ui.vertical(|ui| {
+                    theme::two_tone(ui, top, bottom, 14.0);
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(number)
+                            .size(44.0)
+                            .color(theme::text())
+                            .strong(),
+                    );
                 });
             }
-        }
-    });
-    ui.add_space(28.0);
-}
-
-const UPCOMING_SIZE: egui::Vec2 = egui::vec2(300.0, 104.0);
-
-/// One upcoming episode: poster on the left, then day, series, episode and
-/// whether it's out or already here.
-fn upcoming_card(ui: &mut Ui, episode: &UpcomingView) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(UPCOMING_SIZE, Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-    let hover = ui.ctx().animate_bool_with_time(
-        ui.scope_id()
-            .with(("upcoming", &episode.title_id, &episode.key)),
-        response.hovered(),
-        theme::HOVER_SECS,
-    );
-    let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        10.0,
-        theme::SURFACE.lerp_to_gamma(theme::SURFACE_HIGHEST, hover),
-    );
-    let poster = egui::Rect::from_min_size(
-        rect.min,
-        egui::vec2(UPCOMING_SIZE.y * 2.0 / 3.0, UPCOMING_SIZE.y),
-    );
-    if let Some(url) = &episode.poster_url {
-        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 10);
-    } else {
-        let (top, bottom) = theme::title_colors(&episode.title);
-        theme::vertical_gradient(ui, poster.shrink(4.0), top, bottom);
-    }
-    let left = poster.right() + 14.0;
-    let text_width = rect.right() - 14.0 - left;
-    let today = episode.when == "Today";
-    let (status, status_color) = if episode.have {
-        (
-            Some(icons::with_label(Icon::Download, "In your library")),
-            theme::GOOD,
-        )
-    } else if episode.aired {
-        (Some(icons::with_label(Icon::Search, "Out now")), ACCENT)
-    } else {
-        (None, MUTED)
-    };
-    let line = episode.name.as_ref().map_or_else(
-        || episode.label.clone(),
-        |name| format!("{}  ·  {name}", episode.label),
-    );
-    let rows: [(String, f32, egui::Color32); 3] = [
-        (
-            episode.time.as_ref().map_or_else(
-                || episode.when.clone(),
-                |t| format!("{}  ·  {t}", episode.when),
-            ),
-            12.0,
-            if today { ACCENT } else { theme::TEXT_SOFT },
-        ),
-        (episode.title.clone(), 14.5, theme::TEXT),
-        (line, 12.5, MUTED),
-    ];
-    let mut y = rect.top() + 12.0;
-    for (text, size, color) in rows {
-        let galley = ui.fonts_mut(|f| {
-            let mut job = egui::text::LayoutJob::single_section(
-                text,
-                egui::TextFormat::simple(egui::FontId::proportional(size), color),
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
-            f.layout_job(job)
         });
-        let height = galley.size().y;
-        ui.painter().galley(egui::pos2(left, y), galley, color);
-        y += height + 4.0;
-    }
-    if let Some(status) = status {
-        ui.painter().text(
-            egui::pos2(left, rect.bottom() - 12.0),
-            egui::Align2::LEFT_BOTTOM,
-            status,
-            egui::FontId::proportional(12.0),
-            status_color,
-        );
-    }
-    response
+    });
 }
 
-/// Continue watching: wide cards with the episode's own still, how far in, and
-/// which episode, so the viewer knows what a click starts. A click plays it.
-fn continue_row(ui: &mut Ui, titles: &[&TitleView], actions: &mut Vec<Action>) {
-    const HEADING: &str = "Continue watching";
-    if titles.is_empty() {
+/// The two big cards: what to continue, and the next episode to air.
+fn hero(
+    ui: &mut Ui,
+    going: Option<&TitleView>,
+    next: Option<&UpcomingView>,
+    upcoming: &[UpcomingView],
+    (today, now): (i64, i64),
+    actions: &mut Vec<Action>,
+) {
+    if going.is_none() && next.is_none() {
         return;
     }
-    widgets::section_header(ui, HEADING, None);
-    let width = (super::posters::row_width(ui.available_width(), 20.0) * 1.7).clamp(240.0, 360.0);
-    super::carousel::show(ui, HEADING, 20.0, width * 9.0 / 32.0, |ui| {
-        for title in titles {
-            continue_card(ui, title, width, actions);
+    let width = content_width(ui);
+    let side_by_side = width >= 900.0;
+    let height = 320.0;
+    indented(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(
+                width,
+                if side_by_side || going.is_none() || next.is_none() {
+                    height
+                } else {
+                    height.mul_add(2.0, HERO_GAP)
+                },
+            ),
+            Sense::hover(),
+        );
+        let (left, right) = match (going.is_some(), next.is_some(), side_by_side) {
+            (true, true, true) => {
+                let split = (width * 0.62).round();
+                (
+                    Some(Rect::from_min_size(rect.min, vec2(split, height))),
+                    Some(Rect::from_min_max(
+                        pos2(rect.left() + split + HERO_GAP, rect.top()),
+                        rect.max,
+                    )),
+                )
+            }
+            (true, true, false) => (
+                Some(Rect::from_min_size(rect.min, vec2(width, height))),
+                Some(Rect::from_min_size(
+                    pos2(rect.left(), rect.top() + height + HERO_GAP),
+                    vec2(width, height),
+                )),
+            ),
+            (true, false, _) => (Some(rect), None),
+            _ => (
+                None,
+                Some(Rect::from_min_size(
+                    rect.min,
+                    vec2(width.min(460.0), height),
+                )),
+            ),
+        };
+        if let (Some(title), Some(area)) = (going, left) {
+            continue_card(ui, title, area, actions);
+        }
+        if let (Some(episode), Some(area)) = (next, right) {
+            next_card(ui, episode, upcoming, area, (today, now), actions);
         }
     });
-    ui.add_space(28.0);
+    ui.add_space(36.0);
 }
 
-/// One Continue watching card `width` wide.
-fn continue_card(ui: &mut Ui, title: &TitleView, width: f32, actions: &mut Vec<Action>) {
-    const RADIUS: u8 = 10;
+/// The big Continue card: heading, show, episode, how far, and the buttons,
+/// with the episode's still on the right.
+fn continue_card(ui: &mut Ui, title: &TitleView, rect: Rect, actions: &mut Vec<Action>) {
     let Some(next) = &title.up_next else {
         return;
     };
-    let image_h = width * 9.0 / 16.0;
-    let (outer, response) = ui.allocate_exact_size(vec2(width, image_h + 52.0), Sense::click());
-    let response = super::access::button(response, &title.name)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let card = super::library::card_of(title);
-    // The ✕ on top takes the hover from the card, so count the pointer
-    // anywhere over the card: else the ✕ hides, the card is hovered again,
-    // and the ✕ flickers.
-    let pointer_over = response.hovered() || response.contains_pointer();
-    if pointer_over {
-        super::posters::note_hover(ui, &card);
-    }
-    let hover = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with(("continue", &title.id)),
-        pointer_over,
-        theme::HOVER_SECS,
-    );
     let painter = ui.painter();
-
-    // The episode's still, else the show's backdrop, else its colours.
-    let image = Rect::from_min_size(outer.min, vec2(width, image_h));
-    let (top, bottom) = theme::title_colors(&title.name);
-    painter.rect_filled(image, RADIUS, bottom);
-    match next.still_url.as_ref().or(title.backdrop_url.as_ref()) {
-        Some(url) => theme::paint_cover(ui, url, image, 16.0 / 9.0, RADIUS),
-        None => theme::vertical_gradient(ui, image.shrink(f32::from(RADIUS)), top, bottom),
-    }
-    // A shade along the bottom so the bar reads on any picture.
-    let shade = Rect::from_min_max(pos2(image.left(), image.bottom() - 44.0), image.max);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(shade.left_top(), Color32::TRANSPARENT);
-    mesh.colored_vertex(shade.right_top(), Color32::TRANSPARENT);
-    mesh.colored_vertex(shade.right_bottom(), Color32::from_black_alpha(150));
-    mesh.colored_vertex(shade.left_bottom(), Color32::from_black_alpha(150));
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(mesh);
-    if hover > 0.0 {
-        painter.rect_filled(
-            image,
-            RADIUS,
-            Color32::from_black_alpha(90).gamma_multiply(hover),
-        );
-        let circle = image.center();
-        painter.circle_filled(
-            circle,
-            24.0,
-            Color32::from_black_alpha(150).gamma_multiply(hover),
-        );
-        painter.circle_stroke(
-            circle,
-            24.0,
-            egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(hover * 0.8)),
-        );
-        painter.text(
-            circle + vec2(1.5, 0.0),
-            egui::Align2::CENTER_CENTER,
-            icons::icon(Icon::Play),
-            FontId::proportional(20.0),
-            Color32::WHITE.gamma_multiply(hover),
-        );
-        painter.rect_stroke(
-            image,
-            RADIUS,
-            egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(hover * 0.35)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    // How far in; the next episode, not started, says so instead.
-    let fraction = resume_fraction(next);
-    if next.resume && fraction > 0.0 {
-        let bar = Rect::from_min_max(
-            pos2(image.left() + 12.0, image.bottom() - 12.0),
-            pos2(image.right() - 12.0, image.bottom() - 8.0),
-        );
-        painter.rect_filled(bar, 2, Color32::from_white_alpha(70));
-        painter.rect_filled(
-            Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
-            2,
-            ACCENT,
-        );
-    } else if !next.resume {
-        let galley = painter.layout_no_wrap(
-            "Next episode".to_owned(),
-            FontId::proportional(11.5),
-            Color32::WHITE,
-        );
-        let pill = Rect::from_min_size(
-            pos2(
-                image.left() + 10.0,
-                image.bottom() - 10.0 - galley.size().y - 6.0,
-            ),
-            galley.size() + vec2(14.0, 6.0),
-        );
-        painter.rect_filled(pill, 6, Color32::from_black_alpha(170));
-        painter.galley(pill.min + vec2(7.0, 3.0), galley, Color32::WHITE);
-    }
-    // Remove it from the row, as on the right-click menu.
-    if hover > 0.5 {
-        let close = Rect::from_center_size(
-            pos2(image.right() - 20.0, image.top() + 20.0),
-            vec2(26.0, 26.0),
-        );
-        let x = ui
+    painter.rect_filled(rect, CARD_RADIUS, theme::surface());
+    let inner = rect.shrink(28.0);
+    // The still only when the text and buttons keep room beside it.
+    let text_right = if inner.width() >= 680.0 {
+        let still_w = (inner.width() * 0.42).min(420.0);
+        let still = Rect::from_min_max(pos2(inner.right() - still_w, inner.top()), inner.max);
+        let (top, bottom) = theme::title_colors(&title.name);
+        painter.rect_filled(still, 4, bottom);
+        match next.still_url.as_ref().or(title.backdrop_url.as_ref()) {
+            Some(url) => theme::paint_cover(ui, url, still, 16.0 / 9.0, 4),
+            None => theme::vertical_gradient(ui, still.shrink(4.0), top, bottom),
+        }
+        let still_click = ui
             .interact(
-                close,
-                ui.scope_id().with(("continue-hide", &title.id)),
+                still,
+                ui.scope_id().with(("hero-still", &title.id)),
                 Sense::click(),
             )
-            .on_hover_text("Remove from Continue watching")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let fill = if x.hovered() { 220 } else { 150 };
-        ui.painter()
-            .circle_filled(close.center(), 13.0, Color32::from_black_alpha(fill));
-        ui.painter().text(
-            close.center(),
-            egui::Align2::CENTER_CENTER,
-            icons::icon(Icon::X),
-            FontId::proportional(14.0),
-            Color32::WHITE,
-        );
-        if x.clicked() {
-            actions.push(hide_from_continue(title));
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if next.resume { "Resume" } else { "Play" });
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(still_click.id, still_click.hovered(), 0.12);
+        if hover > 0.0 {
+            let painter = ui.painter();
+            painter.rect_filled(still, 4, Color32::from_black_alpha(fade(90.0, hover)));
+            painter.circle_filled(
+                still.center(),
+                30.0,
+                Color32::from_white_alpha(fade(235.0, hover)),
+            );
+            painter.text(
+                still.center() + vec2(2.0, 0.0),
+                egui::Align2::CENTER_CENTER,
+                "▶",
+                FontId::proportional(22.0),
+                Color32::from_black_alpha(fade(220.0, hover)),
+            );
         }
-    }
-
-    // The show, then which episode and how long is left.
-    let text = Rect::from_min_size(pos2(outer.left(), image.bottom() + 8.0), vec2(width, 44.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
-    child.add(Label::new(RichText::new(&title.name).size(14.0).color(theme::TEXT)).truncate());
-    let time = continue_time(next);
-    let time_w = if time.is_empty() {
-        0.0
+        if still_click.clicked() {
+            actions.push(Action::ResumeTitle(title.id.clone()));
+        }
+        still.left() - 28.0
     } else {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(time, FontId::proportional(12.0), MUTED);
-        let w = galley.size().x;
-        ui.painter()
-            .galley(pos2(text.right() - w, text.top() + 24.0), galley, MUTED);
-        w + 12.0
+        inner.right()
     };
+
+    let text = Rect::from_min_max(inner.min, pos2(text_right, inner.bottom()));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    let ui = &mut child;
+    ui.vertical(|ui| theme::two_tone(ui, "Continue", "watching", 20.0));
+    // The buttons sit at the bottom; the show and episode just above.
+    let buttons_h = 52.0;
+    let block_h = 138.0; // two title lines of 30, episode, line, time, gap
+    let gap = (text.bottom() - buttons_h - ui.cursor().top() - block_h).max(8.0);
+    ui.add_space(gap);
+    let mut job = egui::text::LayoutJob::single_section(
+        title.name.clone(),
+        egui::TextFormat::simple(FontId::proportional(30.0), theme::text()),
+    );
+    job.wrap.max_width = text.width();
+    job.wrap.max_rows = 2;
+    ui.add(Label::new(job));
     let episode = continue_episode(next);
     if !episode.is_empty() {
-        let mut job = egui::text::LayoutJob::single_section(
-            episode,
-            egui::TextFormat::simple(FontId::proportional(12.0), MUTED),
-        );
-        job.wrap.max_width = (width - time_w).max(40.0);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = ui.painter().layout_job(job);
-        ui.painter()
-            .galley(pos2(text.left(), text.top() + 24.0), galley, MUTED);
+        ui.add(Label::new(RichText::new(episode).size(15.0).color(theme::text_soft())).truncate());
     }
+    ui.add_space(6.0);
+    let line_w = text.width().min(360.0);
+    let (line, _) = ui.allocate_exact_size(vec2(line_w, 14.0), Sense::hover());
+    theme::dot_line(ui, line, resume_fraction(next), theme::text());
+    let time = continue_time(next);
+    if !time.is_empty() {
+        ui.label(
+            RichText::new(format!("▸ {time}"))
+                .size(12.5)
+                .color(theme::muted()),
+        );
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let label = if next.resume {
+            "▶  Resume"
+        } else {
+            "▶  Play"
+        };
+        if theme::Btn::new(label, theme::Kind::Primary)
+            .size(theme::Size::Hero)
+            .min_width(150.0)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::ResumeTitle(title.id.clone()));
+        }
+        if theme::Btn::new("Episodes", theme::Kind::Secondary)
+            .size(theme::Size::Hero)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::OpenLibraryTitle(title.id.clone()));
+        }
+        let close = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(icons::icon(Icon::X))
+                        .size(18.0)
+                        .color(theme::text_soft()),
+                )
+                .fill(theme::wash(14))
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(12)
+                .min_size(vec2(52.0, 52.0)),
+            )
+            .on_hover_text("Remove from Continue watching (comes back when you play it)")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if close.clicked() {
+            actions.push(hide_from_continue(title));
+        }
+    });
+}
 
+/// The red card: the next episode to air, a countdown, and this week's days.
+fn next_card(
+    ui: &mut Ui,
+    episode: &UpcomingView,
+    upcoming: &[UpcomingView],
+    rect: Rect,
+    (today, now): (i64, i64),
+    actions: &mut Vec<Action>,
+) {
+    let white = Color32::WHITE;
+    let soft = Color32::from_white_alpha(170);
+    ui.painter().rect_filled(rect, CARD_RADIUS, ACCENT);
+    let inner = rect.shrink(28.0);
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("next-air", &episode.key)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let lift = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    if lift > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            CARD_RADIUS,
+            Color32::from_white_alpha(fade(18.0, lift)),
+        );
+    }
+    // Keep the countdown honest.
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(30));
+    if response.clicked() {
+        actions.push(Action::OpenEpisode {
+            title: episode.title_id.clone(),
+            key: episode.key.clone(),
+        });
+    }
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    let ui = &mut child;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| theme::two_tone_in(ui, "Next", "to air", 20.0, white, soft));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(icons::icon(Icon::Calendar))
+                            .size(18.0)
+                            .color(white),
+                    )
+                    .fill(Color32::from_white_alpha(40))
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(vec2(48.0, 48.0)),
+                )
+                .on_hover_text("Open the calendar")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                actions.push(Action::Go(super::Screen::Calendar));
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let big = episode
+        .airstamp
+        .map_or_else(|| episode.when.clone(), |stamp| countdown(stamp - now));
+    ui.label(RichText::new(big).size(52.0).strong().color(white));
+    ui.add_space(6.0);
+    ui.add(
+        Label::new(
+            RichText::new(&episode.title)
+                .size(15.0)
+                .strong()
+                .color(white),
+        )
+        .truncate(),
+    );
+    let mut line = episode_code(&episode.label);
+    if let Some(name) = &episode.name {
+        line = format!("{line}  ·  {name}");
+    }
+    let when = episode
+        .time
+        .as_ref()
+        .map_or_else(|| episode.when.clone(), |t| format!("{} {t}", episode.when));
+    ui.add(Label::new(RichText::new(line).size(13.5).color(soft)).truncate());
+    ui.add(Label::new(RichText::new(when).size(13.5).color(soft)).truncate());
+
+    // This week, today first, a dot under days something airs.
+    let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 64.0), inner.max);
+    let painter = ui.painter();
+    painter.rect_filled(strip, 10, Color32::from_white_alpha(36));
+    let cell = strip.width() / 7.0;
+    for i in 0..7 {
+        let day = today + i;
+        #[expect(clippy::cast_precision_loss, reason = "0..7")]
+        let x = cell.mul_add(i as f32 + 0.5, strip.left());
+        painter.text(
+            pos2(x, strip.top() + 13.0),
+            egui::Align2::CENTER_CENTER,
+            weekday_letter(day),
+            FontId::proportional(11.0),
+            soft,
+        );
+        let center = pos2(x, strip.top() + 34.0);
+        let is_today = i == 0;
+        if is_today {
+            painter.circle_filled(center, 13.0, white);
+        }
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            torrent::calendar::ymd(day).2.to_string(),
+            FontId::proportional(14.0),
+            if is_today { ACCENT } else { white },
+        );
+        if upcoming.iter().any(|e| e.day == day) {
+            painter.circle_filled(pos2(x, strip.top() + 54.0), 2.0, white);
+        }
+    }
+}
+
+/// The rest of Continue watching as a soft panel of rows, up to six.
+fn up_next(ui: &mut Ui, titles: &[&TitleView], actions: &mut Vec<Action>) {
+    if titles.is_empty() {
+        return;
+    }
+    let titles = &titles[..titles.len().min(6)];
+    let width = content_width(ui);
+    let columns = columns_for(width - 56.0, 300.0, 3);
+    let rows = titles.len().div_ceil(columns);
+    #[expect(clippy::cast_precision_loss, reason = "a few rows")]
+    let height = (rows as f32).mul_add(78.0, 28.0f32.mul_add(2.0, 50.0));
+    indented(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        theme::rose_panel(ui, rect);
+        let inner = rect.shrink(28.0);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        child.vertical(|ui| theme::two_tone(ui, "Up", "next", 20.0));
+        #[expect(clippy::cast_precision_loss, reason = "1–3 columns")]
+        let col_w = 40.0f32.mul_add(-(columns as f32 - 1.0), inner.width()) / columns as f32;
+        for (i, title) in titles.iter().enumerate() {
+            #[expect(clippy::cast_precision_loss, reason = "a few cells")]
+            let (col, row) = ((i % columns) as f32, (i / columns) as f32);
+            let cell = Rect::from_min_size(
+                pos2(
+                    (col_w + 40.0).mul_add(col, inner.left()),
+                    78.0f32.mul_add(row, inner.top() + 66.0),
+                ),
+                vec2(col_w, 62.0),
+            );
+            up_next_row(ui, title, cell, actions);
+        }
+    });
+    ui.add_space(36.0);
+}
+
+/// One row of Up next: a still, the show, a progress line, what's next.
+fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut Vec<Action>) {
+    let Some(next) = &title.up_next else {
+        return;
+    };
+    let response = ui
+        .interact(
+            cell,
+            ui.scope_id().with(("up-next", &title.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = super::access::button(response, &title.name);
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(cell.expand(6.0), 6, theme::wash(10));
+    }
+    let thumb = Rect::from_min_size(cell.min + vec2(0.0, 4.0), vec2(96.0, 54.0));
+    let (top, bottom) = theme::title_colors(&title.name);
+    ui.painter().rect_filled(thumb, 4, bottom);
+    match next.still_url.as_ref().or(title.backdrop_url.as_ref()) {
+        Some(url) => theme::paint_cover(ui, url, thumb, 16.0 / 9.0, 4),
+        None => theme::vertical_gradient(ui, thumb.shrink(2.0), top, bottom),
+    }
+    let left = thumb.right() + 14.0;
+    let text_w = (cell.right() - left).max(40.0);
+    if let Some(name) = truncated(ui, &title.name, 15.0, theme::text(), text_w) {
+        ui.painter()
+            .galley(pos2(left, cell.top() + 2.0), name, theme::text());
+    }
+    let line = Rect::from_min_size(pos2(left, cell.top() + 22.0), vec2(text_w, 14.0));
+    let fraction = if next.resume {
+        resume_fraction(next)
+    } else {
+        0.0
+    };
+    theme::dot_line(ui, line, fraction, theme::text());
+    let mut detail = continue_episode(next);
+    let time = continue_time(next);
+    if !time.is_empty() {
+        detail = if detail.is_empty() {
+            time
+        } else {
+            format!("{detail} · {time}")
+        };
+    }
+    if let Some(galley) = truncated(ui, &format!("▸ {detail}"), 12.5, theme::muted(), text_w) {
+        ui.painter()
+            .galley(pos2(left, cell.top() + 40.0), galley, theme::muted());
+    }
     response.context_menu(|ui| {
         if ui
             .button(icons::with_label(
                 Icon::EyeOff,
                 "Remove from Continue watching",
             ))
-            .on_hover_text("It comes back when you play it again")
             .clicked()
         {
             actions.push(hide_from_continue(title));
-            ui.close();
-        }
-        if ui
-            .button(icons::with_label(Icon::Check, "Mark as watched"))
-            .on_hover_text("Counts this one as watched and moves on to the next")
-            .clicked()
-        {
-            actions.push(Action::Send(
-                torrent::controller::Command::SetVideoWatched {
-                    title: title.id.clone(),
-                    video_key: Some(next.key.clone()),
-                    watched: true,
-                },
-            ));
             ui.close();
         }
         if ui
@@ -607,6 +780,226 @@ fn continue_card(ui: &mut Ui, title: &TitleView, width: f32, actions: &mut Vec<A
     if response.clicked() {
         actions.push(Action::ResumeTitle(title.id.clone()));
     }
+}
+
+/// One line of text cut to `width` with an ellipsis.
+fn truncated(
+    ui: &Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(FontId::proportional(size), color),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    Some(ui.painter().layout_job(job))
+}
+
+/// Coming up on your shows: one card per show, never one per episode.
+fn coming_up(ui: &mut Ui, upcoming: &[UpcomingView], actions: &mut Vec<Action>) {
+    let shows = per_show(upcoming);
+    if shows.is_empty() {
+        return;
+    }
+    let width = content_width(ui);
+    let columns = columns_for(width, 340.0, 3);
+    let shows = &shows[..shows.len().min(columns * 2)];
+    indented(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| theme::two_tone(ui, "Coming up", "on your shows", 20.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                ui.add_space(MARGIN);
+                if theme::Btn::new("Full calendar →", theme::Kind::Quiet)
+                    .show(ui)
+                    .clicked()
+                {
+                    actions.push(Action::Go(super::Screen::Calendar));
+                }
+            });
+        });
+        ui.add_space(16.0);
+        let rows = shows.len().div_ceil(columns);
+        #[expect(clippy::cast_precision_loss, reason = "a few rows")]
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(width, (rows as f32).mul_add(160.0, -16.0)),
+            Sense::hover(),
+        );
+        #[expect(clippy::cast_precision_loss, reason = "1–3 columns")]
+        let card_w = 16.0f32.mul_add(-(columns as f32 - 1.0), width) / columns as f32;
+        for (i, (episode, more)) in shows.iter().enumerate() {
+            #[expect(clippy::cast_precision_loss, reason = "a few cells")]
+            let (col, row) = ((i % columns) as f32, (i / columns) as f32);
+            let card = Rect::from_min_size(
+                pos2(
+                    (card_w + 16.0).mul_add(col, rect.left()),
+                    160.0f32.mul_add(row, rect.top()),
+                ),
+                vec2(card_w, 144.0),
+            );
+            if show_card(ui, episode, *more, card).clicked() {
+                actions.push(Action::OpenEpisode {
+                    title: episode.title_id.clone(),
+                    key: episode.key.clone(),
+                });
+            }
+        }
+    });
+    ui.add_space(36.0);
+}
+
+/// One show's card: poster, a badge for when, the show and its next
+/// episode, and how many more are coming.
+fn show_card(ui: &Ui, episode: &UpcomingView, more: usize, rect: Rect) -> egui::Response {
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("coming-up", &episode.title_id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered(),
+        theme::HOVER_SECS,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CARD_RADIUS,
+        theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+    );
+    let inner = rect.shrink(18.0);
+    let poster = Rect::from_min_size(inner.min, vec2(74.0, 108.0));
+    if let Some(url) = &episode.poster_url {
+        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 4);
+    } else {
+        let (top, bottom) = theme::title_colors(&episode.title);
+        theme::vertical_gradient(ui, poster, top, bottom);
+    }
+    let left = poster.right() + 16.0;
+    let text_w = (inner.right() - left).max(40.0);
+    let (badge, red) = badge_for(episode);
+    let galley = painter.layout_no_wrap(
+        badge,
+        FontId::proportional(11.0),
+        if red {
+            Color32::WHITE
+        } else {
+            theme::text_soft()
+        },
+    );
+    let pill = Rect::from_min_size(pos2(left, inner.top()), galley.size() + vec2(14.0, 8.0));
+    painter.rect_filled(pill, 5, if red { ACCENT } else { theme::wash(14) });
+    painter.galley(pill.min + vec2(7.0, 4.0), galley, theme::text());
+    let mut y = pill.bottom() + 10.0;
+    if let Some(name) = truncated(ui, &episode.title, 16.5, theme::text(), text_w) {
+        let h = name.size().y;
+        ui.painter().galley(pos2(left, y), name, theme::text());
+        y += h + 2.0;
+    }
+    let mut line = episode_code(&episode.label);
+    if let Some(name) = &episode.name {
+        line = format!("{line}  ·  {name}");
+    }
+    if let Some(galley) = truncated(ui, &line, 13.5, theme::muted(), text_w) {
+        ui.painter().galley(pos2(left, y), galley, theme::muted());
+    }
+    let when = episode
+        .time
+        .as_ref()
+        .map_or_else(|| episode.when.clone(), |t| format!("{} {t}", episode.when));
+    let footer = match (episode.have, more) {
+        (true, _) => format!("▸ {when} · in your library"),
+        (false, 0) => format!("▸ {when}"),
+        (false, n) => format!("▸ {when} · then {n} more"),
+    };
+    if let Some(galley) = truncated(ui, &footer, 12.5, theme::muted(), text_w) {
+        ui.painter().galley(
+            pos2(left, poster.bottom() - galley.size().y),
+            galley,
+            theme::muted(),
+        );
+    }
+    response
+}
+
+/// The badge on a show's card, and whether it's the red kind.
+fn badge_for(episode: &UpcomingView) -> (String, bool) {
+    if episode.aired && !episode.have {
+        ("OUT NOW".to_owned(), true)
+    } else if episode.aired {
+        ("READY".to_owned(), false)
+    } else if episode.label.ends_with("E01") && !episode.label.starts_with("S01") {
+        ("NEW SEASON".to_owned(), true)
+    } else if episode.when == "Today" {
+        ("TODAY".to_owned(), true)
+    } else {
+        (episode.when.to_uppercase(), false)
+    }
+}
+
+/// How many cards of at least `min` fit in `width`, from 1 to `max`.
+fn columns_for(width: f32, min: f32, max: usize) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a small positive count"
+    )]
+    let fit = (width / min).floor().max(1.0) as usize;
+    fit.min(max)
+}
+
+/// Each show's first episode not yet watched, in calendar order, with how
+/// many more of its episodes follow in the window.
+fn per_show(upcoming: &[UpcomingView]) -> Vec<(&UpcomingView, usize)> {
+    let mut shows: Vec<(&UpcomingView, usize)> = Vec::new();
+    for episode in upcoming.iter().filter(|e| !e.watched) {
+        if let Some(entry) = shows
+            .iter_mut()
+            .find(|(e, _)| e.title_id == episode.title_id)
+        {
+            entry.1 += 1;
+        } else {
+            shows.push((episode, 0));
+        }
+    }
+    shows
+}
+
+/// The soonest episode that hasn't aired yet.
+fn next_to_air(upcoming: &[UpcomingView], now: i64) -> Option<&UpcomingView> {
+    upcoming
+        .iter()
+        .filter(|e| !e.aired && e.airstamp.is_none_or(|stamp| stamp > now))
+        .min_by_key(|e| (e.day, e.airstamp.unwrap_or(i64::MAX)))
+}
+
+/// Time until something airs: `2h 14m`, `3d 4h`, `45m`.
+fn countdown(secs: i64) -> String {
+    if secs <= 0 {
+        return "Now".to_owned();
+    }
+    let minutes = (secs + 59) / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if days > 0 {
+        format!("{days}d {}h", hours % 24)
+    } else if hours > 0 {
+        format!("{hours}h {}m", minutes % 60)
+    } else {
+        format!("{minutes}m")
+    }
+}
+
+/// `S`, `M`, `T`… for a day counted from 1970-01-01, a Thursday.
+fn weekday_letter(day: i64) -> &'static str {
+    ["S", "M", "T", "W", "T", "F", "S"][usize::try_from((day + 4).rem_euclid(7)).unwrap_or(0)]
 }
 
 fn hide_from_continue(title: &TitleView) -> Action {
@@ -755,5 +1148,90 @@ mod tests {
         next.label = String::new();
         assert_eq!(continue_episode(&next), "");
         assert_eq!(episode_code("Special"), "Special");
+    }
+
+    fn episode(title_id: &str, day: i64, airstamp: Option<i64>) -> UpcomingView {
+        UpcomingView {
+            title_id: title_id.to_owned(),
+            label: "S02E05".to_owned(),
+            day,
+            when: "Fri 12 Dec".to_owned(),
+            airstamp,
+            ..UpcomingView::default()
+        }
+    }
+
+    #[test]
+    fn one_card_per_show_counting_the_rest() {
+        let mut watched = episode("a", 0, None);
+        watched.watched = true;
+        let list = vec![
+            watched,
+            episode("a", 1, None),
+            episode("b", 1, None),
+            episode("a", 2, None),
+        ];
+        let shows = per_show(&list);
+        assert_eq!(shows.len(), 2);
+        assert_eq!(
+            (shows[0].0.title_id.as_str(), shows[0].0.day, shows[0].1),
+            ("a", 1, 1)
+        );
+        assert_eq!((shows[1].0.title_id.as_str(), shows[1].1), ("b", 0));
+    }
+
+    #[test]
+    fn next_to_air_skips_what_already_aired() {
+        let mut aired = episode("a", 0, Some(50));
+        aired.aired = true;
+        let list = vec![
+            aired,
+            episode("b", 0, Some(90)),
+            episode("c", 0, Some(200)),
+            episode("d", 1, None),
+        ];
+        assert_eq!(
+            next_to_air(&list, 100).map(|e| e.title_id.as_str()),
+            Some("c")
+        );
+        assert_eq!(
+            next_to_air(&list, 300).map(|e| e.title_id.as_str()),
+            Some("d")
+        );
+        assert!(next_to_air(&[], 0).is_none());
+    }
+
+    #[test]
+    fn countdown_reads_naturally() {
+        assert_eq!(countdown(0), "Now");
+        assert_eq!(countdown(-5), "Now");
+        assert_eq!(countdown(45 * 60), "45m");
+        assert_eq!(countdown(30), "1m");
+        assert_eq!(countdown(2 * 3600 + 14 * 60), "2h 14m");
+        assert_eq!(countdown(3 * 86_400 + 4 * 3600), "3d 4h");
+    }
+
+    #[test]
+    fn weekdays_line_up() {
+        assert_eq!(weekday_letter(0), "T"); // 1970-01-01, a Thursday
+        assert_eq!(weekday_letter(3), "S"); // Sunday
+        assert_eq!(weekday_letter(4), "M");
+        assert_eq!(weekday_letter(-1), "W");
+    }
+
+    #[test]
+    fn badges_and_columns() {
+        let mut out = episode("a", 0, None);
+        out.aired = true;
+        assert_eq!(badge_for(&out), ("OUT NOW".to_owned(), true));
+        out.have = true;
+        assert_eq!(badge_for(&out).0, "READY");
+        let mut premiere = episode("a", 3, None);
+        premiere.label = "S03E01".to_owned();
+        assert_eq!(badge_for(&premiere).0, "NEW SEASON");
+        assert_eq!(badge_for(&episode("a", 3, None)).0, "FRI 12 DEC");
+        assert_eq!(columns_for(100.0, 300.0, 3), 1);
+        assert_eq!(columns_for(700.0, 300.0, 3), 2);
+        assert_eq!(columns_for(5000.0, 300.0, 3), 3);
     }
 }

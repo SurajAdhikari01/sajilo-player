@@ -462,14 +462,14 @@ fn nav_row(ui: &mut Ui, icon: Icon, title: &str, value: &str) -> egui::Response 
         Align2::CENTER_CENTER,
         icons::icon(Icon::ChevronRight),
         FontId::proportional(15.0),
-        theme::MUTED,
+        theme::muted(),
     );
     painter.text(
         pos2(chevron.x - 14.0, rect.center().y),
         Align2::RIGHT_CENTER,
         value,
         FontId::proportional(13.0),
-        theme::MUTED,
+        theme::muted(),
     );
     response
 }
@@ -552,7 +552,7 @@ fn hint(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(text).size(12.0).color(theme::MUTED));
+        ui.label(egui::RichText::new(text).size(12.0).color(theme::muted()));
     });
 }
 
@@ -560,7 +560,7 @@ fn hint(ui: &mut Ui, text: &str) {
 pub fn panel_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL_FILL)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(theme::RADIUS_LG)
         .inner_margin(egui::Margin::same(10))
         .shadow(egui::epaint::Shadow {

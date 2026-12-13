@@ -1274,7 +1274,7 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
             ui.painter().circle(
                 center + vec2(11.0, -11.0),
                 3.5,
-                theme::GOOD,
+                theme::good(),
                 Stroke::new(1.5, Color32::from_rgb(28, 28, 32)),
             );
         }
@@ -1290,7 +1290,7 @@ fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisode>) {
                 center,
                 radius,
                 done,
-                Stroke::new(2.0, theme::INFO.gamma_multiply(0.9)),
+                Stroke::new(2.0, theme::info().gamma_multiply(0.9)),
             );
         }
         Readiness::Streams => {}
@@ -1374,7 +1374,7 @@ fn cast_menu(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.add_space(8.0);
-            ui.label(egui::RichText::new(err).size(12.0).color(theme::ERROR));
+            ui.label(egui::RichText::new(err).size(12.0).color(theme::error()));
         });
     }
     if let Some(url) = cast.watch_url.as_ref().filter(|_| with_phone) {
@@ -1400,7 +1400,7 @@ fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
         Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
     let clicked = if discovering {
         // Painted, not placed: placing it moved everything below it down.
-        egui::Spinner::new().color(theme::MUTED).paint_at(
+        egui::Spinner::new().color(theme::muted()).paint_at(
             ui,
             Rect::from_center_size(button.center(), vec2(18.0, 18.0)),
         );
@@ -1421,7 +1421,7 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
     ui.painter()
         .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
     if looking {
-        egui::Spinner::new().color(theme::MUTED).paint_at(
+        egui::Spinner::new().color(theme::muted()).paint_at(
             ui,
             Rect::from_center_size(icon_box.center(), vec2(20.0, 20.0)),
         );
@@ -1431,7 +1431,7 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
             Align2::CENTER_CENTER,
             icons::icon(Icon::Tv),
             FontId::proportional(16.0),
-            theme::MUTED,
+            theme::muted(),
         );
     }
     let left = icon_box.right() + 12.0;
@@ -1440,14 +1440,14 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.0),
-        theme::TEXT_SOFT,
+        theme::text_soft(),
     );
     ui.painter().text(
         pos2(left, rect.center().y + 10.0),
         Align2::LEFT_CENTER,
         detail,
         FontId::proportional(12.0),
-        theme::MUTED,
+        theme::muted(),
     );
 }
 
@@ -1498,7 +1498,7 @@ fn phone_card(ui: &mut Ui, url: &str) {
             ui.label(
                 egui::RichText::new("Scan with the camera. Your phone must be on the same Wi-Fi.")
                     .size(12.0)
-                    .color(theme::MUTED),
+                    .color(theme::muted()),
             );
             ui.add_space(8.0);
             let now = ui.input(|i| i.time);
@@ -1840,7 +1840,7 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Res
     let mut job = egui::text::LayoutJob::simple_singleline(
         episode_subline(episode),
         FontId::proportional(12.0),
-        theme::MUTED.gamma_multiply(strength.max(0.8)),
+        theme::muted().gamma_multiply(strength.max(0.8)),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
     let galley = painter.layout_job(job);
@@ -1854,27 +1854,27 @@ fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Res
             Align2::CENTER_CENTER,
             icons::icon(Icon::Check),
             FontId::proportional(15.0),
-            theme::GOOD.gamma_multiply(0.7),
+            theme::good().gamma_multiply(0.7),
         );
     } else if !episode.playing {
         match state {
             // A blue ring fills as it downloads and turns green once it is all there.
             Readiness::Ready => {
-                painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::GOOD));
+                painter.circle_stroke(mark, 7.0, Stroke::new(2.0, theme::good()));
             }
             Readiness::Downloading(done) => {
                 painter.circle_stroke(
                     mark,
                     7.0,
-                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                    Stroke::new(2.0, theme::info().gamma_multiply(0.35)),
                 );
-                progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::INFO));
+                progress_arc(painter, mark, 7.0, done, Stroke::new(2.0, theme::info()));
             }
             Readiness::Streams => {
                 painter.circle_stroke(
                     mark,
                     7.0,
-                    Stroke::new(2.0, theme::INFO.gamma_multiply(0.35)),
+                    Stroke::new(2.0, theme::info().gamma_multiply(0.35)),
                 );
             }
         }
@@ -2022,8 +2022,8 @@ fn capsule(ui: &Ui, rect: Rect) {
 /// A rounded card that groups a menu's rows, as Settings groups its own.
 pub(super) fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(theme::SIDEBAR_BG)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::sidebar_bg())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(theme::RADIUS_MD)
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
@@ -2043,7 +2043,7 @@ pub(super) fn menu_heading(ui: &mut Ui, text: &str) {
                 .size(11.0)
                 .strong()
                 .extra_letter_spacing(0.8)
-                .color(theme::MUTED),
+                .color(theme::muted()),
         );
     });
     ui.add_space(4.0);
@@ -2142,14 +2142,14 @@ pub(super) fn menu_row(
         let mut job = egui::text::LayoutJob::simple_singleline(
             detail.to_owned(),
             FontId::proportional(11.5),
-            theme::MUTED,
+            theme::muted(),
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
         let detail_galley = ui.painter().layout_job(job);
         ui.painter().galley(
             pos2(left, rect.bottom() - 8.0 - detail_galley.size().y),
             detail_galley,
-            theme::MUTED,
+            theme::muted(),
         );
     }
     response
@@ -2176,7 +2176,7 @@ fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
     let max_width = knob.left() - left - 10.0;
     for (text, size, color, top) in [
         (title, 14.0, Color32::from_white_alpha(230), true),
-        (detail, 11.5, theme::MUTED, false),
+        (detail, 11.5, theme::muted(), false),
     ] {
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.to_owned(),
@@ -2248,7 +2248,7 @@ pub(super) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, delay: f64, w
         }
         let (value, _) = ui.allocate_exact_size(vec2(110.0, 30.0), Sense::hover());
         let color = if delay.abs() < 0.05 {
-            theme::TEXT_SOFT
+            theme::text_soft()
         } else {
             Color32::WHITE
         };
@@ -2286,7 +2286,7 @@ pub(super) fn subtitle_look(
             adjust_row(ui, label, |ui| {
                 ui.spacing_mut().slider_width = width(ui);
                 ui.add(egui::Slider::new(value, range).show_value(false));
-                ui.label(egui::RichText::new(text).size(12.5).color(theme::MUTED));
+                ui.label(egui::RichText::new(text).size(12.5).color(theme::muted()));
             });
         };
         let height = 100 - style.position.clamp(50, 100);
@@ -2454,7 +2454,7 @@ pub(super) fn track_menu(
                         "No audio tracks"
                     })
                     .size(12.5)
-                    .color(theme::MUTED),
+                    .color(theme::muted()),
                 );
             });
         }
@@ -3197,7 +3197,7 @@ fn preview(
     let pill_top = track.top() - 52.0;
     let top = if loaded {
         let frame = Rect::from_min_size(pos2(left, pill_top - SIZE.y - 10.0), SIZE);
-        painter.rect_filled(frame, 10, theme::BG);
+        painter.rect_filled(frame, 10, theme::bg());
         if let Some(path) = thumbnail {
             // Paint on the preview's own layer: the controls' layer sits below it, so
             // an image drawn there was hidden behind the dark frame.
@@ -3752,7 +3752,7 @@ fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     painter.rect_stroke(
         box_rect,
         theme::RADIUS_LG,
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
         egui::StrokeKind::Inside,
     );
     let inner = box_rect.shrink(PAD);

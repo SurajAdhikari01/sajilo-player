@@ -9,7 +9,7 @@ use torrent::controller::{LoadingPhase, Snapshot};
 use torrent::library::Title;
 
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT, ERROR, MUTED, TEXT, TEXT_SOFT};
+use super::theme::{self, ACCENT};
 
 /// A video being started.
 pub struct Launch {
@@ -367,7 +367,7 @@ pub fn show_in_video_rect(
                 RichText::new(&launch.name)
                     .size(title_size)
                     .strong()
-                    .color(TEXT),
+                    .color(theme::text()),
             )
             .wrap(),
         );
@@ -376,7 +376,7 @@ pub fn show_in_video_rect(
             ui.label(
                 RichText::new(&launch.detail)
                     .size((rect.height() * 0.025).clamp(12.5, 16.0))
-                    .color(TEXT_SOFT),
+                    .color(theme::text_soft()),
             );
         }
         // Something to read while it starts, in a gentle cascade.
@@ -387,7 +387,7 @@ pub fn show_in_video_rect(
             ui.label(
                 RichText::new(&about.facts)
                     .size(12.5)
-                    .color(MUTED.gamma_multiply(shown(1.0))),
+                    .color(theme::muted().gamma_multiply(shown(1.0))),
             );
         }
         if !about.overview.is_empty() && rect.height() >= 360.0 {
@@ -396,7 +396,7 @@ pub fn show_in_video_rect(
             ui.label(wrapped(
                 &about.overview,
                 13.5,
-                TEXT_SOFT.gamma_multiply(shown(2.0)),
+                theme::text_soft().gamma_multiply(shown(2.0)),
                 stack_w,
                 rows,
             ));
@@ -406,7 +406,7 @@ pub fn show_in_video_rect(
             ui.label(wrapped(
                 &about.cast,
                 12.5,
-                MUTED.gamma_multiply(shown(3.0)),
+                theme::muted().gamma_multiply(shown(3.0)),
                 stack_w,
                 1,
             ));
@@ -425,7 +425,7 @@ pub fn show_in_video_rect(
             ui.label(wrapped(
                 prev_overview,
                 12.0,
-                MUTED.gamma_multiply(shown(3.0)),
+                theme::muted().gamma_multiply(shown(3.0)),
                 stack_w,
                 2,
             ));
@@ -436,8 +436,7 @@ pub fn show_in_video_rect(
         // Thin crimson determinate progress bar (width = 35% of video_rect.width).
         let bar_w = (rect.width() * 0.35).clamp(160.0, 440.0);
         let (bar_rect, _) = ui.allocate_exact_size(vec2(bar_w, 4.0), Sense::hover());
-        ui.painter()
-            .rect_filled(bar_rect, 2, Color32::from_rgb(0x25, 0x2B, 0x37));
+        ui.painter().rect_filled(bar_rect, 2, theme::border());
         let fill_w = (bar_rect.width() * launch.lerped_progress.clamp(0.0, 1.0)).max(0.0);
         if fill_w > 0.0 {
             let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height()));
@@ -459,7 +458,7 @@ pub fn show_in_video_rect(
 
         if let Some(err) = failed_msg {
             ui.add_space(14.0);
-            ui.label(RichText::new(err).size(13.0).color(ERROR));
+            ui.label(RichText::new(err).size(13.0).color(theme::error()));
             ui.add_space(12.0);
             let retry = icons::with_label(Icon::RotateCw, "Retry");
             let another = icons::with_label(Icon::ListVideo, "Try another version");
@@ -507,7 +506,7 @@ pub fn show_in_video_rect(
             ui.label(
                 RichText::new(status_copy)
                     .size(13.0)
-                    .color(MUTED.gamma_multiply(text_alpha)),
+                    .color(theme::muted().gamma_multiply(text_alpha)),
             );
             if state.is_some_and(|s| s.show_switch_button) {
                 ui.add_space(12.0);
@@ -575,7 +574,7 @@ pub fn paint_stats_for_nerds(ui: &Ui, rect: Rect, state: &torrent::controller::L
         egui::Align2::LEFT_TOP,
         text,
         FontId::monospace(11.0),
-        TEXT_SOFT,
+        theme::text_soft(),
     );
 }
 

@@ -106,6 +106,12 @@ pub fn claim(data_dir: &Path, args: &[String]) -> Claim {
     }
 }
 
+/// Stops being the running copy, so a copy started now opens its own window
+/// instead of handing its arguments to this one, which is about to quit.
+pub fn release(data_dir: &Path) {
+    let _absent_is_fine = std::fs::remove_file(data_dir.join(LOCK_FILE));
+}
+
 /// Makes paths absolute: the running copy has its own working folder.
 pub fn absolute_args(args: &[String]) -> Vec<String> {
     args.iter()
