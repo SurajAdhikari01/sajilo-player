@@ -5,7 +5,7 @@
 //! torrent in the library holds are marked and play from disk with one click;
 //! the rest play the best stream, or list them all on right-click.
 
-use eframe::egui::{self, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, LocalVideo, Snapshot, StreamRequest};
 use torrent::library::{MOVIE_KEY, Title, TitleKind, episode_key};
 use torrent::planner::QualityProfile;
@@ -32,21 +32,32 @@ pub fn show(
     let title_view = snap.titles.iter().find(|t| t.id == title.id);
     let can_fix_match = title.id.starts_with("folder:")
         || title_view.is_some_and(|v| v.needs_match || !v.file_keys.is_empty());
-    header(
-        ui,
+    let meta = title.metadata.as_ref();
+    let playable = !snap.active_profile.kids_safe
+        || meta.is_some_and(|m| {
+            torrent::metadata::kids_allowed(m.certification.as_deref(), &m.genres)
+        });
+    let selected_id = ui.scope_id().with(("selected-video", id));
+    let mut selected: Option<String> = ui.data_mut(|d| d.get_temp(selected_id));
+    // Opened from Continue watching or Next up: jump to that video.
+    let jump = focus.as_ref().is_some_and(|(t, _)| t == id);
+    if jump && let Some((_, key)) = focus.take() {
+        selected = Some(key);
+    }
+    // A film has one video: look for its streams straight away.
+    if title.kind == TitleKind::Movie && selected.is_none() {
+        selected = Some(MOVIE_KEY.to_owned());
+    }
+    let hero = Hero {
+        snap,
         title,
-        detail,
-        &snap.settings.profiles,
         shuffling,
         can_fix_match,
-        actions,
-    );
+        playable,
+    };
+    header(ui, &hero, &mut selected, actions);
     fix_match_modal(ui, snap, title, actions);
-    let meta = title.metadata.as_ref();
-    if snap.active_profile.kids_safe
-        && !meta
-            .is_some_and(|m| torrent::metadata::kids_allowed(m.certification.as_deref(), &m.genres))
-    {
+    if !playable {
         ui.add_space(18.0);
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
@@ -59,6 +70,7 @@ pub fn show(
                 .color(theme::warn()),
             );
         });
+        ui.data_mut(|d| d.insert_temp(selected_id, selected));
         return;
     }
     if let Some(error) = &detail.error {
@@ -71,21 +83,7 @@ pub fn show(
             );
         });
     }
-    ui.add_space(18.0);
-
-    let selected_id = ui.scope_id().with(("selected-video", id));
-    let mut selected: Option<String> = ui.data_mut(|d| d.get_temp(selected_id));
-    // Opened from Continue watching or Next up: jump to that video.
-    let jump = focus.as_ref().is_some_and(|(t, _)| t == id);
-    if jump && let Some((_, key)) = focus.take() {
-        selected = Some(key);
-    }
-    // A film has one video: look for its streams straight away.
-    if title.kind == TitleKind::Movie && selected.is_none() {
-        selected = Some(MOVIE_KEY.to_owned());
-    }
-
-    up_next(ui, snap, title, &mut selected, actions);
+    ui.add_space(28.0);
 
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
     // Where to watch the picked video, then the episodes.
@@ -279,7 +277,7 @@ fn up_next(
     title: &Title,
     selected: &mut Option<String>,
     actions: &mut Vec<Action>,
-) {
+) -> Option<String> {
     let next = snap
         .titles
         .iter()
@@ -297,20 +295,15 @@ fn up_next(
                     .map(|e| episode_key(e.season, e.episode))
             })
         };
-        if let Some(key) = key {
-            ui.horizontal(|ui| {
-                ui.add_space(MARGIN);
-                if theme::primary_button(ui, &icons::with_label(Icon::Play, "Play"))
-                    .on_hover_text("Play the best stream using your quality profile and settings")
-                    .clicked()
-                {
-                    *selected = Some(key.clone());
-                    actions.push(find(title, &key, true));
-                }
-            });
-            ui.add_space(14.0);
+        if let Some(key) = key
+            && theme::primary_button(ui, &icons::with_label(Icon::Play, "Play"))
+                .on_hover_text("Play the best stream using your quality profile and settings")
+                .clicked()
+        {
+            *selected = Some(key.clone());
+            actions.push(find(title, &key, true));
         }
-        return;
+        return None;
     };
     let on_disk = local(snap, &next.key);
     let verb = if next.resume { "Continue" } else { "Play" };
@@ -322,46 +315,46 @@ fn up_next(
     if let Some(name) = next.name.as_ref().filter(|n| !n.is_empty()) {
         label = format!("{label} · {name}");
     }
-    ui.horizontal(|ui| {
-        ui.add_space(MARGIN);
-        if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
-            if let Some(video) = on_disk {
-                play_local(title, video, actions);
-            } else {
-                *selected = Some(next.key.clone());
-                actions.push(find(title, &next.key, true));
-            }
-        }
-        if theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, "More streams"))
-            .on_hover_text("Every way to watch it, to pick one yourself.")
-            .clicked()
-        {
+    if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
+        if let Some(video) = on_disk {
+            play_local(title, video, actions);
+        } else {
             *selected = Some(next.key.clone());
-            actions.push(find(title, &next.key, false));
+            actions.push(find(title, &next.key, true));
         }
-        let note = if next.resume && next.duration_secs > 0.0 {
-            format!(
-                "{} left",
-                theme::format_time((next.duration_secs - next.position_secs).max(0.0))
-            )
-        } else {
-            String::new()
-        };
-        let source = if on_disk.is_some_and(|v| v.deleted) {
-            "downloads again from your library"
-        } else if on_disk.is_some() {
-            "from your library"
-        } else {
-            "plays the best stream"
-        };
-        let text = if note.is_empty() {
-            source.to_owned()
-        } else {
-            format!("{note} · {source}")
-        };
-        ui.label(RichText::new(text).size(13.0).color(theme::muted()));
-    });
-    ui.add_space(14.0);
+    }
+    if theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, "More streams"))
+        .on_hover_text("Every way to watch it, to pick one yourself.")
+        .clicked()
+    {
+        *selected = Some(next.key.clone());
+        actions.push(find(title, &next.key, false));
+    }
+    let note = if next.resume && next.duration_secs > 0.0 {
+        format!(
+            "{} left",
+            theme::format_time((next.duration_secs - next.position_secs).max(0.0))
+        )
+    } else {
+        String::new()
+    };
+    let source = if on_disk.is_some_and(|v| v.deleted) {
+        "downloads again from your library"
+    } else if on_disk.is_some() {
+        "from your library"
+    } else {
+        "plays the best stream"
+    };
+    let text = if note.is_empty() {
+        let mut source = source.to_owned();
+        if let Some(first) = source.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        source
+    } else {
+        format!("{note} · {source}")
+    };
+    Some(text)
 }
 
 /// Find streams for `key`; with `auto_play` the best one plays by itself.
@@ -460,174 +453,397 @@ fn anime_audio_choice(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
     }
 }
 
-fn header(
-    ui: &mut Ui,
-    title: &Title,
-    detail: &torrent::controller::DetailView,
-    profiles: &[QualityProfile],
+/// What the top of a title's page needs.
+struct Hero<'a> {
+    snap: &'a Snapshot,
+    title: &'a Title,
     shuffling: bool,
     can_fix_match: bool,
-    actions: &mut Vec<Action>,
-) {
-    let (in_library, loading) = (detail.in_library, detail.loading);
+    /// False on a Kids profile for a title not rated for kids: no Play.
+    playable: bool,
+}
+
+/// How tall the faint backdrop behind the header runs.
+const BACKDROP_H: f32 = 520.0;
+
+/// The top of a title's page: its backdrop melting into the page, the poster
+/// lifted off it, the name, facts and synopsis, then Play beside the title's
+/// own actions as one row of equal-height controls.
+fn header(ui: &mut Ui, hero: &Hero<'_>, selected: &mut Option<String>, actions: &mut Vec<Action>) {
+    let Hero {
+        snap,
+        title,
+        playable,
+        ..
+    } = *hero;
+    let detail = &snap.detail;
     let meta = title.metadata.clone().unwrap_or_default();
     let full = ui.available_width();
-    let height = 224.0;
-    ui.add_space(20.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(full, height), Sense::hover());
-
-    let poster = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(144.0, 216.0));
-    if let Some(url) = &meta.poster_url {
-        theme::paint_cover(ui, url, poster, 2.0 / 3.0, 10);
-    } else {
-        let (_, bottom) = theme::title_colors(&title.name);
-        ui.painter().rect_filled(poster, 10, bottom);
-    }
-    let text_left = poster.right() + 24.0;
-    let text = Rect::from_min_max(
-        pos2(text_left, poster.top()),
-        pos2(rect.right() - MARGIN, rect.bottom()),
-    );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
-    child.label(
-        RichText::new(&title.name)
-            .size(30.0)
-            .strong()
-            .color(theme::text()),
-    );
-    let mut line = Vec::new();
-    if let Some(year) = meta.year {
-        line.push(year.to_string());
-    }
-    line.push(match title.kind {
-        TitleKind::Movie => "Film".to_owned(),
-        TitleKind::Series => "Series".to_owned(),
-    });
-    if let Some(rating) = meta.rating {
-        line.push(format!("★ {rating:.1}"));
-    }
-    child.horizontal(|ui| {
-        ui.label(
-            RichText::new(line.join("  ·  "))
-                .size(14.0)
-                .color(theme::muted()),
+    let top = ui.cursor().top();
+    if let Some(url) = meta.backdrop_url.as_deref() {
+        let band = Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(full, BACKDROP_H));
+        theme::paint_cover(ui, url, band, 16.0 / 9.0, 0);
+        let bg = theme::bg();
+        ui.painter().rect_filled(band, 0, bg.gamma_multiply(0.62));
+        let left = Rect::from_min_size(band.min, vec2(band.width() * 0.6, band.height()));
+        theme::horizontal_gradient(ui, left, bg, Color32::TRANSPARENT);
+        let below = Rect::from_min_max(
+            pos2(band.left(), band.height().mul_add(-0.65, band.bottom())),
+            band.max,
         );
-        if in_library {
+        theme::vertical_gradient(ui, below, Color32::TRANSPARENT, bg);
+    }
+    let compact = full < 760.0;
+    let poster_size = if compact {
+        vec2(112.0, 168.0)
+    } else {
+        vec2(176.0, 264.0)
+    };
+    let gap = if compact { 20.0 } else { 36.0 };
+    ui.add_space(if compact { 20.0 } else { 36.0 });
+    ui.horizontal_top(|ui| {
+        ui.add_space(MARGIN);
+        let (poster, _) = ui.allocate_exact_size(poster_size, Sense::hover());
+        let shadow = egui::Shadow {
+            offset: [0, 14],
+            blur: 36,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        };
+        ui.painter().add(shadow.as_shape(poster, 12));
+        let (top_color, bottom_color) = theme::title_colors(&title.name);
+        theme::cover_or_colors(
+            ui,
+            meta.poster_url.as_deref(),
+            poster,
+            2.0 / 3.0,
+            12,
+            (top_color, bottom_color),
+        );
+        ui.add_space(gap);
+        let width = (2.0f32.mul_add(-MARGIN, full) - poster_size.x - gap).max(220.0);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.add_space(if compact { 0.0 } else { 6.0 });
+            ui.add(
+                egui::Label::new(
+                    theme::display(
+                        &title.name,
+                        if compact { 26.0 } else { 40.0 },
+                        theme::bold(),
+                    )
+                    .color(theme::text()),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            facts(ui, title, &meta, detail, actions);
+            if !meta.overview.is_empty() {
+                ui.add_space(16.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(width.min(720.0));
+                    theme::expandable_text(ui, &meta.overview, 15.0, theme::text_soft(), 3);
+                });
+            }
+            ui.add_space(24.0);
+            let mut note = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                if playable {
+                    note = up_next(ui, snap, title, selected, actions);
+                    ui.add_space(6.0);
+                }
+                title_actions(ui, hero, &meta, actions);
+            });
+            if let Some(note) = note {
+                ui.add_space(10.0);
+                ui.label(RichText::new(note).size(13.0).color(theme::muted()));
+            }
+            ui.add_space(14.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                extras_row(ui, hero, &meta, &detail.ratings, actions);
+            });
+        });
+    });
+}
+
+/// Year, kind, rating and genres on one quiet line, the genres opening
+/// their pages, then whether it's in the library.
+fn facts(
+    ui: &mut Ui,
+    title: &Title,
+    meta: &torrent::metadata::Metadata,
+    detail: &torrent::controller::DetailView,
+    actions: &mut Vec<Action>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let dot = |ui: &mut Ui| {
+            ui.label(RichText::new("   ·   ").size(14.0).color(theme::muted()));
+        };
+        let mut first = true;
+        let mut sep = |ui: &mut Ui| {
+            if !first {
+                dot(ui);
+            }
+            first = false;
+        };
+        if let Some(year) = meta.year {
+            sep(ui);
             ui.label(
-                RichText::new(icons::with_label(Icon::Check, "In your library"))
+                RichText::new(year.to_string())
+                    .size(14.0)
+                    .color(theme::text_soft()),
+            );
+        }
+        sep(ui);
+        ui.label(
+            RichText::new(match title.kind {
+                TitleKind::Movie => "Film",
+                TitleKind::Series => "Series",
+            })
+            .size(14.0)
+            .color(theme::text_soft()),
+        );
+        if let Some(rating) = meta.rating {
+            sep(ui);
+            ui.label(
+                RichText::new(format!("★ {rating:.1}"))
+                    .size(14.0)
+                    .family(theme::semibold())
+                    .color(theme::warn()),
+            );
+        }
+        for (i, genre) in meta.genres.iter().take(3).enumerate() {
+            if i == 0 {
+                sep(ui);
+            } else {
+                ui.label(RichText::new(", ").size(14.0).color(theme::muted()));
+            }
+            let known = torrent::genres::named(genre);
+            let response = ui.add(
+                egui::Label::new(RichText::new(genre).size(14.0).color(theme::text_soft())).sense(
+                    if known.is_some() {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                ),
+            );
+            if let Some(known) = known {
+                if response.hovered() {
+                    let r = response.rect;
+                    ui.painter().hline(
+                        r.x_range(),
+                        r.bottom(),
+                        egui::Stroke::new(1.0, theme::text_soft()),
+                    );
+                }
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Browse {genre}"))
+                    .clicked()
+                {
+                    actions.push(Action::OpenGenre(known.name.to_owned()));
+                }
+            }
+        }
+        if detail.in_library {
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new(icons::with_label(Icon::CircleCheck, "In your library"))
                     .size(13.0)
                     .color(theme::good()),
             );
         }
-        if loading {
+        if detail.loading {
+            ui.add_space(12.0);
             ui.spinner();
         }
     });
-    child.add_space(4.0);
-    child.horizontal(|ui| {
-        use torrent::controller::{Command, TitleList};
-        let mut lists = vec![
-            (
-                TitleList::Watchlist,
-                title.watchlist,
-                Icon::Bookmark,
-                "Watchlist",
-                "On your Watchlist",
-            ),
-            (
-                TitleList::Favorites,
-                title.favorite,
-                Icon::Heart,
-                "Favorite",
-                "Favorite",
-            ),
-        ];
-        if title.kind == torrent::library::TitleKind::Series {
-            lists.push((
-                TitleList::Follow,
-                title.follow,
-                if title.follow {
-                    Icon::BellRing
-                } else {
-                    Icon::Bell
-                },
-                "Follow",
-                "Following",
-            ));
-        }
-        for (list, on, icon, off_text, on_text) in lists {
-            let text = icons::with_label(icon, if on { on_text } else { off_text });
-            if theme::pill(ui, &text, on).clicked() {
-                actions.push(Action::Send(Command::SetTitleList {
-                    title: title.id.clone(),
-                    list,
-                    on: !on,
-                }));
-            }
-        }
-        if in_library && title.kind == TitleKind::Series {
-            let text = icons::with_label(
-                Icon::Shuffle,
-                if shuffling { "Shuffling" } else { "Shuffle" },
-            );
-            let tip = if shuffling {
-                "Episodes play in random order. Click to play them in order again."
+}
+
+/// Watchlist, Favorite, Follow, Shuffle, Offline, Trailer and Share as square
+/// icon buttons the height of Play, lit in the accent when on.
+fn title_actions(
+    ui: &mut Ui,
+    hero: &Hero<'_>,
+    meta: &torrent::metadata::Metadata,
+    actions: &mut Vec<Action>,
+) {
+    use torrent::controller::TitleList;
+    let Hero {
+        title,
+        shuffling,
+        snap,
+        ..
+    } = *hero;
+    let in_library = snap.detail.in_library;
+    let mut lists = vec![
+        (
+            TitleList::Watchlist,
+            title.watchlist,
+            if title.watchlist {
+                Icon::BookmarkCheck
             } else {
-                "Play a random episode, then keep picking at random"
-            };
-            if theme::pill(ui, &text, shuffling)
-                .on_hover_text(tip)
-                .clicked()
-            {
-                actions.push(if shuffling {
-                    Action::Send(Command::StopShuffle)
-                } else {
-                    Action::Shuffle(title.id.clone())
-                });
-            }
+                Icon::Bookmark
+            },
+            if title.watchlist {
+                "On your Watchlist. Click to remove."
+            } else {
+                "Add to Watchlist"
+            },
+        ),
+        (
+            TitleList::Favorites,
+            title.favorite,
+            Icon::Heart,
+            if title.favorite {
+                "A favorite. Click to remove."
+            } else {
+                "Add to Favorites"
+            },
+        ),
+    ];
+    if title.kind == TitleKind::Series {
+        lists.push((
+            TitleList::Follow,
+            title.follow,
+            if title.follow {
+                Icon::BellRing
+            } else {
+                Icon::Bell
+            },
+            if title.follow {
+                "Following: new episodes show up in Following and the calendar. Click to stop."
+            } else {
+                "Follow: see new episodes in Following and the calendar"
+            },
+        ));
+    }
+    for (list, on, icon, tip) in lists {
+        if action_icon(ui, icon, on, tip).clicked() {
+            actions.push(Action::Send(Command::SetTitleList {
+                title: title.id.clone(),
+                list,
+                on: !on,
+            }));
         }
-        if in_library {
-            offline_control(ui, title, actions);
+    }
+    if in_library && title.kind == TitleKind::Series {
+        let tip = if shuffling {
+            "Shuffling: episodes play in random order. Click to play them in order again."
+        } else {
+            "Shuffle: play a random episode, then keep picking at random"
+        };
+        if action_icon(ui, Icon::Shuffle, shuffling, tip).clicked() {
+            actions.push(if shuffling {
+                Action::Send(Command::StopShuffle)
+            } else {
+                Action::Shuffle(title.id.clone())
+            });
         }
-        if let Some(trailer) = meta.trailer_key.as_deref()
-            && theme::pill(ui, &icons::with_label(Icon::Play, "Watch Trailer"), false)
-                .on_hover_text("Open the official trailer in your browser")
-                .clicked()
-        {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-                "https://www.youtube.com/watch?v={trailer}"
-            )));
+    }
+    if in_library {
+        let saved = title.keep_downloaded;
+        let tip = if saved {
+            "Saved offline: kept on this device. Click to stop keeping it."
+        } else {
+            "Download for offline: keep its files on this device (30 days)"
+        };
+        let icon = if saved {
+            Icon::HardDrive
+        } else {
+            Icon::HardDriveDownload
+        };
+        if action_icon(ui, icon, saved, tip).clicked() {
+            actions.push(Action::Send(Command::SetOffline {
+                title: title.id.clone(),
+                expiry: (!saved).then_some(torrent::planner::OfflineExpiry::Days(30)),
+            }));
         }
-        if in_library && profiles.len() > 1 {
-            profile_choice(ui, title, profiles, actions);
-        }
-        if can_fix_match
-            && theme::pill(ui, &icons::with_label(Icon::Search, "Fix match"), false)
-                .on_hover_text("Match this title to the right film or series on TMDB")
-                .clicked()
-        {
-            open_fix_match_modal(ui.ctx(), title, actions);
-        }
-        if in_library
-            && torrent::anime::is_anime(&title.id, meta.original_language.as_deref(), &meta.genres)
-        {
-            anime_audio_choice(ui, title, actions);
-        }
-    });
-    child.add_space(4.0);
-    child.horizontal_wrapped(|ui| {
-        extras_row(ui, title, &meta, &detail.ratings, actions);
-    });
-    child.add_space(6.0);
-    if !meta.overview.is_empty() {
-        theme::expandable_text(
-            &mut child,
-            &meta.overview,
-            14.0,
-            theme::text().gamma_multiply(0.85),
-            3,
+    }
+    if let Some(trailer) = meta.trailer_key.as_deref()
+        && action_icon(
+            ui,
+            Icon::Clapperboard,
+            false,
+            "Watch the trailer in your browser",
+        )
+        .clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+            "https://www.youtube.com/watch?v={trailer}"
+        )));
+    }
+    let copied_id = egui::Id::NULL.with("share-copied");
+    let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
+    let just_copied = copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5);
+    let share = action_icon(
+        ui,
+        if just_copied {
+            Icon::Check
+        } else {
+            Icon::Share2
+        },
+        just_copied,
+        "Share: copy a link that opens this title in Sajilo, and a web link",
+    );
+    if share.clicked() {
+        ui.ctx()
+            .copy_text(share_text(&title.name, meta.year, &title.id, title.kind));
+        // Read the clock first: `input` inside `data_mut` locks the context
+        // twice and deadlocks the app.
+        let now = ui.input(|i| i.time);
+        ui.data_mut(|d| d.insert_temp(copied_id, now));
+    }
+    if just_copied {
+        ui.label(RichText::new("Link copied").size(12.5).color(theme::good()));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+/// A square icon button as tall as the page's Play button.
+fn action_icon(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+    let response = super::access::button(response, tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    let hover =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let painter = ui.painter();
+    let radius = theme::CONTROL_RADIUS;
+    if on {
+        painter.rect_filled(rect, radius, ACCENT.gamma_multiply(0.18));
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.55)),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        painter.rect_filled(rect, radius, theme::surface_hover());
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, theme::border()),
+            egui::StrokeKind::Inside,
         );
     }
+    if hover > 0.0 {
+        painter.rect_filled(rect, radius, theme::wash(14).gamma_multiply(hover));
+    }
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(icon),
+        FontId::proportional(19.0),
+        if on { ACCENT } else { theme::text() },
+    );
+    response
 }
 
 fn fix_match_open_id(id: &str) -> egui::Id {
@@ -826,51 +1042,34 @@ fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Res
     response
 }
 
-fn offline_control(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
+/// How long a title saved offline is kept.
+fn offline_expiry(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
     use torrent::planner::OfflineExpiry;
-    if title.keep_downloaded {
-        let label = icons::with_label(Icon::HardDrive, "Saved offline");
-        if theme::pill(ui, &label, true)
-            .on_hover_text("Protected from cache cleanup. Click to remove offline protection.")
-            .clicked()
-        {
-            actions.push(Action::Send(Command::SetOffline {
-                title: title.id.clone(),
-                expiry: None,
-            }));
-        }
-        egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
-            .selected_text(title.offline_until.map_or_else(
-                || "Until removed".to_owned(),
-                |until| torrent::planner::expires_label(until, torrent::library::now_secs()),
-            ))
-            .show_ui(ui, |ui| {
-                for (label, expiry) in [
-                    ("7 days", OfflineExpiry::Days(7)),
-                    ("30 days", OfflineExpiry::Days(30)),
-                    ("Until removed", OfflineExpiry::Forever),
-                ] {
-                    if ui.button(label).clicked() {
-                        actions.push(Action::Send(Command::SetOffline {
-                            title: title.id.clone(),
-                            expiry: Some(expiry),
-                        }));
-                    }
+    let until = title.offline_until.map_or_else(
+        || "until removed".to_owned(),
+        |until| torrent::planner::expires_label(until, torrent::library::now_secs()),
+    );
+    egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
+        .selected_text(icons::with_label(
+            Icon::HardDrive,
+            &format!("Offline · {until}"),
+        ))
+        .show_ui(ui, |ui| {
+            for (label, expiry) in [
+                ("7 days", OfflineExpiry::Days(7)),
+                ("30 days", OfflineExpiry::Days(30)),
+                ("Until removed", OfflineExpiry::Forever),
+            ] {
+                if ui.button(label).clicked() {
+                    actions.push(Action::Send(Command::SetOffline {
+                        title: title.id.clone(),
+                        expiry: Some(expiry),
+                    }));
                 }
-            });
-    } else if theme::pill(
-        ui,
-        &icons::with_label(Icon::Download, "Download for Offline"),
-        false,
-    )
-    .on_hover_text("Keep downloaded files on this device (defaults to 30 days).")
-    .clicked()
-    {
-        actions.push(Action::Send(Command::SetOffline {
-            title: title.id.clone(),
-            expiry: Some(OfflineExpiry::Days(30)),
-        }));
-    }
+            }
+        })
+        .response
+        .on_hover_text("How long its files stay on this device");
 }
 
 fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut Vec<Action>) {
@@ -1045,7 +1244,7 @@ fn episodes(
         })
         .count();
     let view_id = ui.scope_id().with("episodes-list-view");
-    let mut list_view: bool = ui.data_mut(|d| d.get_temp(view_id)).unwrap_or(true);
+    let mut list_view: bool = ui.data_mut(|d| d.get_temp(view_id)).unwrap_or(false);
     if let Some(picked) = super::title_page::season_header(
         ui,
         &seasons,
@@ -1217,11 +1416,18 @@ fn download_buttons(
     let runtime = episodes.iter().find_map(|e| e.runtime);
     let confirm_id = ui.scope_id().with(("download-confirm", &title.id));
     let mut ask: Option<(GrabScope, usize)> = None;
-    ui.add_space(6.0);
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(
+            RichText::new(icons::with_label(Icon::Download, "Download"))
+                .size(13.0)
+                .color(theme::muted()),
+        );
+        ui.add_space(4.0);
         let season_count = planner::to_download(&airings, today, GrabScope::Season(season)).len();
-        let label = icons::with_label(Icon::Download, &format!("Download season {season}"));
+        let label = format!("Season {season}");
         if theme::Btn::new(&label, theme::Kind::Secondary)
             .size(theme::Size::Small)
             .enabled(season_count > 0)
@@ -1238,7 +1444,7 @@ fn download_buttons(
         for n in DOWNLOAD_NEXT {
             let count = planner::to_download(&airings, today, GrabScope::Next(n)).len();
             let label = format!("Next {n}");
-            if theme::Btn::new(&label, theme::Kind::Quiet)
+            if theme::Btn::new(&label, theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .enabled(count > 0)
                 .show(ui)
@@ -1251,6 +1457,8 @@ fn download_buttons(
             }
         }
     });
+    // Room between the controls and the episodes they act on.
+    ui.add_space(26.0);
     if let Some((scope, count)) = ask {
         let needed = planner::estimate_bytes(&known, runtime, count);
         if planner::fits_on_disk(snap.free_space, needed) {
@@ -1323,32 +1531,29 @@ fn scope_of(code: i64) -> torrent::planner::GrabScope {
     }
 }
 
-/// Genre chips, Remind me for the next episode not out yet, and Share.
+/// The quieter row under the actions: outside ratings, Remind me for the
+/// next episode not out yet, how long it stays offline, its quality profile,
+/// Sub or Dub, and Fix match.
 fn extras_row(
     ui: &mut Ui,
-    title: &Title,
+    hero: &Hero<'_>,
     meta: &torrent::metadata::Metadata,
     ratings: &[torrent::mdblist::MdblistRating],
     actions: &mut Vec<Action>,
 ) {
+    let Hero {
+        snap,
+        title,
+        can_fix_match,
+        ..
+    } = *hero;
+    let in_library = snap.detail.in_library;
     for rating in ratings {
         if let Some(label) = rating.pill_label() {
             let _ = theme::Btn::new(&label, theme::Kind::Chip)
                 .size(theme::Size::Chip)
                 .enabled(false)
                 .show(ui);
-        }
-    }
-    for genre in &meta.genres {
-        let known = torrent::genres::named(genre);
-        let chip = theme::Btn::new(genre, theme::Kind::Chip)
-            .size(theme::Size::Chip)
-            .enabled(known.is_some())
-            .show(ui);
-        if chip.on_hover_text(format!("Browse {genre}")).clicked()
-            && let Some(known) = known
-        {
-            actions.push(Action::OpenGenre(known.name.to_owned()));
         }
     }
     if let Some((key, day)) = next_unaired(meta) {
@@ -1371,21 +1576,23 @@ fn extras_row(
             }));
         }
     }
-    let share = theme::pill(ui, &icons::with_label(Icon::Share2, "Share"), false)
-        .on_hover_text("Copy a link that opens this title in Sajilo, and a web link");
-    if share.clicked() {
-        ui.ctx()
-            .copy_text(share_text(&title.name, meta.year, &title.id, title.kind));
-        // Read the clock first: `input` inside `data_mut` locks the context
-        // twice and deadlocks the app.
-        let now = ui.input(|i| i.time);
-        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("share-copied"), now));
+    if in_library && title.keep_downloaded {
+        offline_expiry(ui, title, actions);
     }
-    let copied: Option<f64> = ui.data(|d| d.get_temp(egui::Id::NULL.with("share-copied")));
-    if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {
-        ui.label(RichText::new("Link copied").size(12.5).color(theme::good()));
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(500));
+    if in_library && snap.settings.profiles.len() > 1 {
+        profile_choice(ui, title, &snap.settings.profiles, actions);
+    }
+    if in_library
+        && torrent::anime::is_anime(&title.id, meta.original_language.as_deref(), &meta.genres)
+    {
+        anime_audio_choice(ui, title, actions);
+    }
+    if can_fix_match
+        && theme::pill(ui, &icons::with_label(Icon::Search, "Fix match"), false)
+            .on_hover_text("Match this title to the right film or series on TMDB")
+            .clicked()
+    {
+        open_fix_match_modal(ui.ctx(), title, actions);
     }
 }
 

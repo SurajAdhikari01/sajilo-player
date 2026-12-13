@@ -26,8 +26,7 @@ const fn tab_icon(tab: Tab) -> Icon {
         Tab::Playback => Icon::Play,
         Tab::Sources => Icon::Puzzle,
         Tab::Downloads => Icon::Download,
-        Tab::Profiles => Icon::SlidersHorizontal,
-        Tab::App => Icon::Settings,
+        Tab::General => Icon::Settings,
     }
 }
 
@@ -140,13 +139,12 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             .iter()
             .map(|t| icons::with_label(tab_icon(*t), t.label()))
             .collect();
-        // ⌘1–⌘5 pick a tab.
+        // ⌘1–⌘4 pick a tab.
         let keys = [
             egui::Key::Num1,
             egui::Key::Num2,
             egui::Key::Num3,
             egui::Key::Num4,
-            egui::Key::Num5,
         ];
         if let Some(picked) = ui.input(|i| {
             i.modifiers
@@ -356,11 +354,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             let (title, description) =
                 index::entry(id).map_or(("", ""), |e| (e.title, e.description));
             stacked_row(ui, title, description, |ui| {
-                ui.label(RichText::new("Subtitles").size(13.0).color(theme::muted()));
-                field(ui, &mut draft.subtitle_languages, "en,eng", false);
-                ui.add_space(12.0);
-                ui.label(RichText::new("Audio").size(13.0).color(theme::muted()));
-                field(ui, &mut draft.audio_languages, "original", false);
+                labeled_field(ui, "Subtitles", &mut draft.subtitle_languages, "en,eng");
+                ui.add_space(16.0);
+                labeled_field(ui, "Audio", &mut draft.audio_languages, "original");
             });
         }
         Id::Autoplay => entry_row(ui, id, |ui| {
@@ -569,14 +565,18 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             });
             let on =
                 draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
-            if on {
+            if on && cfg!(target_os = "macos") {
                 ui.horizontal(|ui| {
-                    if theme::pill(ui, "Send a test notification", false).clicked() {
+                    // A developer's check; release builds ask for permission
+                    // when notifications are first turned on (below).
+                    if cfg!(debug_assertions)
+                        && theme::pill(ui, "Send a test notification", false).clicked()
+                    {
                         actions.push(Action::Send(Command::TestNotification));
                     }
                     ui.label(
                         RichText::new(
-                            "Nothing showed up? Allow Sajilo in System Settings → Notifications.",
+                            "Not seeing them? Allow Sajilo in System Settings → Notifications.",
                         )
                         .size(12.0)
                         .color(theme::muted()),
@@ -2050,6 +2050,133 @@ fn profiles(ui: &mut Ui, list: &mut Vec<QualityProfile>) {
     ui.data_mut(|d| d.insert_temp(editing_id, editing));
 }
 
+/// Plain names for the resolutions, beside their technical ones.
+fn resolution_name(resolution: &str) -> &'static str {
+    match resolution {
+        "2160p" => "4K",
+        "1080p" => "Full HD",
+        "720p" => "HD",
+        "480p" => "SD",
+        _ => "",
+    }
+}
+
+/// What one row of the resolution list asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ResolutionEdit {
+    Up(usize),
+    Down(usize),
+    Toggle(&'static str),
+}
+
+/// Applies a change from the resolution list: moves a chosen one up or down,
+/// or switches one on (to the bottom of the chosen ones) or off.
+fn edit_resolutions(chosen: &mut Vec<String>, edit: ResolutionEdit) {
+    match edit {
+        ResolutionEdit::Up(index) if index > 0 && index < chosen.len() => {
+            chosen.swap(index - 1, index);
+        }
+        ResolutionEdit::Down(index) if index + 1 < chosen.len() => chosen.swap(index, index + 1),
+        ResolutionEdit::Toggle(resolution) => {
+            if let Some(at) = chosen.iter().position(|r| r == resolution) {
+                chosen.remove(at);
+            } else {
+                chosen.push(resolution.to_owned());
+            }
+        }
+        ResolutionEdit::Up(_) | ResolutionEdit::Down(_) => {}
+    }
+}
+
+/// The resolutions as a ranked list: chosen ones first, numbered, with arrows
+/// to reorder and a switch each; the ones switched off follow, greyed.
+fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
+    let mut edit = None;
+    let rows: Vec<(Option<usize>, &'static str)> = chosen
+        .iter()
+        .filter_map(|c| RESOLUTIONS.iter().copied().find(|r| r == c))
+        .enumerate()
+        .map(|(i, r)| (Some(i), r))
+        .chain(
+            RESOLUTIONS
+                .into_iter()
+                .filter(|r| !chosen.iter().any(|c| c == r))
+                .map(|r| (None, r)),
+        )
+        .collect();
+    let count = chosen.len();
+    egui::Frame::new()
+        .fill(theme::surface())
+        .corner_radius(theme::CONTROL_RADIUS)
+        .inner_margin(egui::vec2(6.0, 6.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().min(520.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (rank, resolution) in rows {
+                let on = rank.is_some();
+                ui.horizontal(|ui| {
+                    ui.set_min_height(44.0);
+                    ui.add_space(8.0);
+                    let number = rank.map_or_else(|| "–".to_owned(), |i| (i + 1).to_string());
+                    let (badge, _) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        badge,
+                        8,
+                        if on { theme::ACCENT } else { theme::wash(14) },
+                    );
+                    ui.painter().text(
+                        badge.center(),
+                        egui::Align2::CENTER_CENTER,
+                        number,
+                        egui::FontId::new(13.0, theme::semibold()),
+                        if on { Color32::WHITE } else { theme::muted() },
+                    );
+                    ui.add_space(6.0);
+                    let ink = if on { theme::text() } else { theme::muted() };
+                    ui.label(
+                        RichText::new(resolution_name(resolution))
+                            .size(15.0)
+                            .family(theme::semibold())
+                            .color(ink),
+                    );
+                    ui.label(RichText::new(resolution).size(13.0).color(theme::muted()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        let mut enabled = on;
+                        if theme::switch(ui, &mut enabled) {
+                            edit = Some(ResolutionEdit::Toggle(resolution));
+                        }
+                        if let Some(index) = rank {
+                            ui.add_space(10.0);
+                            let down = ui.add_enabled(
+                                index + 1 < count,
+                                egui::Button::new(icons::icon(Icon::ChevronDown))
+                                    .min_size(egui::vec2(32.0, 32.0))
+                                    .corner_radius(8),
+                            );
+                            if down.on_hover_text("Lower").clicked() {
+                                edit = Some(ResolutionEdit::Down(index));
+                            }
+                            let up = ui.add_enabled(
+                                index > 0,
+                                egui::Button::new(icons::icon(Icon::ChevronUp))
+                                    .min_size(egui::vec2(32.0, 32.0))
+                                    .corner_radius(8),
+                            );
+                            if up.on_hover_text("Prefer it").clicked() {
+                                edit = Some(ResolutionEdit::Up(index));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    if let Some(edit) = edit {
+        edit_resolutions(chosen, edit);
+    }
+}
+
 /// The settings of one profile; true when the viewer asks to delete it.
 fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
     let built_in = profile.id == torrent::planner::DEFAULT_PROFILE;
@@ -2058,47 +2185,17 @@ fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
     });
     divider(ui);
     ui.add_space(14.0);
-    ui.label(RichText::new("Resolutions, best first").size(15.0));
+    ui.label(RichText::new("Preferred quality").size(15.0));
     ui.label(
-        RichText::new("Click one to drop it, the arrow to move it up, or + to add it.")
-            .size(12.5)
-            .color(theme::muted()),
+        RichText::new(
+            "Sajilo plays the first one on this list it can find. Move them with the arrows; \
+             switch off any you never want.",
+        )
+        .size(12.5)
+        .color(theme::muted()),
     );
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        let mut remove = None;
-        let mut raise = None;
-        for (index, resolution) in profile.resolutions.iter().enumerate() {
-            if theme::pill(ui, &format!("{}. {resolution}", index + 1), true)
-                .on_hover_text("Drop it")
-                .clicked()
-            {
-                remove = Some(index);
-            }
-            if index > 0
-                && ui
-                    .small_button(icons::icon(Icon::ArrowLeft))
-                    .on_hover_text("Prefer it over the one before")
-                    .pipe_name("Move earlier")
-                    .clicked()
-            {
-                raise = Some(index);
-            }
-        }
-        for resolution in RESOLUTIONS {
-            if !profile.resolutions.iter().any(|r| r == resolution)
-                && theme::pill(ui, &format!("+ {resolution}"), false).clicked()
-            {
-                profile.resolutions.push(resolution.to_owned());
-            }
-        }
-        if let Some(index) = remove {
-            profile.resolutions.remove(index);
-        }
-        if let Some(index) = raise {
-            profile.resolutions.swap(index - 1, index);
-        }
-    });
+    ui.add_space(10.0);
+    resolution_list(ui, &mut profile.resolutions);
     ui.add_space(14.0);
     divider(ui);
     row(
@@ -2569,6 +2666,20 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     let size = vec2(246.0, 38.0);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         field_box(ui, text, hint, secret);
+    });
+}
+
+/// A label and its field side by side, centred on one line; the pair wraps
+/// as one piece, so a label never sits on a different line from its box.
+fn labeled_field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
+    let label =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), theme::muted());
+    let size = vec2(label.size().x + 10.0 + 246.0, 38.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(RichText::new(label.text()).size(13.0).color(theme::muted()));
+        field_box(ui, text, hint, false);
     });
 }
 
@@ -3846,4 +3957,31 @@ fn chip(ui: &mut Ui, text: &str, color: Color32) {
         galley,
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResolutionEdit, edit_resolutions};
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn resolutions_move_and_switch() {
+        let mut chosen = list(&["1080p", "720p", "480p"]);
+        edit_resolutions(&mut chosen, ResolutionEdit::Up(2));
+        assert_eq!(chosen, list(&["1080p", "480p", "720p"]));
+        edit_resolutions(&mut chosen, ResolutionEdit::Down(0));
+        assert_eq!(chosen, list(&["480p", "1080p", "720p"]));
+        // The ends stay put.
+        edit_resolutions(&mut chosen, ResolutionEdit::Up(0));
+        edit_resolutions(&mut chosen, ResolutionEdit::Down(2));
+        assert_eq!(chosen, list(&["480p", "1080p", "720p"]));
+        // Off, then on again at the bottom.
+        edit_resolutions(&mut chosen, ResolutionEdit::Toggle("480p"));
+        assert_eq!(chosen, list(&["1080p", "720p"]));
+        edit_resolutions(&mut chosen, ResolutionEdit::Toggle("2160p"));
+        assert_eq!(chosen, list(&["1080p", "720p", "2160p"]));
+    }
 }

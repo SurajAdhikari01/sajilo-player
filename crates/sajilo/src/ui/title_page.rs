@@ -552,19 +552,14 @@ pub fn season_header(
 ) -> Option<u32> {
     let mut picked = None;
     let full = 2.0f32.mul_add(-MARGIN, ui.available_width());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 36.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let row = Rect::from_min_size(pos2(rect.left() + MARGIN, rect.top()), vec2(full, 40.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(row)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.label(
-        RichText::new("Episodes")
-            .size(18.0)
-            .strong()
-            .color(theme::text()),
-    );
+    child.label(theme::display("Episodes", 22.0, theme::semibold()).color(theme::text()));
     if seasons.len() > 1 {
         child.add_space(16.0);
         let labels: Vec<String> = seasons
@@ -600,7 +595,7 @@ pub fn season_header(
                 false,
                 false,
                 0.0,
-                26.0,
+                34.0,
             ) {
                 picked = Some(seasons[idx]);
             }
@@ -632,8 +627,8 @@ pub fn season_header(
                 selected,
                 false,
                 false,
-                28.0,
-                26.0,
+                34.0,
+                34.0,
             ) {
                 *is_list = idx == 0;
             }

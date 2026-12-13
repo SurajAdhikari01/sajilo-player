@@ -221,9 +221,12 @@ pub fn settings_menu(
         Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
             header(ui, "Settings", false);
             menu_card(ui, |ui| {
-                let speed = status.speed;
-                if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
-                    go(ui, id, Page::Speed);
+                // A live channel plays at the live edge: there is nothing to speed up into.
+                if video.live.is_none() {
+                    let speed = status.speed;
+                    if nav_row(ui, Icon::Gauge, "Speed", &speed_label(speed)).clicked() {
+                        go(ui, id, Page::Speed);
+                    }
                 }
                 let fit = FITS
                     .iter()
@@ -354,36 +357,44 @@ pub fn subtitles_menu(
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);
                 }
-                let sync_label = if video.subsync_busy {
-                    "Syncing to speech..."
-                } else {
-                    "Sync to speech"
-                };
-                if ui
-                    .add_enabled_ui(!video.subsync_busy, |ui| {
-                        action_row(ui, Icon::AudioLines, sync_label, &[])
-                    })
-                    .inner
-                    .clicked()
-                {
-                    actions.push(PlayerAction::SyncSubtitles);
+                // A live channel has no file to sync against, no title to search
+                // subtitles for, and an outside file can't line up with it.
+                let live = video.live.is_some();
+                if !live {
+                    let sync_label = if video.subsync_busy {
+                        "Syncing to speech..."
+                    } else {
+                        "Sync to speech"
+                    };
+                    if ui
+                        .add_enabled_ui(!video.subsync_busy, |ui| {
+                            action_row(ui, Icon::AudioLines, sync_label, &[])
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        actions.push(PlayerAction::SyncSubtitles);
+                    }
                 }
                 let scope = if own { "This title" } else { "All titles" };
                 if nav_row(ui, Icon::Type, "Style", scope).clicked() {
                     go(ui, id, Page::SubtitleStyle);
                 }
-                menu_divider(ui);
-                if action_row(ui, Icon::Search, "Search online", &[]).clicked() {
-                    actions.push(PlayerAction::SearchSubtitles);
-                    ui.close();
-                }
-                if action_row(ui, Icon::FolderOpen, "Load from file", &[]).clicked() {
-                    ui.close();
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
-                        .pick_file()
-                    {
-                        let _ignored = mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                if !live {
+                    menu_divider(ui);
+                    if action_row(ui, Icon::Search, "Search online", &[]).clicked() {
+                        actions.push(PlayerAction::SearchSubtitles);
+                        ui.close();
+                    }
+                    if action_row(ui, Icon::FolderOpen, "Load from file", &[]).clicked() {
+                        ui.close();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
+                            .pick_file()
+                        {
+                            let _ignored =
+                                mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                        }
                     }
                 }
             });

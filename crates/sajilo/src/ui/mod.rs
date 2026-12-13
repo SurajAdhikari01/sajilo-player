@@ -9,6 +9,7 @@ mod detail;
 mod discover;
 mod downloads;
 mod episode_tile;
+mod following;
 mod genre;
 mod home;
 pub mod icons;
@@ -352,6 +353,9 @@ pub struct SajiloApp {
     cancelled_launch: Option<Instant>,
     /// A title page to open on a given video (title id, video key).
     detail_focus: Option<(String, String)>,
+    /// Resume pressed for a title whose page had to load first: play this
+    /// `(title, video key)` once it has.
+    resume_pending: Option<(String, String)>,
     /// The UI scale and density last applied.
     look: Option<(f32, bool, bool)>,
     /// The app icon, for the top bar.
@@ -443,6 +447,7 @@ impl SajiloApp {
             profiles: profiles::Picker::default(),
             cancelled_launch: None,
             detail_focus: None,
+            resume_pending: None,
             look: None,
             logo: None,
             applied_fit: None,
@@ -1317,8 +1322,22 @@ impl SajiloApp {
                     });
                     self.screen = Screen::Title(show);
                     self.season = None;
+                } else if let Some(key) = key {
+                    // Straight to the player: the title's details load behind
+                    // the launch screen, then it plays from disk if a copy is
+                    // there and streams otherwise (see `take_pending_resume`).
+                    let card = library::card_of(view);
+                    let title = card.to_title();
+                    if let Some(video) = &mut self.video {
+                        video.clear();
+                    }
+                    self.launching = Some(launch::Launch::new(&title, &key, snap));
+                    self.resume_pending = Some((id.clone(), key));
+                    self.go(Screen::Title(id));
+                    self.awaiting_play = Some(Instant::now());
+                    self.send(Command::OpenTitle(Box::new(card)));
                 } else {
-                    self.open_library_title(snap, &id, key);
+                    self.open_library_title(snap, &id, None);
                 }
             }
             Action::QuickPlay(card) => {
@@ -1404,6 +1423,45 @@ impl SajiloApp {
 
     /// Opens a library title on its download's page when that is loaded, else on
     /// its title page (where streams are found), focused on `key` when given.
+    /// Once the page of a title Resume was pressed for has loaded, how to play
+    /// it: from disk when a torrent or file holds it, else the best stream.
+    fn take_pending_resume(&mut self, snap: &Snapshot) -> Option<Action> {
+        let (id, key) = self.resume_pending.as_ref()?;
+        if !matches!(&self.screen, Screen::Title(open) | Screen::Detail(open) if open == id) {
+            // The viewer went elsewhere meanwhile: don't start anything.
+            self.resume_pending = None;
+            return None;
+        }
+        let detail = &snap.detail;
+        if detail.id != *id || detail.loading {
+            return None;
+        }
+        let action = if let Some(video) = detail.local.iter().find(|v| &v.key == key) {
+            if video.file {
+                Action::PlayFile {
+                    title: id.clone(),
+                    key: key.clone(),
+                }
+            } else {
+                Action::Play {
+                    show: video.show.clone(),
+                    file_id: video.file_id,
+                }
+            }
+        } else {
+            let title = detail.title.clone()?;
+            Action::Send(Command::FindStreams(Box::new(
+                torrent::controller::StreamRequest {
+                    title,
+                    video_key: key.clone(),
+                    auto_play: true,
+                },
+            )))
+        };
+        self.resume_pending = None;
+        Some(action)
+    }
+
     fn open_library_title(&mut self, snap: &Snapshot, id: &str, key: Option<String>) {
         let Some(view) = snap.titles.iter().find(|t| t.id == id) else {
             return;
@@ -1778,51 +1836,34 @@ impl SajiloApp {
             ui.add_space(16.0);
             let can_back = !self.back_stack.is_empty();
             let can_fwd = !self.forward_stack.is_empty();
-            if ui
-                .add_enabled(
-                    can_back,
-                    egui::Button::new(RichText::new(icons::icon(Icon::ChevronLeft)).size(15.0))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(6)
-                        .min_size(vec2(26.0, 26.0)),
-                )
-                .on_hover_text("Back")
-                .clicked()
-            {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if nav_button(ui, Icon::ChevronLeft, can_back, "Back") {
                 self.go_back();
             }
-            if ui
-                .add_enabled(
-                    can_fwd,
-                    egui::Button::new(RichText::new(icons::icon(Icon::ChevronRight)).size(15.0))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(6)
-                        .min_size(vec2(26.0, 26.0)),
-                )
-                .on_hover_text("Forward")
-                .clicked()
-            {
+            if nav_button(ui, Icon::ChevronRight, can_fwd, "Forward") {
                 self.go_forward();
             }
             // The player page hides the sidebar: give it a way home.
-            if player_page
-                && ui
-                    .add(
-                        egui::Button::new(RichText::new(icons::icon(Icon::House)).size(15.0))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(6)
-                            .min_size(vec2(26.0, 26.0)),
-                    )
-                    .on_hover_text("Home")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-            {
+            if player_page && nav_button(ui, Icon::House, true, "Home") {
                 self.go(Screen::Home);
             }
-            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            // Pages with their own big heading don't repeat it up here.
+            let own_heading = matches!(
+                self.screen,
+                Screen::Library
+                    | Screen::Watchlist
+                    | Screen::Favorites
+                    | Screen::Following
+                    | Screen::Calendar
+                    | Screen::Search
+            );
+            if !own_heading {
+                ui.add_space(6.0);
+                let (bar, _) = ui.allocate_exact_size(vec2(1.0, 18.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar, 0, theme::border());
+                ui.add_space(6.0);
+            }
             match &self.screen {
                 Screen::Detail(_) => {
                     if let Some(t) = snap.detail.title.as_ref() {
@@ -1933,14 +1974,18 @@ impl SajiloApp {
                         Screen::Genre(_) => "Genre",
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
-                    ui.label(
-                        RichText::new(label)
-                            .size(18.0)
-                            .strong()
-                            .color(theme::text()),
-                    );
+                    if !own_heading {
+                        ui.label(
+                            RichText::new(label)
+                                .size(16.0)
+                                .family(theme::semibold())
+                                .color(theme::text()),
+                        );
+                    }
                 }
             }
+            // The page's own numbers, leaving the right-hand buttons their room.
+            theme::bar_stats(ui, 380.0);
             if self.screen == Screen::Tv && !snap.tv.channels.is_empty() {
                 ui.add_space(10.0);
                 let total = snap.tv.channels.len();
@@ -1952,11 +1997,7 @@ impl SajiloApp {
                 } else {
                     format!("{shown} of {total} channels")
                 };
-                ui.label(
-                    RichText::new(count_text)
-                        .font(egui::FontId::monospace(11.5))
-                        .color(theme::muted()),
-                );
+                ui.label(RichText::new(count_text).size(13.0).color(theme::muted()));
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3844,12 +3885,7 @@ impl SajiloApp {
                                 );
                             }
                             Screen::Following => {
-                                library::show_shelf(
-                                    ui,
-                                    &snap,
-                                    library::Shelf::Following,
-                                    &mut actions,
-                                );
+                                following::show(ui, &snap, &mut actions);
                             }
                             Screen::Calendar => {
                                 calendar::show(ui, &snap, &mut actions);
@@ -4038,6 +4074,9 @@ impl SajiloApp {
             );
         }
 
+        if let Some(action) = self.take_pending_resume(&snap) {
+            actions.push(action);
+        }
         for action in actions {
             self.apply(&ctx, &snap, action);
         }
@@ -4595,6 +4634,42 @@ fn launching_show_view(launch: &launch::Launch, snap: &Snapshot) -> torrent::con
         episodes,
         ..torrent::controller::ShowView::default()
     }
+}
+
+/// A back, forward or home button in the toolbar: a 32 px square that lights
+/// up under the pointer, its icon faint while there is nowhere to go. Returns
+/// whether it was clicked while enabled.
+fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    let response = if enabled {
+        response
+            .on_hover_text(tip)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id,
+        enabled && response.hovered(),
+        theme::HOVER_SECS,
+    );
+    if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 8, theme::wash(14).gamma_multiply(hover));
+    }
+    let ink = if enabled {
+        theme::text()
+    } else {
+        theme::muted().gamma_multiply(0.5)
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(icon),
+        egui::FontId::proportional(17.0),
+        ink,
+    );
+    access::button(response, tip).clicked() && enabled
 }
 
 #[cfg(test)]

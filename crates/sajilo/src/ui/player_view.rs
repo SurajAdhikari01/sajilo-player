@@ -711,10 +711,14 @@ fn full_controls(
         .collect();
     let mut x = rect.left() + 16.0;
     let left_fixed = PLAY_GROUP + 8.0 + if video.has_next { row + 8.0 } else { 0.0 };
+    // Live TV can't be handed to a TV or phone: the LAN server only serves
+    // torrents and direct streams, so cast and phone are left out.
+    let can_cast = video.live.is_none();
+    let cast_slots = if can_cast { 0.0 } else { -2.0 };
     let fit = fit_bar(
         rect.width() - 32.0 - left_fixed,
-        6.0 + list_slots,
-        4.0 + list_slots,
+        6.0 + list_slots + cast_slots,
+        4.0 + list_slots + cast_slots.max(-1.0),
         &time_widths,
     );
 
@@ -839,7 +843,11 @@ fn full_controls(
     // Right group, laid out from the right edge: full screen, Settings, the
     // mini-player (folded into Settings when narrow), Audio & subtitles, cast,
     // then the episodes or channels.
-    let slots = if fit.fold { 4.0 } else { 6.0 } + list_slots;
+    let slots = if fit.fold {
+        4.0 + cast_slots.max(-1.0)
+    } else {
+        6.0 + cast_slots
+    } + list_slots;
     let group = Rect::from_min_size(
         pos2(slots.mul_add(-SLOT, rect.right() - 16.0) - 8.0, row_top),
         vec2(slots.mul_add(SLOT, 8.0), row),
@@ -912,57 +920,59 @@ fn full_controls(
         player_menu::reset(ui, subs_page);
     }
 
-    let cast_label = if fit.fold {
-        "Cast to TV or phone"
-    } else {
-        "Cast to TV"
-    };
-    let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
-    let cast_open_id = cast_btn.id.with("cast-open");
-    let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
-            if !was_open {
-                ui.data_mut(|d| d.insert_temp(cast_open_id, true));
-                actions.push(PlayerAction::DiscoverCastDevices);
-            }
-            // The phone has its own button unless the bar folded it away.
-            cast_menu(ui, video.cast, status.position, fit.fold, actions);
-        });
-    menu_settled(ui.ctx(), cast_shown.as_ref());
-    if cast_shown.is_none() {
-        ui.data_mut(|d| d.remove::<bool>(cast_open_id));
-    }
-
-    if !fit.fold {
-        let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
-        let phone_open_id = phone_btn.id.with("phone-open");
-        let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
+    if can_cast {
+        let cast_label = if fit.fold {
+            "Cast to TV or phone"
+        } else {
+            "Cast to TV"
+        };
+        let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
+        let cast_open_id = cast_btn.id.with("cast-open");
+        let cast_shown = popup(&cast_btn, player_menu::PANEL_WIDTH)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
+                let was_open = ui.data(|d| d.get_temp::<bool>(cast_open_id).unwrap_or(false));
                 if !was_open {
-                    ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                    ui.data_mut(|d| d.insert_temp(cast_open_id, true));
                     actions.push(PlayerAction::DiscoverCastDevices);
                 }
-                if let Some(url) = &video.cast.watch_url {
-                    let handoff = phone_handoff_url(url, status.position);
-                    menu_card(ui, |ui| phone_card(ui, &handoff));
-                } else {
-                    menu_card(ui, |ui| {
-                        cast_status_row(
-                            ui,
-                            true,
-                            "Preparing phone handoff…",
-                            "Starting local stream on this Wi-Fi",
-                        );
-                    });
-                }
+                // The phone has its own button unless the bar folded it away.
+                cast_menu(ui, video.cast, status.position, fit.fold, actions);
             });
-        menu_settled(ui.ctx(), phone_shown.as_ref());
-        if phone_shown.is_none() {
-            ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+        menu_settled(ui.ctx(), cast_shown.as_ref());
+        if cast_shown.is_none() {
+            ui.data_mut(|d| d.remove::<bool>(cast_open_id));
+        }
+
+        if !fit.fold {
+            let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
+            let phone_open_id = phone_btn.id.with("phone-open");
+            let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
+                    if !was_open {
+                        ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                        actions.push(PlayerAction::DiscoverCastDevices);
+                    }
+                    if let Some(url) = &video.cast.watch_url {
+                        let handoff = phone_handoff_url(url, status.position);
+                        menu_card(ui, |ui| phone_card(ui, &handoff));
+                    } else {
+                        menu_card(ui, |ui| {
+                            cast_status_row(
+                                ui,
+                                true,
+                                "Preparing phone handoff…",
+                                "Starting local stream on this Wi-Fi",
+                            );
+                        });
+                    }
+                });
+            menu_settled(ui.ctx(), phone_shown.as_ref());
+            if phone_shown.is_none() {
+                ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+            }
         }
     }
 

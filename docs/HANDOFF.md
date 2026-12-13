@@ -203,7 +203,17 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
 
 ---
 
-## 5. Current state (2026-12-07)
+## 5. Current state (2026-12-13)
+
+**UI polish pass (2026-12-13):** shared helpers live in `ui/theme.rs`:
+`publish_bar_stats`/`bar_stats` (per-page numbers in the top bar; a page
+publishes each frame) and `cover_or_colors` (draw the artwork or its
+placeholder, never both, so corners stay clean). Use them for new pages.
+Home: `spotlight` (Movies/Series), split hero cards, `paired` Up next and
+Coming up panels. Calendar week/month are single rounded panels. Settings
+has four tabs (Playback, Sources, Downloads, General).
+
+### Earlier (2026-12-07)
 
 Recent commits on `dev`:
 - `736efeb` local folders
@@ -671,3 +681,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-13 | Claude | Stremio import, notifications, deleting what plays, small fixes.<br>• `addon::from_json`/`from_value` drop nulls before parsing (Stremio sends `null` for many fields). `stremio_import::read_collection` keeps each add-on separately: a bad manifest is refetched from its URL or listed as skipped, so one odd add-on never sinks the rest. `flaggedWatched` counts as watched.<br>• `notify.rs`: native `UNUserNotificationCenter` on macOS when running from the app bundle (delegate shows banners while in front), osascript otherwise. Notifications default on (`apply_notify_defaults`, once); finished downloads notify via `planner::just_finished`; Settings has a test button.<br>• `remove_title`/`remove_show` stop the player first when it plays what is removed (audio kept going in the mini player).<br>• Seasons switch to a dropdown when the pills don't fit.<br>• `ui/scroll_lock.rs` (tested), via `App::raw_input_hook`: one scroll axis per gesture, app-wide; replaced the carousel-only lock.<br>• Download folder shown with Change… / Show in Finder on the first run, Downloads and Settings; Linux default `~/Videos/Sajilo`.<br>• Release builds a `.dmg`; README leads with installers; `scripts/install.{sh,ps1}` skip the quarantine prompts. Free Windows signing: SignPath Foundation (owner must apply).<br>• Next: Home/Calendar/Following/Library redesign (design canvas shared with owner). |
 | 2026-12-13 | Claude | Light/dark switch.<br>• Theme colours are now functions (`theme::bg()`, `text()`, `muted()`…) reading one `AtomicBool` set by `theme::apply(ctx, compact, light)`; `ACCENT`, `ACCENT_DEEP`, `GOOD_DEEP` stay consts (same in both).<br>• `theme::wash(alpha)` replaces faint `from_white_alpha` tints on plain backgrounds; white/black over artwork stays as is.<br>• `Settings.light_theme` (default false), toggled by the toolbar sun/moon button, `Action::ToggleAppearance`, and the Mac View menu.<br>• New colours must use the theme functions, never raw dark-only values. |
 | 2026-12-13 | Claude | Home redesign and update relaunch fix.<br>• `home.rs`: stats row, hero (`continue_card` + red `next_card`, side by side at ≥ 900 px), `up_next` rose panel, `coming_up` one card per show (`per_show`). Pure helpers tested: `per_show`, `next_to_air`, `countdown`, `weekday_letter`, `badge_for`, `columns_for`.<br>• `UpcomingView.airstamp` added for the countdown; `Action::Go(Screen)` for in-page navigation.<br>• `theme`: `Size::Hero` (52 px), `dot_line`, `rose_panel`, `two_tone`, `two_tone_in`.<br>• Updater: `single_instance::release` removes the lock before `Installed::relaunch`, so the new version opens its own window instead of forwarding to the closing copy. |
+| 2026-12-13 | Claude | Calendar, Following and Library redesign.<br>• `calendar.rs`: Agenda/Week/Month tabs; week as 7 columns (rows below `COLUMN_MIN` width); red `next_aside` with countdown and clickable `mini_month` (≥ `ASIDE_FROM` px).<br>• New `following.rs` replaces the Following shelf: `standing()` (New/Airing/NoDate from `snap.upcoming`), filter tabs, cards with play button; unfollow in the context menu.<br>• `library.rs`: two-tone header, `big_stat`, shelf tabs, Surprise me → `pick_banner`.<br>• `theme::big_stat`; `segmented_tabs` uses 15 px text at ≥ 40 px height. |

@@ -9,18 +9,16 @@ pub enum Tab {
     Playback,
     Sources,
     Downloads,
-    Profiles,
-    App,
+    General,
 }
 
 impl Tab {
     /// Tabs in the order they're shown.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Playback,
         Self::Sources,
         Self::Downloads,
-        Self::Profiles,
-        Self::App,
+        Self::General,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -28,8 +26,7 @@ impl Tab {
             Self::Playback => "Playback",
             Self::Sources => "Sources",
             Self::Downloads => "Downloads",
-            Self::Profiles => "Profiles",
-            Self::App => "App",
+            Self::General => "General",
         }
     }
 }
@@ -81,11 +78,10 @@ pub enum Id {
     KeepFree,
     ScheduleSeeding,
     VpnGuard,
-    // Profiles.
+    // General.
     Household,
     QualityProfiles,
     Blocklist,
-    // App.
     InterfaceSize,
     Notifications,
     Updates,
@@ -549,17 +545,17 @@ pub const ENTRIES: &[Entry] = &[
             "peers",
         ],
     ),
-    // Profiles.
+    // General.
     basic(
         Id::Household,
-        Tab::Profiles,
+        Tab::General,
         "Household profiles",
         "Separate history, Continue watching and kids' profiles for everyone at home.",
         &["users", "kids", "family", "accounts", "pin"],
     ),
-    advanced(
+    basic(
         Id::QualityProfiles,
-        Tab::Profiles,
+        Tab::Sources,
         "Quality profiles",
         "Which streams win: resolution, file size, seeders, and words to prefer or reject.",
         &[
@@ -574,15 +570,14 @@ pub const ENTRIES: &[Entry] = &[
     ),
     advanced(
         Id::Blocklist,
-        Tab::Profiles,
+        Tab::Sources,
         "Blocked releases",
         "Releases you chose never to play again.",
         &["blocklist", "ban", "hidden", "never"],
     ),
-    // App.
     basic(
         Id::InterfaceSize,
-        Tab::App,
+        Tab::General,
         "Interface size",
         "Scales text, posters and controls together.",
         &[
@@ -596,21 +591,21 @@ pub const ENTRIES: &[Entry] = &[
     ),
     basic(
         Id::Notifications,
-        Tab::App,
+        Tab::General,
         "Notifications",
         "System notifications for new episodes, finished downloads and reminders.",
         &["alerts", "new episode", "reminders", "downloads"],
     ),
     basic(
         Id::Updates,
-        Tab::App,
+        Tab::General,
         "Updates",
         "Look for a new version when Sajilo starts and offer to install it.",
         &["version", "upgrade", "check for updates"],
     ),
     basic(
         Id::BackupSync,
-        Tab::App,
+        Tab::General,
         "Backup and sync",
         "Save or restore your library, sync it through a private GitHub Gist, or with devices on your Wi-Fi.",
         &[
@@ -619,7 +614,7 @@ pub const ENTRIES: &[Entry] = &[
     ),
     basic(
         Id::About,
-        Tab::App,
+        Tab::General,
         "About",
         "Logs, crash reports and credits.",
         &[
@@ -633,21 +628,21 @@ pub const ENTRIES: &[Entry] = &[
     ),
     advanced(
         Id::Compact,
-        Tab::App,
+        Tab::General,
         "Compact",
         "Tighter spacing, to fit more on screen.",
         &["density", "spacing"],
     ),
     advanced(
         Id::LanStreaming,
-        Tab::App,
+        Tab::General,
         "LAN streaming",
         "Allow TVs and phones on your local network to stream from Sajilo. Casting turns it on while it lasts.",
         &["phone", "tv", "network", "lan", "cast"],
     ),
     advanced(
         Id::Speech,
-        Tab::App,
+        Tab::General,
         "Subtitles from speech",
         "Make subtitles from a video's audio with Whisper, and translate them.",
         &[

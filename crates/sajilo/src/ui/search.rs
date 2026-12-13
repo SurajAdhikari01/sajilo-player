@@ -99,14 +99,16 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
             ui.set_width(width);
             let query = state.query.trim();
             if query.is_empty() {
-                ui.label(RichText::new("Search").size(28.0).strong());
-                ui.add_space(4.0);
+                theme::two_tone(ui, "Search", "films, series and people", 40.0);
+                ui.add_space(14.0);
                 ui.label(
-                    RichText::new("Type a film or series in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together.")
-                        .size(14.0)
-                        .color(theme::muted()),
+                    RichText::new("Type in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together, and typos are forgiven.")
+                        .size(15.0)
+                        .color(theme::text_soft()),
                 );
             } else {
+                theme::two_tone(ui, "Results", &format!("for \u{201C}{query}\u{201D}"), 40.0);
+                ui.add_space(20.0);
                 settings_found(ui, query, actions);
                 titles(ui, snap, state, width, actions);
             }
@@ -331,20 +333,17 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             continue;
         }
         ui.add_space(18.0);
-        ui.label(
-            RichText::new(format!(
-                "{} {}",
-                if person.known_for == "Acting" || person.known_for.is_empty() {
-                    "With"
-                } else {
-                    "By"
-                },
-                person.name
-            ))
-            .size(17.0)
-            .strong(),
+        theme::two_tone(
+            ui,
+            if person.known_for == "Acting" || person.known_for.is_empty() {
+                "With"
+            } else {
+                "By"
+            },
+            &person.name,
+            22.0,
         );
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         super::carousel::show_from(
             ui,
             ("search-person", &person.name),
@@ -525,26 +524,44 @@ fn filter_bar(ui: &mut Ui, cards: &[TitleCard], filter: &mut Filter) {
     let films = cards.iter().filter(|c| c.kind == TitleKind::Movie).count();
     let series = cards.len() - films;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for (label, kind) in [
-            (format!("All {}", cards.len()), None),
-            (format!("Films {films}"), Some(TitleKind::Movie)),
-            (format!("Series {series}"), Some(TitleKind::Series)),
-        ] {
-            if theme::pill(ui, &label, filter.kind == kind).clicked() {
-                filter.kind = kind;
-            }
+        ui.spacing_mut().item_spacing = eframe::egui::vec2(12.0, 8.0);
+        let kinds = [None, Some(TitleKind::Movie), Some(TitleKind::Series)];
+        let labels = [
+            format!("All  {}", cards.len()),
+            format!("Films  {films}"),
+            format!("Series  {series}"),
+        ];
+        let selected = kinds.iter().position(|k| *k == filter.kind).unwrap_or(0);
+        if let Some(i) = theme::segmented_tabs(
+            ui,
+            ui.scope_id().with("search-kind-tabs"),
+            &labels,
+            selected,
+            false,
+            true,
+            0.0,
+            44.0,
+        ) {
+            filter.kind = kinds[i];
         }
-        ui.add_space(16.0);
-        ui.label(RichText::new("Sort").size(12.5).color(theme::muted()));
-        for (label, order) in [
-            ("Best match", Order::Best),
-            ("Newest", Order::Newest),
-            ("Top rated", Order::TopRated),
-        ] {
-            if theme::pill(ui, label, filter.order == order).clicked() {
-                filter.order = order;
-            }
+        let orders = [Order::Best, Order::Newest, Order::TopRated];
+        let order_labels = [
+            "Best match".to_owned(),
+            "Newest".to_owned(),
+            "Top rated".to_owned(),
+        ];
+        let current = orders.iter().position(|o| *o == filter.order).unwrap_or(0);
+        if let Some(i) = theme::segmented_tabs(
+            ui,
+            ui.scope_id().with("search-order-tabs"),
+            &order_labels,
+            current,
+            false,
+            true,
+            0.0,
+            44.0,
+        ) {
+            filter.order = orders[i];
         }
     });
 }

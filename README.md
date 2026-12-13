@@ -107,7 +107,7 @@ favorites, and hide channels that are offline.
 ![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
 
 ### Settings
-Five tabs (Playback, Sources, Downloads, Profiles, App) show the handful of
+Four tabs (Playback, Sources, Downloads, General) show the handful of
 options most people change; everything else is folded under **Advanced** at
 the bottom of each tab. A search box at the top (<kbd>⌘F</kbd>) finds any
 setting by name or by a common word for it, including the ones that live in

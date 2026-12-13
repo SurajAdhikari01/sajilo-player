@@ -280,6 +280,40 @@ pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     gradient(ui, rect, [top, top, bottom, bottom]);
 }
 
+/// A top-to-bottom gradient with rounded corners: the placeholder under a
+/// rounded cover, so no square corner shows past the artwork's.
+pub fn rounded_gradient(ui: &Ui, rect: Rect, radius: u8, top: Color32, bottom: Color32) {
+    let r = f32::from(radius).min(rect.height() / 2.0);
+    if r <= 0.0 {
+        vertical_gradient(ui, rect, top, bottom);
+        return;
+    }
+    let corners_top = CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    };
+    let corners_bottom = CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: radius,
+        se: radius,
+    };
+    let painter = ui.painter();
+    painter.rect_filled(
+        Rect::from_min_max(rect.min, pos2(rect.max.x, rect.top() + r)),
+        corners_top,
+        top,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rect.min.x, rect.bottom() - r), rect.max),
+        corners_bottom,
+        bottom,
+    );
+    vertical_gradient(ui, rect.shrink2(egui::vec2(0.0, r)), top, bottom);
+}
+
 /// Fills `rect` with a gradient from `left` to `right`.
 pub fn horizontal_gradient(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     gradient(ui, rect, [left, right, right, left]);
@@ -336,6 +370,37 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
         .corner_radius(radius)
         .show_loading_spinner(false)
         .paint_at(ui, rect);
+}
+
+/// Whether the artwork at `url` is decoded and would draw this frame.
+pub fn cover_ready(ui: &Ui, url: &str, rect: Rect) -> bool {
+    let Some(uri) = crate::artwork::uri(url) else {
+        return false;
+    };
+    matches!(
+        Image::new(uri).load_for_size(ui.ctx(), rect.size()),
+        Ok(egui::load::TexturePoll::Ready { .. })
+    )
+}
+
+/// The artwork at `url` cropped into `rect`, or the title's colours until it
+/// has loaded. Never both: a placeholder left underneath bleeds through the
+/// image's anti-aliased rounded corners as a light rim.
+pub fn cover_or_colors(
+    ui: &Ui,
+    url: Option<&str>,
+    rect: Rect,
+    aspect: f32,
+    radius: u8,
+    (top, bottom): (Color32, Color32),
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    match url {
+        Some(url) if cover_ready(ui, url, rect) => paint_cover(ui, url, rect, aspect, radius),
+        _ => rounded_gradient(ui, rect, radius, top, bottom),
+    }
 }
 
 /// Draws wrapped text inside `width`, returning its height.
@@ -396,7 +461,31 @@ pub fn rose_panel(ui: &Ui, rect: Rect) {
     } else {
         surface().lerp_to_gamma(ACCENT, 0.14)
     };
-    horizontal_gradient(ui, rect, surface(), rose);
+    // Rounded like every other card: its ends painted as rounded caps in the
+    // end colours, the gradient between them.
+    let r = 4.0;
+    let painter = ui.painter();
+    painter.rect_filled(
+        Rect::from_min_max(rect.min, pos2(rect.left() + r, rect.bottom())),
+        CornerRadius {
+            nw: 4,
+            sw: 4,
+            ne: 0,
+            se: 0,
+        },
+        surface(),
+    );
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rect.right() - r, rect.top()), rect.max),
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 4,
+            se: 4,
+        },
+        rose,
+    );
+    horizontal_gradient(ui, rect.shrink2(vec2(r, 0.0)), surface(), rose);
 }
 
 /// A heading in two tones: a bold word over a soft grey one.
@@ -414,8 +503,53 @@ pub fn two_tone_in(
     soft: Color32,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.label(egui::RichText::new(top).size(size).strong().color(strong));
-    ui.label(egui::RichText::new(bottom).size(size).strong().color(soft));
+    let tight = if size >= 20.0 {
+        -0.025 * size
+    } else {
+        -0.01 * size
+    };
+    let line = size * 1.15;
+    ui.label(
+        egui::RichText::new(top)
+            .size(size)
+            .family(bold())
+            .extra_letter_spacing(tight)
+            .line_height(Some(line))
+            .color(strong),
+    );
+    ui.label(
+        egui::RichText::new(bottom)
+            .size(size)
+            .family(semibold())
+            .extra_letter_spacing(tight)
+            .line_height(Some(line))
+            .color(soft),
+    );
+}
+
+/// Inter Medium (500).
+pub fn medium() -> egui::FontFamily {
+    egui::FontFamily::Name("medium".into())
+}
+
+/// Inter `SemiBold` (600): big numbers, the soft half of headings.
+pub fn semibold() -> egui::FontFamily {
+    egui::FontFamily::Name("semibold".into())
+}
+
+/// Inter Bold (700): headings, names, primary buttons.
+pub fn bold() -> egui::FontFamily {
+    egui::FontFamily::Name("bold".into())
+}
+
+/// Text in one of the Inter weights at `size`, tightened like display type
+/// when it is big.
+pub fn display(text: impl Into<String>, size: f32, family: egui::FontFamily) -> egui::RichText {
+    let tight = if size >= 28.0 { -0.035 * size } else { 0.0 };
+    egui::RichText::new(text)
+        .size(size)
+        .family(family)
+        .extra_letter_spacing(tight)
 }
 
 /// A rounded filter or sort chip; filled with the accent when selected.
@@ -555,9 +689,13 @@ impl<'a> Btn<'a> {
         let mut text = egui::RichText::new(self.text)
             .size(self.size.text())
             .color(color);
-        if matches!(self.kind, Kind::Primary) || matches!(self.size, Size::Large | Size::Hero) {
-            text = text.strong();
-        }
+        text = text.family(if matches!(self.kind, Kind::Primary) {
+            bold()
+        } else if matches!(self.size, Size::Large | Size::Hero) {
+            semibold()
+        } else {
+            medium()
+        });
         let response = ui.add_enabled(
             self.enabled,
             egui::Button::new(text)
@@ -810,6 +948,69 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
     }
 }
 
+/// Height of every control in a page header: tabs, menus, buttons.
+pub const CONTROL_H: f32 = 40.0;
+/// Corner radius of those controls.
+pub const CONTROL_RADIUS: u8 = 10;
+
+/// Sizes menus and buttons in `ui` to the header controls' height and corners.
+pub fn control_style(ui: &mut egui::Ui) {
+    ui.spacing_mut().interact_size.y = CONTROL_H;
+    ui.spacing_mut().button_padding = vec2(14.0, 6.0);
+    let widgets = &mut ui.visuals_mut().widgets;
+    for w in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(CONTROL_RADIUS);
+    }
+}
+
+/// A page header: the heading on the left and the controls in one row on the
+/// right, centred on the heading. Narrower than `wide_from`, the controls wrap
+/// under the heading.
+pub fn header_row(
+    ui: &mut egui::Ui,
+    wide_from: f32,
+    heading: impl FnOnce(&mut egui::Ui),
+    controls: impl FnOnce(&mut egui::Ui),
+) {
+    if ui.available_width() < wide_from {
+        heading(ui);
+        ui.add_space(16.0);
+        ui.horizontal_wrapped(|ui| {
+            control_style(ui);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            controls(ui);
+        });
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        let heading_h = ui.scope(heading).response.rect.height();
+        // Pushed to the right edge by last frame's width, in a row exactly as tall
+        // as the controls: a taller row stretched the tabs' box with it.
+        let width_id = ui.scope_id().with("header-controls-width");
+        let controls_w: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(420.0);
+        ui.add_space((ui.available_width() - controls_w).max(0.0));
+        ui.vertical(|ui| {
+            ui.add_space(((heading_h - CONTROL_H) / 2.0).max(0.0));
+            let row = ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), CONTROL_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    control_style(ui);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    controls(ui);
+                    ui.min_rect().width()
+                },
+            );
+            ui.data_mut(|d| d.insert_temp(width_id, row.inner));
+        });
+    });
+}
+
 /// Renders a segmented tab bar with a smooth sliding active pill, returning the
 /// newly clicked index if the user switched tabs.
 #[expect(
@@ -829,7 +1030,7 @@ pub fn segmented_tabs(
     let mut clicked = None;
     let mut frame = egui::Frame::new()
         .fill(surface())
-        .corner_radius(8)
+        .corner_radius(if height >= 32.0 { CONTROL_RADIUS } else { 8 })
         .inner_margin(vec2(3.0, 3.0));
     if border {
         frame = frame.stroke(egui::Stroke::new(1.0, self::border()));
@@ -848,11 +1049,15 @@ pub fn segmented_tabs(
             let color = muted().lerp_to_gamma(active_color, t);
             let resp = ui
                 .add(
-                    egui::Button::new(egui::RichText::new(label).size(12.5).color(color))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(6)
-                        .min_size(vec2(min_tab_width, height)),
+                    egui::Button::new(
+                        egui::RichText::new(label)
+                            .size(if height >= 32.0 { 14.0 } else { 12.5 })
+                            .color(color),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(if height >= 32.0 { 8 } else { 6 })
+                    .min_size(vec2(min_tab_width, height)),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if active {
@@ -876,8 +1081,10 @@ pub fn segmented_tabs(
                 vec2(w, target.height()),
             );
             let fill = if accent { ACCENT } else { surface_highest() };
-            ui.painter()
-                .set(pill_slot, egui::Shape::rect_filled(sliding, 6.0, fill));
+            ui.painter().set(
+                pill_slot,
+                egui::Shape::rect_filled(sliding, if height >= 32.0 { 8.0 } else { 6.0 }, fill),
+            );
         }
     });
     clicked
@@ -988,6 +1195,66 @@ pub fn color_swatches(ui: &mut Ui, current: u32, colors: &[(u32, &str)]) -> Opti
         }
     }
     picked
+}
+
+/// Where a page leaves the numbers it shows in the top bar.
+fn bar_stats_id() -> egui::Id {
+    egui::Id::NULL.with("top-bar-stats")
+}
+
+/// The page's numbers for the top bar, as (number, what it counts): drawn
+/// there next frame by [`bar_stats`]. A page that publishes nothing shows none.
+pub fn publish_bar_stats(ctx: &egui::Context, items: Vec<(String, String)>) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(bar_stats_id(), (frame, items)));
+}
+
+/// The numbers the page on screen published, small and in a row, a hairline
+/// between each; the last ones give way when the bar is narrow.
+pub fn bar_stats(ui: &mut Ui, reserve: f32) {
+    let frame = ui.ctx().cumulative_frame_nr();
+    let Some((at, items)) = ui.data(|d| d.get_temp::<(u64, Vec<(String, String)>)>(bar_stats_id()))
+    else {
+        return;
+    };
+    // Only last frame's numbers: a page left behind stops publishing.
+    if frame.saturating_sub(at) > 1 || items.is_empty() {
+        return;
+    }
+    let mut room = ui.available_width() - reserve;
+    ui.add_space(8.0);
+    for (i, (number, label)) in items.iter().enumerate() {
+        let number =
+            ui.painter()
+                .layout_no_wrap(number.clone(), FontId::new(14.0, semibold()), text());
+        let label = ui
+            .painter()
+            .layout_no_wrap(label.clone(), FontId::proportional(13.0), muted());
+        let lead = if i == 0 { 8.0 } else { 33.0 };
+        let width = lead + number.size().x + 6.0 + label.size().x;
+        if width > room {
+            break;
+        }
+        room -= width;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), egui::Sense::hover());
+        let painter = ui.painter();
+        let mid = rect.center().y;
+        if i > 0 {
+            painter.vline(
+                rect.left() + 16.0,
+                (mid - 8.0)..=(mid + 8.0),
+                Stroke::new(1.0, border()),
+            );
+        }
+        let x = rect.left() + lead;
+        let number_w = number.size().x;
+        painter.galley(pos2(x, mid - number.size().y / 2.0), number, text());
+        painter.galley(
+            pos2(x + number_w + 6.0, mid - label.size().y / 2.0),
+            label,
+            muted(),
+        );
+    }
 }
 
 #[cfg(test)]

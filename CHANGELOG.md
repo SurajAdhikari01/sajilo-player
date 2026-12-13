@@ -13,14 +13,51 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   live countdown and this week's days. The rest of what you're watching sits
   in an **Up next** panel, and **Coming up** shows one card per show
   instead of one per episode, with a link to the full calendar.
+- **Calendar, Following and Library, redesigned to match.**
+  - **Calendar:** the month big at the top, this week's count, and Agenda,
+    Week and Month views. The week shows as seven day columns of cards. A
+    red **Next to air** card with a live countdown sits beside them, with a
+    small month you can click to jump to any week.
+  - **Following:** its own page, one card per show saying whether a new
+    episode is out, when the next one airs, or that no date is set yet.
+    Each card has your progress and one button to play what's next. Filter
+    by New, Airing or No date yet.
+  - **Library:** big numbers for what's on this computer and in progress,
+    shelves as tabs, and **Surprise me**, which shows a pick you can play,
+    swap or close.
+
+- **Numbers in the top bar.** Home, Following, Library, Calendar and
+  Downloads show their few key figures in the top bar, split by thin lines,
+  instead of big blocks on the page.
+- **Movies and Series open with a spotlight.** A large card cycles through
+  five trending titles you don't have yet, with Play and Details.
+- **Title pages, rebuilt.** A faint backdrop, a large poster, genres you can
+  click, square icon buttons for Watchlist, Favorite, Follow, Shuffle,
+  Offline, Trailer and Share, and more room between the download buttons and
+  the episodes.
+- **Poster hover card.** Hovering a poster shows a card with the poster's
+  top as a banner, the name, type, year, rating and a short summary.
+- **Calendar Week and Month.** Both are one rounded panel with thin lines
+  between days. The week shows poster tiles, with a green check on episodes
+  already downloaded; the month shows small poster rows per day.
+- **Home side by side.** Continue watching and Next to air are two separate
+  cards. When Up next and Coming up are short, they share a row as two
+  matching panels.
+- **Streams list.** Each stream is a two-line card: a quality tile, what it
+  is with tags like Top pick, then size, seeders and source.
+- **Downloads.** What's on this device shows as a grid of cards with size and
+  how long it stays offline; delete sits in the card's corner.
 
 ### Fixed
 
+- **Light corners on pictures.** Placeholder colours no longer show through
+  the rounded corners of posters and stills.
+- **Test notification** only shows in development builds.
 - **Updates reopen the app.** After installing an update, the new version
   now opens by itself. Before, it handed off to the closing copy and quit.
 
-- **Settings, reorganized.** Five tabs (Playback, Sources, Downloads,
-  Profiles, App), each showing the few settings most people change, with the
+- **Settings, reorganized.** Four tabs (Playback, Sources, Downloads,
+  General), each showing the few settings most people change, with the
   rest folded under **Advanced**. Related switches became one choice:
   "Play next episode" (Off, At the end, after 5/10/15 s), "Hide spoilers"
   (Off, Hide pictures, Hide pictures and titles) and "Download ahead"
