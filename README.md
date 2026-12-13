@@ -288,6 +288,7 @@ on your computer. Sajilo contacts only the services you use: metadata (TMDB,
 TVmaze, Wikipedia), subtitles (OpenSubtitles, with your key), intro times
 (IntroDB, sent the episode's IMDb id; can be turned off in Settings), the
 sources you add, and GitHub for update checks.
+Full details: [PRIVACY.md](PRIVACY.md).
 
 ## Legal
 
