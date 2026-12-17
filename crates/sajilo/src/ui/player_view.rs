@@ -1351,7 +1351,7 @@ fn cast_menu(
                     "Chromecast and DLNA TVs on this network",
                 )
             } else {
-                ("No TVs found", "Check the TV is on and on the same network")
+                ("No TVs found", NO_TVS_HINT)
             };
             cast_status_row(ui, cast.discovering, title, detail);
         }
@@ -1370,6 +1370,15 @@ fn cast_menu(
         menu_card(ui, |ui| phone_card(ui, &handoff));
     }
 }
+
+/// What to check when no TV turns up. macOS blocks the search until the app
+/// is allowed on the local network, and then it looks just like no TV.
+const NO_TVS_HINT: &str = if cfg!(target_os = "macos") {
+    "Check the TV is on and on the same Wi-Fi, and that Sajilo is allowed in \
+     System Settings › Privacy & Security › Local Network"
+} else {
+    "Check the TV is on and on the same network"
+};
 
 /// The Cast title with a search-again button on the right, which turns into a
 /// spinner while it looks. Returns whether the button was clicked.
@@ -1401,9 +1410,21 @@ fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
 /// A row in the TV card while there is no TV to pick: a spinner while looking,
 /// else a faint TV.
 fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-    let icon_box =
-        Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(32.0, 32.0));
+    let width = ui.available_width();
+    let text_left = 26.0 + 16.0 + 12.0;
+    // The detail wraps, and the row grows to fit it.
+    let detail = ui.painter().layout(
+        detail.to_owned(),
+        FontId::proportional(12.0),
+        theme::muted(),
+        (width - text_left - 10.0).max(80.0),
+    );
+    let height = (detail.size().y + 40.0).max(52.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let icon_box = Rect::from_center_size(
+        pos2(rect.left() + 26.0, rect.top() + 26.0),
+        vec2(32.0, 32.0),
+    );
     ui.painter()
         .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
     if looking {
@@ -1422,19 +1443,14 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
     }
     let left = icon_box.right() + 12.0;
     ui.painter().text(
-        pos2(left, rect.center().y - 9.0),
+        pos2(left, rect.top() + 17.0),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.0),
         theme::text_soft(),
     );
-    ui.painter().text(
-        pos2(left, rect.center().y + 10.0),
-        Align2::LEFT_CENTER,
-        detail,
-        FontId::proportional(12.0),
-        theme::muted(),
-    );
+    ui.painter()
+        .galley(pos2(left, rect.top() + 28.0), detail, theme::muted());
 }
 
 /// The phone card: a QR code above how to use it, and a button to copy the link.

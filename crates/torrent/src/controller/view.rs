@@ -541,6 +541,27 @@ pub struct CastView {
     pub paused: bool,
     /// Last casting error, if any.
     pub error: Option<String>,
+    /// When the phone player last reported that it was playing (it reports
+    /// every 5 s); `None` once it reports a pause.
+    pub phone_playing_at: Option<Instant>,
+    /// The video (`now_playing` key) the phone last reported a position for.
+    pub phone_video: Option<(String, usize)>,
+}
+
+/// How long after the phone's last "playing" report it still counts as
+/// playing: three missed reports.
+const PHONE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl CastView {
+    /// Whether a TV or a phone is playing what this computer serves, so the
+    /// computer must stay awake even though its own player is paused.
+    #[must_use]
+    pub fn remote_playing(&self, now: Instant) -> bool {
+        (self.active_device.is_some() && !self.paused)
+            || self
+                .phone_playing_at
+                .is_some_and(|at| now.saturating_duration_since(at) < PHONE_GRACE)
+    }
 }
 
 /// A torrent whose metadata is loaded, waiting for the viewer to pick its videos.
@@ -1831,5 +1852,40 @@ impl Controller {
         view.error = stats.error;
         view.episodes = episodes;
         view
+    }
+}
+
+#[cfg(test)]
+mod remote_playing_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{CastDeviceView, CastView};
+
+    #[test]
+    fn tv_counts_while_it_plays() {
+        let now = Instant::now();
+        let mut cast = CastView {
+            active_device: Some(CastDeviceView {
+                udn: "tv".to_owned(),
+                friendly_name: "Living room".to_owned(),
+                chromecast: true,
+            }),
+            ..CastView::default()
+        };
+        assert!(cast.remote_playing(now));
+        cast.paused = true;
+        assert!(!cast.remote_playing(now));
+    }
+
+    #[test]
+    fn phone_counts_until_its_reports_stop() {
+        let start = Instant::now();
+        let cast = CastView {
+            phone_playing_at: Some(start),
+            ..CastView::default()
+        };
+        assert!(cast.remote_playing(start + Duration::from_secs(10)));
+        assert!(!cast.remote_playing(start + Duration::from_secs(20)));
+        assert!(!CastView::default().remote_playing(start));
     }
 }

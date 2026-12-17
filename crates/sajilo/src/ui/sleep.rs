@@ -79,6 +79,17 @@ impl SleepTimer {
     }
 }
 
+/// How dark the picture gets at most while Sajilo asks.
+pub const MAX_DIM: f32 = 0.6;
+
+/// How much to dim the picture with `left` until the sleep timer pauses:
+/// nothing at the start of the warning, `MAX_DIM` at the end, so a viewer
+/// who's still there notices.
+pub fn dim_amount(left: Duration) -> f32 {
+    let gone = 1.0 - left.as_secs_f32() / WARN_BEFORE.as_secs_f32();
+    gone.clamp(0.0, 1.0) * MAX_DIM
+}
+
 /// Counts episodes that started on their own (autoplay) with no input from
 /// the viewer, and says when to ask whether they are still there.
 #[derive(Debug, Default)]
@@ -135,6 +146,14 @@ impl StillThere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dims_slowly_through_the_warning() {
+        assert!(super::dim_amount(super::WARN_BEFORE) <= 0.0);
+        let half = super::dim_amount(super::WARN_BEFORE / 2);
+        assert!(half > 0.25 && half < 0.35);
+        assert!((super::dim_amount(Duration::ZERO) - super::MAX_DIM).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn warns_then_pauses_at_the_deadline() {

@@ -130,7 +130,7 @@ fn main() -> anyhow::Result<()> {
     let mpv = player.as_ref().ok().map(Player::mpv);
     let player_state = player.as_ref().ok().map(Player::state);
     if let Some(mpv) = mpv {
-        sleep_guard::start(mpv);
+        sleep_guard::start(mpv, snapshot_rx.clone());
     }
 
     let controller = runtime.spawn({

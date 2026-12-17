@@ -399,6 +399,12 @@ pub struct SajiloApp {
     addon_offer: Option<Vec<String>>,
     sleep: sleep::SleepTimer,
     still_there: sleep::StillThere,
+    /// "Continue from phone?": whether the player was paused last frame, and
+    /// the offer on screen (the phone's position, when it was offered).
+    handoff_was_paused: bool,
+    handoff_offer: Option<(f64, Instant)>,
+    /// The phone position the viewer chose to stay away from: not offered again.
+    handoff_declined: Option<f64>,
     /// Where the window was before full screen moved it to the main screen,
     /// and whether it is waiting to go back there.
     fullscreen_return: Option<(egui::Pos2, bool)>,
@@ -478,6 +484,9 @@ impl SajiloApp {
             addon_offer: None,
             sleep: sleep::SleepTimer::Off,
             still_there: sleep::StillThere::default(),
+            handoff_was_paused: true,
+            handoff_offer: None,
+            handoff_declined: None,
             fullscreen_return: None,
             welcome: welcome::WelcomeState::default(),
             back_stack: Vec::new(),
@@ -840,6 +849,7 @@ impl SajiloApp {
                 self.toast = Some(("Sleep timer paused the video".to_owned(), now));
             }
             sleep::SleepTick::Warn(left) => {
+                dim_picture(ctx, sleep::dim_amount(left));
                 let text = format!(
                     "Pausing in {}",
                     theme::format_time(left.as_secs_f64().ceil())
@@ -850,6 +860,14 @@ impl SajiloApp {
                     None => ctx.request_repaint_after(Duration::from_millis(250)),
                 }
             }
+        }
+        let still_dim = ctx.animate_bool_with_time(
+            egui::Id::NULL.with("still-dim"),
+            self.still_there.asking,
+            1.5,
+        );
+        if still_dim > 0.0 {
+            dim_picture(ctx, still_dim * sleep::MAX_DIM);
         }
         if self.still_there.asking {
             let show = now_playing_info(snap, 0.0)
@@ -868,7 +886,61 @@ impl SajiloApp {
                 None => {}
             }
         }
+        self.phone_handoff(ctx, snap, mpv, player_state, now);
         actions
+    }
+
+    /// Playing again here after the phone got further: offer to continue
+    /// from the phone's place, for a little while.
+    fn phone_handoff(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &Snapshot,
+        mpv: &libmpv2::Mpv,
+        player_state: &torrent::player::PlayerState,
+        now: Instant,
+    ) {
+        use torrent::cast::handoff::{Resume, resume_choice};
+        const OFFER_FOR: Duration = Duration::from_secs(15);
+        let started = self.handoff_was_paused && !player_state.paused;
+        self.handoff_was_paused = player_state.paused;
+        if started && snap.cast.active_device.is_none() {
+            let remote = (snap.cast.phone_video.is_some()
+                && snap.cast.phone_video == snap.now_playing)
+                .then_some(snap.cast.position_secs);
+            if let Resume::Offer { remote_secs } =
+                resume_choice(player_state.position, remote, player_state.duration)
+                && self.handoff_declined != Some(remote_secs)
+            {
+                self.handoff_offer = Some((remote_secs, now));
+            }
+        }
+        let Some((remote_secs, since)) = self.handoff_offer else {
+            return;
+        };
+        if now.duration_since(since) > OFFER_FOR {
+            self.handoff_offer = None;
+            return;
+        }
+        let text = format!("Your phone got to {}", theme::format_time(remote_secs));
+        match timer_card(
+            ctx,
+            "handoff-card",
+            Icon::Smartphone,
+            &text,
+            "Continue from there",
+            "Stay here",
+        ) {
+            Some(true) => {
+                let _ignored = mpv.command("seek", &[&format!("{remote_secs:.3}"), "absolute"]);
+                self.handoff_offer = None;
+            }
+            Some(false) => {
+                self.handoff_offer = None;
+                self.handoff_declined = Some(remote_secs);
+            }
+            None => ctx.request_repaint_after(Duration::from_millis(500)),
+        }
     }
 
     /// A link or file handed over by a later launch, or a `sajilo://` link.
@@ -4115,6 +4187,22 @@ impl SajiloApp {
 
 /// A card above the player with a message and two buttons. `Some(true)` for
 /// the first, `Some(false)` for the second.
+/// Darkens the whole window by `amount` (0–1), under the question cards.
+fn dim_picture(ctx: &egui::Context, amount: f32) {
+    if amount <= 0.0 {
+        return;
+    }
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::NULL.with("bedtime-dim"));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "amount is clamped to 0..=1"
+    )]
+    let alpha = (amount.clamp(0.0, 1.0) * 255.0) as u8;
+    ctx.layer_painter(layer)
+        .rect_filled(ctx.content_rect(), 0.0, Color32::from_black_alpha(alpha));
+}
+
 fn timer_card(
     ctx: &egui::Context,
     id: &str,

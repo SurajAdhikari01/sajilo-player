@@ -160,8 +160,8 @@ impl Controller {
         let tx = self.catalog_tx.clone();
         tokio::spawn(async move {
             let (found, chromecasts) = tokio::join!(
-                dlna::discover(Duration::from_secs(3)),
-                chromecast::discover(Duration::from_secs(3)),
+                dlna::discover(Duration::from_secs(4)),
+                chromecast::discover(Duration::from_secs(5)),
             );
             let chromecasts = chromecasts.unwrap_or_else(|e| {
                 tracing::warn!(error = format!("{e:#}"), "Chromecast discovery");
@@ -197,8 +197,9 @@ impl Controller {
     ) {
         self.cast.discovering = false;
         let devices = found.unwrap_or_else(|e| {
+            tracing::warn!(error = format!("{e:#}"), "TV search");
             if chromecasts.is_empty() {
-                self.cast.error = Some(format!("{e:#}"));
+                self.cast.error = Some(crate::cast::search_error_message(&e));
             }
             Vec::new()
         });
@@ -507,6 +508,8 @@ impl Controller {
             self.cast.duration_secs = update.duration_secs;
         }
         self.cast.paused = update.paused;
+        self.cast.phone_playing_at = (!update.paused).then(std::time::Instant::now);
+        self.cast.phone_video.clone_from(&self.playing);
         if !update.paused
             && let Some(player) = &self.player
         {

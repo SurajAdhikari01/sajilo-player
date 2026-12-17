@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **Continue from your phone.** Play again on the computer after watching
+  further on your phone, and Sajilo offers to jump to where the phone got
+  to.
 
 - **A new Home.** The numbers that matter up top (new episodes, airing this
   week, ready offline, free space), then two big cards: **Continue
@@ -116,6 +119,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Sajilo to Applications. The README leads with the installer files.
 
 ### Fixed
+- **TVs are easier to find.** The search goes out three times and also asks
+  for media renderers, so a TV isn't missed when one Wi-Fi packet is lost,
+  and it looks a little longer. The Mac app now asks for Local Network
+  access, and when macOS blocks the search it says where to allow it
+  instead of "No route to host".
+- **Casting no longer stops when the computer sleeps.** While a TV or phone
+  plays, the computer stays awake to serve the video; the screen can still
+  turn off.
 - **Play button centred.** The play arrow on a paused video sat to the
   right of its circle; it is now centred at every size.
 - **Bigger phone QR code.** The "Watch on your phone" code is about twice
