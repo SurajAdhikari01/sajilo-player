@@ -1293,6 +1293,46 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// Raw colours and corner radii in UI files other than this one, counted
+    /// at 0.6.0. New code takes them from `theme`; lower these numbers as old
+    /// ones are moved over, never raise them.
+    const RAW_COLOURS_ALLOWED: usize = 14;
+    const RAW_RADII_ALLOWED: usize = 47;
+
+    #[test]
+    fn ui_files_take_colours_and_radii_from_theme() -> std::io::Result<()> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let (mut colours, mut radii) = (0, 0);
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|e| e != "rs")
+                || path.file_name().is_some_and(|n| n == "theme.rs")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            colours += text.matches("Color32::from_rgb(").count();
+            radii += text
+                .match_indices("corner_radius(")
+                .filter(|(at, m)| {
+                    text[at + m.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit())
+                })
+                .count();
+        }
+        assert!(
+            colours <= RAW_COLOURS_ALLOWED,
+            "{colours} raw Color32::from_rgb in ui/ (allowed {RAW_COLOURS_ALLOWED}): use a theme colour"
+        );
+        assert!(
+            radii <= RAW_RADII_ALLOWED,
+            "{radii} raw corner radii in ui/ (allowed {RAW_RADII_ALLOWED}): use theme::RADIUS_*"
+        );
+        Ok(())
+    }
+
     #[test]
     fn contrast_matches_known_values() {
         assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);

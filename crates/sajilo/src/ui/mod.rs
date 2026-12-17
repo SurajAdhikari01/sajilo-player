@@ -9,6 +9,7 @@ mod detail;
 mod discover;
 mod downloads;
 mod episode_tile;
+mod error_fix;
 mod following;
 mod genre;
 mod home;
@@ -3136,6 +3137,7 @@ impl SajiloApp {
             return;
         };
         let mut dismiss = false;
+        let mut fix_clicked = None;
         let top_y = if self.fullscreen {
             if snap.notice.is_some() { 78.0 } else { 20.0 }
         } else if snap.notice.is_some() {
@@ -3194,6 +3196,17 @@ impl SajiloApp {
                                 )
                                 .wrap(),
                             );
+                            if is_error && let Some((label, fix)) = error_fix::for_message(message)
+                            {
+                                ui.add_space(4.0);
+                                if theme::Btn::new(label, theme::Kind::Secondary)
+                                    .size(theme::Size::Chip)
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    fix_clicked = Some(fix);
+                                }
+                            }
                             ui.add_space(4.0);
                             if ui
                                 .add(
@@ -3224,11 +3237,18 @@ impl SajiloApp {
                     }
                 }
             });
-        if dismiss {
+        if dismiss || fix_clicked.is_some() {
             if toast.is_none() && mpv_warning.is_some() {
                 self.mpv_warning_dismissed = true;
             }
             self.toast = None;
+        }
+        match fix_clicked {
+            Some(error_fix::Fix::Settings(query)) => {
+                self.apply(ctx, snap, Action::OpenSettings(query.to_owned()));
+            }
+            Some(error_fix::Fix::Go(screen)) => self.apply(ctx, snap, Action::Go(screen)),
+            None => {}
         }
     }
 }

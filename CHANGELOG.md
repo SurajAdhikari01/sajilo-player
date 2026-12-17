@@ -87,6 +87,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keeps the default. Turn it off to go back to the default.
 - **Speed is kept per title.** A show you watch at 1.25× starts at 1.25×
   next time, and a film you open after it plays at normal speed.
+- **Errors offer a fix.** When something goes wrong, the message has one
+  button for the most likely fix: Check add-ons, Check debrid, Check VPN,
+  Open Downloads when the disk is full, Other channels when a Live TV
+  channel is down, and so on.
+- **Empty pages say what to do next.** Downloads offers Browse series, the
+  stream list offers Open sources, and an empty genre offers Try again.
 - **Subtitles stay off in languages you didn't pick,** even when a file marks
   that track as its default. Forced subtitles (signs, foreign lines) still
   show.

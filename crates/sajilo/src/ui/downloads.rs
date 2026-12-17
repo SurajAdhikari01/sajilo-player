@@ -82,6 +82,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 )
                 .color(theme::muted()),
             );
+            ui.add_space(14.0);
+            if theme::primary_button(ui, "Browse series").clicked() {
+                actions.push(Action::Go(super::Screen::Series));
+            }
         });
         return;
     }
