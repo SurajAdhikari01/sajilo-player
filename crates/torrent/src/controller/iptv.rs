@@ -193,6 +193,7 @@ impl Controller {
             started_at: Instant::now(),
             started_playback: false,
         });
+        self.apply_look();
         Ok(())
     }
 

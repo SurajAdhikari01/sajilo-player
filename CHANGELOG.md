@@ -5,7 +5,51 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+> Note: On-the-fly video conversion for phones uses `ffmpeg` installed on the computer.
+
+### Added
+- **Sajilo on every phone in the house.** Turn on **Home sharing** (the
+  phone button in the top bar, or Settings) and any phone, tablet or
+  computer on your Wi-Fi can open `sajilo.local` (or the address shown) and
+  get a phone-sized Sajilo: Home, Discover and Search, title pages with every
+  season and episode, and a full-screen player. Videos are converted on the
+  fly so they play with sound on iPhone and Android, and several phones can
+  watch different things at once.
+- **Profiles and guests.** A phone picks a profile and types its PIN, or
+  comes in as a guest if you allow guests. Scanning the code on the computer
+  signs the phone straight into the profile in use there. Profiles can find
+  and get new shows and films from the phone, and the computer downloads
+  them; guests only watch what's already in the library. Settings sets what
+  each profile and guests may see.
+- **Watch together.** Start a watch party from the player on a phone, and
+  others on the same Wi-Fi join from their home page. With **Everyone
+  pauses together** on, anyone's pause, play or skip is for everyone, and
+  the phones stay within a quarter second of each other by playing a touch
+  faster or slower instead of jumping. Off, the host leads and others may
+  pause just for themselves. Watch parties work only on your home Wi-Fi for
+  now.
+- **Ask before new devices join.** With it on, a new device asks first, and
+  a card pops up over whatever you're doing on the computer, video
+  included, with Allow, Block and Later. Blocked devices never ask again;
+  Settings lists allowed and blocked devices so you can unblock or forget
+  them. Turn it off to let anyone on your Wi-Fi in.
+- **A Watch together page** in the sidebar: pick something to watch and a
+  big code appears for everyone to scan at once; play or pause it for
+  everyone, and see which phones are connected and what each is watching.
+
 ### Changed
+- **Faster frames.** The window no longer copies the whole library every
+  frame; it shares what the app already worked out.
+- **Phones that can't play a video's original picture** (some Android
+  phones and newer TV-show encodes) now switch to a converted copy by
+  themselves instead of waiting forever, and say so when a download is slow.
+- **A short phone address:** `http://sajilo.local` where the computer
+  allows it, otherwise a fixed port that stays the same.
+- **Continue from your phone.** Play again on the computer after watching
+  further on your phone, and Sajilo offers to jump to where the phone got
+  to.
 
 - **A new Home.** The numbers that matter up top (new episodes, airing this
   week, ready offline, free space), then two big cards: **Continue
@@ -81,6 +125,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Anime) and smooth motion are on the player's Picture page; loudness
   levelling and audio sync share a new Sound page. They left Settings;
   searching Settings for them says where they are.
+- **Picture and sound for one title.** The player's Picture and Sound pages
+  have **Only for this title**: turn it on and that show keeps its own fit,
+  enhancement, smooth motion and loudness levelling, while everything else
+  keeps the default. Turn it off to go back to the default.
+- **Speed is kept per title.** A show you watch at 1.25× starts at 1.25×
+  next time, and a film you open after it plays at normal speed.
+- **Errors offer a fix.** When something goes wrong, the message has one
+  button for the most likely fix: Check add-ons, Check debrid, Check VPN,
+  Open Downloads when the disk is full, Other channels when a Live TV
+  channel is down, and so on.
+- **Empty pages say what to do next.** Downloads offers Browse series, the
+  stream list offers Open sources, and an empty genre offers Try again.
 - **Subtitles stay off in languages you didn't pick,** even when a file marks
   that track as its default. Forced subtitles (signs, foreign lines) still
   show.
@@ -104,9 +160,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Sajilo to Applications. The README leads with the installer files.
 
 ### Fixed
+- **TVs are easier to find.** The search goes out three times and also asks
+  for media renderers, so a TV isn't missed when one Wi-Fi packet is lost,
+  and it looks a little longer. The Mac app now asks for Local Network
+  access, and when macOS blocks the search it says where to allow it
+  instead of "No route to host".
+- **Casting no longer stops when the computer sleeps.** While a TV or phone
+  plays, the computer stays awake to serve the video; the screen can still
+  turn off.
+- **Play button centred.** The play arrow on a paused video sat to the
+  right of its circle; it is now centred at every size.
+- **Bigger phone QR code.** The "Watch on your phone" code is about twice
+  the size, with the white border phone cameras expect, so it scans first
+  time.
 
 - **Light corners on pictures.** Placeholder colours no longer show through
   the rounded corners of posters and stills.
+- **Easier to read in the light look.** Grey text and the green, amber, red
+  and blue status words are darker, so all text meets the WCAG AA contrast
+  level on every background, in both looks.
+- **Loudness levelling** can no longer be added twice to the sound.
 - **Test notification** only shows in development builds.
 - **Updates reopen the app.** After installing an update, the new version
   now opens by itself. Before, it handed off to the closing copy and quit.
@@ -719,7 +792,9 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.1...v0.7.0
+[0.5.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.4.0...v0.4.1

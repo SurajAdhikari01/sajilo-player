@@ -107,7 +107,7 @@ fn main() -> anyhow::Result<()> {
         .build()
         .context("starting async runtime")?;
     let (commands, command_rx) = mpsc::channel(64);
-    let (snapshot_tx, snapshot_rx) = watch::channel(Snapshot::default());
+    let (snapshot_tx, snapshot_rx) = watch::channel(std::sync::Arc::new(Snapshot::default()));
     url_scheme::register();
     let mailbox = inbox.mailbox();
     url_scheme::listen(&mailbox);
@@ -130,7 +130,7 @@ fn main() -> anyhow::Result<()> {
     let mpv = player.as_ref().ok().map(Player::mpv);
     let player_state = player.as_ref().ok().map(Player::state);
     if let Some(mpv) = mpv {
-        sleep_guard::start(mpv);
+        sleep_guard::start(mpv, snapshot_rx.clone());
     }
 
     let controller = runtime.spawn({
@@ -148,6 +148,7 @@ fn main() -> anyhow::Result<()> {
             {
                 tracing::error!(error = format!("{e:#}"), "controller stopped");
                 snapshot_tx.send_modify(|s| {
+                    let s = std::sync::Arc::make_mut(s);
                     s.ready = true;
                     s.last_error = Some(format!("Sajilo couldn't start: {e:#}"));
                 });

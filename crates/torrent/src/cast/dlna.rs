@@ -24,6 +24,27 @@ const SSDP_MULTICAST_ADDR: SocketAddr =
 /// `UPnP` `AVTransport:1` service type URN.
 const AV_TRANSPORT_SERVICE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 
+/// Some TVs answer this search more reliably than the service one. Their
+/// description is still checked for `AVTransport` before they are listed.
+const MEDIA_RENDERER_DEVICE: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
+
+/// One multicast packet is easily lost on Wi-Fi, so each search goes out
+/// this many times, a short gap apart.
+const SEARCH_ROUNDS: u32 = 3;
+const SEARCH_GAP: Duration = Duration::from_millis(200);
+
+/// The `M-SEARCH` request for one search target.
+fn search_request(target: &str) -> String {
+    format!(
+        "M-SEARCH * HTTP/1.1\r\n\
+         HOST: 239.255.255.250:1900\r\n\
+         MAN: \"ssdp:discover\"\r\n\
+         MX: 2\r\n\
+         ST: {target}\r\n\
+         \r\n"
+    )
+}
+
 /// Maximum HTTP response body size (256 KiB) for device XML and SOAP replies.
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
@@ -56,7 +77,7 @@ pub struct PositionInfo {
 
 /// Discovers DLNA renderers on the local network via SSDP `M-SEARCH`.
 ///
-/// Sends an `M-SEARCH` multicast for `urn:schemas-upnp-org:service:AVTransport:1`,
+/// Sends `M-SEARCH` multicasts (`AVTransport:1` and `MediaRenderer:1`, a few times each),
 /// collects responses until `timeout` elapses, and fetches each unique
 /// `LOCATION` XML document over private LAN HTTP.
 ///
@@ -69,19 +90,18 @@ pub async fn discover(timeout: Duration) -> anyhow::Result<Vec<DlnaDevice>> {
         .await
         .context("failed to bind UDP socket for SSDP discovery")?;
 
-    let search_req = format!(
-        "M-SEARCH * HTTP/1.1\r\n\
-         HOST: 239.255.255.250:1900\r\n\
-         MAN: \"ssdp:discover\"\r\n\
-         MX: 2\r\n\
-         ST: {AV_TRANSPORT_SERVICE}\r\n\
-         \r\n"
-    );
-
-    socket
-        .send_to(search_req.as_bytes(), SSDP_MULTICAST_ADDR)
-        .await
-        .context("failed to send SSDP M-SEARCH datagram")?;
+    // Answers wait in the socket's buffer while the later rounds go out.
+    for round in 0..SEARCH_ROUNDS {
+        if round > 0 {
+            sleep(SEARCH_GAP).await;
+        }
+        for target in [AV_TRANSPORT_SERVICE, MEDIA_RENDERER_DEVICE] {
+            socket
+                .send_to(search_request(target).as_bytes(), SSDP_MULTICAST_ADDR)
+                .await
+                .context("failed to send SSDP M-SEARCH datagram")?;
+        }
+    }
 
     let mut candidates: BTreeMap<String, String> = BTreeMap::new();
     let deadline = Instant::now() + timeout;

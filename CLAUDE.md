@@ -16,6 +16,11 @@ episodes and deleting watched ones.
 - Lints are strict (see root `Cargo.toml`): no `unwrap`/`expect` outside tests, and
   silence a lint only with `#[expect(..., reason = "...")]`.
 - New crates go through the 3-day publish-age cooldown in `.cargo/config.toml`.
+- When you run `sed`, write its output to a file, then show only the lines
+  that matter (for example with `grep -n` or a narrow line range), not the
+  whole output.
+- Never read `crates/sajilo/src/ui/player_menu.rs` whole. Search it with
+  `grep -n`, or read only the line range you need.
 
 ## Commands
 

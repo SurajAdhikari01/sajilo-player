@@ -259,6 +259,8 @@ pub enum PlayerEvent {
     SubtitleDelay(f64),
     /// Audio sync changed, in seconds.
     AudioDelay(f64),
+    /// Playback speed changed (`1.0` is normal).
+    Speed(f64),
 }
 
 /// A chapter of the file.
@@ -1136,18 +1138,29 @@ impl Player {
     }
 
     /// Turns loudness leveling on or off; it applies to what is playing at once.
+    /// Safe to repeat: the filter is never added twice.
     ///
     /// # Errors
     /// Fails when mpv rejects the filter.
     pub fn level_loudness(&self, on: bool) -> anyhow::Result<()> {
-        let args = if on {
-            ["add", LOUDNESS_FILTER]
-        } else {
-            ["remove", LOUDNESS_LABEL]
-        };
+        // Removing a filter that isn't there fails harmlessly.
+        let _ignored = self.mpv.command("af", &["remove", LOUDNESS_LABEL]);
+        if !on {
+            return Ok(());
+        }
         self.mpv
-            .command("af", &args)
+            .command("af", &["add", LOUDNESS_FILTER])
             .map_err(|e| anyhow::anyhow!("setting loudness leveling: {e}"))
+    }
+
+    /// Sets the playback speed (`1.0` is normal).
+    ///
+    /// # Errors
+    /// Fails when mpv rejects the speed.
+    pub fn set_speed(&self, speed: f64) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("speed", speed)
+            .map_err(|e| anyhow::anyhow!("setting speed: {e}"))
     }
 
     /// Sets subtitle timing and audio sync.
@@ -1424,6 +1437,7 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
             }
             ("sub-delay", PropertyData::Double(secs)) => Some(PlayerEvent::SubtitleDelay(*secs)),
             ("audio-delay", PropertyData::Double(secs)) => Some(PlayerEvent::AudioDelay(*secs)),
+            ("speed", PropertyData::Double(speed)) => Some(PlayerEvent::Speed(*speed)),
             _ => None,
         },
         _ => None,
@@ -1489,6 +1503,10 @@ mod tests {
         assert_eq!(
             map_event(&change("audio-delay", PropertyData::Double(0.2))),
             Some(PlayerEvent::AudioDelay(0.2))
+        );
+        assert_eq!(
+            map_event(&change("speed", PropertyData::Double(1.25))),
+            Some(PlayerEvent::Speed(1.25))
         );
     }
 

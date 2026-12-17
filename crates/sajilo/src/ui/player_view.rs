@@ -40,10 +40,12 @@ pub enum PlayerAction {
         season: u32,
         episode: u32,
     },
-    /// Change how the picture fills the player.
-    SetFit(torrent::library::VideoFit),
-    /// Change the picture enhancement, smooth motion or loudness levelling.
-    SetPicture(Picture),
+    /// Change the picture or sound: for this title only (`own`), else
+    /// everywhere. `None` drops the title's own look.
+    SetLook {
+        look: Option<Picture>,
+        own: bool,
+    },
     /// Leave the video page (or full screen) while it keeps playing.
     Back,
     /// Change how subtitles look: for this title only (`own`), else everywhere.
@@ -56,6 +58,8 @@ pub enum PlayerAction {
     PlayChannel(String),
     /// Scan for DLNA TVs and ensure the LAN web player URL is ready.
     DiscoverCastDevices,
+    /// Start home sharing so a phone can pick up this video.
+    OpenPhone,
     /// Start casting to the DLNA renderer with this UDN.
     CastToDevice(String),
     /// Control playback on the active DLNA renderer.
@@ -77,36 +81,9 @@ pub enum SleepChoice {
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
-/// The picture and sound choices the player menu changes, as saved in
-/// Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Picture {
-    pub shader: torrent::player::ShaderPreset,
-    pub smooth: bool,
-    pub blend: bool,
-    pub loudness: bool,
-}
-
-impl Picture {
-    /// The choices as `settings` holds them.
-    #[must_use]
-    pub const fn of(settings: &torrent::library::Settings) -> Self {
-        Self {
-            shader: settings.shader_preset,
-            smooth: settings.smooth_motion,
-            blend: settings.smooth_motion_interpolation,
-            loudness: settings.level_loudness,
-        }
-    }
-
-    /// Writes the choices into `settings`.
-    pub const fn apply(self, settings: &mut torrent::library::Settings) {
-        settings.shader_preset = self.shader;
-        settings.smooth_motion = self.smooth;
-        settings.smooth_motion_interpolation = self.blend;
-        settings.level_loudness = self.loudness;
-    }
-}
+/// The picture and sound choices the player menu changes: fit, enhancement,
+/// smooth motion and loudness levelling.
+pub type Picture = torrent::library::look::Look;
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -126,8 +103,6 @@ pub struct VideoFrame<'a> {
     pub has_next: bool,
     /// The series' episodes, for the episode list; empty for a film.
     pub episodes: &'a [DrawerEpisode],
-    /// How the picture fills the player.
-    pub fit: torrent::library::VideoFit,
     /// Where the layout put the video this frame.
     pub slot: &'a std::cell::Cell<Option<Rect>>,
     /// Only reserve the space: the app draws the video on top while it animates.
@@ -145,14 +120,18 @@ pub struct VideoFrame<'a> {
     )>,
     /// LAN casting state (DLNA devices, active TV remote, and web player URL).
     pub cast: &'a torrent::controller::CastView,
+    /// The link a phone scans to carry on with this video: home sharing's,
+    /// else the single-video web player's.
+    pub phone_link: Option<&'a str>,
     /// Active startup race / loading state for Stats for Nerds.
     pub loading_state: Option<&'a torrent::controller::LoadingSnapshot>,
     /// Whether the `I` ("Stats for Nerds") overlay is toggled on.
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
-    /// Picture enhancement, smooth motion and loudness levelling.
-    pub picture: Picture,
+    /// Picture fit, enhancement, smooth motion and loudness levelling, and
+    /// whether they are this title's own.
+    pub picture: (Picture, bool),
     /// The page beside the player has an episode panel: the Episodes button
     /// toggles it instead of opening its own menu.
     pub episode_panel: bool,
@@ -939,7 +918,14 @@ fn full_controls(
                     actions.push(PlayerAction::DiscoverCastDevices);
                 }
                 // The phone has its own button unless the bar folded it away.
-                cast_menu(ui, video.cast, status.position, fit.fold, actions);
+                cast_menu(
+                    ui,
+                    video.cast,
+                    video.phone_link,
+                    status.position,
+                    fit.fold,
+                    actions,
+                );
             });
         menu_settled(ui.ctx(), cast_shown.as_ref());
         if cast_shown.is_none() {
@@ -952,15 +938,19 @@ fn full_controls(
             let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
-                    if !was_open {
-                        ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                    // When the popup opened (or Try again was pressed).
+                    let now = ui.input(|i| i.time);
+                    let opened = ui.data(|d| d.get_temp::<f64>(phone_open_id));
+                    let opened = opened.unwrap_or_else(|| {
+                        ui.data_mut(|d| d.insert_temp(phone_open_id, now));
                         actions.push(PlayerAction::DiscoverCastDevices);
-                    }
-                    if let Some(url) = &video.cast.watch_url {
+                        actions.push(PlayerAction::OpenPhone);
+                        now
+                    });
+                    if let Some(url) = video.phone_link {
                         let handoff = phone_handoff_url(url, status.position);
                         menu_card(ui, |ui| phone_card(ui, &handoff));
-                    } else {
+                    } else if now - opened < PHONE_START_WAIT {
                         menu_card(ui, |ui| {
                             cast_status_row(
                                 ui,
@@ -969,11 +959,26 @@ fn full_controls(
                                 "Starting local stream on this Wi-Fi",
                             );
                         });
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                    } else {
+                        // Never spin for ever: say so, and offer another go.
+                        menu_card(ui, |ui| {
+                            cast_status_row(
+                                ui,
+                                false,
+                                "Couldn't start phone sharing",
+                                "Another app may be using the network port, or the firewall blocked it. Try again, or restart Sajilo.",
+                            );
+                            if theme::primary_button(ui, "Try again").clicked() {
+                                ui.data_mut(|d| d.insert_temp(phone_open_id, now));
+                                actions.push(PlayerAction::OpenPhone);
+                            }
+                        });
                     }
                 });
             menu_settled(ui.ctx(), phone_shown.as_ref());
             if phone_shown.is_none() {
-                ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+                ui.data_mut(|d| d.remove::<f64>(phone_open_id));
             }
         }
     }
@@ -1346,6 +1351,7 @@ fn phone_handoff_url(base: &str, position_secs: f64) -> String {
 fn cast_menu(
     ui: &mut Ui,
     cast: &torrent::controller::CastView,
+    phone_link: Option<&str>,
     position_secs: f64,
     with_phone: bool,
     actions: &mut Vec<PlayerAction>,
@@ -1377,7 +1383,7 @@ fn cast_menu(
                     "Chromecast and DLNA TVs on this network",
                 )
             } else {
-                ("No TVs found", "Check the TV is on and on the same network")
+                ("No TVs found", NO_TVS_HINT)
             };
             cast_status_row(ui, cast.discovering, title, detail);
         }
@@ -1389,13 +1395,22 @@ fn cast_menu(
             ui.label(egui::RichText::new(err).size(12.0).color(theme::error()));
         });
     }
-    if let Some(url) = cast.watch_url.as_ref().filter(|_| with_phone) {
+    if let Some(url) = phone_link.filter(|_| with_phone) {
         let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
         menu_card(ui, |ui| phone_card(ui, &handoff));
     }
 }
+
+/// What to check when no TV turns up. macOS blocks the search until the app
+/// is allowed on the local network, and then it looks just like no TV.
+const NO_TVS_HINT: &str = if cfg!(target_os = "macos") {
+    "Check the TV is on and on the same Wi-Fi, and that Sajilo is allowed in \
+     System Settings › Privacy & Security › Local Network"
+} else {
+    "Check the TV is on and on the same network"
+};
 
 /// The Cast title with a search-again button on the right, which turns into a
 /// spinner while it looks. Returns whether the button was clicked.
@@ -1426,10 +1441,26 @@ fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
 
 /// A row in the TV card while there is no TV to pick: a spinner while looking,
 /// else a faint TV.
+/// How long the phone popup waits for sharing to start before saying it
+/// couldn't (seconds).
+const PHONE_START_WAIT: f64 = 12.0;
+
 fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-    let icon_box =
-        Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(32.0, 32.0));
+    let width = ui.available_width();
+    let text_left = 26.0 + 16.0 + 12.0;
+    // The detail wraps, and the row grows to fit it.
+    let detail = ui.painter().layout(
+        detail.to_owned(),
+        FontId::proportional(12.0),
+        theme::muted(),
+        (width - text_left - 10.0).max(80.0),
+    );
+    let height = (detail.size().y + 40.0).max(52.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let icon_box = Rect::from_center_size(
+        pos2(rect.left() + 26.0, rect.top() + 26.0),
+        vec2(32.0, 32.0),
+    );
     ui.painter()
         .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
     if looking {
@@ -1448,57 +1479,59 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
     }
     let left = icon_box.right() + 12.0;
     ui.painter().text(
-        pos2(left, rect.center().y - 9.0),
+        pos2(left, rect.top() + 17.0),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.0),
         theme::text_soft(),
     );
-    ui.painter().text(
-        pos2(left, rect.center().y + 10.0),
-        Align2::LEFT_CENTER,
-        detail,
-        FontId::proportional(12.0),
-        theme::muted(),
-    );
+    ui.painter()
+        .galley(pos2(left, rect.top() + 28.0), detail, theme::muted());
 }
 
-/// The phone card: a QR code beside how to use it, and a button to copy the link.
+/// A QR code for `url`, big enough to scan from arm's length, with the
+/// standard four-square white border. Placed by the surrounding layout.
+pub(super) fn qr_code(ui: &mut Ui, url: &str, max_side: f32) {
+    let Ok(code) = qrcode::QrCode::new(url.as_bytes()) else {
+        return;
+    };
+    let side = code.width();
+    // Whole pixels per cell, as big as fits (the quiet zone is 4 cells a side,
+    // at least 2 for a compact code), never under 4 so phones read it from
+    // across a sofa.
+    #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+    let cell = (max_side / (side as f32 + 6.0)).floor().max(4.0);
+    let quiet = cell * 3.0;
+    #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+    let px = (side as f32).mul_add(cell, quiet * 2.0);
+    let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
+    ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
+    let origin = qr_rect.min + vec2(quiet, quiet);
+    for y in 0..side {
+        for x in 0..side {
+            if code[(x, y)] == qrcode::Color::Dark {
+                #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+                let r = Rect::from_min_size(
+                    origin + vec2((x as f32) * cell, (y as f32) * cell),
+                    vec2(cell, cell),
+                );
+                ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+            }
+        }
+    }
+}
+
+/// The phone card: a QR code above how to use it, and a button to copy the link.
 fn phone_card(ui: &mut Ui, url: &str) {
     let url = steady_url(ui, url);
     let url = url.as_str();
     let copied_id = egui::Id::NULL.with("cast-link-copied");
-    ui.horizontal(|ui| {
+    // The code on top and the words under it: side by side, a code big enough
+    // to scan left the words no room.
+    ui.vertical_centered(|ui| {
         ui.add_space(6.0);
-        if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
-            let side = code.width();
-            let cell = 3.0f32;
-            #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
-            let px = (side as f32).mul_add(cell, 12.0);
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
-                ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
-                let origin = qr_rect.min + vec2(6.0, 6.0);
-                for y in 0..side {
-                    for x in 0..side {
-                        if code[(x, y)] == qrcode::Color::Dark {
-                            #[expect(
-                                clippy::cast_precision_loss,
-                                reason = "QR matrix side is small"
-                            )]
-                            let r = Rect::from_min_size(
-                                origin + vec2((x as f32) * cell, (y as f32) * cell),
-                                vec2(cell, cell),
-                            );
-                            ui.painter().rect_filled(r, 0.0, Color32::BLACK);
-                        }
-                    }
-                }
-                ui.add_space(6.0);
-            });
-        }
-        ui.add_space(8.0);
+        qr_code(ui, url, (ui.available_width() - 16.0).min(300.0));
+        ui.add_space(14.0);
         ui.vertical(|ui| {
             ui.add_space(8.0);
             ui.label(
@@ -2169,7 +2202,7 @@ pub(super) fn menu_row(
 
 /// A setting with a switch on the right; the whole row flips it. Returns whether
 /// it was flipped.
-fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
+pub(super) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
@@ -4004,18 +4037,22 @@ fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
             radius,
             Color32::from_black_alpha(alpha(140.0 * fade)),
         );
-        let icon = if status.paused {
-            Icon::Pause
+        if status.paused {
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                icons::icon(Icon::Pause),
+                FontId::proportional(radius * 0.8),
+                Color32::WHITE.gamma_multiply(fade),
+            );
         } else {
-            Icon::Play
-        };
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            icons::icon(icon),
-            FontId::proportional(radius * 0.8),
-            Color32::WHITE.gamma_multiply(fade),
-        );
+            play_triangle(
+                &painter,
+                center,
+                radius * 0.7,
+                Color32::WHITE.gamma_multiply(fade),
+            );
+        }
     }
     // While paused, a quiet play button stays once the pulse is over.
     let settle = pulse.unwrap_or(1.0);
@@ -4032,15 +4069,32 @@ fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
             radius,
             Stroke::new(1.5, Color32::from_white_alpha(alpha(60.0 * shown))),
         );
-        // The play triangle's own weight sits left of its box: nudge it right.
-        painter.text(
-            center + vec2(2.0, 0.0),
-            Align2::CENTER_CENTER,
-            icons::icon(Icon::Play),
-            FontId::proportional(radius * 0.8),
+        play_triangle(
+            &painter,
+            center,
+            radius * 0.7,
             Color32::WHITE.gamma_multiply(shown),
         );
     }
+}
+
+/// A play triangle `height` tall whose centre of weight sits on `center`, so it
+/// looks centred in a circle at any size (a font glyph's box doesn't).
+fn play_triangle(painter: &egui::Painter, center: egui::Pos2, height: f32, color: Color32) {
+    let width = height * 0.88;
+    let left = center.x - width / 3.0;
+    let half = height / 2.0;
+    let points = vec![
+        pos2(left, center.y - half),
+        pos2(left + width, center.y),
+        pos2(left, center.y + half),
+    ];
+    // A stroke in the same colour rounds the corners a little.
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        color,
+        Stroke::new(height * 0.1, color),
+    ));
 }
 
 /// A round button at `min`: a back arrow, or the shrink icon in full screen.

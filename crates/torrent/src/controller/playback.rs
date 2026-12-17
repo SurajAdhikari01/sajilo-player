@@ -93,7 +93,7 @@ impl Controller {
         self.play_started_at = Some(Instant::now());
         self.refresh_lan_watch();
         self.apply_subtitle_style();
-        self.apply_video_settings();
+        self.apply_look();
         self.position_trusted = false;
         self.forget_file();
         self.streams.message = None;
@@ -193,6 +193,10 @@ impl Controller {
                 self.on_sync(|s| &mut s.audio, secs);
                 return Ok(());
             }
+            PlayerEvent::Speed(speed) => {
+                self.on_speed(speed);
+                return Ok(());
+            }
             PlayerEvent::Duration { secs } => {
                 self.file.duration = secs;
                 event
@@ -234,7 +238,8 @@ impl Controller {
             PlayerEvent::Tracks(_)
             | PlayerEvent::Chapters(_)
             | PlayerEvent::SubtitleDelay(_)
-            | PlayerEvent::AudioDelay(_) => {}
+            | PlayerEvent::AudioDelay(_)
+            | PlayerEvent::Speed(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
                 self.progress_mut(&show, file_id)?
@@ -571,28 +576,54 @@ impl Controller {
         }
     }
 
-    /// Applies the active MIT shader preset and Smooth Motion settings to `mpv`.
-    pub(super) fn apply_video_settings(&self) {
+    /// Applies the playing title's look (its own, else the default) and speed to
+    /// `mpv`: enhancement, smooth motion, loudness levelling and speed. Picture
+    /// fit is applied by the window, which owns the video surface.
+    pub(super) fn apply_look(&self) {
         let Some(player) = &self.player else {
             return;
         };
-        let settings = &self.library.settings;
-        let preset = if settings.shader_preset == crate::player::ShaderPreset::Off
-            && settings.anime_upscale
+        let id = self.playing_title_id();
+        let look = self.library.look_for(id.as_deref());
+        let preset = if look.shader == crate::player::ShaderPreset::Off
+            && self.library.settings.anime_upscale
             && self.playing_is_anime()
         {
             crate::player::ShaderPreset::Anime
         } else {
-            settings.shader_preset
+            look.shader
         };
         if let Err(e) = player.set_shader_preset(preset, &self.shaders_dir) {
             tracing::warn!(error = format!("{e:#}"), "applying shader preset");
         }
-        if let Err(e) = player.set_smooth_motion(
-            self.library.settings.smooth_motion,
-            self.library.settings.smooth_motion_interpolation,
-        ) {
+        if let Err(e) = player.set_smooth_motion(look.smooth, look.blend) {
             tracing::warn!(error = format!("{e:#}"), "applying smooth motion");
+        }
+        self.apply_loudness(look.loudness);
+        let saved = id
+            .as_deref()
+            .and_then(|id| self.library.title(id))
+            .and_then(|t| t.speed);
+        if let Err(e) = player.set_speed(crate::library::look::start_speed(saved)) {
+            tracing::warn!(error = format!("{e:#}"), "applying speed");
+        }
+    }
+
+    /// The viewer changed the speed: once the file has settled (so this isn't
+    /// the speed set at start), it is kept for the title.
+    pub(super) fn on_speed(&mut self, speed: f64) {
+        if !self.file.settled {
+            return;
+        }
+        let Some(id) = self.playing_title_id() else {
+            return;
+        };
+        let speed = crate::library::look::remembered_speed(speed);
+        if let Some(title) = self.library.title_mut(&id)
+            && title.speed != speed
+        {
+            title.speed = speed;
+            self.dirty = true;
         }
     }
 
@@ -910,7 +941,7 @@ impl Controller {
         self.start_measurement(show, file_id, record, start);
 
         self.apply_subtitle_style();
-        self.apply_video_settings();
+        self.apply_look();
         if let Some(player) = &self.player {
             let languages = Languages {
                 subtitles: &subtitles,

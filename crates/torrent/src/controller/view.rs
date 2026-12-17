@@ -418,6 +418,14 @@ pub enum Command {
         /// The style.
         style: Option<crate::player::SubtitleStyle>,
     },
+    /// Change the picture and sound: the default look (`title` `None`), or one
+    /// title's own (`look` `None` drops it, so the default applies again).
+    SetLook {
+        /// Title id, for its own look.
+        title: Option<String>,
+        /// The look.
+        look: Option<crate::library::look::Look>,
+    },
     /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
     InstallAddon {
         /// What the viewer pasted.
@@ -461,6 +469,61 @@ pub enum Command {
     ClearIptvOffline,
     /// Scan the local network for DLNA TVs and ensure the LAN web player URL is ready.
     DiscoverCastDevices,
+    /// Turn home sharing on (if it isn't) and make a fresh code for phones.
+    OpenPhoneLibrary,
+    /// Home sharing on or off, guests allowed or not, and the server's name.
+    SetHomeSharing {
+        /// Serve the library to the house.
+        enabled: bool,
+        /// Let anyone on the Wi-Fi continue as a guest.
+        guest: bool,
+        /// The name devices see; empty for "Sajilo".
+        name: String,
+        /// New devices must ask, and someone here allows them.
+        ask_new_devices: bool,
+    },
+    /// Let in (or turn away) the device asking to join with this id.
+    AnswerDevice {
+        /// The knock's id.
+        id: String,
+        /// Let it in.
+        allow: bool,
+    },
+    /// Forget every device allowed before: each must ask again.
+    ForgetDevices,
+    /// The computer starts a watch party for this video key.
+    StartParty(String),
+    /// The computer plays or pauses a watch party for everyone.
+    SteerParty {
+        /// Its code.
+        id: String,
+        /// Pause (else play).
+        paused: bool,
+    },
+    /// The computer ends a watch party for everyone.
+    EndParty(String),
+    /// Allow, block or forget a device the computer knows.
+    JudgeDevice {
+        /// The device's id.
+        id: String,
+        /// What to do.
+        verdict: crate::home::gate::Verdict,
+    },
+    /// What guests may see.
+    SetGuestAccess(crate::home::TitleAccess),
+    /// Whether a profile is offered on other devices, and what it may see.
+    SetProfileSharing {
+        /// Profile id.
+        id: String,
+        /// Only usable on this computer.
+        hidden: bool,
+        /// What it may see on other devices.
+        access: crate::home::TitleAccess,
+        /// May find new titles there and have this computer get them.
+        browse: bool,
+    },
+    /// Sign out the device with this short id.
+    SignOutDevice(String),
     /// Start casting the active video to the DLNA renderer with this UDN.
     CastToDevice(String),
     /// Control playback on the active DLNA renderer.
@@ -533,6 +596,171 @@ pub struct CastView {
     pub paused: bool,
     /// Last casting error, if any.
     pub error: Option<String>,
+    /// When the phone player last reported that it was playing (it reports
+    /// every 5 s); `None` once it reports a pause.
+    pub phone_playing_at: Option<Instant>,
+    /// The video (`now_playing` key) the phone last reported a position for.
+    pub phone_video: Option<(String, usize)>,
+}
+
+/// Home sharing, for Settings and the phone button.
+#[expect(clippy::struct_excessive_bools, reason = "independent switches")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HomeView {
+    /// Turned on in Settings.
+    pub enabled: bool,
+    /// The server is up and sharing.
+    pub running: bool,
+    /// Guests may sign in.
+    pub guest: bool,
+    /// The name set for it (empty: "Sajilo").
+    pub name: String,
+    /// `http://sajilo.local`, to type on a device.
+    pub local_url: Option<String>,
+    /// The same by IP, for devices that can't look up `.local` names.
+    pub ip_url: Option<String>,
+    /// The code's link: it signs a phone in as the profile in use here.
+    pub pair_url: Option<String>,
+    /// The same, opening the video playing here.
+    pub continue_url: Option<String>,
+    /// ffmpeg isn't installed, so phones can't play most videos.
+    pub ffmpeg_missing: bool,
+    /// Signed-in devices, connected ones first.
+    pub devices: Vec<DeviceView>,
+    /// New devices must ask to join.
+    pub ask_new_devices: bool,
+    /// Devices asking to join now, oldest first.
+    pub knocks: Vec<KnockView>,
+    /// Devices allowed or blocked, newest first.
+    pub known_devices: Vec<KnownDeviceView>,
+    /// Groups watching together.
+    pub parties: Vec<PartyView>,
+    /// What the computer offers to watch together.
+    pub party_picks: Vec<PartyPickView>,
+}
+
+/// A device asking to join.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnockView {
+    /// Id to answer it by.
+    pub id: String,
+    /// What it is ("iPhone").
+    pub device: String,
+    /// Its address.
+    pub address: String,
+    /// When it asked (Unix seconds).
+    pub at: u64,
+}
+
+/// A device allowed or blocked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownDeviceView {
+    /// Id to change it by.
+    pub id: String,
+    /// What it is ("iPhone").
+    pub device: String,
+    /// Its address then.
+    pub address: String,
+    /// When it was allowed or blocked (Unix seconds).
+    pub at: u64,
+    /// Turned away.
+    pub blocked: bool,
+}
+
+/// A group watching together.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PartyView {
+    /// Its code.
+    pub id: String,
+    /// What they watch.
+    pub label: String,
+    /// Who's in it.
+    pub members: Vec<String>,
+    /// Paused.
+    pub paused: bool,
+    /// Where the video is now, in seconds.
+    pub position_secs: f64,
+    /// The computer started it, from the Watch together page.
+    pub hosted_here: bool,
+    /// The code to scan to join it.
+    pub join_url: Option<String>,
+    /// Its picture.
+    pub image: Option<String>,
+}
+
+/// Something the computer offers to watch together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartyPickView {
+    /// The video's key.
+    pub key: String,
+    /// The title's name.
+    pub title: String,
+    /// "S1E2 · Pilot", or empty for a film.
+    pub episode: String,
+    /// Its poster.
+    pub poster: Option<String>,
+}
+
+impl HomeView {
+    /// Devices connected now.
+    #[must_use]
+    pub fn connected(&self) -> usize {
+        self.devices.iter().filter(|d| d.connected).count()
+    }
+
+    /// Devices playing something now.
+    #[must_use]
+    pub fn watching(&self) -> usize {
+        self.devices
+            .iter()
+            .filter(|d| d.connected && d.watching.is_some() && !d.paused)
+            .count()
+    }
+}
+
+/// A signed-in device.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeviceView {
+    /// Short id to sign it out by.
+    pub id: String,
+    /// The profile's name, or "Guest".
+    pub name: String,
+    /// Signed in as a guest.
+    pub guest: bool,
+    /// The profile's avatar colour.
+    pub avatar: Option<u8>,
+    /// "iPhone", "Android phone"…
+    pub device: String,
+    /// Its IP address.
+    pub address: String,
+    /// Heard from in the last few seconds.
+    pub connected: bool,
+    /// When it was last heard from (Unix seconds).
+    pub last_seen: u64,
+    /// What it's playing ("Title · S01E02"), if anything.
+    pub watching: Option<String>,
+    /// Where, in seconds.
+    pub position_secs: f64,
+    /// The video's length, in seconds.
+    pub duration_secs: f64,
+    /// Paused.
+    pub paused: bool,
+}
+
+/// How long after the phone's last "playing" report it still counts as
+/// playing: three missed reports.
+const PHONE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl CastView {
+    /// Whether a TV or a phone is playing what this computer serves, so the
+    /// computer must stay awake even though its own player is paused.
+    #[must_use]
+    pub fn remote_playing(&self, now: Instant) -> bool {
+        (self.active_device.is_some() && !self.paused)
+            || self
+                .phone_playing_at
+                .is_some_and(|at| now.saturating_duration_since(at) < PHONE_GRACE)
+    }
 }
 
 /// A torrent whose metadata is loaded, waiting for the viewer to pick its videos.
@@ -1183,6 +1411,8 @@ pub struct Snapshot {
     pub now_playing_live: Option<TvChannelView>,
     /// LAN casting state (DLNA devices, active TV remote, and web player URL).
     pub cast: CastView,
+    /// Home sharing: addresses, the code, and signed-in devices.
+    pub home: HomeView,
     /// Torrents waiting for the viewer to choose which videos to add.
     pub choosing: Vec<FileChoice>,
     /// Free bytes on the download drive, when known.
@@ -1197,6 +1427,10 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     /// Releases blocked for titles.
     pub blocklist: Vec<crate::library::Blocked>,
+    /// How what is playing looks and sounds.
+    pub look: crate::library::look::Look,
+    /// What is playing has a look of its own.
+    pub look_own: bool,
     /// How subtitles look for what is playing.
     pub subtitle_style: crate::player::SubtitleStyle,
     /// What is playing has a subtitle style of its own.
@@ -1308,6 +1542,8 @@ pub struct ProfileView {
     pub avatar: u8,
     /// Hash of its PIN, if it has one: see `library::profiles::pin_hash`.
     pub pin: Option<String>,
+    /// Whether it's offered on phones, and what it may see there.
+    pub sharing: crate::home::ProfileSharing,
 }
 
 /// A Live TV channel shown on the TV screen.
@@ -1506,6 +1742,7 @@ impl Controller {
             kids_safe: p.kids_safe,
             avatar: p.avatar,
             pin: p.pin,
+            sharing: p.sharing,
         };
         let active = view(self.library.active_profile_entry());
         let all = if self.library.profiles.is_empty() {
@@ -1587,12 +1824,12 @@ impl Controller {
             current_strategy: self.strategy(),
             log_path: self.lab_path.display().to_string(),
         };
-        let titles = self.title_views();
+        let titles = visible_titles(self.title_views(), self.library.is_kids_profile());
         let playing_title = self.playing_title_id();
         let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
         let (settings_arc, discover_arc, addons_arc, tv_arc) = self.shared_snapshot_arcs();
         let (active_profile, household_profiles) = self.profile_views();
-        self.snapshot.send_replace(Snapshot {
+        self.snapshot.send_replace(std::sync::Arc::new(Snapshot {
             titles,
             upcoming: self.upcoming(),
             shows,
@@ -1628,12 +1865,18 @@ impl Controller {
             tv: tv_arc,
             now_playing_live: self.now_playing_live_view(),
             cast: self.cast.clone(),
+            home: self.home.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             free_space: self.free_space,
             bytes_freed: self.library.bytes_freed,
             genre: self.genre.clone(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),
+            look: self.library.look_for(playing_title.as_deref()),
+            look_own: playing_title
+                .as_deref()
+                .and_then(|id| self.library.title(id))
+                .is_some_and(|t| t.look.is_some()),
             subtitle_style: self.library.subtitle_style_for(playing_title.as_deref()),
             subtitle_style_own: playing_title
                 .as_deref()
@@ -1660,7 +1903,7 @@ impl Controller {
             ip_check: self.ip_check.clone(),
             subsync_busy: self.subsync_busy,
             subsync_status: self.subsync_status.clone(),
-        });
+        }));
     }
 
     #[expect(
@@ -1814,5 +2057,70 @@ impl Controller {
         view.error = stats.error;
         view.episodes = episodes;
         view
+    }
+}
+
+/// The titles a profile may see: a Kids profile keeps only those rated (or,
+/// unrated, of a genre) for children. Runs once per publish, not every frame.
+pub fn visible_titles(mut titles: Vec<TitleView>, kids_profile: bool) -> Vec<TitleView> {
+    if kids_profile {
+        titles.retain(|t| t.kids_ok);
+    }
+    titles
+}
+
+#[cfg(test)]
+mod visible_titles_tests {
+    use super::{TitleView, visible_titles};
+
+    fn title(id: &str, kids_ok: bool) -> TitleView {
+        TitleView {
+            id: id.to_owned(),
+            kids_ok,
+            ..TitleView::default()
+        }
+    }
+
+    #[test]
+    fn a_kids_profile_sees_only_titles_for_children() {
+        let all = vec![title("a", true), title("b", false), title("c", true)];
+        let ids = |v: Vec<TitleView>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(visible_titles(all.clone(), true)), ["a", "c"]);
+        assert_eq!(ids(visible_titles(all, false)), ["a", "b", "c"]);
+    }
+}
+
+#[cfg(test)]
+mod remote_playing_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{CastDeviceView, CastView};
+
+    #[test]
+    fn tv_counts_while_it_plays() {
+        let now = Instant::now();
+        let mut cast = CastView {
+            active_device: Some(CastDeviceView {
+                udn: "tv".to_owned(),
+                friendly_name: "Living room".to_owned(),
+                chromecast: true,
+            }),
+            ..CastView::default()
+        };
+        assert!(cast.remote_playing(now));
+        cast.paused = true;
+        assert!(!cast.remote_playing(now));
+    }
+
+    #[test]
+    fn phone_counts_until_its_reports_stop() {
+        let start = Instant::now();
+        let cast = CastView {
+            phone_playing_at: Some(start),
+            ..CastView::default()
+        };
+        assert!(cast.remote_playing(start + Duration::from_secs(10)));
+        assert!(!cast.remote_playing(start + Duration::from_secs(20)));
+        assert!(!CastView::default().remote_playing(start));
     }
 }

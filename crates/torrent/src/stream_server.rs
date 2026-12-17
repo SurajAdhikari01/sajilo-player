@@ -438,6 +438,22 @@ impl<R: AsyncRead> AsyncRead for TrackedRead<R> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn casting_and_home_sharing_routes_fit_on_one_server() {
+        let state = super::LanState {
+            engine: None,
+            token: "t".to_owned(),
+            subtitles: std::sync::Arc::default(),
+            caption_url: std::sync::Arc::default(),
+            watch_params: std::sync::Arc::default(),
+            progress_tx: std::sync::Arc::default(),
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let home = std::sync::Arc::new(crate::home::routes::HomeShared::new(None, tx));
+        // Overlapping routes panic here, as they would when the app starts.
+        let _app = super::lan_app(state, home);
+    }
+
     use super::*;
 
     #[test]
@@ -636,6 +652,12 @@ pub struct LanServer {
     caption_url: Arc<RwLock<Option<String>>>,
     watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
     progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
+    /// Home sharing: who's signed in, the library they see, conversions.
+    pub home: Arc<crate::home::routes::HomeShared>,
+    /// Announces the server as `sajilo.local`; stops when dropped.
+    announcer: Option<crate::home::discovery::Announcer>,
+    /// The `.local` host label announced.
+    pub host_label: String,
     task: JoinHandle<()>,
 }
 
@@ -688,6 +710,51 @@ impl LanServer {
         format!("http://{}/watch/{}", self.addr, self.token)
     }
 
+    /// The address to type on a device: `http://sajilo.local`.
+    #[must_use]
+    pub fn local_url(&self) -> String {
+        crate::home::discovery::local_url(&self.host_label, self.addr.port())
+    }
+
+    /// The address by IP, for devices that can't look up `.local` names.
+    #[must_use]
+    pub fn ip_url(&self) -> String {
+        crate::home::discovery::ip_url(self.addr.ip(), self.addr.port())
+    }
+
+    /// The link in the computer's code: it signs a phone in as the profile in
+    /// use, then opens `play` (an item key) at `at` seconds, if given.
+    #[must_use]
+    pub fn pair_url(&self, play: Option<(&str, f64)>) -> String {
+        let code = self.home.pair_code();
+        let base = format!("{}/pair/{code}", self.ip_url());
+        match play {
+            Some((key, at)) => format!("{base}?play={key}&at={at:.0}"),
+            None => base,
+        }
+    }
+
+    /// A code that signs a device in and drops it into watch party `party`,
+    /// watching `key`. Many devices may scan it while it's shown.
+    #[must_use]
+    pub fn party_url(&self, key: &str, party: &str) -> String {
+        let code = self.home.pair_code();
+        format!("{}/pair/{code}?play={key}&party={party}", self.ip_url())
+    }
+
+    /// Announces the server on the network as `name`, or stops announcing.
+    pub fn announce(&mut self, name: Option<&str>) {
+        self.announcer = None;
+        let Some(name) = name else {
+            return;
+        };
+        self.host_label = crate::home::discovery::host_label(name);
+        match crate::home::discovery::Announcer::start(name, &self.host_label, self.addr.port()) {
+            Ok(announcer) => self.announcer = Some(announcer),
+            Err(e) => tracing::warn!(error = %e, "announcing home sharing"),
+        }
+    }
+
     /// Returns the tokenized progress endpoint (`POST /api/progress/{token}`).
     #[must_use]
     pub fn progress_url(&self) -> String {
@@ -728,17 +795,39 @@ pub fn lan_ip() -> Option<IpAddr> {
     (!ip.is_loopback()).then_some(ip)
 }
 
-/// Starts the opt-in LAN HTTP server on the active LAN IP (or `0.0.0.0` fallback)
-/// with a fresh per-session token.
+/// Ports the LAN server tries, in order.
+///
+/// 80 makes the address just
+/// `http://sajilo.local`, nothing to remember. If something else holds it,
+/// 28483 stays the same between runs, so bookmarks keep working; nothing well
+/// known uses it, and it sits below every system's range of temporary ports
+/// (32768 and up). 0 is any free port, as a last resort.
+pub const LAN_PORTS: [u16; 3] = [80, 28483, 0];
+
+/// Starts the LAN HTTP server (casting, the web player and home sharing) on
+/// every interface, with a fresh per-session token for casting.
 ///
 /// # Errors
-/// Fails when no LAN or wildcard port can be bound.
-pub async fn start_lan(engine: Engine) -> anyhow::Result<LanServer> {
-    let bind_ip = lan_ip().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    let listener = tokio::net::TcpListener::bind((bind_ip, 0))
-        .await
-        .context("binding LAN stream server")?;
-    let addr = listener.local_addr()?;
+/// Fails when no port can be bound.
+pub async fn start_lan(
+    engine: Engine,
+    home_sessions: Option<PathBuf>,
+    home_reports: mpsc::UnboundedSender<crate::home::routes::HomeReport>,
+) -> anyhow::Result<LanServer> {
+    let mut bound = None;
+    for port in LAN_PORTS {
+        match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+            Ok(listener) => {
+                bound = Some(listener);
+                break;
+            }
+            Err(e) => tracing::debug!(port, error = %e, "LAN port taken"),
+        }
+    }
+    let listener = bound.context("binding LAN stream server")?;
+    let port = listener.local_addr()?.port();
+    // Links handed to TVs and phones need an address they can reach.
+    let addr = SocketAddr::new(lan_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port);
     let token = crate::torznab_server::new_api_key();
     let subtitles = Arc::new(RwLock::new(HashMap::new()));
     let caption_url = Arc::new(RwLock::new(None));
@@ -752,9 +841,14 @@ pub async fn start_lan(engine: Engine) -> anyhow::Result<LanServer> {
         watch_params: Arc::clone(&watch_params),
         progress_tx: Arc::clone(&progress_tx),
     };
-    let app = lan_router(state);
+    let home = Arc::new(crate::home::routes::HomeShared::new(
+        home_sessions,
+        home_reports,
+    ));
+    let app = lan_app(state, Arc::clone(&home));
     let task = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        let service = app.into_make_service_with_connect_info::<SocketAddr>();
+        if let Err(e) = axum::serve(listener, service).await {
             tracing::error!(error = %e, "LAN stream server stopped");
         }
     });
@@ -765,8 +859,16 @@ pub async fn start_lan(engine: Engine) -> anyhow::Result<LanServer> {
         caption_url,
         watch_params,
         progress_tx,
+        home,
+        announcer: None,
+        host_label: crate::home::discovery::host_label(""),
         task,
     })
+}
+
+/// Casting's routes and home sharing's, on one server.
+fn lan_app(state: LanState, home: Arc<crate::home::routes::HomeShared>) -> Router {
+    lan_router(state).merge(crate::home::routes::router(home))
 }
 
 fn lan_router(state: LanState) -> Router {

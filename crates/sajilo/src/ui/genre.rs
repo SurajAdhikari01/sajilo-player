@@ -37,7 +37,17 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         ui.add_space(20.0);
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
-            ui.label(RichText::new("Nothing found in this genre.").color(theme::muted()));
+            ui.label(
+                RichText::new("Nothing found in this genre. Your connection or TMDB may be down.")
+                    .color(theme::muted()),
+            );
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            if theme::secondary_button(ui, "Try again").clicked() {
+                actions.push(Action::OpenGenre(name.to_owned()));
+            }
         });
     }
     ui.add_space(30.0);

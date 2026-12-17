@@ -16,6 +16,7 @@
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
 pub mod choices;
+pub mod look;
 pub mod profiles;
 pub mod torrent_files;
 pub mod v1;
@@ -274,6 +275,8 @@ pub struct Settings {
     pub next_countdown: u32,
     /// Seconds J, L and the on-screen jump buttons move: 5, 10, 15 or 30.
     pub jump_secs: u32,
+    /// Sharing the library with phones, tablets and TVs in the house.
+    pub home_sharing: crate::home::HomeSharing,
 }
 
 /// Which screen video full screen fills.
@@ -392,6 +395,7 @@ impl Default for Settings {
             skip_button: true,
             next_countdown: 10,
             jump_secs: 10,
+            home_sharing: crate::home::HomeSharing::default(),
         }
     }
 }
@@ -631,6 +635,12 @@ pub struct Title {
     /// Its own subtitle look, overriding the one in Settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle_style: Option<crate::player::SubtitleStyle>,
+    /// Its own picture and sound, overriding the default look in Settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<look::Look>,
+    /// The speed it plays at, when not normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
     /// Never clean up its downloaded files.
     pub keep_downloaded: bool,
     /// Optional Unix timestamp (seconds) after which offline protection expires.
@@ -1228,6 +1238,14 @@ impl Library {
         id.and_then(|id| self.title(id))
             .and_then(|t| t.subtitle_style)
             .unwrap_or(self.settings.subtitle_style)
+    }
+
+    /// How title `id` looks and sounds: its own look, else the default one.
+    #[must_use]
+    pub fn look_for(&self, id: Option<&str>) -> look::Look {
+        id.and_then(|id| self.title(id))
+            .and_then(|t| t.look)
+            .unwrap_or_else(|| look::Look::of(&self.settings))
     }
 
     /// A title by id, for changing it.

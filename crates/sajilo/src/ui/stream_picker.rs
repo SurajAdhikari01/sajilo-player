@@ -198,6 +198,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             "Install a stream add-on or add an indexer in Settings to find streams."
         };
         ui.label(RichText::new(hint).color(theme::muted()));
+        ui.add_space(8.0);
+        if theme::secondary_button(ui, "Open sources").clicked() {
+            actions.push(Action::OpenSettings("add-ons".to_owned()));
+        }
     }
 }
 

@@ -1,10 +1,14 @@
 //! Pauses the video when the laptop's lid closes or the computer has been
 //! asleep, and leaves it paused: the viewer presses play when they're back.
-//! While a video plays it also keeps the screen from dimming or sleeping.
+//! While a video plays it also keeps the screen from dimming or sleeping,
+//! and while a TV or phone plays what this computer serves, it keeps the
+//! computer (not the screen) awake so the stream doesn't stop.
 
 use std::time::{Duration, SystemTime};
 
 use libmpv2::Mpv;
+use tokio::sync::watch;
+use torrent::controller::Snapshot;
 
 /// How often the guard looks.
 const TICK: Duration = Duration::from_secs(1);
@@ -14,19 +18,20 @@ const TICK: Duration = Duration::from_secs(1);
 const SLEPT_AFTER: Duration = Duration::from_secs(5);
 
 /// Starts the guard on its own thread.
-pub fn start(mpv: &'static Mpv) {
+pub fn start(mpv: &'static Mpv, snapshot: watch::Receiver<std::sync::Arc<Snapshot>>) {
     let spawned = std::thread::Builder::new()
         .name("sleep-guard".into())
-        .spawn(move || run(mpv));
+        .spawn(move || run(mpv, &snapshot));
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pause on sleep off");
     }
 }
 
-fn run(mpv: &'static Mpv) {
+fn run(mpv: &'static Mpv, snapshot: &watch::Receiver<std::sync::Arc<Snapshot>>) {
     let mut last = SystemTime::now();
     let mut lid_was_closed = false;
-    let mut awake = WakeLock::default();
+    let mut awake = WakeLock::screen();
+    let mut serving = WakeLock::computer();
     loop {
         std::thread::sleep(TICK);
         let now = SystemTime::now();
@@ -35,6 +40,12 @@ fn run(mpv: &'static Mpv) {
         let playing = !mpv.get_property::<bool>("pause").unwrap_or(true)
             && !mpv.get_property::<bool>("idle-active").unwrap_or(true);
         awake.hold(playing);
+        serving.hold(
+            snapshot
+                .borrow()
+                .cast
+                .remote_playing(std::time::Instant::now()),
+        );
         if !playing {
             continue;
         }
@@ -58,21 +69,44 @@ fn run(mpv: &'static Mpv) {
 /// Keeps the display awake while held: `SetThreadExecutionState` on Windows,
 /// an `IOPMAssertion` on macOS and `org.freedesktop.ScreenSaver.Inhibit` (or
 /// logind) on Linux, all through `keepawake`. Released when dropped.
-#[derive(Default)]
 struct WakeLock {
     held: Option<keepawake::KeepAwake>,
     /// Asking failed once (no D-Bus session, say): don't ask every second.
     failed: bool,
+    /// Keep the screen on too, not just the computer.
+    display: bool,
+    reason: &'static str,
 }
 
 impl WakeLock {
+    /// For a video playing here: the screen stays on.
+    const fn screen() -> Self {
+        Self {
+            held: None,
+            failed: false,
+            display: true,
+            reason: "Playing a video",
+        }
+    }
+
+    /// For a video playing on a TV or phone: the computer stays awake to
+    /// serve it, and the screen may sleep.
+    const fn computer() -> Self {
+        Self {
+            held: None,
+            failed: false,
+            display: false,
+            reason: "Playing a video on another device",
+        }
+    }
+
     fn hold(&mut self, playing: bool) {
         match wake_change(playing, self.held.is_some(), self.failed) {
             WakeChange::Take => {
                 match keepawake::Builder::default()
-                    .display(true)
+                    .display(self.display)
                     .idle(true)
-                    .reason("Playing a video")
+                    .reason(self.reason)
                     .app_name("Sajilo")
                     .app_reverse_domain("app.sajilo.Sajilo")
                     .create()

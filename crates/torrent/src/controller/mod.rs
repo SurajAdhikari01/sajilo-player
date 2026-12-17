@@ -16,6 +16,7 @@ mod debrid;
 mod downloads;
 mod failover;
 mod follow;
+mod home;
 mod iptv;
 mod library;
 mod local;
@@ -53,11 +54,12 @@ use crate::subtitles::{self, SubtitleHit};
 
 pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
-    DetailView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS, LabView,
-    LoadingPhase, LoadingSnapshot, LocalVideo, Notice, ProfileView, ServerStatus, ShowView,
-    Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView, SwarmSample,
-    TitleList, TitleSearchView, TitleView, TrackersView, TvChannelView, TvView, UpcomingView,
-    VideoRef, WhisperModelView, WhisperView,
+    DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS,
+    HomeView, KnockView, KnownDeviceView, LabView, LoadingPhase, LoadingSnapshot, LocalVideo,
+    Notice, PartyPickView, PartyView, ProfileView, ServerStatus, ShowView, Snapshot, StreamRequest,
+    StreamsView, StremioImportView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView,
+    TitleView, TrackersView, TvChannelView, TvView, UpcomingView, VideoRef, WhisperModelView,
+    WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -213,7 +215,7 @@ struct Added {
 pub async fn run(
     data_dir: PathBuf,
     commands: mpsc::Receiver<Command>,
-    snapshot: watch::Sender<Snapshot>,
+    snapshot: watch::Sender<std::sync::Arc<Snapshot>>,
     player: Result<Player, String>,
     player_rx: mpsc::Receiver<PlayerEvent>,
 ) -> anyhow::Result<()> {
@@ -291,6 +293,7 @@ pub async fn run(
     let iptv_liveness_path = data_dir.join("iptv_liveness.json");
     let iptv_liveness = crate::iptv::liveness::LivenessStore::load(&iptv_liveness_path);
     let (cast_progress_tx, cast_progress_rx) = mpsc::unbounded_channel();
+    let (home_reports_tx, home_reports_rx) = mpsc::unbounded_channel();
     let mut controller = Controller {
         engine,
         stream_addr,
@@ -397,6 +400,13 @@ pub async fn run(
         last_cast_poll: Instant::now(),
         cast_progress_tx,
         cast_progress_rx,
+        home_reports_tx,
+        home_reports_rx,
+        home_refreshed: Instant::now(),
+        home_announced: false,
+        knocks_notified: std::collections::HashSet::new(),
+        home: view::HomeView::default(),
+        home_sessions_path: data_dir.join("home-devices.json"),
         addon_install: 0,
         addon_busy: Vec::new(),
         addon_message: None,
@@ -571,6 +581,19 @@ struct Controller {
     last_cast_poll: Instant,
     cast_progress_tx: mpsc::UnboundedSender<crate::cast::web_player::ProgressUpdate>,
     cast_progress_rx: mpsc::UnboundedReceiver<crate::cast::web_player::ProgressUpdate>,
+    /// Where home sharing's devices report.
+    home_reports_tx: mpsc::UnboundedSender<crate::home::routes::HomeReport>,
+    home_reports_rx: mpsc::UnboundedReceiver<crate::home::routes::HomeReport>,
+    /// When the library devices see was last rebuilt.
+    home_refreshed: Instant,
+    /// The server is announced on the network under the current name.
+    home_announced: bool,
+    /// Join requests already announced with a system notification.
+    knocks_notified: std::collections::HashSet<String>,
+    /// Home sharing as the app shows it.
+    home: view::HomeView,
+    /// Where signed-in devices are kept between runs.
+    home_sessions_path: PathBuf,
     addons: crate::addon::store::AddonStore,
     addons_path: PathBuf,
     /// Installs in flight.
@@ -642,7 +665,7 @@ struct Controller {
     save_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
     last_save: Instant,
     last_error: Option<String>,
-    snapshot: watch::Sender<Snapshot>,
+    snapshot: watch::Sender<std::sync::Arc<Snapshot>>,
     added_tx: mpsc::Sender<Added>,
     meta_tx: mpsc::Sender<(String, anyhow::Result<Option<Metadata>>)>,
     meta_requested: HashSet<String>,
@@ -731,15 +754,15 @@ impl Controller {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut race_tick = tokio::time::interval(Duration::from_millis(250));
         race_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        if self.library.settings.level_loudness {
-            self.apply_loudness(true);
-        }
         self.apply_volume();
         if self.library.settings.lan_streaming {
             let _ = self.ensure_lan_server().await;
         }
+        if let Err(e) = self.ensure_home().await {
+            tracing::warn!(error = format!("{e:#}"), "starting home sharing");
+        }
         self.apply_subtitle_style();
-        self.apply_video_settings();
+        self.apply_look();
         if self.vpn_state == crate::planner::VpnState::PausedByVpn {
             self.vpn_paused_ids = self.engine.pause_all().await;
         }
@@ -757,6 +780,10 @@ impl Controller {
                 Some(reply) = catalog_rx.recv() => self.handle_catalog(reply).await,
                 Some(update) = self.cast_progress_rx.recv() => {
                     self.on_web_progress(&update);
+                    Ok(())
+                }
+                Some(report) = self.home_reports_rx.recv() => {
+                    self.on_home_report(report);
                     Ok(())
                 }
                 _ = tick.tick() => self.on_tick().await,
@@ -896,27 +923,27 @@ impl Controller {
                 // The Settings page edits a copy; the player's volume moves on its own.
                 settings.volume = self.library.settings.volume;
                 settings.muted = self.library.settings.muted;
+                // Home sharing changes through its own commands (and the phone
+                // button), never through the copy.
+                settings
+                    .home_sharing
+                    .clone_from(&self.library.settings.home_sharing);
                 let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
                 let debrid_changed = settings.debrid_service
                     != self.library.settings.debrid_service
                     || settings.debrid_token != self.library.settings.debrid_token
                     || settings.debrid_accounts != self.library.settings.debrid_accounts;
                 let vpn_changed = settings.vpn_interface != self.library.settings.vpn_interface;
-                if settings.level_loudness != self.library.settings.level_loudness {
-                    self.apply_loudness(settings.level_loudness);
-                }
                 let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
-                let video_changed = settings.shader_preset != self.library.settings.shader_preset
-                    || settings.smooth_motion != self.library.settings.smooth_motion
-                    || settings.anime_upscale != self.library.settings.anime_upscale
-                    || settings.smooth_motion_interpolation
-                        != self.library.settings.smooth_motion_interpolation;
+                let video_changed = crate::library::look::Look::of(&settings)
+                    != crate::library::look::Look::of(&self.library.settings)
+                    || settings.anime_upscale != self.library.settings.anime_upscale;
                 self.library.settings = settings;
                 if restyle {
                     self.apply_subtitle_style();
                 }
                 if video_changed {
-                    self.apply_video_settings();
+                    self.apply_look();
                 }
                 if key_changed {
                     self.discover = DiscoverView::default();
@@ -1225,6 +1252,18 @@ impl Controller {
                 self.dirty = true;
                 self.apply_subtitle_style();
             }
+            Command::SetLook { title, look } => {
+                match title {
+                    Some(id) => {
+                        if let Some(t) = self.library.title_mut(&id) {
+                            t.look = look;
+                        }
+                    }
+                    None => look.unwrap_or_default().apply(&mut self.library.settings),
+                }
+                self.dirty = true;
+                self.apply_look();
+            }
             Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
                 Ok(url) => {
                     self.addon_install += 1;
@@ -1253,6 +1292,32 @@ impl Controller {
             Command::ToggleFavoriteChannel(id) => self.toggle_favorite_channel(&id),
             Command::ClearIptvOffline => self.clear_iptv_offline(),
             Command::DiscoverCastDevices => self.discover_cast_devices().await?,
+            Command::OpenPhoneLibrary => self.open_phone_library().await?,
+            Command::SetHomeSharing {
+                enabled,
+                guest,
+                name,
+                ask_new_devices,
+            } => {
+                self.set_home_sharing(enabled, guest, name, ask_new_devices)
+                    .await?;
+            }
+            Command::AnswerDevice { id, allow } => self.answer_device(&id, allow),
+            Command::ForgetDevices => self.forget_devices(),
+            Command::StartParty(key) => self.start_party(&key),
+            Command::SteerParty { id, paused } => self.steer_party(&id, paused),
+            Command::EndParty(id) => self.end_party(&id),
+            Command::JudgeDevice { id, verdict } => self.judge_device(&id, verdict),
+            Command::SetGuestAccess(access) => self.set_guest_access(access),
+            Command::SetProfileSharing {
+                id,
+                hidden,
+                access,
+                browse,
+            } => {
+                self.set_profile_sharing(&id, hidden, access, browse);
+            }
+            Command::SignOutDevice(id) => self.sign_out_device(&id),
             Command::CastToDevice(udn) => self.cast_to_device(&udn).await?,
             Command::CastControl(action) => self.cast_control(action),
             Command::StopCast => self.stop_cast_and_resume_local(),
@@ -1265,7 +1330,7 @@ impl Controller {
             Command::SetShaderPreset(preset) => {
                 self.library.settings.shader_preset = preset;
                 self.dirty = true;
-                self.apply_video_settings();
+                self.apply_look();
             }
             Command::SetSmoothMotion {
                 enabled,
@@ -1274,7 +1339,7 @@ impl Controller {
                 self.library.settings.smooth_motion = enabled;
                 self.library.settings.smooth_motion_interpolation = interpolation;
                 self.dirty = true;
-                self.apply_video_settings();
+                self.apply_look();
             }
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {
@@ -1652,6 +1717,7 @@ impl Controller {
         self.sample_swarms();
         self.check_live_timeout();
         self.poll_cast_position();
+        self.tick_home();
         self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_standby().await;
