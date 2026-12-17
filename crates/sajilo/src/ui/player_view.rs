@@ -58,6 +58,8 @@ pub enum PlayerAction {
     PlayChannel(String),
     /// Scan for DLNA TVs and ensure the LAN web player URL is ready.
     DiscoverCastDevices,
+    /// Start home sharing so a phone can pick up this video.
+    OpenPhone,
     /// Start casting to the DLNA renderer with this UDN.
     CastToDevice(String),
     /// Control playback on the active DLNA renderer.
@@ -118,6 +120,9 @@ pub struct VideoFrame<'a> {
     )>,
     /// LAN casting state (DLNA devices, active TV remote, and web player URL).
     pub cast: &'a torrent::controller::CastView,
+    /// The link a phone scans to carry on with this video: home sharing's,
+    /// else the single-video web player's.
+    pub phone_link: Option<&'a str>,
     /// Active startup race / loading state for Stats for Nerds.
     pub loading_state: Option<&'a torrent::controller::LoadingSnapshot>,
     /// Whether the `I` ("Stats for Nerds") overlay is toggled on.
@@ -913,7 +918,14 @@ fn full_controls(
                     actions.push(PlayerAction::DiscoverCastDevices);
                 }
                 // The phone has its own button unless the bar folded it away.
-                cast_menu(ui, video.cast, status.position, fit.fold, actions);
+                cast_menu(
+                    ui,
+                    video.cast,
+                    video.phone_link,
+                    status.position,
+                    fit.fold,
+                    actions,
+                );
             });
         menu_settled(ui.ctx(), cast_shown.as_ref());
         if cast_shown.is_none() {
@@ -926,15 +938,19 @@ fn full_controls(
             let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    let was_open = ui.data(|d| d.get_temp::<bool>(phone_open_id).unwrap_or(false));
-                    if !was_open {
-                        ui.data_mut(|d| d.insert_temp(phone_open_id, true));
+                    // When the popup opened (or Try again was pressed).
+                    let now = ui.input(|i| i.time);
+                    let opened = ui.data(|d| d.get_temp::<f64>(phone_open_id));
+                    let opened = opened.unwrap_or_else(|| {
+                        ui.data_mut(|d| d.insert_temp(phone_open_id, now));
                         actions.push(PlayerAction::DiscoverCastDevices);
-                    }
-                    if let Some(url) = &video.cast.watch_url {
+                        actions.push(PlayerAction::OpenPhone);
+                        now
+                    });
+                    if let Some(url) = video.phone_link {
                         let handoff = phone_handoff_url(url, status.position);
                         menu_card(ui, |ui| phone_card(ui, &handoff));
-                    } else {
+                    } else if now - opened < PHONE_START_WAIT {
                         menu_card(ui, |ui| {
                             cast_status_row(
                                 ui,
@@ -943,11 +959,26 @@ fn full_controls(
                                 "Starting local stream on this Wi-Fi",
                             );
                         });
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                    } else {
+                        // Never spin for ever: say so, and offer another go.
+                        menu_card(ui, |ui| {
+                            cast_status_row(
+                                ui,
+                                false,
+                                "Couldn't start phone sharing",
+                                "Another app may be using the network port, or the firewall blocked it. Try again, or restart Sajilo.",
+                            );
+                            if theme::primary_button(ui, "Try again").clicked() {
+                                ui.data_mut(|d| d.insert_temp(phone_open_id, now));
+                                actions.push(PlayerAction::OpenPhone);
+                            }
+                        });
                     }
                 });
             menu_settled(ui.ctx(), phone_shown.as_ref());
             if phone_shown.is_none() {
-                ui.data_mut(|d| d.remove::<bool>(phone_open_id));
+                ui.data_mut(|d| d.remove::<f64>(phone_open_id));
             }
         }
     }
@@ -1320,6 +1351,7 @@ fn phone_handoff_url(base: &str, position_secs: f64) -> String {
 fn cast_menu(
     ui: &mut Ui,
     cast: &torrent::controller::CastView,
+    phone_link: Option<&str>,
     position_secs: f64,
     with_phone: bool,
     actions: &mut Vec<PlayerAction>,
@@ -1363,7 +1395,7 @@ fn cast_menu(
             ui.label(egui::RichText::new(err).size(12.0).color(theme::error()));
         });
     }
-    if let Some(url) = cast.watch_url.as_ref().filter(|_| with_phone) {
+    if let Some(url) = phone_link.filter(|_| with_phone) {
         let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
         menu_heading(ui, "Phone or tablet");
@@ -1409,6 +1441,10 @@ fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
 
 /// A row in the TV card while there is no TV to pick: a spinner while looking,
 /// else a faint TV.
+/// How long the phone popup waits for sharing to start before saying it
+/// couldn't (seconds).
+const PHONE_START_WAIT: f64 = 12.0;
+
 fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
     let width = ui.available_width();
     let text_left = 26.0 + 16.0 + 12.0;
@@ -1453,6 +1489,38 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
         .galley(pos2(left, rect.top() + 28.0), detail, theme::muted());
 }
 
+/// A QR code for `url`, big enough to scan from arm's length, with the
+/// standard four-square white border. Placed by the surrounding layout.
+pub(super) fn qr_code(ui: &mut Ui, url: &str, max_side: f32) {
+    let Ok(code) = qrcode::QrCode::new(url.as_bytes()) else {
+        return;
+    };
+    let side = code.width();
+    // Whole pixels per cell, as big as fits (the quiet zone is 4 cells a side,
+    // at least 2 for a compact code), never under 4 so phones read it from
+    // across a sofa.
+    #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+    let cell = (max_side / (side as f32 + 6.0)).floor().max(4.0);
+    let quiet = cell * 3.0;
+    #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+    let px = (side as f32).mul_add(cell, quiet * 2.0);
+    let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
+    ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
+    let origin = qr_rect.min + vec2(quiet, quiet);
+    for y in 0..side {
+        for x in 0..side {
+            if code[(x, y)] == qrcode::Color::Dark {
+                #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
+                let r = Rect::from_min_size(
+                    origin + vec2((x as f32) * cell, (y as f32) * cell),
+                    vec2(cell, cell),
+                );
+                ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+            }
+        }
+    }
+}
+
 /// The phone card: a QR code above how to use it, and a button to copy the link.
 fn phone_card(ui: &mut Ui, url: &str) {
     let url = steady_url(ui, url);
@@ -1461,38 +1529,9 @@ fn phone_card(ui: &mut Ui, url: &str) {
     // The code on top and the words under it: side by side, a code big enough
     // to scan left the words no room.
     ui.vertical_centered(|ui| {
-        if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
-            let side = code.width();
-            // Big enough to scan from arm's length, with the standard
-            // four-square white border around it.
-            let cell = 5.0f32;
-            let quiet = cell * 4.0;
-            #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
-            let px = (side as f32).mul_add(cell, quiet * 2.0);
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
-                ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
-                let origin = qr_rect.min + vec2(quiet, quiet);
-                for y in 0..side {
-                    for x in 0..side {
-                        if code[(x, y)] == qrcode::Color::Dark {
-                            #[expect(
-                                clippy::cast_precision_loss,
-                                reason = "QR matrix side is small"
-                            )]
-                            let r = Rect::from_min_size(
-                                origin + vec2((x as f32) * cell, (y as f32) * cell),
-                                vec2(cell, cell),
-                            );
-                            ui.painter().rect_filled(r, 0.0, Color32::BLACK);
-                        }
-                    }
-                }
-                ui.add_space(6.0);
-            });
-        }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        qr_code(ui, url, (ui.available_width() - 16.0).min(300.0));
+        ui.add_space(14.0);
         ui.vertical(|ui| {
             ui.add_space(8.0);
             ui.label(

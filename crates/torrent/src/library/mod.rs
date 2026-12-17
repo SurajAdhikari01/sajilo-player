@@ -275,6 +275,8 @@ pub struct Settings {
     pub next_countdown: u32,
     /// Seconds J, L and the on-screen jump buttons move: 5, 10, 15 or 30.
     pub jump_secs: u32,
+    /// Sharing the library with phones, tablets and TVs in the house.
+    pub home_sharing: crate::home::HomeSharing,
 }
 
 /// Which screen video full screen fills.
@@ -393,6 +395,7 @@ impl Default for Settings {
             skip_button: true,
             next_countdown: 10,
             jump_secs: 10,
+            home_sharing: crate::home::HomeSharing::default(),
         }
     }
 }

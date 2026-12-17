@@ -18,7 +18,7 @@ const TICK: Duration = Duration::from_secs(1);
 const SLEPT_AFTER: Duration = Duration::from_secs(5);
 
 /// Starts the guard on its own thread.
-pub fn start(mpv: &'static Mpv, snapshot: watch::Receiver<Snapshot>) {
+pub fn start(mpv: &'static Mpv, snapshot: watch::Receiver<std::sync::Arc<Snapshot>>) {
     let spawned = std::thread::Builder::new()
         .name("sleep-guard".into())
         .spawn(move || run(mpv, &snapshot));
@@ -27,7 +27,7 @@ pub fn start(mpv: &'static Mpv, snapshot: watch::Receiver<Snapshot>) {
     }
 }
 
-fn run(mpv: &'static Mpv, snapshot: &watch::Receiver<Snapshot>) {
+fn run(mpv: &'static Mpv, snapshot: &watch::Receiver<std::sync::Arc<Snapshot>>) {
     let mut last = SystemTime::now();
     let mut lid_was_closed = false;
     let mut awake = WakeLock::screen();

@@ -89,6 +89,7 @@ pub enum Id {
     BackupSync,
     About,
     LanStreaming,
+    HomeSharing,
     Speech,
 }
 
@@ -635,6 +636,16 @@ pub const ENTRIES: &[Entry] = &[
             "licenses",
             "credits",
             "version",
+        ],
+    ),
+    basic(
+        Id::HomeSharing,
+        Tab::General,
+        "Home sharing",
+        "Watch your library on phones, tablets and TVs in the house, in their browser. Choose who can sign in and what each person sees.",
+        &[
+            "phone", "iphone", "android", "tablet", "tv", "plex", "server", "guest", "devices",
+            "share", "qr", "sessions", "family",
         ],
     ),
     advanced(

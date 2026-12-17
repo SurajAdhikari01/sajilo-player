@@ -203,7 +203,19 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
 
 ---
 
-## 5. Current state (2026-12-13)
+## 5. Current state (2026-12-17, v0.7 in progress)
+
+- Done for 0.7: phone app (`crates/torrent/src/home/`, web files in
+  `home/web/`; set `SAJILO_WEB_DIR` to that folder to edit them live),
+  profiles and guests, watch parties (sync rules in `app.js` `SYNC`), device
+  gate with blocked list (`home/gate.rs`), desktop Watch together page
+  (`ui/together.rs`), LAN ports 80 → 28483 → any, HEVC fallback on phones,
+  snapshot shared as `Arc<Snapshot>` (Kids filter in `visible_titles`),
+  release-only warnings checked in CI.
+- Left for 0.7: plan items 2 (frame budget) and 6 (speed targets), bundle
+  ffmpeg, bug bash, release. Items 4, 7 and 9b move to 0.8.
+
+## 5a. Earlier state (2026-12-13)
 
 **UI polish pass (2026-12-13):** shared helpers live in `ui/theme.rs`:
 `publish_bar_stats`/`bar_stats` (per-page numbers in the top bar; a page

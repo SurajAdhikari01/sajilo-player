@@ -33,6 +33,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo run --locked -- --self-test
+      # Some code only builds in release (cfg(not(debug_assertions))): check
+      # it too, so a warning there fails here instead of in a release.
+      - run: cargo clippy --workspace --release --locked -- -D warnings
 
   windows:
     name: Windows (clippy, test)

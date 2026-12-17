@@ -33,6 +33,12 @@ pub struct HouseholdProfile {
     /// active; `None` takes whatever the last profile used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_style: Option<crate::player::SubtitleStyle>,
+    /// Whether it's offered on phones and what it may see there.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::home::ProfileSharing::is_default"
+    )]
+    pub sharing: crate::home::ProfileSharing,
 }
 
 /// Per-profile watch history and lists for a single title.
@@ -236,6 +242,75 @@ impl Library {
         true
     }
 
+    /// Profile `profile_id`'s place in video `key` of title `title_id`: the
+    /// library's own for the active profile, the profile's saved state for
+    /// the others.
+    #[must_use]
+    pub fn progress_as(&self, profile_id: &str, title_id: &str, key: &str) -> Option<&Progress> {
+        if profile_id == self.active_profile {
+            return self.title(title_id)?.progress.get(key);
+        }
+        self.profiles
+            .iter()
+            .find(|p| p.id == profile_id)?
+            .titles
+            .iter()
+            .find(|t| t.title_id == title_id)?
+            .progress
+            .get(key)
+    }
+
+    /// Records that profile `profile_id` got to `position_secs` of video
+    /// `key` of title `title_id` (on another device), marking it watched past
+    /// the watched threshold. False when the profile or title is gone.
+    pub fn record_progress_as(
+        &mut self,
+        profile_id: &str,
+        title_id: &str,
+        key: &str,
+        position_secs: f64,
+        duration_secs: f64,
+        now: u64,
+    ) -> bool {
+        let threshold = self.settings.watched_threshold;
+        let update = |progress: &mut Progress| {
+            if duration_secs > 0.0 {
+                progress.duration_secs = duration_secs;
+            }
+            progress.record_position(position_secs, now);
+            if progress.duration_secs > 0.0 && position_secs >= progress.duration_secs * threshold {
+                progress.watched = true;
+            }
+        };
+        if profile_id == self.active_profile {
+            let Some(title) = self.title_mut(title_id) else {
+                return false;
+            };
+            update(title.progress.entry(key.to_owned()).or_default());
+            title.last_watched_at = now;
+            return true;
+        }
+        if self.title(title_id).is_none() {
+            return false;
+        }
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == profile_id) else {
+            return false;
+        };
+        let at = if let Some(at) = profile.titles.iter().position(|t| t.title_id == title_id) {
+            at
+        } else {
+            profile.titles.push(ProfileTitleState {
+                title_id: title_id.to_owned(),
+                ..ProfileTitleState::default()
+            });
+            profile.titles.len() - 1
+        };
+        let state = &mut profile.titles[at];
+        update(state.progress.entry(key.to_owned()).or_default());
+        state.last_watched_at = now;
+        true
+    }
+
     /// Deletes a non-default profile. If it was active, switches to `"default"` first.
     pub fn delete_profile(&mut self, id: &str) -> bool {
         self.ensure_default_profile();
@@ -272,6 +347,36 @@ pub fn pin_hash(id: &str, pin: &str) -> String {
 mod tests {
     use super::*;
     use crate::library::{Download, Title};
+
+    #[test]
+    fn other_devices_keep_each_profiles_place_apart() {
+        let mut lib = Library::default();
+        lib.ensure_default_profile();
+        lib.titles.push(Title {
+            id: "tt1".to_owned(),
+            ..Title::default()
+        });
+        let mom = lib.create_profile("Mom", false);
+        assert!(lib.record_progress_as(&mom, "tt1", "1:1", 600.0, 3000.0, 50));
+        assert!(lib.record_progress_as("default", "tt1", "1:1", 120.0, 3000.0, 60));
+        let mine = lib
+            .progress_as("default", "tt1", "1:1")
+            .map(|p| p.position_secs);
+        let hers = lib.progress_as(&mom, "tt1", "1:1").map(|p| p.position_secs);
+        assert_eq!(mine, Some(120.0));
+        assert_eq!(hers, Some(600.0));
+        assert!(lib.record_progress_as(&mom, "tt1", "1:1", 2950.0, 3000.0, 70));
+        assert!(
+            lib.progress_as(&mom, "tt1", "1:1")
+                .is_some_and(|p| p.watched)
+        );
+        assert!(
+            !lib.progress_as("default", "tt1", "1:1")
+                .is_some_and(|p| p.watched)
+        );
+        assert!(!lib.record_progress_as(&mom, "gone", "1:1", 1.0, 2.0, 80));
+        assert!(!lib.record_progress_as("nobody", "tt1", "1:1", 1.0, 2.0, 80));
+    }
 
     #[test]
     fn pins_are_hashed_per_profile_and_can_be_removed() {

@@ -29,6 +29,7 @@ mod stats;
 mod stream_picker;
 pub mod theme;
 mod title_page;
+mod together;
 mod tv;
 mod watch_view;
 mod welcome;
@@ -287,6 +288,8 @@ pub enum Screen {
     Settings,
     /// A genre's page, by name.
     Genre(String),
+    /// Watch parties and the phones that are on.
+    Together,
 }
 
 impl Screen {
@@ -308,6 +311,7 @@ impl Screen {
             Self::Library => "library".to_owned(),
             Self::Settings => "settings".to_owned(),
             Self::Genre(name) => format!("genre:{name}"),
+            Self::Together => "together".to_owned(),
         }
     }
 }
@@ -325,7 +329,7 @@ pub struct SajiloApp {
     /// twice on one screen, which could need more than the budget by itself.
     images_dropped_on: Option<Screen>,
     commands: mpsc::Sender<Command>,
-    snapshot: watch::Receiver<Snapshot>,
+    snapshot: watch::Receiver<std::sync::Arc<Snapshot>>,
     screen: Screen,
     /// The screen drawn last and when it replaced the one before, for the
     /// fade between pages.
@@ -405,6 +409,10 @@ pub struct SajiloApp {
     handoff_offer: Option<(f64, Instant)>,
     /// The phone position the viewer chose to stay away from: not offered again.
     handoff_declined: Option<f64>,
+    /// Join requests put off with "Later": they wait in Settings instead.
+    knocks_later: std::collections::HashSet<String>,
+    /// The join request the window last asked for attention about.
+    knock_alerted: Option<String>,
     /// Where the window was before full screen moved it to the main screen,
     /// and whether it is waiting to go back there.
     fullscreen_return: Option<(egui::Pos2, bool)>,
@@ -422,7 +430,7 @@ pub struct SajiloApp {
 impl SajiloApp {
     pub fn new(
         commands: mpsc::Sender<Command>,
-        snapshot: watch::Receiver<Snapshot>,
+        snapshot: watch::Receiver<std::sync::Arc<Snapshot>>,
         mpv: Option<&'static Mpv>,
         player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
         video: Option<VideoSurface>,
@@ -487,6 +495,8 @@ impl SajiloApp {
             handoff_was_paused: true,
             handoff_offer: None,
             handoff_declined: None,
+            knocks_later: std::collections::HashSet::new(),
+            knock_alerted: None,
             fullscreen_return: None,
             welcome: welcome::WelcomeState::default(),
             back_stack: Vec::new(),
@@ -890,6 +900,45 @@ impl SajiloApp {
         actions
     }
 
+    /// A device asks to join home sharing: ask here, over any screen.
+    fn knock_prompt(&mut self, ctx: &egui::Context) {
+        let (knock, more) = {
+            let snap = std::sync::Arc::clone(&self.snapshot.borrow());
+            let waiting: Vec<_> = snap
+                .home
+                .knocks
+                .iter()
+                .filter(|k| !self.knocks_later.contains(&k.id))
+                .cloned()
+                .collect();
+            (waiting.first().cloned(), waiting.len().saturating_sub(1))
+        };
+        let Some(knock) = knock else {
+            return;
+        };
+        if self.knock_alerted.as_ref() != Some(&knock.id) {
+            self.knock_alerted = Some(knock.id.clone());
+            // Wherever the person is: bounce the Dock icon or flash the taskbar.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        match knock_card(ctx, &knock, more) {
+            Some(KnockAnswer::Allow) => self.send(Command::AnswerDevice {
+                id: knock.id,
+                allow: true,
+            }),
+            Some(KnockAnswer::Block) => self.send(Command::AnswerDevice {
+                id: knock.id,
+                allow: false,
+            }),
+            Some(KnockAnswer::Later) => {
+                self.knocks_later.insert(knock.id);
+            }
+            None => {}
+        }
+    }
+
     /// Playing again here after the phone got further: offer to continue
     /// from the phone's place, for a little while.
     fn phone_handoff(
@@ -1262,6 +1311,7 @@ impl SajiloApp {
                 }
                 self.send(Command::PlayChannel(id));
             }
+            Action::Video(PlayerAction::OpenPhone) => self.send(Command::OpenPhoneLibrary),
             Action::Video(PlayerAction::DiscoverCastDevices) => {
                 self.send(Command::DiscoverCastDevices);
             }
@@ -1826,6 +1876,12 @@ impl SajiloApp {
                 (Icon::Heart, "Favorites", fav_count, Screen::Favorites),
                 (Icon::Bell, "Following", follow_count, Screen::Following),
                 (Icon::Calendar, "Calendar", upcoming_count, Screen::Calendar),
+                (
+                    Icon::Users,
+                    "Watch together",
+                    snap.home.connected(),
+                    Screen::Together,
+                ),
             ] {
                 let active = self.screen == screen;
                 if sidebar_nav_item(ui, icon, label, Some(count), active).clicked() {
@@ -1848,6 +1904,8 @@ impl SajiloApp {
                         if self.settings_button(ui).clicked() || shortcut {
                             self.go(Screen::Settings);
                         }
+                        ui.add_space(4.0);
+                        self.phone_button(ui, snap);
                     });
                 });
                 ui.add_space(8.0);
@@ -2042,6 +2100,7 @@ impl SajiloApp {
                         Screen::Search => "Search",
                         Screen::Settings => "Settings",
                         Screen::Genre(_) => "Genre",
+                        Screen::Together => "Watch together",
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
                     if !own_heading {
@@ -2279,6 +2338,78 @@ impl SajiloApp {
                 ui.label(RichText::new(right).size(12.0).color(theme::muted()));
             });
         });
+    }
+
+    /// The phone button: a QR code that opens the whole library on any phone
+    /// on this Wi-Fi.
+    fn phone_button(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let (rect, response) = ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::click());
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+        ui.painter().rect_filled(
+            rect,
+            8,
+            theme::surface().lerp_to_gamma(theme::border(), hover),
+        );
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            icons::icon(Icon::Smartphone),
+            egui::FontId::proportional(17.0),
+            theme::text(),
+        );
+        let home = &snap.home;
+        let on_now = home.connected();
+        let knocking = home.knocks.len();
+        if on_now > 0 || knocking > 0 {
+            // How many devices are on now, as a badge in the corner.
+            let badge =
+                egui::Rect::from_center_size(rect.right_top() + vec2(-3.0, 3.0), vec2(15.0, 15.0));
+            ui.painter()
+                .circle_filled(badge.center(), 7.5, theme::ACCENT);
+            ui.painter().text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                if knocking > 0 {
+                    "!".to_owned()
+                } else {
+                    on_now.min(9).to_string()
+                },
+                egui::FontId::proportional(10.0),
+                egui::Color32::WHITE,
+            );
+        }
+        let hover_text = match (home.watching(), on_now) {
+            _ if knocking > 0 => "A device is asking to join".to_owned(),
+            _ if !home.enabled => "Watch on phones and TVs (off)".to_owned(),
+            (0, 0) => "Watch on phones and TVs".to_owned(),
+            (0, n) => format!("{n} on now"),
+            (w, n) => format!("{w} watching · {n} on now"),
+        };
+        let response = response
+            .on_hover_text(hover_text)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() && home.enabled {
+            self.send(Command::OpenPhoneLibrary);
+        }
+        let mut open_settings = false;
+        let mut sends = Vec::new();
+        egui::Popup::menu(&response)
+            .align(egui::RectAlign::TOP_START)
+            .gap(8.0)
+            .width(340.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(340.0);
+                open_settings = home_sharing_card(ui, snap, &mut sends);
+            });
+        for command in sends {
+            self.send(command);
+        }
+        if open_settings {
+            self.go(Screen::Together);
+        }
     }
 
     /// A round gear button, lit while the Settings page is open.
@@ -3346,6 +3477,7 @@ impl eframe::App for SajiloApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
         self.draw(ui, frame);
+        self.knock_prompt(ui.ctx());
         if started.duration_since(self.images_checked) >= IMAGE_CHECK_EVERY {
             self.images_checked = started;
             let held = crate::artwork::loaded_bytes(ui.ctx());
@@ -3402,12 +3534,9 @@ impl SajiloApp {
             }
         }
         ctx.request_repaint_after(Duration::from_millis(500));
-        let mut snap = self.snapshot.borrow().clone();
-        // A Kids profile sees only titles rated (or, unrated, a genre) for children.
-        if snap.active_profile.kids_safe {
-            snap.titles.retain(|t| t.kids_ok);
-        }
-        let snap = snap;
+        // Shared, not copied: the controller already left out what this profile
+        // may not see.
+        let snap = std::sync::Arc::clone(&self.snapshot.borrow());
         // The window comes back as it was left, but never in full screen: that is
         // tied to a video, and the app starts on Home.
         if ctx.cumulative_frame_nr() < 2
@@ -3856,6 +3985,7 @@ impl SajiloApp {
                                     .as_ref()
                                     .map(|ch| (ch, snap.tv.channels.as_slice())),
                                 cast: &snap.cast,
+                                phone_link: phone_link(&snap),
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
                                 wheel_volume: snap.settings.wheel_volume,
@@ -3908,6 +4038,7 @@ impl SajiloApp {
                             marks,
                             subtitles: (snap.subtitle_style, snap.subtitle_style_own),
                             cast: &snap.cast,
+                            phone_link: phone_link(&snap),
                             live: snap
                                 .now_playing_live
                                 .as_ref()
@@ -3984,6 +4115,7 @@ impl SajiloApp {
                                 detail::show(ui, &snap, id, detail_focus, &mut actions);
                             }
                             Screen::Library => library::show(ui, &snap, &mut actions),
+                            Screen::Together => together::show(ui, &snap, &mut actions),
                             Screen::Genre(name) => genre::show(ui, &snap, name, &mut actions),
                             Screen::Tv => {}
                             Screen::Settings => {
@@ -4020,6 +4152,7 @@ impl SajiloApp {
                                                 .as_ref()
                                                 .map(|ch| (ch, snap.tv.channels.as_slice())),
                                             cast: &snap.cast,
+                                            phone_link: phone_link(&snap),
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
                                             wheel_volume: snap.settings.wheel_volume,
@@ -4097,6 +4230,7 @@ impl SajiloApp {
                     .as_ref()
                     .map(|ch| (ch, snap.tv.channels.as_slice())),
                 cast: &snap.cast,
+                phone_link: phone_link(&snap),
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
                 wheel_volume: snap.settings.wheel_volume,
@@ -4773,6 +4907,456 @@ fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str) -> bool {
         ink,
     );
     access::button(response, tip).clicked() && enabled
+}
+
+/// The link a phone scans from the player: home sharing's (which opens this
+/// video), else the single-video web player's.
+fn phone_link(snap: &Snapshot) -> Option<&str> {
+    snap.home
+        .continue_url
+        .as_deref()
+        .or(snap.cast.watch_url.as_deref())
+}
+
+/// The phone popup: on or off, devices asking to join, the code, the
+/// addresses, and who's on now. True when "Manage" was clicked.
+fn home_sharing_card(ui: &mut egui::Ui, snap: &Snapshot, sends: &mut Vec<Command>) -> bool {
+    let home = &snap.home;
+    let mut manage = false;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Watch on phones and TVs")
+                .size(16.0)
+                .strong()
+                .color(theme::text()),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut on = home.enabled;
+            if theme::switch(ui, &mut on) {
+                if on {
+                    sends.push(Command::OpenPhoneLibrary);
+                } else {
+                    sends.push(Command::SetHomeSharing {
+                        enabled: false,
+                        guest: home.guest,
+                        name: home.name.clone(),
+                        ask_new_devices: home.ask_new_devices,
+                    });
+                }
+            }
+        });
+    });
+    if !home.enabled {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Turn on to watch this library in any browser on your Wi-Fi: phones, tablets, TVs and other computers. Each person signs in with their profile, or as a guest.",
+            )
+            .size(12.5)
+            .color(theme::muted()),
+        );
+        ui.add_space(6.0);
+        return false;
+    }
+    for knock in &home.knocks {
+        ui.add_space(6.0);
+        if let Some(allow) = knock_row(ui, knock) {
+            sends.push(Command::AnswerDevice {
+                id: knock.id.clone(),
+                allow,
+            });
+        }
+    }
+    ui.vertical_centered(|ui| {
+        ui.add_space(10.0);
+        let waiting_id = egui::Id::NULL.with("home-sharing-starting");
+        let Some(pair) = home.pair_url.as_deref().filter(|_| home.running) else {
+            let now = ui.input(|i| i.time);
+            let since = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(waiting_id, || now));
+            if now - since < 12.0 && snap.cast.error.is_none() {
+                ui.spinner();
+                ui.label(RichText::new("Starting…").size(12.5).color(theme::muted()));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            } else {
+                // Never spin for ever: say what went wrong and offer another go.
+                let why = snap.cast.error.as_deref().unwrap_or(
+                    "Another app may be using the network port, or the firewall blocked it.",
+                );
+                ui.label(
+                    RichText::new("Couldn't start sharing")
+                        .size(13.5)
+                        .strong()
+                        .color(theme::text()),
+                );
+                ui.label(RichText::new(why).size(12.0).color(theme::muted()));
+                ui.add_space(6.0);
+                if theme::primary_button(ui, "Try again").clicked() {
+                    ui.data_mut(|d| d.insert_temp(waiting_id, now));
+                    sends.push(Command::OpenPhoneLibrary);
+                }
+            }
+            return;
+        };
+        ui.data_mut(|d| d.remove::<f64>(waiting_id));
+        player_view::qr_code(ui, pair, 300.0);
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(format!(
+                "Scan with a phone's camera to watch as {}.",
+                snap.active_profile.name
+            ))
+            .size(12.5)
+            .color(theme::muted()),
+        );
+        ui.add_space(10.0);
+    });
+    if !home.running {
+        return manage;
+    }
+    ui.label(
+        RichText::new("Or open this on any device on your Wi-Fi")
+            .size(12.0)
+            .color(theme::muted()),
+    );
+    ui.add_space(2.0);
+    for url in [home.local_url.as_deref(), home.ip_url.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(url)
+                    .size(13.5)
+                    .monospace()
+                    .color(theme::text()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(icons::icon(Icon::Copy))
+                    .on_hover_text("Copy")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(url.to_owned());
+                }
+            });
+        });
+    }
+    if home.ffmpeg_missing {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(if cfg!(target_os = "macos") {
+                "Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg"
+            } else {
+                "Phones need ffmpeg to play most videos. Install it and restart Sajilo."
+            })
+            .size(12.0)
+            .color(theme::warn()),
+        );
+    }
+    ui.add_space(10.0);
+    let on_now: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
+    ui.label(
+        RichText::new(if on_now.is_empty() {
+            "No devices on now".to_owned()
+        } else {
+            format!("On now · {}", on_now.len())
+        })
+        .size(12.0)
+        .strong()
+        .color(theme::muted()),
+    );
+    for device in on_now.iter().take(6) {
+        device_row(ui, device);
+    }
+    for party in &home.parties {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icons::icon(Icon::Users))
+                    .size(15.0)
+                    .color(ACCENT),
+            );
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("Watching together · {}", party.label))
+                        .size(12.5)
+                        .color(theme::text()),
+                );
+                ui.label(
+                    RichText::new(party.members.join(", "))
+                        .size(11.5)
+                        .color(theme::muted()),
+                );
+            });
+        });
+    }
+    ui.add_space(6.0);
+    let others = home.devices.len() - on_now.len();
+    ui.horizontal(|ui| {
+        if others > 0 {
+            ui.label(
+                RichText::new(format!("{others} more signed in"))
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::secondary_button(ui, "Manage").clicked() {
+                manage = true;
+            }
+        });
+    });
+    manage
+}
+
+/// A device asking to join, with Allow and Block.
+pub fn knock_row(ui: &mut egui::Ui, knock: &torrent::controller::KnockView) -> Option<bool> {
+    let mut answer = None;
+    Frame::new()
+        .fill(ACCENT.gamma_multiply(0.12))
+        .corner_radius(theme::RADIUS_MD)
+        .inner_margin(vec2(10.0, 8.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icons::icon(Icon::Smartphone))
+                        .size(16.0)
+                        .color(ACCENT),
+                );
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} wants to join", knock.device))
+                            .size(13.0)
+                            .strong()
+                            .color(theme::text()),
+                    );
+                    ui.label(
+                        RichText::new(format!("{} · {}", knock.address, ago(knock.at)))
+                            .size(11.5)
+                            .color(theme::muted()),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary_button(ui, "Allow").clicked() {
+                        answer = Some(true);
+                    }
+                    if theme::secondary_button(ui, "Block").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+    answer
+}
+
+/// How the join popup was answered.
+enum KnockAnswer {
+    Allow,
+    Block,
+    Later,
+}
+
+/// A device asks to join: a card at the top of the window, over whatever is
+/// on screen, video included.
+fn knock_card(
+    ctx: &egui::Context,
+    knock: &torrent::controller::KnockView,
+    more: usize,
+) -> Option<KnockAnswer> {
+    let mut answer = None;
+    egui::Area::new(egui::Id::NULL.with("knock-card"))
+        .anchor(Align2::CENTER_TOP, vec2(0.0, 28.0))
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(theme::surface())
+                .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.55)))
+                .corner_radius(theme::RADIUS_LG)
+                .inner_margin(vec2(20.0, 16.0))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 10],
+                    blur: 32,
+                    spread: 0,
+                    color: Color32::from_black_alpha(140),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(400.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        Frame::new()
+                            .fill(ACCENT.gamma_multiply(0.16))
+                            .corner_radius(theme::RADIUS_LG)
+                            .inner_margin(vec2(11.0, 9.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(icons::icon(Icon::Smartphone))
+                                        .size(22.0)
+                                        .color(ACCENT),
+                                );
+                            });
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new(format!("{} wants to join", knock.device))
+                                    .size(16.0)
+                                    .strong()
+                                    .color(theme::text()),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · asked {}",
+                                    knock.address,
+                                    ago(knock.at)
+                                ))
+                                .size(12.5)
+                                .color(theme::muted()),
+                            );
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(
+                            "Allow it to pick a profile and watch from this computer. Block keeps it out for good; you can unblock it in Settings, Home sharing.",
+                        )
+                        .size(12.5)
+                        .color(theme::muted()),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if theme::primary_button(ui, "Allow").clicked() {
+                            answer = Some(KnockAnswer::Allow);
+                        }
+                        if theme::secondary_button(ui, "Block").clicked() {
+                            answer = Some(KnockAnswer::Block);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::secondary_button(ui, "Later")
+                                .on_hover_text("It waits in Settings, Home sharing")
+                                .clicked()
+                            {
+                                answer = Some(KnockAnswer::Later);
+                            }
+                            if more > 0 {
+                                ui.label(
+                                    RichText::new(format!("{more} more waiting"))
+                                        .size(12.0)
+                                        .color(theme::muted()),
+                                );
+                            }
+                        });
+                    });
+                });
+        });
+    answer
+}
+
+/// An allowed or blocked device, with what can be done to it.
+pub fn known_device_row(
+    ui: &mut egui::Ui,
+    device: &torrent::controller::KnownDeviceView,
+) -> Option<torrent::home::gate::Verdict> {
+    use torrent::home::gate::Verdict;
+    let mut verdict = None;
+    ui.horizontal(|ui| {
+        let tint = if device.blocked {
+            theme::muted()
+        } else {
+            ACCENT
+        };
+        ui.label(
+            RichText::new(icons::icon(Icon::Smartphone))
+                .size(15.0)
+                .color(tint),
+        );
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(&device.device)
+                    .size(13.0)
+                    .color(theme::text()),
+            );
+            let what = if device.blocked { "Blocked" } else { "Allowed" };
+            ui.label(
+                RichText::new(format!("{} · {what} {}", device.address, ago(device.at)))
+                    .size(11.5)
+                    .color(theme::muted()),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::secondary_button(ui, "Forget")
+                .on_hover_text("It must ask again next time")
+                .clicked()
+            {
+                verdict = Some(Verdict::Forget);
+            }
+            let (text, then) = if device.blocked {
+                ("Unblock", Verdict::Allow)
+            } else {
+                ("Block", Verdict::Block)
+            };
+            if theme::secondary_button(ui, text).clicked() {
+                verdict = Some(then);
+            }
+        });
+    });
+    verdict
+}
+
+/// One signed-in device: who, on what, doing what.
+pub fn device_row(ui: &mut egui::Ui, device: &torrent::controller::DeviceView) {
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(vec2(26.0, 26.0), egui::Sense::hover());
+        let fill = match (device.guest, device.avatar) {
+            (true, _) | (_, None) => theme::border(),
+            (false, Some(i)) => profiles::COLORS[usize::from(i) % profiles::COLORS.len()],
+        };
+        ui.painter().rect_filled(dot, 7.0, fill);
+        ui.painter().text(
+            dot.center(),
+            Align2::CENTER_CENTER,
+            device
+                .name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string(),
+            egui::FontId::proportional(13.0),
+            egui::Color32::WHITE,
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(
+                RichText::new(format!("{} · {}", device.name, device.device))
+                    .size(13.0)
+                    .color(theme::text()),
+            );
+            let doing = match &device.watching {
+                Some(what) if device.duration_secs > 0.0 => format!(
+                    "{} {what} · {} of {}",
+                    if device.paused { "Paused" } else { "Watching" },
+                    theme::format_time(device.position_secs),
+                    theme::format_time(device.duration_secs),
+                ),
+                Some(what) => format!("Watching {what}"),
+                None if device.connected => "Looking through the library".to_owned(),
+                None => format!("Last seen {}", ago(device.last_seen)),
+            };
+            ui.label(RichText::new(doing).size(11.5).color(theme::muted()));
+        });
+    });
+}
+
+/// "5 minutes ago", for a Unix time.
+fn ago(at: u64) -> String {
+    let secs = torrent::library::now_secs().saturating_sub(at);
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86_400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
 }
 
 #[cfg(test)]

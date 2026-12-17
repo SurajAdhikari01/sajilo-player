@@ -5,7 +5,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Sajilo on every phone in the house.** Turn on **Home sharing** (the
+  phone button in the top bar, or Settings) and any phone, tablet or
+  computer on your Wi-Fi can open `sajilo.local` (or the address shown) and
+  get a phone-sized Sajilo: Home, Discover and Search, title pages with every
+  season and episode, and a full-screen player. Videos are converted on the
+  fly so they play with sound on iPhone and Android, and several phones can
+  watch different things at once.
+- **Profiles and guests.** A phone picks a profile and types its PIN, or
+  comes in as a guest if you allow guests. Scanning the code on the computer
+  signs the phone straight into the profile in use there. Profiles can find
+  and get new shows and films from the phone, and the computer downloads
+  them; guests only watch what's already in the library. Settings sets what
+  each profile and guests may see.
+- **Watch together.** Start a watch party from the player on a phone, and
+  others on the same Wi-Fi join from their home page. With **Everyone
+  pauses together** on, anyone's pause, play or skip is for everyone, and
+  the phones stay within a quarter second of each other by playing a touch
+  faster or slower instead of jumping. Off, the host leads and others may
+  pause just for themselves. Watch parties work only on your home Wi-Fi for
+  now.
+- **Ask before new devices join.** With it on, a new device asks first, and
+  a card pops up over whatever you're doing on the computer, video
+  included, with Allow, Block and Later. Blocked devices never ask again;
+  Settings lists allowed and blocked devices so you can unblock or forget
+  them. Turn it off to let anyone on your Wi-Fi in.
+- **A Watch together page** in the sidebar: pick something to watch and a
+  big code appears for everyone to scan at once; play or pause it for
+  everyone, and see which phones are connected and what each is watching.
+
 ### Changed
+- **Faster frames.** The window no longer copies the whole library every
+  frame; it shares what the app already worked out.
+- **Phones that can't play a video's original picture** (some Android
+  phones and newer TV-show encodes) now switch to a converted copy by
+  themselves instead of waiting forever, and say so when a download is slow.
+- **A short phone address:** `http://sajilo.local` where the computer
+  allows it, otherwise a fixed port that stays the same.
 - **Continue from your phone.** Play again on the computer after watching
   further on your phone, and Sajilo offers to jump to where the phone got
   to.

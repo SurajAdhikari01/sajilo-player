@@ -60,7 +60,13 @@ impl Controller {
     /// Ensures the opt-in LAN server is running and returns its watch URL.
     pub(super) async fn ensure_lan_server(&mut self) -> anyhow::Result<()> {
         if self.lan_server.is_none() {
-            let server = stream_server::start_lan(self.engine.clone()).await?;
+            let server = stream_server::start_lan(
+                self.engine.clone(),
+                Some(self.home_sessions_path.clone()),
+                self.home_reports_tx.clone(),
+            )
+            .await?;
+            self.home_announced = false;
             self.cast.watch_url = Some(server.watch_url());
             self.lan_server = Some(server);
         }
