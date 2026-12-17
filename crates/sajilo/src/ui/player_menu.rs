@@ -2,8 +2,9 @@
 //! alike:
 //!
 //! - **Audio & subtitles**: pick tracks, then Timing and Style pages.
-//! - **Settings**: Speed, Picture, Audio sync, Sleep timer and Intro pages,
-//!   then window actions (mini-player, float on top, screenshot, shortcuts).
+//! - **Settings**: Speed, Picture, Sound, Sleep timer and Intro pages, then
+//!   window actions (mini-player, float on top, screenshot, shortcuts).
+//!   Picture and Sound can be kept for one title.
 //!
 //! Each menu is a stack of pages: the first lists rows that show their current
 //! value and open a page; a page has a back arrow to return. Every row has the
@@ -17,7 +18,7 @@ use super::icons::{self, Icon};
 use super::player_view::{
     Picture, PlayerAction, SleepChoice, Status, VideoFrame, adjust_delay, alpha, format_speed,
     intro_marker_rows, menu_card, menu_divider, menu_heading, menu_row, screenshot, showing_track,
-    subtitle_look, toggle_shortcuts, track_menu,
+    subtitle_look, switch_row, toggle_shortcuts, track_menu,
 };
 use super::sleep::{CHOICES, SleepTimer};
 use super::theme;
@@ -91,20 +92,32 @@ pub fn settings_menu(
                     }
                 }
             });
-            hint(ui, "Fine steps with [ and ], larger with < and >.");
+            hint(
+                ui,
+                "Kept for this title; others play at normal speed. Fine steps with [ and ], larger with < and >.",
+            );
         }
         Page::Picture => {
             if header(ui, "Picture", true) {
                 go(ui, id, Page::Main);
             }
+            let (picture, own) = video.picture;
+            let mut set = |look: Picture| {
+                actions.push(PlayerAction::SetLook {
+                    look: Some(look),
+                    own,
+                });
+            };
             menu_card(ui, |ui| {
                 for (option, title, detail) in FITS {
-                    if menu_row(ui, option == video.fit, None, title, detail).clicked() {
-                        actions.push(PlayerAction::SetFit(option));
+                    if menu_row(ui, option == picture.fit, None, title, detail).clicked() {
+                        set(Picture {
+                            fit: option,
+                            ..picture
+                        });
                     }
                 }
             });
-            let picture = video.picture;
             ui.add_space(6.0);
             menu_heading(ui, "Enhance");
             menu_card(ui, |ui| {
@@ -118,10 +131,10 @@ pub fn settings_menu(
                     )
                     .clicked()
                     {
-                        actions.push(PlayerAction::SetPicture(Picture {
+                        set(Picture {
                             shader: preset,
                             ..picture
-                        }));
+                        });
                     }
                 }
             });
@@ -137,10 +150,10 @@ pub fn settings_menu(
                 )
                 .clicked()
                 {
-                    actions.push(PlayerAction::SetPicture(Picture {
+                    set(Picture {
                         smooth: !picture.smooth,
                         ..picture
-                    }));
+                    });
                 }
                 if picture.smooth
                     && menu_row(
@@ -152,19 +165,19 @@ pub fn settings_menu(
                     )
                     .clicked()
                 {
-                    actions.push(PlayerAction::SetPicture(Picture {
+                    set(Picture {
                         blend: !picture.blend,
                         ..picture
-                    }));
+                    });
                 }
             });
-            hint(ui, "Kept for everything you watch.");
+            scope_switch(ui, video, actions);
         }
         Page::Sound => {
             if header(ui, "Sound", true) {
                 go(ui, id, Page::Main);
             }
-            let picture = video.picture;
+            let (picture, own) = video.picture;
             menu_card(ui, |ui| {
                 if menu_row(
                     ui,
@@ -175,10 +188,13 @@ pub fn settings_menu(
                 )
                 .clicked()
                 {
-                    actions.push(PlayerAction::SetPicture(Picture {
-                        loudness: !picture.loudness,
-                        ..picture
-                    }));
+                    actions.push(PlayerAction::SetLook {
+                        look: Some(Picture {
+                            loudness: !picture.loudness,
+                            ..picture
+                        }),
+                        own,
+                    });
                 }
             });
             ui.add_space(6.0);
@@ -190,6 +206,7 @@ pub fn settings_menu(
                 ui,
                 "Move the sound if voices and lips don't match. Kept for this video and the rest of its release.",
             );
+            scope_switch(ui, video, actions);
         }
         Page::Sleep => {
             if header(ui, "Sleep timer", true) {
@@ -228,11 +245,7 @@ pub fn settings_menu(
                         go(ui, id, Page::Speed);
                     }
                 }
-                let fit = FITS
-                    .iter()
-                    .find(|f| f.0 == video.fit)
-                    .map_or("Fit", |f| f.1);
-                let fit = picture_label(fit, video.picture);
+                let fit = picture_label(video.picture.0);
                 if nav_row(ui, Icon::Scaling, "Picture", &fit).clicked() {
                     go(ui, id, Page::Picture);
                 }
@@ -558,6 +571,34 @@ pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fil
     right
 }
 
+/// "Only for this title" under the Picture and Sound pages: on, the title
+/// keeps its own look; off, changes apply to every title. Live TV has no
+/// title, so its changes always apply everywhere.
+fn scope_switch(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>) {
+    if video.live.is_some() {
+        return;
+    }
+    let (picture, own) = video.picture;
+    ui.add_space(6.0);
+    menu_card(ui, |ui| {
+        if switch_row(
+            ui,
+            own,
+            "Only for this title",
+            if own {
+                "Other titles keep the default"
+            } else {
+                "Changes apply to every title"
+            },
+        ) {
+            actions.push(PlayerAction::SetLook {
+                look: (!own).then_some(picture),
+                own: true,
+            });
+        }
+    });
+}
+
 /// A muted note under a page's controls.
 fn hint(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
@@ -587,7 +628,6 @@ pub const PANEL_FILL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246
 
 // ---------------------------------------------------------------- labels (pure)
 
-/// "Normal" for 1×, else the speed such as "1.25×".
 /// One line on what each enhancement does.
 const fn shader_detail(preset: torrent::player::ShaderPreset) -> &'static str {
     use torrent::player::ShaderPreset;
@@ -600,7 +640,11 @@ const fn shader_detail(preset: torrent::player::ShaderPreset) -> &'static str {
 }
 
 /// "Fit", or "Fit · Sharp" when an enhancement is on.
-fn picture_label(fit: &str, picture: Picture) -> String {
+fn picture_label(picture: Picture) -> String {
+    let fit = FITS
+        .iter()
+        .find(|f| f.0 == picture.fit)
+        .map_or("Fit", |f| f.1);
     if picture.shader == torrent::player::ShaderPreset::Off {
         fit.to_owned()
     } else {
@@ -611,13 +655,14 @@ fn picture_label(fit: &str, picture: Picture) -> String {
 /// "Levelled" when loudness levelling is on, else the audio delay.
 fn sound_label(video: &VideoFrame<'_>) -> String {
     let delay = delay_label(video.state.audio_delay);
-    if video.picture.loudness {
+    if video.picture.0.loudness {
         format!("Levelled · {delay}")
     } else {
         delay
     }
 }
 
+/// "Normal" for 1×, else the speed such as "1.25×".
 fn speed_label(speed: f64) -> String {
     if (speed - 1.0).abs() < 0.01 {
         "Normal".to_owned()

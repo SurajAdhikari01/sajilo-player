@@ -731,15 +731,12 @@ impl Controller {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut race_tick = tokio::time::interval(Duration::from_millis(250));
         race_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        if self.library.settings.level_loudness {
-            self.apply_loudness(true);
-        }
         self.apply_volume();
         if self.library.settings.lan_streaming {
             let _ = self.ensure_lan_server().await;
         }
         self.apply_subtitle_style();
-        self.apply_video_settings();
+        self.apply_look();
         if self.vpn_state == crate::planner::VpnState::PausedByVpn {
             self.vpn_paused_ids = self.engine.pause_all().await;
         }
@@ -902,21 +899,16 @@ impl Controller {
                     || settings.debrid_token != self.library.settings.debrid_token
                     || settings.debrid_accounts != self.library.settings.debrid_accounts;
                 let vpn_changed = settings.vpn_interface != self.library.settings.vpn_interface;
-                if settings.level_loudness != self.library.settings.level_loudness {
-                    self.apply_loudness(settings.level_loudness);
-                }
                 let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
-                let video_changed = settings.shader_preset != self.library.settings.shader_preset
-                    || settings.smooth_motion != self.library.settings.smooth_motion
-                    || settings.anime_upscale != self.library.settings.anime_upscale
-                    || settings.smooth_motion_interpolation
-                        != self.library.settings.smooth_motion_interpolation;
+                let video_changed = crate::library::look::Look::of(&settings)
+                    != crate::library::look::Look::of(&self.library.settings)
+                    || settings.anime_upscale != self.library.settings.anime_upscale;
                 self.library.settings = settings;
                 if restyle {
                     self.apply_subtitle_style();
                 }
                 if video_changed {
-                    self.apply_video_settings();
+                    self.apply_look();
                 }
                 if key_changed {
                     self.discover = DiscoverView::default();
@@ -1225,6 +1217,18 @@ impl Controller {
                 self.dirty = true;
                 self.apply_subtitle_style();
             }
+            Command::SetLook { title, look } => {
+                match title {
+                    Some(id) => {
+                        if let Some(t) = self.library.title_mut(&id) {
+                            t.look = look;
+                        }
+                    }
+                    None => look.unwrap_or_default().apply(&mut self.library.settings),
+                }
+                self.dirty = true;
+                self.apply_look();
+            }
             Command::InstallAddon { url, allow_local } => match crate::addon::manifest_url(&url) {
                 Ok(url) => {
                     self.addon_install += 1;
@@ -1265,7 +1269,7 @@ impl Controller {
             Command::SetShaderPreset(preset) => {
                 self.library.settings.shader_preset = preset;
                 self.dirty = true;
-                self.apply_video_settings();
+                self.apply_look();
             }
             Command::SetSmoothMotion {
                 enabled,
@@ -1274,7 +1278,7 @@ impl Controller {
                 self.library.settings.smooth_motion = enabled;
                 self.library.settings.smooth_motion_interpolation = interpolation;
                 self.dirty = true;
-                self.apply_video_settings();
+                self.apply_look();
             }
             Command::SetAddonEnabled { id, enabled } => {
                 if let Some(addon) = self.addons.get_mut(&id) {

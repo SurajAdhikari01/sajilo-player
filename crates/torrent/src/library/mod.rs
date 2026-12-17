@@ -16,6 +16,7 @@
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
 pub mod choices;
+pub mod look;
 pub mod profiles;
 pub mod torrent_files;
 pub mod v1;
@@ -631,6 +632,12 @@ pub struct Title {
     /// Its own subtitle look, overriding the one in Settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle_style: Option<crate::player::SubtitleStyle>,
+    /// Its own picture and sound, overriding the default look in Settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<look::Look>,
+    /// The speed it plays at, when not normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
     /// Never clean up its downloaded files.
     pub keep_downloaded: bool,
     /// Optional Unix timestamp (seconds) after which offline protection expires.
@@ -1228,6 +1235,14 @@ impl Library {
         id.and_then(|id| self.title(id))
             .and_then(|t| t.subtitle_style)
             .unwrap_or(self.settings.subtitle_style)
+    }
+
+    /// How title `id` looks and sounds: its own look, else the default one.
+    #[must_use]
+    pub fn look_for(&self, id: Option<&str>) -> look::Look {
+        id.and_then(|id| self.title(id))
+            .and_then(|t| t.look)
+            .unwrap_or_else(|| look::Look::of(&self.settings))
     }
 
     /// A title by id, for changing it.

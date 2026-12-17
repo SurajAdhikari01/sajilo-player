@@ -1153,15 +1153,12 @@ impl SajiloApp {
                     });
                 }
             }
-            Action::Video(PlayerAction::SetFit(fit)) => {
-                let mut settings = (*snap.settings).clone();
-                settings.video_fit = fit;
-                self.send(Command::UpdateSettings(settings));
-            }
-            Action::Video(PlayerAction::SetPicture(picture)) => {
-                let mut settings = (*snap.settings).clone();
-                picture.apply(&mut settings);
-                self.send(Command::UpdateSettings(settings));
+            Action::Video(PlayerAction::SetLook { look, own }) => {
+                let title = if own { playing_title_id(snap) } else { None };
+                if own && title.is_none() {
+                    return;
+                }
+                self.send(Command::SetLook { title, look });
             }
             Action::Video(PlayerAction::SetSubtitleStyle { style, own }) => {
                 let title = if own { playing_title_id(snap) } else { None };
@@ -3503,7 +3500,7 @@ impl SajiloApp {
         let has_next = snap.shuffling.is_some() || next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
         let heading = player_heading(&snap, &drawer);
-        let fit = snap.settings.video_fit;
+        let fit = snap.look.fit;
         let marks = snap.marks;
         if let Some(mpv) = self.mpv
             && self.applied_fit != Some(fit)
@@ -3757,7 +3754,6 @@ impl SajiloApp {
                                 pieces: &playing_pieces,
                                 has_next,
                                 episodes: &drawer,
-                                fit,
                                 slot: &slot,
                                 floating,
                                 moving,
@@ -3771,7 +3767,7 @@ impl SajiloApp {
                                 loading_state: snap.loading_state.as_ref(),
                                 stats_for_nerds,
                                 wheel_volume: snap.settings.wheel_volume,
-                                picture: player_view::Picture::of(&snap.settings),
+                                picture: (snap.look, snap.look_own),
                                 episode_panel: false,
                                 sleep: self.sleep,
                                 intro_marker: snap.intro_marker,
@@ -3814,7 +3810,6 @@ impl SajiloApp {
                             pieces: &playing_pieces,
                             has_next,
                             episodes: &drawer,
-                            fit,
                             slot: &slot,
                             floating,
                             moving,
@@ -3828,7 +3823,7 @@ impl SajiloApp {
                             loading_state: snap.loading_state.as_ref(),
                             stats_for_nerds: self.stats_for_nerds,
                             wheel_volume: snap.settings.wheel_volume,
-                            picture: player_view::Picture::of(&snap.settings),
+                            picture: (snap.look, snap.look_own),
                             episode_panel: false,
                             sleep: self.sleep,
                             intro_marker: snap.intro_marker,
@@ -3920,7 +3915,6 @@ impl SajiloApp {
                                             pieces: &playing_pieces,
                                             has_next,
                                             episodes: &drawer,
-                                            fit,
                                             slot: &slot,
                                             floating,
                                             moving,
@@ -3937,7 +3931,7 @@ impl SajiloApp {
                                             loading_state: snap.loading_state.as_ref(),
                                             stats_for_nerds,
                                             wheel_volume: snap.settings.wheel_volume,
-                                            picture: player_view::Picture::of(&snap.settings),
+                                            picture: (snap.look, snap.look_own),
                                             episode_panel: false,
                                             sleep: self.sleep,
                                             intro_marker: snap.intro_marker,
@@ -4001,7 +3995,6 @@ impl SajiloApp {
                 pieces: &playing_pieces,
                 has_next,
                 episodes: &drawer,
-                fit,
                 slot: &unused,
                 floating: false,
                 moving,
@@ -4015,7 +4008,7 @@ impl SajiloApp {
                 loading_state: snap.loading_state.as_ref(),
                 stats_for_nerds: self.stats_for_nerds,
                 wheel_volume: snap.settings.wheel_volume,
-                picture: player_view::Picture::of(&snap.settings),
+                picture: (snap.look, snap.look_own),
                 episode_panel: false,
                 sleep: self.sleep,
                 intro_marker: snap.intro_marker,

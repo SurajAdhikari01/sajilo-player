@@ -81,6 +81,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Anime) and smooth motion are on the player's Picture page; loudness
   levelling and audio sync share a new Sound page. They left Settings;
   searching Settings for them says where they are.
+- **Picture and sound for one title.** The player's Picture and Sound pages
+  have **Only for this title**: turn it on and that show keeps its own fit,
+  enhancement, smooth motion and loudness levelling, while everything else
+  keeps the default. Turn it off to go back to the default.
+- **Speed is kept per title.** A show you watch at 1.25× starts at 1.25×
+  next time, and a film you open after it plays at normal speed.
 - **Subtitles stay off in languages you didn't pick,** even when a file marks
   that track as its default. Forced subtitles (signs, foreign lines) still
   show.
@@ -107,6 +113,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Light corners on pictures.** Placeholder colours no longer show through
   the rounded corners of posters and stills.
+- **Easier to read in the light look.** Grey text and the green, amber, red
+  and blue status words are darker, so all text meets the WCAG AA contrast
+  level on every background, in both looks.
+- **Loudness levelling** can no longer be added twice to the sound.
 - **Test notification** only shows in development builds.
 - **Updates reopen the app.** After installing an update, the new version
   now opens by itself. Before, it handed off to the closing copy and quit.

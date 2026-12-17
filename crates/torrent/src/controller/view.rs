@@ -418,6 +418,14 @@ pub enum Command {
         /// The style.
         style: Option<crate::player::SubtitleStyle>,
     },
+    /// Change the picture and sound: the default look (`title` `None`), or one
+    /// title's own (`look` `None` drops it, so the default applies again).
+    SetLook {
+        /// Title id, for its own look.
+        title: Option<String>,
+        /// The look.
+        look: Option<crate::library::look::Look>,
+    },
     /// Install a Stremio add-on from its manifest URL (`https://` or `stremio://`).
     InstallAddon {
         /// What the viewer pasted.
@@ -1197,6 +1205,10 @@ pub struct Snapshot {
     pub notice: Option<Notice>,
     /// Releases blocked for titles.
     pub blocklist: Vec<crate::library::Blocked>,
+    /// How what is playing looks and sounds.
+    pub look: crate::library::look::Look,
+    /// What is playing has a look of its own.
+    pub look_own: bool,
     /// How subtitles look for what is playing.
     pub subtitle_style: crate::player::SubtitleStyle,
     /// What is playing has a subtitle style of its own.
@@ -1634,6 +1646,11 @@ impl Controller {
             genre: self.genre.clone(),
             notice: self.notice.clone(),
             blocklist: self.library.blocklist.clone(),
+            look: self.library.look_for(playing_title.as_deref()),
+            look_own: playing_title
+                .as_deref()
+                .and_then(|id| self.library.title(id))
+                .is_some_and(|t| t.look.is_some()),
             subtitle_style: self.library.subtitle_style_for(playing_title.as_deref()),
             subtitle_style_own: playing_title
                 .as_deref()

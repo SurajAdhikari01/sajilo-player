@@ -40,10 +40,12 @@ pub enum PlayerAction {
         season: u32,
         episode: u32,
     },
-    /// Change how the picture fills the player.
-    SetFit(torrent::library::VideoFit),
-    /// Change the picture enhancement, smooth motion or loudness levelling.
-    SetPicture(Picture),
+    /// Change the picture or sound: for this title only (`own`), else
+    /// everywhere. `None` drops the title's own look.
+    SetLook {
+        look: Option<Picture>,
+        own: bool,
+    },
     /// Leave the video page (or full screen) while it keeps playing.
     Back,
     /// Change how subtitles look: for this title only (`own`), else everywhere.
@@ -77,36 +79,9 @@ pub enum SleepChoice {
 }
 
 /// The video texture for this frame and the pixel size it should be rendered at next.
-/// The picture and sound choices the player menu changes, as saved in
-/// Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Picture {
-    pub shader: torrent::player::ShaderPreset,
-    pub smooth: bool,
-    pub blend: bool,
-    pub loudness: bool,
-}
-
-impl Picture {
-    /// The choices as `settings` holds them.
-    #[must_use]
-    pub const fn of(settings: &torrent::library::Settings) -> Self {
-        Self {
-            shader: settings.shader_preset,
-            smooth: settings.smooth_motion,
-            blend: settings.smooth_motion_interpolation,
-            loudness: settings.level_loudness,
-        }
-    }
-
-    /// Writes the choices into `settings`.
-    pub const fn apply(self, settings: &mut torrent::library::Settings) {
-        settings.shader_preset = self.shader;
-        settings.smooth_motion = self.smooth;
-        settings.smooth_motion_interpolation = self.blend;
-        settings.level_loudness = self.loudness;
-    }
-}
+/// The picture and sound choices the player menu changes: fit, enhancement,
+/// smooth motion and loudness levelling.
+pub type Picture = torrent::library::look::Look;
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -126,8 +101,6 @@ pub struct VideoFrame<'a> {
     pub has_next: bool,
     /// The series' episodes, for the episode list; empty for a film.
     pub episodes: &'a [DrawerEpisode],
-    /// How the picture fills the player.
-    pub fit: torrent::library::VideoFit,
     /// Where the layout put the video this frame.
     pub slot: &'a std::cell::Cell<Option<Rect>>,
     /// Only reserve the space: the app draws the video on top while it animates.
@@ -151,8 +124,9 @@ pub struct VideoFrame<'a> {
     pub stats_for_nerds: bool,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
-    /// Picture enhancement, smooth motion and loudness levelling.
-    pub picture: Picture,
+    /// Picture fit, enhancement, smooth motion and loudness levelling, and
+    /// whether they are this title's own.
+    pub picture: (Picture, bool),
     /// The page beside the player has an episode panel: the Episodes button
     /// toggles it instead of opening its own menu.
     pub episode_panel: bool,
@@ -2169,7 +2143,7 @@ pub(super) fn menu_row(
 
 /// A setting with a switch on the right; the whole row flips it. Returns whether
 /// it was flipped.
-fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
+pub(super) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui

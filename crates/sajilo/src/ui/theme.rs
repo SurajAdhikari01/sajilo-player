@@ -24,6 +24,10 @@ pub fn is_light() -> bool {
 }
 
 fn pick(dark: Color32, light: Color32) -> Color32 {
+    #[cfg(test)]
+    if let Some(light_test) = tests::FORCE_LIGHT.get() {
+        return if light_test { light } else { dark };
+    }
     if is_light() { light } else { dark }
 }
 
@@ -101,7 +105,7 @@ pub fn text_soft() -> Color32 {
 pub fn muted() -> Color32 {
     pick(
         Color32::from_rgb(142, 144, 154),
-        Color32::from_rgb(128, 121, 130),
+        Color32::from_rgb(102, 95, 104),
     )
 }
 /// A faint tint over the page for hairlines and quiet fills: white on the
@@ -123,7 +127,7 @@ pub const ACCENT_DEEP: Color32 = Color32::from_rgb(177, 33, 45);
 pub fn good() -> Color32 {
     pick(
         Color32::from_rgb(52, 211, 153),
-        Color32::from_rgb(14, 150, 104),
+        Color32::from_rgb(5, 112, 78),
     )
 }
 /// Emerald, darkened for fills behind white text.
@@ -133,7 +137,7 @@ pub const GOOD_DEEP: Color32 = Color32::from_rgb(16, 122, 87);
 pub fn warn() -> Color32 {
     pick(
         Color32::from_rgb(245, 181, 70),
-        Color32::from_rgb(183, 121, 31),
+        Color32::from_rgb(138, 88, 12),
     )
 }
 /// Failed.
@@ -141,7 +145,7 @@ pub fn warn() -> Color32 {
 pub fn error() -> Color32 {
     pick(
         Color32::from_rgb(248, 113, 113),
-        Color32::from_rgb(214, 48, 54),
+        Color32::from_rgb(190, 32, 40),
     )
 }
 /// Upload and other secondary data.
@@ -149,7 +153,7 @@ pub fn error() -> Color32 {
 pub fn info() -> Color32 {
     pick(
         Color32::from_rgb(122, 167, 255),
-        Color32::from_rgb(47, 111, 224),
+        Color32::from_rgb(35, 90, 196),
     )
 }
 
@@ -1260,6 +1264,87 @@ pub fn bar_stats(ui: &mut Ui, reserve: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Picks a palette for this test thread only, so tests don't race on
+        /// the app-wide switch.
+        pub static FORCE_LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// WCAG relative luminance of an opaque colour.
+    fn luminance(c: Color32) -> f64 {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.0722_f64.mul_add(
+            lin(c.b()),
+            0.2126_f64.mul_add(lin(c.r()), 0.7152 * lin(c.g())),
+        )
+    }
+
+    /// WCAG contrast ratio between two opaque colours, 1 to 21.
+    fn contrast(a: Color32, b: Color32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn contrast_matches_known_values() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.01);
+    }
+
+    /// Body text, secondary text and status colours meet WCAG AA (4.5:1)
+    /// on every background text sits on, in both palettes.
+    #[test]
+    fn text_meets_wcag_aa_in_both_palettes() {
+        type Token = (&'static str, fn() -> Color32);
+        let texts: [Token; 7] = [
+            ("text", text),
+            ("text_soft", text_soft),
+            ("muted", muted),
+            ("good", good),
+            ("warn", warn),
+            ("error", error),
+            ("info", info),
+        ];
+        let grounds: [Token; 5] = [
+            ("bg", bg),
+            ("sidebar_bg", sidebar_bg),
+            ("surface", surface),
+            ("surface_hover", surface_hover),
+            ("sunken", sunken),
+        ];
+        let mut failures = Vec::new();
+        for light in [false, true] {
+            FORCE_LIGHT.set(Some(light));
+            for (t_name, t) in texts {
+                for (g_name, g) in grounds {
+                    let ratio = contrast(t(), g());
+                    if ratio < 4.5 {
+                        failures.push(format!(
+                            "{} {t_name} on {g_name}: {ratio:.2}",
+                            if light { "light" } else { "dark" }
+                        ));
+                    }
+                }
+            }
+            // Headings also read on the selected row.
+            let ratio = contrast(text(), surface_highest());
+            if ratio < 4.5 {
+                failures.push(format!("text on surface_highest: {ratio:.2}"));
+            }
+        }
+        FORCE_LIGHT.set(None);
+        assert!(failures.is_empty(), "{failures:#?}");
+        // White on the deep fills that carry white labels.
+        assert!(contrast(Color32::WHITE, GOOD_DEEP) >= 4.5);
+    }
 
     #[test]
     fn formats_sizes_and_times() {

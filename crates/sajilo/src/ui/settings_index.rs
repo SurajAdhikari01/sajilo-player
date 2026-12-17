@@ -858,6 +858,63 @@ mod tests {
         assert_eq!(ids(""), []);
     }
 
+    /// Internal and protocol names that mean nothing to most viewers. They may
+    /// appear under Advanced and as search words, never in a row shown by
+    /// default.
+    const JARGON: [&str; 10] = [
+        "torznab", "newznab", "socks", "librqbit", "mpv", "dht", "utp", "upnp", "json", "regex",
+    ];
+
+    #[test]
+    fn rows_shown_by_default_use_plain_words() {
+        for e in ENTRIES.iter().filter(|e| !e.advanced) {
+            let text = fold(&format!("{} {}", e.title, e.description));
+            for word in JARGON {
+                assert!(
+                    !text
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|w| w == word),
+                    "{:?} says {word:?} outside Advanced",
+                    e.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn titles_are_sentence_case() {
+        for e in ENTRIES {
+            let mut words = e.title.split_whitespace().skip(1);
+            assert!(
+                words.all(|w| {
+                    // Names (TMDB, IntroDB, Live TV) keep their capitals.
+                    let lower_rest = w.chars().skip(1).all(|c| !c.is_uppercase());
+                    !(w.chars().next().is_some_and(char::is_uppercase) && lower_rest)
+                        || PROPER.contains(&w)
+                }),
+                "{:?}: {:?} isn't sentence case",
+                e.id,
+                e.title
+            );
+        }
+    }
+
+    /// Words that stay capitalised inside a title.
+    const PROPER: [&str; 12] = [
+        "TV",
+        "Live",
+        "Stremio",
+        "Jellyfin",
+        "Plex",
+        "Emby",
+        "Trakt",
+        "Simkl",
+        "AniList",
+        "MyAnimeList",
+        "OpenSubtitles",
+        "Anime4K",
+    ];
+
     #[test]
     fn player_settings_say_where_they_are() {
         let fit = search("aspect");
