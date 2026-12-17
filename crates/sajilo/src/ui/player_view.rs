@@ -1437,23 +1437,27 @@ fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &str) {
     );
 }
 
-/// The phone card: a QR code beside how to use it, and a button to copy the link.
+/// The phone card: a QR code above how to use it, and a button to copy the link.
 fn phone_card(ui: &mut Ui, url: &str) {
     let url = steady_url(ui, url);
     let url = url.as_str();
     let copied_id = egui::Id::NULL.with("cast-link-copied");
-    ui.horizontal(|ui| {
-        ui.add_space(6.0);
+    // The code on top and the words under it: side by side, a code big enough
+    // to scan left the words no room.
+    ui.vertical_centered(|ui| {
         if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
             let side = code.width();
-            let cell = 3.0f32;
+            // Big enough to scan from arm's length, with the standard
+            // four-square white border around it.
+            let cell = 5.0f32;
+            let quiet = cell * 4.0;
             #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
-            let px = (side as f32).mul_add(cell, 12.0);
+            let px = (side as f32).mul_add(cell, quiet * 2.0);
             ui.vertical(|ui| {
                 ui.add_space(6.0);
                 let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
                 ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
-                let origin = qr_rect.min + vec2(6.0, 6.0);
+                let origin = qr_rect.min + vec2(quiet, quiet);
                 for y in 0..side {
                     for x in 0..side {
                         if code[(x, y)] == qrcode::Color::Dark {
@@ -3978,18 +3982,22 @@ fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
             radius,
             Color32::from_black_alpha(alpha(140.0 * fade)),
         );
-        let icon = if status.paused {
-            Icon::Pause
+        if status.paused {
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                icons::icon(Icon::Pause),
+                FontId::proportional(radius * 0.8),
+                Color32::WHITE.gamma_multiply(fade),
+            );
         } else {
-            Icon::Play
-        };
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            icons::icon(icon),
-            FontId::proportional(radius * 0.8),
-            Color32::WHITE.gamma_multiply(fade),
-        );
+            play_triangle(
+                &painter,
+                center,
+                radius * 0.7,
+                Color32::WHITE.gamma_multiply(fade),
+            );
+        }
     }
     // While paused, a quiet play button stays once the pulse is over.
     let settle = pulse.unwrap_or(1.0);
@@ -4006,15 +4014,32 @@ fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
             radius,
             Stroke::new(1.5, Color32::from_white_alpha(alpha(60.0 * shown))),
         );
-        // The play triangle's own weight sits left of its box: nudge it right.
-        painter.text(
-            center + vec2(2.0, 0.0),
-            Align2::CENTER_CENTER,
-            icons::icon(Icon::Play),
-            FontId::proportional(radius * 0.8),
+        play_triangle(
+            &painter,
+            center,
+            radius * 0.7,
             Color32::WHITE.gamma_multiply(shown),
         );
     }
+}
+
+/// A play triangle `height` tall whose centre of weight sits on `center`, so it
+/// looks centred in a circle at any size (a font glyph's box doesn't).
+fn play_triangle(painter: &egui::Painter, center: egui::Pos2, height: f32, color: Color32) {
+    let width = height * 0.88;
+    let left = center.x - width / 3.0;
+    let half = height / 2.0;
+    let points = vec![
+        pos2(left, center.y - half),
+        pos2(left + width, center.y),
+        pos2(left, center.y + half),
+    ];
+    // A stroke in the same colour rounds the corners a little.
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        color,
+        Stroke::new(height * 0.1, color),
+    ));
 }
 
 /// A round button at `min`: a back arrow, or the shrink icon in full screen.

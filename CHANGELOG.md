@@ -116,6 +116,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Sajilo to Applications. The README leads with the installer files.
 
 ### Fixed
+- **Play button centred.** The play arrow on a paused video sat to the
+  right of its circle; it is now centred at every size.
+- **Bigger phone QR code.** The "Watch on your phone" code is about twice
+  the size, with the white border phone cameras expect, so it scans first
+  time.
 
 - **Light corners on pictures.** Placeholder colours no longer show through
   the rounded corners of posters and stills.
