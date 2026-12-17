@@ -83,7 +83,7 @@ A free, MIT-licensed desktop app (macOS, Windows, Linux) written in Rust. It
 finds a film or episode through TMDB, Stremio addons, the viewer's own
 indexers, debrid, local folders and Live TV. It plays the video in an embedded
 mpv, downloads the next episodes ahead and **deletes watched ones**, so disk
-use stays small. Current version 0.5.0 (released 2026-12-12); work continues on branch `dev`.
+use stays small. Current version 0.5.1; work continues on branch `dev`. The 0.6 polish was not released on its own: it ships in 0.7 (owner, 2026-12-17), plan in `docs/v0.7-plan.md`.
 
 Positioning: the free app people choose over Stremio and Nuvio. The three
 promises:

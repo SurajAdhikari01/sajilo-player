@@ -50,6 +50,9 @@ jobs:
             <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>NSLocalNetworkUsageDescription</key><string>Sajilo looks for TVs and other devices on your Wi-Fi so you can play videos on them.</string>
+            <key>NSBonjourServices</key>
+            <array><string>_googlecast._tcp</string><string>_sajilo-sync._tcp</string></array>
             <key>CFBundleURLTypes</key>
             <array><dict>
               <key>CFBundleURLName</key><string>Sajilo link</string>

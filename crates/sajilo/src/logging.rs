@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 
 use jiff::Timestamp;
 use tracing_subscriber::EnvFilter;
+#[cfg(debug_assertions)]
 use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 
 /// Maximum size of `sajilo.log` before rotating to `sajilo.log.1`.
