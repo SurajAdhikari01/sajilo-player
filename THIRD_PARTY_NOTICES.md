@@ -30,6 +30,17 @@ available from the project's GitHub issues.
   its own free license (LGPL/GPL/MIT/BSD/ISC). FFmpeg:
   <https://ffmpeg.org/legal.html>, source at <https://ffmpeg.org/download.html>.
 
+### ffmpeg and ffprobe programs
+
+- Shipped beside the app for phone playback, seek previews, subtitle timing
+  and speech to text. Built LGPL-only (no `--enable-gpl`, no x264), under the
+  GNU LGPL 2.1 or later; the license files ship with them.
+- macOS: FFmpeg 8.1.4 built from the official source tarball by
+  `scripts/build-ffmpeg-macos.sh`.
+- Windows: BtbN's `win64-lgpl-shared` 8.1 build
+  (<https://github.com/BtbN/FFmpeg-Builds>), in the install folder's
+  `ffmpeg` subfolder. Source: <https://ffmpeg.org/download.html>.
+
 ### Video shaders
 
 Bundled unmodified in `crates/torrent/shaders/`; each file keeps its own

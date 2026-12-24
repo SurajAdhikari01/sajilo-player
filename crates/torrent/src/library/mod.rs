@@ -221,6 +221,9 @@ pub struct Settings {
     /// Light colours instead of the dark default.
     #[serde(default)]
     pub light_theme: bool,
+    /// Skip slides and fades: pages, posters and the player switch at once.
+    #[serde(default)]
+    pub reduce_motion: bool,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
     /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
@@ -374,6 +377,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             compact: false,
             light_theme: false,
+            reduce_motion: false,
             video_fit: VideoFit::Fit,
             shader_preset: crate::player::ShaderPreset::Off,
             smooth_motion: false,

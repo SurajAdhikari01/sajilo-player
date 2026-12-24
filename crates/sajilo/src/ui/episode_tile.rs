@@ -74,6 +74,10 @@ pub fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T, f32))
     let columns = columns as usize;
     for (row, chunk) in items.chunks(columns).enumerate() {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        if !ui.is_rect_visible(rect.expand2(vec2(0.0, height))) {
+            ui.add_space(GAP);
+            continue;
+        }
         for (column, item) in chunk.iter().enumerate() {
             #[expect(clippy::cast_precision_loss, reason = "a few columns")]
             let left = (column as f32).mul_add(width + GAP, rect.left() + MARGIN);

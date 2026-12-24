@@ -1,9 +1,120 @@
 //! The "Stats for nerds" overlay (I): what mpv decodes and how, how full its
-//! cache is, and how the torrent behind it is doing.
+//! cache is, and how the torrent behind it is doing. Also how long the app
+//! itself takes to draw a frame (plan target: under 8 ms).
 
 use super::theme;
 use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 use libmpv2::Mpv;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// The frame budget: 120 frames a second.
+pub const FRAME_BUDGET_MS: f32 = 8.0;
+/// Frames kept for the readout, about two seconds at 120 fps.
+const FRAMES_KEPT: usize = 240;
+
+/// How long the last frames took to lay out and paint, newest last.
+#[derive(Debug, Clone, Default)]
+pub struct FrameTimes {
+    ms: Vec<f32>,
+    next: usize,
+}
+
+/// The readout: average, the 95th percentile and the worst frame, in ms.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameSummary {
+    pub average: f32,
+    pub p95: f32,
+    pub worst: f32,
+}
+
+impl FrameTimes {
+    pub fn push(&mut self, took: Duration) {
+        let ms = took.as_secs_f32() * 1000.0;
+        if self.ms.len() < FRAMES_KEPT {
+            self.ms.push(ms);
+        } else {
+            self.ms[self.next] = ms;
+        }
+        self.next = (self.next + 1) % FRAMES_KEPT;
+    }
+
+    #[must_use]
+    pub fn summary(&self) -> Option<FrameSummary> {
+        if self.ms.is_empty() {
+            return None;
+        }
+        let mut sorted = self.ms.clone();
+        sorted.sort_by(f32::total_cmp);
+        #[expect(clippy::cast_precision_loss, reason = "at most FRAMES_KEPT frames")]
+        let average = sorted.iter().sum::<f32>() / sorted.len() as f32;
+        let at = (sorted.len() * 95).div_ceil(100).saturating_sub(1);
+        Some(FrameSummary {
+            average,
+            p95: sorted[at.min(sorted.len() - 1)],
+            worst: sorted[sorted.len() - 1],
+        })
+    }
+}
+
+impl FrameSummary {
+    /// "3.1 ms · p95 5.8 · worst 12.0", for the overlay.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "{:.1} ms · p95 {:.1} · worst {:.1}",
+            self.average, self.p95, self.worst
+        )
+    }
+}
+
+fn frames_id() -> egui::Id {
+    egui::Id::NULL.with("stats-frame-times")
+}
+
+/// Records how long this frame took; read back with [`frame_summary`].
+pub fn record_frame(ctx: &egui::Context, took: Duration) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<FrameTimes>(frames_id())
+            .push(took);
+    });
+}
+
+/// The recent frame times, once any were recorded.
+#[must_use]
+pub fn frame_summary(ctx: &egui::Context) -> Option<FrameSummary> {
+    ctx.data(|d| d.get_temp::<FrameTimes>(frames_id()))
+        .and_then(|f| f.summary())
+}
+
+/// A small frame-time readout in the window's bottom-right corner, for
+/// debug builds (F12). Turns red when the p95 is over the budget.
+pub fn paint_frame_readout(ctx: &egui::Context) {
+    let Some(summary) = frame_summary(ctx) else {
+        return;
+    };
+    let screen = ctx.content_rect();
+    let size = vec2(250.0, 24.0);
+    let rect = Rect::from_min_size(screen.right_bottom() - size - vec2(12.0, 40.0), size);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Debug,
+        egui::Id::NULL.with("frame-readout"),
+    ));
+    painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_black_alpha(190));
+    let colour = if summary.p95 > FRAME_BUDGET_MS {
+        theme::error()
+    } else {
+        theme::text_soft()
+    };
+    painter.text(
+        rect.left_center() + vec2(10.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        format!("UI {}", summary.line()),
+        FontId::monospace(11.0),
+        colour,
+    );
+    ctx.request_repaint_after(Duration::from_millis(250));
+}
 
 /// How the torrent behind the video is doing.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -82,7 +193,12 @@ fn or_dash(text: &str) -> String {
 }
 
 /// The overlay's rows: label and value.
-pub fn lines(p: &Playback, transfer: Option<Transfer>) -> Vec<(&'static str, String)> {
+pub fn lines(
+    p: &Playback,
+    transfer: Option<Transfer>,
+    frames: Option<FrameSummary>,
+    first_frame: Option<Duration>,
+) -> Vec<(&'static str, String)> {
     let mut rows = vec![
         (
             "Video",
@@ -136,6 +252,12 @@ pub fn lines(p: &Playback, transfer: Option<Transfer>) -> Vec<(&'static str, Str
     if (p.speed - 1.0).abs() > f64::EPSILON && p.speed > 0.0 {
         rows.push(("Speed", format!("{:.2}×", p.speed)));
     }
+    if let Some(f) = frames {
+        rows.push(("UI frame", f.line()));
+    }
+    if let Some(took) = first_frame {
+        rows.push(("First frame", format!("{} ms after Play", took.as_millis())));
+    }
     if let Some(t) = transfer {
         rows.push((
             "Torrent",
@@ -151,9 +273,53 @@ pub fn lines(p: &Playback, transfer: Option<Transfer>) -> Vec<(&'static str, Str
     rows
 }
 
+/// When the app process started, for the cold-start time.
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// Notes the moment the app started. Call first thing in `main`.
+pub fn mark_process_start() {
+    STARTED.get_or_init(Instant::now);
+}
+
+/// How long since `mark_process_start`, once.
+#[must_use]
+pub fn since_process_start() -> Option<Duration> {
+    STARTED.get().map(Instant::elapsed)
+}
+
+/// Logs once how long the app took from launch to a usable Home (target under 1 s).
+pub fn note_ready() {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Some(took) = since_process_start() {
+        tracing::info!(ms = took.as_millis(), "cold start: home ready");
+    }
+}
+
+fn first_frame_id() -> egui::Id {
+    egui::Id::NULL.with("stats-first-frame")
+}
+
+/// Notes how long the video being played took from Play to its first frame.
+pub fn record_first_frame(ctx: &egui::Context, took: Duration) {
+    tracing::info!(ms = took.as_millis(), "first video frame");
+    ctx.data_mut(|d| d.insert_temp(first_frame_id(), took));
+}
+
+fn first_frame(ctx: &egui::Context) -> Option<Duration> {
+    ctx.data(|d| d.get_temp(first_frame_id()))
+}
+
 /// Paints the overlay in the video's top-left corner.
 pub fn paint(ui: &Ui, rect: Rect, mpv: &Mpv, transfer: Option<Transfer>) {
-    let rows = lines(&Playback::read(mpv), transfer);
+    let rows = lines(
+        &Playback::read(mpv),
+        transfer,
+        frame_summary(ui.ctx()),
+        first_frame(ui.ctx()),
+    );
     let line_height = 16.0;
     #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
     let height = (rows.len() as f32).mul_add(line_height, 20.0);
@@ -208,6 +374,12 @@ mod tests {
                 seeders: 4,
                 ..Transfer::default()
             }),
+            Some(FrameSummary {
+                average: 3.12,
+                p95: 5.0,
+                worst: 9.0,
+            }),
+            Some(Duration::from_millis(840)),
         );
         let get = |label| {
             rows.iter()
@@ -222,12 +394,33 @@ mod tests {
         assert_eq!(get("Speed"), "1.50×");
         assert!(get("Torrent").contains("12 peers (4 seeds)"));
         assert!(get("Torrent").starts_with("↓ 8.4 Mbps"));
-        let plain = lines(&Playback::default(), None);
+        assert_eq!(get("UI frame"), "3.1 ms · p95 5.0 · worst 9.0");
+        assert_eq!(get("First frame"), "840 ms after Play");
+        let plain = lines(&Playback::default(), None, None, None);
         assert!(plain.iter().all(|(l, _)| *l != "Torrent" && *l != "Speed"));
         assert!(
             plain
                 .iter()
                 .any(|(l, v)| *l == "Decoder" && v == "Software")
         );
+    }
+
+    #[test]
+    fn frame_times_keep_the_last_frames_only() {
+        let mut frames = FrameTimes::default();
+        assert_eq!(frames.summary(), None);
+        for ms in 1..=100_u64 {
+            frames.push(Duration::from_millis(ms));
+        }
+        let s = frames.summary().unwrap_or_default();
+        assert!((s.average - 50.5).abs() < 0.01);
+        assert!((s.p95 - 95.0).abs() < 0.01);
+        assert!((s.worst - 100.0).abs() < 0.01);
+        // Old frames roll out: after FRAMES_KEPT fast frames the slow ones are gone.
+        for _ in 0..FRAMES_KEPT {
+            frames.push(Duration::from_millis(2));
+        }
+        let s = frames.summary().unwrap_or_default();
+        assert!((s.worst - 2.0).abs() < 0.01);
     }
 }

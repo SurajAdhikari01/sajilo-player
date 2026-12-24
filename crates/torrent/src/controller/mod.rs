@@ -56,10 +56,10 @@ pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
     DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS,
     HomeView, KnockView, KnownDeviceView, LabView, LoadingPhase, LoadingSnapshot, LocalVideo,
-    Notice, PartyPickView, PartyView, ProfileView, ServerStatus, ShowView, Snapshot, StreamRequest,
-    StreamsView, StremioImportView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView,
-    TitleView, TrackersView, TvChannelView, TvView, UpcomingView, VideoRef, WhisperModelView,
-    WhisperView,
+    Notice, PartyMemberView, PartyPickView, PartyView, PlayHere, ProfileView, ServerStatus,
+    ShowView, Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView,
+    SwarmSample, TitleList, TitleSearchView, TitleView, TrackersView, TvChannelView, TvView,
+    UpcomingView, VideoRef, WhisperModelView, WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -232,6 +232,16 @@ pub async fn run(
     {
         crate::notify::prepare();
     }
+    // Home shows the saved library while the engine reloads its torrents,
+    // which takes seconds on a slow drive. `ready` stays false until then.
+    snapshot.send_modify(|s| {
+        let s = std::sync::Arc::make_mut(s);
+        s.titles = view::visible_titles(
+            view::library_title_views(&library, |_| 0),
+            library.is_kids_profile(),
+        );
+        s.settings = std::sync::Arc::new(library.settings.clone());
+    });
     let deleted = deleted_files(&library);
     let bind_device = library
         .settings
@@ -405,6 +415,7 @@ pub async fn run(
         home_refreshed: Instant::now(),
         home_announced: false,
         knocks_notified: std::collections::HashSet::new(),
+        party_here: None,
         home: view::HomeView::default(),
         home_sessions_path: data_dir.join("home-devices.json"),
         addon_install: 0,
@@ -590,6 +601,8 @@ struct Controller {
     home_announced: bool,
     /// Join requests already announced with a system notification.
     knocks_notified: std::collections::HashSet<String>,
+    /// The watch party the computer's player keeps in step with.
+    party_here: Option<home::PartyHere>,
     /// Home sharing as the app shows it.
     home: view::HomeView,
     /// Where signed-in devices are kept between runs.
@@ -1307,6 +1320,8 @@ impl Controller {
             Command::StartParty(key) => self.start_party(&key),
             Command::SteerParty { id, paused } => self.steer_party(&id, paused),
             Command::EndParty(id) => self.end_party(&id),
+            Command::WatchPartyHere(id) => self.watch_party_here(&id),
+            Command::StopPartyHere => self.stop_party_here(),
             Command::JudgeDevice { id, verdict } => self.judge_device(&id, verdict),
             Command::SetGuestAccess(access) => self.set_guest_access(access),
             Command::SetProfileSharing {
@@ -1718,6 +1733,7 @@ impl Controller {
         self.check_live_timeout();
         self.poll_cast_position();
         self.tick_home();
+        self.follow_party();
         self.tick_prewarms().await;
         self.check_failover().await?;
         self.check_standby().await;

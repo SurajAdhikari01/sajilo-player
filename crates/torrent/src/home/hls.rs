@@ -341,23 +341,18 @@ impl HlsJobs {
     }
 }
 
-/// The Mac's hardware encoder when this ffmpeg has it, else x264.
+/// The best H.264 encoder this ffmpeg has (`Encoder::pick`).
 async fn pick_encoder(ffmpeg: PathBuf) -> Encoder {
-    if !cfg!(target_os = "macos") {
-        return Encoder::X264;
-    }
     let output = tokio::process::Command::new(ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()
         .await;
-    match output {
-        Ok(out) if String::from_utf8_lossy(&out.stdout).contains("h264_videotoolbox") => {
-            Encoder::VideoToolbox
-        }
-        _ => Encoder::X264,
-    }
+    let list = output
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    Encoder::pick(&list, cfg!(target_os = "macos"))
 }
 
 /// Waits up to `limit` for `path` to exist (ffmpeg writes the playlist once

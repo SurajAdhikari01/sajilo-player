@@ -259,12 +259,27 @@ impl Parties {
         self.by_id.retain(|_, p| !p.members.is_empty());
     }
 
-    /// Drops members not heard from, and groups left empty.
+    /// The computer sets group `id` playing or paused at a place, for
+    /// everyone: it runs the server, so it may steer any group.
+    pub fn steer(&mut self, id: &str, play: Play, now_ms: u64) -> Option<&Party> {
+        if !play.position_secs.is_finite() || play.position_secs < 0.0 {
+            return None;
+        }
+        let party = self.by_id.get_mut(id)?;
+        party.position_secs = play.position_secs;
+        party.paused = play.paused;
+        party.at_ms = now_ms;
+        party.version += 1;
+        Some(party)
+    }
+
+    /// Drops members not heard from, and groups left empty. The computer
+    /// runs the server, so it never goes quiet: it leaves only when asked.
     pub fn prune(&mut self, now_ms: u64) {
         for party in self.by_id.values_mut() {
-            party
-                .members
-                .retain(|_, m| now_ms.saturating_sub(m.seen_ms) < GONE_AFTER_MS);
+            party.members.retain(|session, m| {
+                session == COMPUTER || now_ms.saturating_sub(m.seen_ms) < GONE_AFTER_MS
+            });
             if !party.members.contains_key(&party.host_session) {
                 party.hand_over();
             }
@@ -290,15 +305,173 @@ impl Parties {
     pub fn end(&mut self, id: &str) {
         self.by_id.remove(id);
     }
+}
 
-    /// The computer is still there: keeps the groups it hosts open.
-    pub fn computer_seen(&mut self, now_ms: u64) {
-        for party in self.by_id.values_mut() {
-            if let Some(member) = party.members.get_mut(COMPUTER) {
-                member.seen_ms = now_ms;
+/// How the computer's own player stands, for [`follow`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Local {
+    /// Where it is, in seconds.
+    pub position_secs: f64,
+    /// Paused by the person here.
+    pub paused: bool,
+    /// Buffering or seeking: where it says it is means nothing yet.
+    pub busy: bool,
+}
+
+/// What the computer last saw of its own player, and the group's change it
+/// matches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Followed {
+    /// The group's version then.
+    pub version: u64,
+    /// Where the player was or was sent.
+    pub position_secs: f64,
+    /// Paused then, or as it was told to be.
+    pub paused: bool,
+    /// When (ms).
+    pub at_ms: u64,
+    /// The player was just moved: until then, what it says is the move
+    /// settling, not the person here.
+    pub settle_until_ms: u64,
+}
+
+impl Followed {
+    /// What to remember after `step`: `version` is the group's version once
+    /// the step was taken (a told change raises it).
+    #[must_use]
+    pub fn after(
+        step: Step,
+        last: Option<&Self>,
+        local: Local,
+        version: u64,
+        now_ms: u64,
+    ) -> Option<Self> {
+        let seen = Self {
+            version,
+            position_secs: local.position_secs,
+            paused: local.paused,
+            at_ms: now_ms,
+            settle_until_ms: 0,
+        };
+        match step {
+            Step::Move {
+                paused, seek_to, ..
+            } => {
+                let moved = seek_to.is_some() || paused != local.paused;
+                Some(Self {
+                    position_secs: seek_to.unwrap_or(local.position_secs),
+                    paused,
+                    settle_until_ms: if moved { now_ms + SETTLE_MS } else { 0 },
+                    ..seen
+                })
             }
+            Step::Tell(_) => Some(seen),
+            // Still settling: keep what the move expects.
+            Step::Wait if last.is_some_and(|l| now_ms < l.settle_until_ms) => last.copied(),
+            // Buffering, or paused just here: carry on from where it is.
+            Step::Wait => last.map(|l| Self {
+                version: l.version,
+                ..seen
+            }),
         }
     }
+}
+
+/// What the computer's player should do next in a group.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    /// Leave it for now.
+    Wait,
+    /// Match the group: pause or play, seek if far off, and play a touch
+    /// faster or slower to close a small gap.
+    Move {
+        /// Paused or not.
+        paused: bool,
+        /// Where to seek, when far off.
+        seek_to: Option<f64>,
+        /// Playback speed.
+        speed: f64,
+    },
+    /// The person here paused, played or skipped: tell the group.
+    Tell(Play),
+}
+
+/// A gap this big (seconds) is closed by seeking; smaller ones by speed.
+pub const SEEK_PAST: f64 = 3.0;
+/// A gap under this (seconds) is left alone.
+pub const NUDGE_PAST: f64 = 0.3;
+/// The player moved this much (seconds) more than playing explains: a skip.
+const JUMPED_PAST: f64 = 2.5;
+/// How long a move takes to show in what the player reports (ms).
+pub const SETTLE_MS: u64 = 2_500;
+
+/// Lines the player up with `party`, wherever `local` is now.
+fn line_up(party: &Party, local: Local, now_ms: u64) -> Step {
+    let want = party.expected_secs(now_ms);
+    let drift = local.position_secs - want;
+    let gap = drift.abs();
+    if party.paused {
+        // Seeking a paused picture costs nothing: hold it exact.
+        return Step::Move {
+            paused: true,
+            seek_to: (gap > 0.25).then_some(want),
+            speed: 1.0,
+        };
+    }
+    let (seek_to, speed) = if gap > SEEK_PAST {
+        (Some(want), 1.0)
+    } else if gap > NUDGE_PAST {
+        // Ahead: a touch slower; behind: a touch faster.
+        let step = 0.03f64.mul_add(gap, 0.02).min(0.08);
+        (None, if drift > 0.0 { 1.0 - step } else { 1.0 + step })
+    } else {
+        (None, 1.0)
+    };
+    Step::Move {
+        paused: false,
+        seek_to,
+        speed,
+    }
+}
+
+/// What the computer's player does next in `party`, given what it last saw
+/// (`last`, none on joining) and where the player is now.
+///
+/// A change from the group wins and moves the player. Otherwise a pause,
+/// play or skip by the person here goes to the group, when the group lets
+/// the computer steer; when it doesn't, a pause here is just here. Drift
+/// is closed quietly.
+#[must_use]
+pub fn follow(party: &Party, last: Option<&Followed>, local: Local, now_ms: u64) -> Step {
+    let Some(last) = last.filter(|l| l.version == party.version) else {
+        return line_up(party, local, now_ms);
+    };
+    if local.busy || now_ms < last.settle_until_ms {
+        return Step::Wait;
+    }
+    let leads = party.together || party.host_session == COMPUTER;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "milliseconds between ticks are small"
+    )]
+    let ran = if last.paused {
+        0.0
+    } else {
+        now_ms.saturating_sub(last.at_ms) as f64 / 1000.0
+    };
+    let skipped = (local.position_secs - (last.position_secs + ran)).abs() > JUMPED_PAST;
+    let toggled = local.paused != last.paused;
+    if leads && (toggled || skipped) {
+        return Step::Tell(Play {
+            position_secs: local.position_secs,
+            paused: local.paused,
+        });
+    }
+    if !leads && local.paused && !party.paused {
+        // The host leads; a pause here is just here.
+        return Step::Wait;
+    }
+    line_up(party, local, now_ms)
 }
 
 /// What the computer offers to watch together: one video per title, the
@@ -559,10 +732,218 @@ mod tests {
             together: true,
         };
         let id = parties.start(start, 0).unwrap_or_default();
-        parties.computer_seen(GONE_AFTER_MS);
-        parties.prune(GONE_AFTER_MS + 1);
-        assert!(parties.get(&id).is_some());
+        parties.prune(GONE_AFTER_MS * 10);
+        assert!(parties.get(&id).is_some(), "the computer never goes quiet");
         parties.end(&id);
         assert!(parties.get(&id).is_none());
+    }
+
+    #[test]
+    fn the_computer_steers_any_group() {
+        let mut parties = Parties::default();
+        let id = start(&mut parties, "phone", 0);
+        let _ = parties.set_together(&id, "phone", false, 0);
+        let pause = Play {
+            position_secs: 42.0,
+            paused: true,
+        };
+        let state = parties.steer(&id, pause, 10).map(|p| (p.paused, p.version));
+        assert_eq!(state, Some((true, 3)), "not a member, not the host");
+        assert!(parties.steer("nope", pause, 10).is_none());
+    }
+
+    fn group(paused: bool, at_secs: f64, together: bool, host: &str) -> Party {
+        Party {
+            id: "1234".to_owned(),
+            key: "k".to_owned(),
+            title_id: "t".to_owned(),
+            label: "Show".to_owned(),
+            host: host.to_owned(),
+            host_session: host.to_owned(),
+            together,
+            position_secs: at_secs,
+            paused,
+            at_ms: 0,
+            version: 5,
+            members: HashMap::new(),
+        }
+    }
+
+    const fn here(position_secs: f64, paused: bool) -> Local {
+        Local {
+            position_secs,
+            paused,
+            busy: false,
+        }
+    }
+
+    #[test]
+    fn joining_lines_the_player_up_with_the_group() {
+        // Paused group: pause here too, exactly there.
+        let paused = group(true, 600.0, true, COMPUTER);
+        assert_eq!(
+            follow(&paused, None, here(12.0, false), 1_000),
+            Step::Move {
+                paused: true,
+                seek_to: Some(600.0),
+                speed: 1.0
+            }
+        );
+        // Playing group, far off: seek to where it is by now.
+        let playing = group(false, 600.0, true, COMPUTER);
+        let step = follow(&playing, None, here(12.0, true), 2_000);
+        assert!(
+            matches!(step, Step::Move { paused: false, seek_to: Some(at), .. } if (at - 602.0).abs() < 1e-9),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn small_gaps_close_by_speed_big_ones_by_seeking() {
+        let playing = group(false, 100.0, true, COMPUTER);
+        let ahead = follow(&playing, None, here(101.0, false), 0);
+        assert!(
+            matches!(ahead, Step::Move { seek_to: None, speed, .. } if speed < 1.0),
+            "ahead plays slower: {ahead:?}"
+        );
+        let behind = follow(&playing, None, here(99.0, false), 0);
+        assert!(
+            matches!(behind, Step::Move { seek_to: None, speed, .. } if speed > 1.0 && speed <= 1.08),
+            "behind plays faster, gently: {behind:?}"
+        );
+        assert_eq!(
+            follow(&playing, None, here(100.1, false), 0),
+            Step::Move {
+                paused: false,
+                seek_to: None,
+                speed: 1.0
+            }
+        );
+    }
+
+    fn seen(position_secs: f64, paused: bool, at_ms: u64) -> Followed {
+        Followed {
+            version: 5,
+            position_secs,
+            paused,
+            at_ms,
+            settle_until_ms: 0,
+        }
+    }
+
+    #[test]
+    fn a_pause_or_skip_here_goes_to_the_group() {
+        let playing = group(false, 100.0, true, "phone");
+        let last = seen(100.0, false, 0);
+        assert_eq!(
+            follow(&playing, Some(&last), here(101.0, true), 1_000),
+            Step::Tell(Play {
+                position_secs: 101.0,
+                paused: true
+            })
+        );
+        assert_eq!(
+            follow(&playing, Some(&last), here(400.0, false), 1_000),
+            Step::Tell(Play {
+                position_secs: 400.0,
+                paused: false
+            })
+        );
+        // Playing on as expected: nothing to tell.
+        assert!(matches!(
+            follow(&playing, Some(&last), here(101.0, false), 1_000),
+            Step::Move { .. }
+        ));
+    }
+
+    #[test]
+    fn a_change_from_the_group_wins_over_the_player() {
+        let mut paused = group(true, 50.0, true, "phone");
+        paused.version = 6;
+        let last = seen(100.0, false, 0);
+        assert_eq!(
+            follow(&paused, Some(&last), here(101.0, false), 1_000),
+            Step::Move {
+                paused: true,
+                seek_to: Some(50.0),
+                speed: 1.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_move_settles_before_the_player_is_believed() {
+        let paused = group(true, 600.0, true, COMPUTER);
+        let local = here(12.0, false);
+        let step = follow(&paused, None, local, 0);
+        let last = Followed::after(step, None, local, 5, 0).expect("remembered");
+        assert_eq!(last.settle_until_ms, SETTLE_MS);
+        // A second later mpv still says "playing at 12": not the person here.
+        assert_eq!(
+            follow(&paused, Some(&last), here(12.5, false), 1_000),
+            Step::Wait
+        );
+        let kept = Followed::after(Step::Wait, Some(&last), here(12.5, false), 5, 1_000);
+        assert_eq!(kept, Some(last));
+        // Settled where it was sent.
+        let step = follow(&paused, Some(&last), here(600.0, true), SETTLE_MS + 1);
+        assert_eq!(
+            step,
+            Step::Move {
+                paused: true,
+                seek_to: None,
+                speed: 1.0
+            }
+        );
+    }
+
+    #[test]
+    fn buffering_never_pulls_the_group_back() {
+        let playing = group(false, 100.0, true, COMPUTER);
+        let mut last = seen(100.0, false, 0);
+        // Stalled for five seconds at 100.
+        for t in 1..=5 {
+            let local = Local {
+                position_secs: 100.0,
+                paused: false,
+                busy: true,
+            };
+            let step = follow(&playing, Some(&last), local, t * 1000);
+            assert_eq!(step, Step::Wait);
+            last = Followed::after(step, Some(&last), local, 5, t * 1000).expect("kept");
+        }
+        // Playing again, five seconds behind: catch up, don't tell.
+        let step = follow(&playing, Some(&last), here(100.5, false), 5_500);
+        assert!(
+            matches!(
+                step,
+                Step::Move {
+                    seek_to: Some(_),
+                    ..
+                }
+            ),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn when_a_phone_leads_a_pause_here_is_just_here() {
+        let playing = group(false, 100.0, false, "phone");
+        let last = seen(100.0, false, 0);
+        let step = follow(&playing, Some(&last), here(101.0, true), 1_000);
+        assert_eq!(step, Step::Wait);
+        let last = Followed::after(step, Some(&last), here(101.0, true), 5, 1_000).expect("kept");
+        // Playing again: back in step with the host.
+        let step = follow(&playing, Some(&last), here(101.0, false), 30_000);
+        assert!(
+            matches!(
+                step,
+                Step::Move {
+                    seek_to: Some(_),
+                    ..
+                }
+            ),
+            "{step:?}"
+        );
     }
 }

@@ -361,6 +361,10 @@ fn show_with_default(
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
     let per_row = posters::per_row(width, GAP);
     for chunk in titles.chunks(per_row) {
+        if !theme::row_on_screen(ui, posters::WIDTH.mul_add(1.5, posters::CAPTION)) {
+            ui.add_space(22.0);
+            continue;
+        }
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spacing_mut().item_spacing.x = GAP;

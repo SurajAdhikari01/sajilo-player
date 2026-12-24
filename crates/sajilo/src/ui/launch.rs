@@ -136,6 +136,12 @@ impl About {
 }
 
 impl Launch {
+    /// How long since Play was pressed.
+    #[must_use]
+    pub fn waited(&self) -> std::time::Duration {
+        self.since.elapsed()
+    }
+
     pub fn new(title: &Title, video_key: &str, snap: &Snapshot) -> Self {
         let meta = title.metadata.as_ref();
         let detail = torrent::library::parse_episode_key(video_key).map_or_else(

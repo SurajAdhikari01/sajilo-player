@@ -1,428 +1,851 @@
 //! Watch together: start a watch party from the computer, show one big code
-//! for everyone to scan, and see which phones are on and what they watch.
-//! Few choices on purpose; the details live in Settings, Home sharing.
+//! for everyone to scan, play it here too in step, and see which phones are
+//! on and what they watch. Few choices on purpose; the details live in
+//! Settings, Home sharing.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Frame, Layout, Rect, RichText, Sense, TextEdit, Ui, pos2,
-    vec2,
+    self, Align, Align2, Color32, FontId, Frame, Layout, Rect, RichText, Sense, Stroke, TextEdit,
+    Ui, pos2, vec2,
 };
-use torrent::controller::{Command, PartyPickView, PartyView, Snapshot};
+use torrent::controller::{Command, PartyPickView, PartyView, PlayHere, Snapshot};
 
 use super::Action;
+use super::home::{columns_for, truncated};
 use super::icons::{self, Icon};
-use super::theme::{self, ACCENT};
+use super::theme::{self, ACCENT, MARGIN};
 
 /// Picks shown before the list says "type to find more".
 const PICKS_SHOWN: usize = 24;
 
 /// Side of the join code, in points: big enough to scan from a sofa.
-const QR_SIDE: f32 = 280.0;
+const QR_SIDE: f32 = 236.0;
+
+/// Width of the devices column beside the parties, when there's room.
+const SIDE_W: f32 = 340.0;
+
+/// Gap between columns and cards.
+const GAP: f32 = 20.0;
+
+/// Corner radius of this page's cards, as on Downloads.
+const CARD_RADIUS: u8 = 12;
+
+/// Height of one thing to pick.
+const PICK_H: f32 = 92.0;
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
-    if !home.enabled {
-        sharing_off(ui, actions);
-        return;
+    if home.enabled {
+        let parties = home.parties.len();
+        theme::publish_bar_stats(
+            ui.ctx(),
+            vec![
+                (home.connected().to_string(), "connected".to_owned()),
+                (home.watching().to_string(), "watching".to_owned()),
+                (
+                    parties.to_string(),
+                    if parties == 1 { "party" } else { "parties" }.to_owned(),
+                ),
+            ],
+        );
     }
-    summary(ui, snap);
-    ui.add_space(14.0);
-    let wide = ui.available_width() >= 860.0;
-    if wide {
-        ui.columns(2, |columns| {
-            party_column(&mut columns[0], snap, actions);
-            devices_column(&mut columns[1], snap, actions);
+    // A playing party's clock runs on screen.
+    if home.parties.iter().any(|p| !p.paused) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
+    let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(320.0);
+    ui.add_space(28.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            header(ui, snap, actions);
+            ui.add_space(28.0);
+            if !home.enabled {
+                sharing_off(ui, actions);
+                return;
+            }
+            if width >= 1040.0 {
+                let main_w = width - SIDE_W - GAP;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.vertical(|ui| {
+                        ui.set_width(main_w);
+                        parties(ui, snap, actions);
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(SIDE_W);
+                        devices(ui, snap, actions);
+                    });
+                });
+            } else {
+                parties(ui, snap, actions);
+                ui.add_space(28.0);
+                devices(ui, snap, actions);
+            }
         });
-    } else {
-        party_column(ui, snap, actions);
-        ui.add_space(18.0);
-        devices_column(ui, snap, actions);
-    }
+    });
+    ui.add_space(48.0);
 }
 
-/// Home sharing is off: one card and one button.
+/// "Watch together" over where things stand, and the address and settings
+/// on the right.
+fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let home = &snap.home;
+    let hosted = home.parties.iter().find(|p| p.hosted_here);
+    let detail = if !home.enabled {
+        "Off on this computer".to_owned()
+    } else if let Some(party) = hosted {
+        let n = party.members.len();
+        format!(
+            "Party {} · {n} {}",
+            party.id,
+            if n == 1 {
+                "person joined"
+            } else {
+                "people joined"
+            }
+        )
+    } else {
+        match home.connected() {
+            0 => "On your Wi-Fi".to_owned(),
+            1 => "1 phone connected".to_owned(),
+            n => format!("{n} phones connected"),
+        }
+    };
+    let heading = |ui: &mut Ui| theme::two_tone(ui, "Watch together", &detail, 40.0);
+    let controls = |ui: &mut Ui| {
+        if !home.enabled {
+            return;
+        }
+        if let Some(url) = &home.local_url {
+            let copied_id = egui::Id::NULL.with("together-url-copied");
+            let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
+            let just_copied = copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5);
+            let label = if just_copied {
+                icons::with_label(Icon::Check, "Copied")
+            } else {
+                icons::with_label(Icon::Copy, url.trim_start_matches("http://"))
+            };
+            if theme::Btn::new(&label, theme::Kind::Quiet)
+                .show(ui)
+                .on_hover_text("Open this on any phone on your Wi-Fi. Click to copy.")
+                .clicked()
+            {
+                ui.ctx().copy_text(url.clone());
+                // Read the clock first: `input` inside `data_mut` locks the
+                // context twice and deadlocks the app.
+                let now = ui.input(|i| i.time);
+                ui.data_mut(|d| d.insert_temp(copied_id, now));
+            }
+            if just_copied {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        if theme::Btn::new(
+            &icons::with_label(Icon::Settings, "Sharing settings"),
+            theme::Kind::Secondary,
+        )
+        .show(ui)
+        .clicked()
+        {
+            actions.push(Action::OpenSettings("Home sharing".to_owned()));
+        }
+    };
+    theme::header_row(ui, 900.0, heading, controls);
+}
+
+/// Home sharing is off: one message and one button.
 fn sharing_off(ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.add_space(40.0);
     ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new(icons::icon(Icon::Users))
-                .size(40.0)
-                .color(theme::muted()),
-        );
+        ui.label(icons::sized(Icon::Users, 40.0).color(theme::muted()));
         ui.add_space(10.0);
         ui.label(
             RichText::new("Watch together on your Wi-Fi")
-                .size(20.0)
+                .size(18.0)
                 .strong()
                 .color(theme::text()),
         );
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.label(
             RichText::new(
                 "Turn on sharing, and phones in your home can open your library, \
                  watch on their own, or join a watch party that stays in step.",
             )
-            .size(13.5)
             .color(theme::muted()),
         );
-        ui.add_space(16.0);
-        if theme::primary_button(ui, "Turn on sharing").clicked() {
+        ui.add_space(14.0);
+        if theme::Btn::new("Turn on sharing", theme::Kind::Primary)
+            .size(theme::Size::Large)
+            .show(ui)
+            .clicked()
+        {
             actions.push(Action::Send(Command::OpenPhoneLibrary));
         }
     });
 }
 
-/// "3 connected · 2 watching · 1 party", as quiet chips.
-fn summary(ui: &mut Ui, snap: &Snapshot) {
-    let home = &snap.home;
-    let parties = home.parties.len();
-    let chips = [
-        (Icon::Smartphone, format!("{} connected", home.connected())),
-        (Icon::Tv, format!("{} watching", home.watching())),
-        (
-            Icon::Users,
-            match parties {
-                1 => "1 watch party".to_owned(),
-                n => format!("{n} watch parties"),
-            },
-        ),
-    ];
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for (icon, text) in chips {
-            Frame::new()
-                .fill(theme::surface())
-                .stroke(egui::Stroke::new(1.0, theme::border()))
-                .corner_radius(theme::RADIUS_SM)
-                .inner_margin(vec2(10.0, 6.0))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("{}  {text}", icons::icon(icon)))
-                            .size(13.0)
-                            .color(theme::text()),
-                    );
-                });
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(url) = &home.local_url {
-                ui.label(
-                    RichText::new(url)
-                        .size(12.5)
-                        .monospace()
-                        .color(theme::muted()),
-                );
-            }
-        });
-    });
+/// A section's two-tone heading, as on Downloads.
+fn section(ui: &mut Ui, heading: &str, detail: &str) {
+    ui.horizontal(|ui| theme::two_tone(ui, heading, detail, 22.0));
+    ui.add_space(14.0);
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .size(16.0)
-            .strong()
-            .color(theme::text()),
-    );
-    ui.add_space(8.0);
-}
-
-fn party_column(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+/// The party this computer is in, or what to start one with; then the
+/// parties phones started.
+fn parties(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
-    section(ui, "Watch party");
+    let now = torrent::home::party::now_ms();
     if let Some(party) = home.parties.iter().find(|p| p.hosted_here) {
-        hosted_party(ui, party, actions);
+        hosted_party(ui, party, now, actions);
     } else {
         picker(ui, &home.party_picks, actions);
     }
     let others: Vec<&PartyView> = home.parties.iter().filter(|p| !p.hosted_here).collect();
     if !others.is_empty() {
-        ui.add_space(16.0);
-        section(ui, "Started on phones");
+        ui.add_space(28.0);
+        let n = others.len();
+        section(
+            ui,
+            "Started on phones",
+            &format!("{n} {}", if n == 1 { "party" } else { "parties" }),
+        );
         for party in others {
-            party_row(ui, party, actions);
+            party_row(ui, party, now, actions);
+            ui.add_space(10.0);
         }
     }
-    ui.add_space(12.0);
-    ui.label(
-        RichText::new(format!(
-            "{}  Watch parties work only on this Wi-Fi for now: everyone must be on the same network as this computer.",
-            icons::icon(Icon::Info)
-        ))
-        .size(12.0)
-        .color(theme::muted()),
+    ui.add_space(16.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(icons::sized(Icon::Info, 13.0).color(theme::muted()));
+        ui.label(
+            RichText::new(
+                "Watch parties work on this Wi-Fi only: everyone must be on the same network as this computer.",
+            )
+            .size(12.5)
+            .color(theme::muted()),
+        );
+    });
+}
+
+/// "Playing · 12:30" or "Paused at 12:30", for a party.
+fn state_line(party: &PartyView, now: u64) -> String {
+    let at = theme::format_time(party.position_at(now));
+    if party.paused {
+        if party.position_secs < 1.0 {
+            "Waiting to start".to_owned()
+        } else {
+            format!("Paused at {at}")
+        }
+    } else {
+        format!("Playing · {at}")
+    }
+}
+
+/// A small rounded tag, as on Following's cards.
+fn tag(ui: &Ui, at: egui::Pos2, text: &str, fill: Color32, ink: Color32) -> Rect {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), ink);
+    let rect = Rect::from_min_size(at, galley.size() + vec2(16.0, 8.0));
+    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().galley(rect.min + vec2(8.0, 4.0), galley, ink);
+    rect
+}
+
+/// The party this computer is in: its picture and state, the big code,
+/// who joined, and the buttons that matter.
+fn hosted_party(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>) {
+    section(ui, "Your watch party", &format!("Code {}", party.id));
+    Frame::new()
+        .fill(theme::surface())
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(20.0)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            let side_by_side = width >= 620.0;
+            let code_w = QR_SIDE + 24.0;
+            let info_w = if side_by_side {
+                width - code_w - GAP
+            } else {
+                width
+            };
+            let info = |ui: &mut Ui, actions: &mut Vec<Action>| {
+                ui.set_width(info_w);
+                banner(ui, party, now, info_w);
+                ui.add_space(16.0);
+                members(ui, party);
+                ui.add_space(18.0);
+                controls(ui, party, actions, true);
+            };
+            if side_by_side {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.vertical(|ui| info(ui, actions));
+                    ui.vertical(|ui| {
+                        ui.set_width(code_w);
+                        join_code(ui, party);
+                    });
+                });
+            } else {
+                info(ui, actions);
+                ui.add_space(18.0);
+                ui.vertical_centered(|ui| join_code(ui, party));
+            }
+        });
+}
+
+/// The party's picture with its name and state painted over the bottom.
+fn banner(ui: &mut Ui, party: &PartyView, now: u64, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(width, (width * 0.42).clamp(150.0, 260.0)),
+        Sense::hover(),
+    );
+    theme::cover_or_colors(
+        ui,
+        party.image.as_deref(),
+        rect,
+        rect.width() / rect.height(),
+        8,
+        theme::title_colors(&party.label),
+    );
+    let shade = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 92.0), rect.max);
+    theme::rounded_gradient(
+        ui,
+        shade,
+        8,
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(200),
+    );
+    let (word, fill) = match (party.paused, party.position_secs < 1.0) {
+        (true, true) => ("WAITING", theme::sunken()),
+        (true, false) => ("PAUSED", theme::sunken()),
+        (false, _) => ("PLAYING", ACCENT),
+    };
+    let ink = if party.paused {
+        theme::text_soft()
+    } else {
+        Color32::WHITE
+    };
+    tag(ui, rect.min + vec2(14.0, 14.0), word, fill, ink);
+    if party.watching_here {
+        let galley = ui.painter().layout_no_wrap(
+            icons::with_label(Icon::Monitor, "IN STEP HERE"),
+            FontId::proportional(11.0),
+            Color32::WHITE,
+        );
+        let pill = Rect::from_min_size(
+            pos2(
+                rect.right() - 14.0 - galley.size().x - 16.0,
+                rect.top() + 14.0,
+            ),
+            galley.size() + vec2(16.0, 8.0),
+        );
+        ui.painter().rect_filled(pill, 6, theme::GOOD_DEEP);
+        ui.painter()
+            .galley(pill.min + vec2(8.0, 4.0), galley, Color32::WHITE);
+    }
+    let text_w = rect.width() - 28.0;
+    if let Some(name) = truncated(ui, &party.label, 20.0, Color32::WHITE, text_w) {
+        ui.painter().galley(
+            pos2(rect.left() + 14.0, rect.bottom() - 58.0),
+            name,
+            Color32::WHITE,
+        );
+    }
+    ui.painter().text(
+        pos2(rect.left() + 14.0, rect.bottom() - 16.0),
+        Align2::LEFT_BOTTOM,
+        state_line(party, now),
+        FontId::proportional(13.5),
+        Color32::from_white_alpha(210),
     );
 }
 
-/// The party this computer hosts: picture, state, the big code, and the
-/// two buttons that matter.
-fn hosted_party(ui: &mut Ui, party: &PartyView, actions: &mut Vec<Action>) {
+/// Who's in the party, as small name chips.
+fn members(ui: &mut Ui, party: &PartyView) {
+    if party.members.is_empty() {
+        ui.label(
+            RichText::new(
+                "Nobody has joined yet. Everyone scans the code with their phone's camera.",
+            )
+            .size(13.5)
+            .color(theme::muted()),
+        );
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (i, member) in party.members.iter().enumerate() {
+            Frame::new()
+                .fill(theme::sunken())
+                .corner_radius(theme::RADIUS_LG)
+                .inner_margin(egui::Margin {
+                    left: 4,
+                    right: 12,
+                    top: 4,
+                    bottom: 4,
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (dot, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                    let colors = super::profiles::COLORS;
+                    ui.painter()
+                        .rect_filled(dot, 11.0, colors[i % colors.len()]);
+                    ui.painter().text(
+                        dot.center(),
+                        Align2::CENTER_CENTER,
+                        member
+                            .name
+                            .chars()
+                            .next()
+                            .unwrap_or('?')
+                            .to_uppercase()
+                            .to_string(),
+                        FontId::proportional(11.5),
+                        Color32::WHITE,
+                    );
+                    let host = if member.name == party.host {
+                        " · host"
+                    } else {
+                        ""
+                    };
+                    ui.label(
+                        RichText::new(format!("{}{host}", member.name))
+                            .size(13.0)
+                            .color(theme::text()),
+                    );
+                    if !member.device.is_empty() {
+                        ui.label(
+                            RichText::new(&member.device)
+                                .size(12.0)
+                                .color(theme::muted()),
+                        );
+                    }
+                });
+        }
+    });
+}
+
+/// Play or pause for everyone, watch here too, and end.
+fn controls(ui: &mut Ui, party: &PartyView, actions: &mut Vec<Action>, big: bool) {
+    let size = if big {
+        theme::Size::Large
+    } else {
+        theme::Size::Small
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        let (text, paused) = if party.paused {
+            (icons::with_label(Icon::Play, "Play for everyone"), false)
+        } else {
+            (icons::with_label(Icon::Pause, "Pause for everyone"), true)
+        };
+        if theme::Btn::new(&text, theme::Kind::Primary)
+            .size(size)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SteerParty {
+                id: party.id.clone(),
+                paused,
+            }));
+        }
+        if party.watching_here {
+            if theme::Btn::new(
+                &icons::with_label(Icon::Monitor, "Stop syncing here"),
+                theme::Kind::Secondary,
+            )
+            .size(size)
+            .show(ui)
+            .on_hover_text("This computer stays in the party but plays on its own.")
+            .clicked()
+            {
+                actions.push(Action::Send(Command::StopPartyHere));
+            }
+        } else if let Some(play) = &party.play_here
+            && theme::Btn::new(
+                &icons::with_label(Icon::Monitor, "Watch on this computer"),
+                theme::Kind::Secondary,
+            )
+            .size(size)
+            .show(ui)
+            .on_hover_text("Plays it here too, in step with everyone.")
+            .clicked()
+        {
+            actions.push(Action::Send(Command::WatchPartyHere(party.id.clone())));
+            actions.push(match play.clone() {
+                PlayHere::Download { show, file_id } => Action::Play { show, file_id },
+                PlayHere::File { title, key } => Action::PlayFile { title, key },
+            });
+        }
+        let end = if party.hosted_here && party.members.is_empty() {
+            "Cancel party"
+        } else {
+            "End for everyone"
+        };
+        if theme::Btn::new(end, theme::Kind::Danger)
+            .size(size)
+            .show(ui)
+            .clicked()
+        {
+            actions.push(Action::Send(Command::EndParty(party.id.clone())));
+        }
+    });
+}
+
+/// The big code to scan, on white, with the code to type under it.
+fn join_code(ui: &mut Ui, party: &PartyView) {
+    let Some(url) = &party.join_url else {
+        return;
+    };
+    ui.vertical_centered(|ui| {
+        Frame::new()
+            .fill(Color32::WHITE)
+            .corner_radius(CARD_RADIUS)
+            .inner_margin(4.0)
+            .show(ui, |ui| super::player_view::qr_code(ui, url, QR_SIDE));
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(icons::with_label(Icon::Smartphone, "Scan to join"))
+                .size(15.0)
+                .strong()
+                .color(theme::text()),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("Point a phone's camera at the code. Many can scan it at once.")
+                .size(12.5)
+                .color(theme::muted()),
+        );
+    });
+}
+
+/// A party a phone started: picture, what, who, and its buttons.
+fn party_row(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>) {
     Frame::new()
         .fill(theme::surface())
-        .stroke(egui::Stroke::new(1.0, theme::border()))
-        .corner_radius(theme::RADIUS_LG)
-        .inner_margin(16.0)
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(14.0)
         .show(ui, |ui| {
-            let width = ui.available_width();
-            if let Some(url) = party.image.as_deref().and_then(crate::artwork::uri) {
-                let (rect, _) = ui.allocate_exact_size(vec2(width, width * 0.32), Sense::hover());
-                egui::Image::new(url)
-                    .corner_radius(theme::RADIUS_MD)
-                    .fit_to_exact_size(rect.size())
-                    .paint_at(ui, rect);
-                ui.painter().rect_filled(
-                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - 40.0), rect.max),
-                    egui::CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: 10,
-                        se: 10,
-                    },
-                    Color32::from_black_alpha(140),
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let (poster, _) = ui.allocate_exact_size(vec2(48.0, 72.0), Sense::hover());
+                theme::cover_or_colors(
+                    ui,
+                    party.poster.as_deref(),
+                    poster,
+                    2.0 / 3.0,
+                    6,
+                    theme::title_colors(&party.label),
                 );
-                ui.painter().text(
-                    pos2(rect.left() + 12.0, rect.bottom() - 20.0),
-                    Align2::LEFT_CENTER,
-                    &party.label,
-                    FontId::proportional(16.0),
-                    Color32::WHITE,
-                );
-                ui.add_space(10.0);
-            } else {
-                ui.label(
-                    RichText::new(&party.label)
-                        .size(16.0)
-                        .strong()
-                        .color(theme::text()),
-                );
-            }
-            let state = if party.paused {
-                "Paused at"
-            } else {
-                "Playing ·"
-            };
-            let who = match party.members.len() {
-                0 => "Nobody has joined yet".to_owned(),
-                1 => format!("{} joined", party.members[0]),
-                n => format!("{n} joined: {}", party.members.join(", ")),
-            };
-            ui.label(
-                RichText::new(format!(
-                    "{state} {}  ·  {who}  ·  code {}",
-                    theme::format_time(party.position_secs),
-                    party.id
-                ))
-                .size(13.0)
-                .color(theme::muted()),
-            );
-            ui.add_space(12.0);
-            if let Some(url) = &party.join_url {
-                ui.vertical_centered(|ui| {
-                    super::player_view::qr_code(ui, url, QR_SIDE.min(width));
-                    ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&party.label)
+                                .font(FontId::new(15.5, theme::semibold()))
+                                .color(theme::text()),
+                        )
+                        .truncate(),
+                    );
+                    let who = match party.members.len() {
+                        0 => String::new(),
+                        1 => " · 1 watching".to_owned(),
+                        n => format!(" · {n} watching"),
+                    };
                     ui.label(
-                        RichText::new("Everyone scans this with their phone's camera to join.")
+                        RichText::new(format!(
+                            "{} · led by {}{who} · code {}",
+                            state_line(party, now),
+                            party.host,
+                            party.id
+                        ))
+                        .size(12.5)
+                        .color(theme::muted()),
+                    );
+                    ui.add_space(6.0);
+                    controls(ui, party, actions, false);
+                });
+            });
+        });
+}
+
+/// Pick what to watch: what plays here now, then what's next in each
+/// title, newest first, with a search over every title.
+fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
+    section(
+        ui,
+        "Start a watch party",
+        "Pick something. Everyone scans one code and stays in step.",
+    );
+    if picks.is_empty() {
+        Frame::new()
+            .fill(theme::surface())
+            .corner_radius(CARD_RADIUS)
+            .inner_margin(24.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.label(icons::sized(Icon::Film, 30.0).color(theme::muted()));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Nothing on this computer to share yet")
+                            .size(15.0)
+                            .strong()
+                            .color(theme::text()),
+                    );
+                    ui.label(
+                        RichText::new("Videos you download or add to your folders show up here.")
                             .size(13.0)
                             .color(theme::muted()),
                     );
                 });
-            }
+            });
+        return;
+    }
+    let id = egui::Id::NULL.with("together-search");
+    let mut query = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+    search_field(ui, id.with("field"), &mut query);
+    ui.data_mut(|d| d.insert_temp(id, query.clone()));
+    ui.add_space(14.0);
+    let needle = query.trim().to_lowercase();
+    let matching: Vec<&PartyPickView> = picks
+        .iter()
+        .filter(|p| needle.is_empty() || p.title.to_lowercase().contains(&needle))
+        .collect();
+    if matching.is_empty() {
+        ui.label(
+            RichText::new("Nothing matches that.")
+                .size(13.5)
+                .color(theme::muted()),
+        );
+        return;
+    }
+    let width = ui.available_width();
+    let columns = columns_for(width + 12.0, 300.0, 3);
+    #[expect(clippy::cast_precision_loss, reason = "1–3 columns")]
+    let card_w = 12.0f32.mul_add(-(columns as f32 - 1.0), width) / columns as f32;
+    let shown: Vec<&PartyPickView> = matching.iter().copied().take(PICKS_SHOWN).collect();
+    for row in shown.chunks(columns) {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, PICK_H), Sense::hover());
+        if !ui.is_rect_visible(rect.expand2(vec2(0.0, PICK_H))) {
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let (text, paused) = if party.paused {
-                    ("Play for everyone", false)
-                } else {
-                    ("Pause for everyone", true)
-                };
-                if theme::primary_button(ui, text).clicked() {
-                    actions.push(Action::Send(Command::SteerParty {
-                        id: party.id.clone(),
-                        paused,
-                    }));
+            continue;
+        }
+        for (i, pick) in row.iter().enumerate() {
+            #[expect(clippy::cast_precision_loss, reason = "1–3 columns")]
+            let left = (card_w + 12.0).mul_add(i as f32, rect.left());
+            let card = Rect::from_min_size(pos2(left, rect.top()), vec2(card_w, PICK_H));
+            if pick_card(ui, pick, card) {
+                actions.push(Action::Send(Command::StartParty(pick.key.clone())));
+            }
+        }
+        ui.add_space(12.0);
+    }
+    if matching.len() > PICKS_SHOWN {
+        ui.label(
+            RichText::new(format!(
+                "{} more. Type to find them.",
+                matching.len() - PICKS_SHOWN
+            ))
+            .size(12.5)
+            .color(theme::muted()),
+        );
+    }
+}
+
+/// The search box, styled like Settings' search.
+fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(
+            1.0,
+            if focused { ACCENT } else { theme::border() },
+        ))
+        .corner_radius(theme::RADIUS_MD)
+        .inner_margin(egui::Margin::symmetric(14, 6))
+        .show(ui, |ui| {
+            ui.set_height(28.0);
+            ui.horizontal_centered(|ui| {
+                ui.label(icons::sized(Icon::Search, 15.0).color(theme::muted()));
+                let response = ui.add(
+                    TextEdit::singleline(query)
+                        .id(id)
+                        .frame(Frame::NONE)
+                        .align(Align2::LEFT_CENTER)
+                        .hint_text("Find a show or film")
+                        .font(FontId::proportional(14.5))
+                        .desired_width(ui.available_width() - 30.0),
+                );
+                if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    query.clear();
                 }
-                if theme::secondary_button(ui, "End party").clicked() {
-                    actions.push(Action::Send(Command::EndParty(party.id.clone())));
+                if !query.is_empty()
+                    && ui
+                        .add(
+                            egui::Button::new(icons::sized(Icon::X, 14.0).color(theme::muted()))
+                                .frame(false),
+                        )
+                        .on_hover_text("Clear")
+                        .clicked()
+                {
+                    query.clear();
                 }
             });
         });
 }
 
-/// A party a phone started: what, who, and an end button.
-fn party_row(ui: &mut Ui, party: &PartyView, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(icons::icon(Icon::Users))
-                .size(15.0)
-                .color(ACCENT),
-        );
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(&party.label).size(13.5).color(theme::text()));
-            let state = if party.paused { "Paused" } else { "Playing" };
-            ui.label(
-                RichText::new(format!(
-                    "{state} at {} · {}",
-                    theme::format_time(party.position_secs),
-                    party.members.join(", ")
-                ))
-                .size(11.5)
-                .color(theme::muted()),
-            );
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::secondary_button(ui, "End").clicked() {
-                actions.push(Action::Send(Command::EndParty(party.id.clone())));
-            }
-        });
-    });
-    ui.add_space(6.0);
-}
-
-/// Pick what to watch: what's next in each title, newest first, with a
-/// search over every title.
-fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
-    if picks.is_empty() {
-        ui.label(
-            RichText::new(
-                "Nothing on this computer to share yet. Videos you download or add show up here.",
-            )
-            .size(13.0)
-            .color(theme::muted()),
-        );
-        return;
-    }
-    ui.label(
-        RichText::new(
-            "Pick what to watch. Everyone joins by scanning one code, and stays in step.",
+/// One thing to watch, as a card: poster, name, episode, and "Start party"
+/// on hover. Returns whether it was clicked.
+fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("party-pick", &pick.key)),
+            Sense::click(),
         )
-        .size(13.0)
-        .color(theme::muted()),
-    );
-    ui.add_space(8.0);
-    let id = egui::Id::NULL.with("together-search");
-    let mut query = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-    ui.add(
-        TextEdit::singleline(&mut query)
-            .hint_text("Find a show or film")
-            .desired_width(f32::INFINITY),
-    );
-    ui.data_mut(|d| d.insert_temp(id, query.clone()));
-    ui.add_space(8.0);
-    let needle = query.trim().to_lowercase();
-    let shown: Vec<&PartyPickView> = picks
-        .iter()
-        .filter(|p| needle.is_empty() || p.title.to_lowercase().contains(&needle))
-        .take(PICKS_SHOWN)
-        .collect();
-    if shown.is_empty() {
-        ui.label(
-            RichText::new("Nothing matches that.")
-                .size(13.0)
-                .color(theme::muted()),
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    if pick.playing {
+        theme::rose_panel(ui, rect);
+    } else {
+        ui.painter().rect_filled(
+            rect,
+            CARD_RADIUS,
+            theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
         );
     }
-    for pick in shown {
-        if pick_row(ui, pick).clicked() {
-            actions.push(Action::Send(Command::StartParty(pick.key.clone())));
-        }
+    if hover > 0.0 {
+        ui.painter().rect_stroke(
+            rect,
+            CARD_RADIUS,
+            Stroke::new(1.0, theme::border().gamma_multiply(hover)),
+            egui::StrokeKind::Inside,
+        );
     }
-}
-
-/// One thing to watch: poster, name, episode, and "Start" on hover.
-fn pick_row(ui: &mut Ui, pick: &PartyPickView) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 60.0), Sense::click());
-    let hovered = response.hovered();
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, theme::RADIUS_SM, theme::surface());
+    let inner = rect.shrink(12.0);
+    let poster = Rect::from_min_size(inner.min, vec2(inner.height() * 2.0 / 3.0, inner.height()));
+    theme::cover_or_colors(
+        ui,
+        pick.poster.as_deref(),
+        poster,
+        2.0 / 3.0,
+        6,
+        theme::title_colors(&pick.title),
+    );
+    let left = poster.right() + 14.0;
+    let text_w = (inner.right() - left).max(40.0);
+    let mut y = inner.top() + 2.0;
+    if pick.playing {
+        let pill = tag(ui, pos2(left, y), "PLAYING HERE", ACCENT, Color32::WHITE);
+        y = pill.bottom() + 6.0;
     }
-    let poster = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(36.0, 52.0));
-    if let Some(url) = pick.poster.as_deref().and_then(crate::artwork::uri) {
-        egui::Image::new(url)
-            .corner_radius(theme::RADIUS_SM)
-            .paint_at(ui, poster);
+    if let Some(name) = truncated(ui, &pick.title, 15.5, theme::text(), text_w) {
+        let h = name.size().y;
+        ui.painter().galley(pos2(left, y), name, theme::text());
+        y += h + 2.0;
+    }
+    let sub = if pick.playing {
+        "Starts from where it is here".to_owned()
+    } else if pick.episode.is_empty() {
+        "Film".to_owned()
     } else {
-        ui.painter().rect_filled(poster, 4, theme::surface());
-    }
-    let left = poster.right() + 12.0;
-    let has_episode = !pick.episode.is_empty();
-    let name_y = if has_episode {
-        rect.center().y - 9.0
-    } else {
-        rect.center().y
+        pick.episode.clone()
     };
-    ui.painter().text(
-        pos2(left, name_y),
-        Align2::LEFT_CENTER,
-        &pick.title,
-        FontId::proportional(14.0),
-        theme::text(),
-    );
-    if has_episode {
-        ui.painter().text(
-            pos2(left, rect.center().y + 10.0),
-            Align2::LEFT_CENTER,
-            &pick.episode,
-            FontId::proportional(12.0),
-            theme::muted(),
-        );
+    if let Some(line) = truncated(ui, &sub, 12.5, theme::muted(), text_w) {
+        ui.painter().galley(pos2(left, y), line, theme::muted());
     }
-    if hovered {
+    // "Start party" slides in on hover.
+    if hover > 0.0 {
+        let ink = ACCENT.gamma_multiply(hover);
         ui.painter().text(
-            pos2(rect.right() - 12.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{}  Start party", icons::icon(Icon::Users)),
+            pos2(left, inner.bottom()),
+            Align2::LEFT_BOTTOM,
+            icons::with_label(Icon::Users, "Start party"),
             FontId::proportional(13.0),
-            ACCENT,
+            ink,
         );
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response.clicked()
 }
 
-fn devices_column(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+/// The phones: connected now, asking to join, and signed in before.
+fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
     let connected: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
-    section(ui, &format!("Connected now · {}", connected.len()));
-    if connected.is_empty() {
-        ui.label(
-            RichText::new(
-                "No phones yet. Scan the code from the phone button in the top bar, \
-                 or open the address above on any device on this Wi-Fi.",
-            )
-            .size(13.0)
-            .color(theme::muted()),
-        );
-    }
-    for device in &connected {
-        super::device_row(ui, device);
-        ui.add_space(6.0);
-    }
-    let earlier: Vec<_> = home.devices.iter().filter(|d| !d.connected).collect();
-    if !earlier.is_empty() {
-        ui.add_space(10.0);
-        egui::CollapsingHeader::new(
-            RichText::new(format!("Signed in before · {}", earlier.len()))
-                .size(13.0)
-                .color(theme::muted()),
-        )
-        .id_salt("together-earlier")
+    section(ui, "Connected", &format!("{} now", connected.len()));
+    Frame::new()
+        .fill(theme::surface())
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(18.0)
         .show(ui, |ui| {
-            for device in earlier {
-                super::device_row(ui, device);
+            ui.set_width(ui.available_width());
+            for knock in &home.knocks {
+                if let Some(allow) = super::knock_row(ui, knock) {
+                    actions.push(Action::Send(Command::AnswerDevice {
+                        id: knock.id.clone(),
+                        allow,
+                    }));
+                }
+                ui.add_space(10.0);
+            }
+            if connected.is_empty() {
+                ui.label(icons::sized(Icon::Smartphone, 22.0).color(theme::muted()));
                 ui.add_space(6.0);
+                ui.label(
+                    RichText::new("No phones yet")
+                        .size(14.5)
+                        .strong()
+                        .color(theme::text()),
+                );
+                let address = home
+                    .local_url
+                    .as_deref()
+                    .map_or_else(String::new, |u| format!(", or open {u}"));
+                ui.label(
+                    RichText::new(format!(
+                        "Scan a party's code, use the phone button at the bottom of the sidebar{address} on a phone on this Wi-Fi."
+                    ))
+                    .size(13.0)
+                    .color(theme::muted()),
+                );
+            }
+            for device in &connected {
+                super::device_row(ui, device);
+                ui.add_space(10.0);
+            }
+            let earlier: Vec<_> = home.devices.iter().filter(|d| !d.connected).collect();
+            if !earlier.is_empty() {
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(
+                    RichText::new(format!("Signed in before · {}", earlier.len()))
+                        .size(13.0)
+                        .color(theme::muted()),
+                )
+                .id_salt("together-earlier")
+                .show(ui, |ui| {
+                    for device in earlier {
+                        super::device_row(ui, device);
+                        ui.add_space(8.0);
+                    }
+                });
             }
         });
-    }
-    for knock in &home.knocks {
-        ui.add_space(8.0);
-        if let Some(allow) = super::knock_row(ui, knock) {
-            actions.push(Action::Send(Command::AnswerDevice {
-                id: knock.id.clone(),
-                allow,
-            }));
-        }
-    }
-    ui.add_space(14.0);
-    if theme::secondary_button(ui, "Sharing settings").clicked() {
-        actions.push(Action::OpenSettings("Home sharing".to_owned()));
-    }
+    ui.add_space(12.0);
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.label(
+            RichText::new("Everyone signs in as the profile in use here.")
+                .size(12.0)
+                .color(theme::muted()),
+        );
+    });
 }

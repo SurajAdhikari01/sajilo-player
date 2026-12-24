@@ -172,6 +172,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let card_w = 16.0f32.mul_add(-(columns as f32 - 1.0), width) / columns as f32;
             for row in visible.chunks(columns) {
                 let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_H), Sense::hover());
+                if !ui.is_rect_visible(rect.expand2(vec2(0.0, CARD_H))) {
+                    ui.add_space(16.0);
+                    continue;
+                }
                 for (i, (title, standing)) in row.iter().enumerate() {
                     #[expect(clippy::cast_precision_loss, reason = "1–4 columns")]
                     let left = (card_w + 16.0).mul_add(i as f32, rect.left());

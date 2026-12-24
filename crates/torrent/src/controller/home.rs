@@ -6,8 +6,12 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::Controller;
-use super::view::{DeviceView, HomeView, KnockView, KnownDeviceView, PartyPickView, PartyView};
+use super::view::{
+    DeviceView, HomeView, KnockView, KnownDeviceView, PartyMemberView, PartyPickView, PartyView,
+    PlayHere,
+};
 use crate::home::media::{self, ItemProgress, MediaItem};
+use crate::home::party::{self, COMPUTER, Followed, Local, Play, Step};
 use crate::home::routes::{Catalog, FIND_GRACE, Finder, Getting, HomeReport, Played};
 use crate::home::sessions::Activity;
 use crate::home::{TitleAccess, Who};
@@ -16,6 +20,36 @@ use crate::stream_server;
 
 /// How often the library devices see is rebuilt while the server runs.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
+
+/// How long the computer's player may take to start a party's video before
+/// the computer stops waiting for it.
+const START_GRACE: Duration = Duration::from_secs(120);
+
+/// The watch party the computer's player keeps in step with.
+pub(super) struct PartyHere {
+    /// The party's code.
+    id: String,
+    /// Its video.
+    item: MediaItem,
+    /// When the computer joined.
+    since: Instant,
+    /// What the player last did; none until it plays the video.
+    followed: Option<Followed>,
+    /// The speed was changed to close a gap, so it goes back to normal after.
+    nudged: bool,
+}
+
+impl PartyHere {
+    fn new(id: String, item: MediaItem) -> Self {
+        Self {
+            id,
+            item,
+            since: Instant::now(),
+            followed: None,
+            nudged: false,
+        }
+    }
+}
 
 impl Controller {
     /// Starts home sharing (turning it on for later runs too) and makes a
@@ -130,12 +164,42 @@ impl Controller {
         self.refresh_home();
     }
 
-    /// The computer starts a watch party for video `key`.
+    /// The computer starts a watch party for video `key`. When the computer
+    /// plays that video now, the party starts from there and the player
+    /// keeps in step with it; otherwise it waits, paused at the start.
     pub(super) fn start_party(&mut self, key: &str) {
-        if let Some(server) = &self.lan_server
-            && server.home.start_party_here(key).is_none()
-        {
-            self.set_notice("Couldn't start a watch party for that.".to_owned(), None);
+        let Some(server) = &self.lan_server else {
+            return;
+        };
+        let item = server.home.item(key);
+        let here = item
+            .as_ref()
+            .filter(|i| self.plays_item(i))
+            .and(self.player.as_ref())
+            .map(|player| {
+                let state = player.state();
+                let state = state.borrow();
+                Play {
+                    position_secs: if state.position_known {
+                        state.position
+                    } else {
+                        0.0
+                    },
+                    paused: state.paused,
+                }
+            });
+        let play = here.unwrap_or(Play {
+            position_secs: 0.0,
+            paused: true,
+        });
+        match (server.home.start_party_here(key, play), item) {
+            (Some(id), Some(item)) => {
+                self.stop_party_here();
+                if here.is_some() {
+                    self.party_here = Some(PartyHere::new(id, item));
+                }
+            }
+            _ => self.set_notice("Couldn't start a watch party for that.".to_owned(), None),
         }
         self.refresh_home();
     }
@@ -145,7 +209,7 @@ impl Controller {
         if let Some(server) = &self.lan_server {
             server.home.steer_party(id, paused);
         }
-        self.refresh_home();
+        self.refresh_parties();
     }
 
     /// The computer ends a watch party for everyone.
@@ -153,7 +217,195 @@ impl Controller {
         if let Some(server) = &self.lan_server {
             server.home.end_party(id);
         }
+        if self.party_here.as_ref().is_some_and(|p| p.id == id) {
+            self.stop_party_here();
+        }
         self.refresh_home();
+    }
+
+    /// The computer joins watch party `id` to play it here, in step. The
+    /// app starts the video itself right after.
+    pub(super) fn watch_party_here(&mut self, id: &str) {
+        let joined = self.lan_server.as_ref().and_then(|server| {
+            let party = server.home.join_party_here(id)?;
+            server.home.item(&party.key)
+        });
+        let Some(item) = joined else {
+            self.set_notice("That watch party has ended.".to_owned(), None);
+            return;
+        };
+        self.stop_party_here();
+        self.party_here = Some(PartyHere::new(id.to_owned(), item));
+        self.refresh_home();
+    }
+
+    /// The computer's player stops keeping in step; it stays in the party.
+    pub(super) fn stop_party_here(&mut self) {
+        let Some(here) = self.party_here.take() else {
+            return;
+        };
+        if here.nudged
+            && let Some(player) = &self.player
+        {
+            let _ = player.set_speed(1.0);
+        }
+        self.refresh_parties();
+    }
+
+    /// Whether the computer's player plays `item` now.
+    fn plays_item(&self, item: &MediaItem) -> bool {
+        item.download.as_ref().map_or_else(
+            || {
+                self.playing_direct
+                    .as_ref()
+                    .is_some_and(|(title, key)| *title == item.title_id && *key == item.video_key)
+            },
+            |download| self.playing.as_ref() == Some(download),
+        )
+    }
+
+    /// Keeps the computer's player in step with its watch party: called
+    /// every second.
+    pub(super) fn follow_party(&mut self) {
+        let Some(here) = &self.party_here else {
+            return;
+        };
+        let party = self
+            .lan_server
+            .as_ref()
+            .and_then(|server| server.home.party(&here.id))
+            .filter(|p| p.members.contains_key(COMPUTER));
+        let Some(party) = party else {
+            self.stop_party_here();
+            self.set_notice("The watch party ended.".to_owned(), None);
+            return;
+        };
+        if !self.plays_item(&here.item) {
+            // Still starting, or the person here moved on to something else.
+            if here.followed.is_some() || here.since.elapsed() > START_GRACE {
+                self.stop_party_here();
+            }
+            return;
+        }
+        let (Some(server), Some(player), Some(here)) =
+            (&self.lan_server, &self.player, &mut self.party_here)
+        else {
+            return;
+        };
+        let (local, speed) = {
+            let state = player.state();
+            let state = state.borrow();
+            if !state.position_known {
+                return;
+            }
+            (
+                Local {
+                    position_secs: state.position,
+                    paused: state.paused,
+                    busy: state.paused_for_cache || state.seeking,
+                },
+                state.speed,
+            )
+        };
+        let now = party::now_ms();
+        let step = party::follow(&party, here.followed.as_ref(), local, now);
+        let mut version = party.version;
+        match step {
+            Step::Move {
+                paused,
+                seek_to,
+                speed: want,
+            } => {
+                if paused != local.paused {
+                    let _ = player.set_paused(paused);
+                }
+                if let Some(at) = seek_to {
+                    let _ = player.seek_to(at);
+                }
+                if (speed - want).abs() > 0.001 {
+                    let _ = player.set_speed(want);
+                    here.nudged = true;
+                }
+            }
+            Step::Tell(play) => {
+                if let Some(after) = server.home.tell_party(&here.id, play) {
+                    version = after;
+                }
+            }
+            Step::Wait => {}
+        }
+        here.followed = Followed::after(step, here.followed.as_ref(), local, version, now);
+        if matches!(step, Step::Tell(_)) {
+            self.refresh_parties();
+        }
+    }
+
+    /// Rebuilds just the watch parties the app shows: cheap, so it runs
+    /// every second while any party is on.
+    pub(super) fn refresh_parties(&mut self) {
+        if let Some(server) = &self.lan_server
+            && self.library.settings.home_sharing.enabled
+        {
+            self.home.parties = self.party_views(server);
+        }
+    }
+
+    /// The watch parties as the app shows them.
+    fn party_views(&self, server: &stream_server::LanServer) -> Vec<PartyView> {
+        let now = party::now_ms();
+        let following = self.party_here.as_ref().map(|p| p.id.as_str());
+        server
+            .home
+            .parties()
+            .into_iter()
+            .map(|p| {
+                let hosted_here = p.members.contains_key(COMPUTER);
+                let mut members: Vec<PartyMemberView> = p
+                    .members
+                    .iter()
+                    .filter(|(session, _)| *session != COMPUTER)
+                    .map(|(_, m)| PartyMemberView {
+                        name: m.name.clone(),
+                        device: m.device.clone(),
+                    })
+                    .collect();
+                members.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
+                let meta = self
+                    .library
+                    .title(&p.title_id)
+                    .and_then(|t| t.metadata.as_ref());
+                let item = server.home.item(&p.key);
+                let play_here = item.as_ref().map(|i| match &i.download {
+                    Some((show, file_id)) => PlayHere::Download {
+                        show: show.clone(),
+                        file_id: *file_id,
+                    },
+                    None => PlayHere::File {
+                        title: i.title_id.clone(),
+                        key: i.video_key.clone(),
+                    },
+                });
+                PartyView {
+                    position_secs: p.expected_secs(now),
+                    clock_ms: now,
+                    join_url: Some(server.party_url(&p.key, &p.id)),
+                    watching_here: following == Some(p.id.as_str()),
+                    host: p.host.clone(),
+                    together: p.together,
+                    id: p.id,
+                    label: p.label,
+                    members,
+                    paused: p.paused,
+                    hosted_here,
+                    play_here,
+                    image: meta
+                        .and_then(|m| m.backdrop_url.clone().or_else(|| m.poster_url.clone())),
+                    poster: meta
+                        .and_then(|m| m.poster_url.clone())
+                        .or_else(|| item.and_then(|i| i.poster)),
+                }
+            })
+            .collect()
     }
 
     /// Forgets every device allowed before.
@@ -227,6 +479,9 @@ impl Controller {
                 server.home.reap();
             }
             self.refresh_home();
+        } else if !self.home.parties.is_empty() {
+            // A party's play and pause show here within a second.
+            self.refresh_parties();
         }
     }
 
@@ -309,48 +564,34 @@ impl Controller {
                 view.knocks.iter().map(|k| k.id.as_str()).collect();
             self.knocks_notified
                 .retain(|id| waiting.contains(id.as_str()));
-            view.parties = server
-                .home
-                .parties()
-                .into_iter()
-                .map(|p| {
-                    let hosted_here = p.members.contains_key(crate::home::party::COMPUTER);
-                    let mut members: Vec<String> = p
-                        .members
-                        .iter()
-                        .filter(|(session, _)| *session != crate::home::party::COMPUTER)
-                        .map(|(_, m)| m.name.clone())
-                        .collect();
-                    members.sort();
-                    let image = self
-                        .library
-                        .title(&p.title_id)
-                        .and_then(|t| t.metadata.as_ref())
-                        .and_then(|m| m.backdrop_url.clone().or_else(|| m.poster_url.clone()));
-                    PartyView {
-                        position_secs: p.expected_secs(crate::home::party::now_ms()),
-                        join_url: Some(server.party_url(&p.key, &p.id)),
-                        id: p.id,
-                        label: p.label,
-                        members,
-                        paused: p.paused,
-                        hosted_here,
-                        image,
-                    }
-                })
-                .collect();
+            view.parties = self.party_views(server);
             let owner = directory.owner().map(|m| m.id.clone());
             view.party_picks = server
                 .home
                 .party_picks(owner.as_deref())
                 .into_iter()
                 .map(|i| PartyPickView {
+                    playing: false,
                     key: i.key,
                     title: i.title,
                     episode: i.episode,
                     poster: i.poster,
                 })
                 .collect();
+            // What plays here now comes first, in place of its title's pick.
+            if let Some(item) = self.playing_item(server) {
+                view.party_picks.retain(|p| p.title != item.title);
+                view.party_picks.insert(
+                    0,
+                    PartyPickView {
+                        playing: true,
+                        key: item.key,
+                        title: item.title,
+                        episode: item.episode,
+                        poster: item.poster,
+                    },
+                );
+            }
         }
         let now = now_secs();
         view.devices = server
@@ -388,6 +629,17 @@ impl Controller {
             })
             .collect();
         self.home = view;
+    }
+
+    /// The video playing on the computer, as devices know it.
+    fn playing_item(&self, server: &stream_server::LanServer) -> Option<MediaItem> {
+        if let Some(key) = self.playing_item_key() {
+            return server.home.item(&key);
+        }
+        let (title, video_key) = self.playing_direct.as_ref()?;
+        server.home.find_item(|i| {
+            i.download.is_none() && i.title_id == *title && i.video_key == *video_key
+        })
     }
 
     /// The key devices know the video playing on the computer by.
@@ -520,7 +772,12 @@ impl Controller {
         // The computer's own viewer moved to their phone: pause here, and
         // offer the phone's place when they come back.
         let mine = *profile == self.library.active_profile;
-        if mine && played.download.is_some() && played.download == self.playing {
+        // In a watch party the computer plays along on purpose.
+        if mine
+            && self.party_here.is_none()
+            && played.download.is_some()
+            && played.download == self.playing
+        {
             self.cast.position_secs = played.position_secs;
             self.cast.phone_video.clone_from(&played.download);
             if !played.paused
