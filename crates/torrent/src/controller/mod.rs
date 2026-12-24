@@ -232,6 +232,16 @@ pub async fn run(
     {
         crate::notify::prepare();
     }
+    // Home shows the saved library while the engine reloads its torrents,
+    // which takes seconds on a slow drive. `ready` stays false until then.
+    snapshot.send_modify(|s| {
+        let s = std::sync::Arc::make_mut(s);
+        s.titles = view::visible_titles(
+            view::library_title_views(&library, |_| 0),
+            library.is_kids_profile(),
+        );
+        s.settings = std::sync::Arc::new(library.settings.clone());
+    });
     let deleted = deleted_files(&library);
     let bind_device = library
         .settings

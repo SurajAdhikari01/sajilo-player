@@ -60,6 +60,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | E5 | Whisper subtitles + translation | 0.8 | done (see agent log) |
 | E6 | Language-learner mode, badges, external player, extras | 0.8 | todo |
 | F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.9 | todo |
+| F7 | Android app (phones, then Android TV) | 0.9 | todo (owner asked, 2026-12-24) |
 | G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
 | G3–G4 | Clips, 10-foot mode | 0.10 | todo |
@@ -237,12 +238,28 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
 - Timing (plan item 6): the stats overlay shows "First frame N ms after Play"
   (`Launch::waited`), and the log says `cold start: home ready` once
   (`stats::mark_process_start` in `main`).
+- Fast start (plan item 6): `controller::run` sends the saved library's
+  titles and settings (`view::library_title_views`, no engine) before
+  `Engine::start_with_vpn`; `snap.ready` still waits for the engine. Release
+  build on the USB drive, 13 torrents: home ready 3791 ms before, 304 ms
+  after; first frame 297–425 ms (fonts); RSS 147–214 MB (target 500 MB).
+  For 0.8: open the window before mpv, skip re-checking finished torrents,
+  warm the first frame and first page visits (2026-12-24).
 - `sajilo.local` is announced IPv4 only (`discovery::Announcer::start`
   disables IPv6 in mDNS), because the LAN server binds IPv4 only. Announcing
   the IPv6 addresses made browsers hang on them (2026-12-24).
+- ffmpeg bundled, LGPL only (owner chose LGPL, 2026-12-24). macOS:
+  `scripts/build-ffmpeg-macos.sh` builds 8.1.4 from the pinned tarball
+  (static, system libraries only, fails on GPL or Homebrew links) into
+  `Contents/MacOS/`. Windows: BtbN's `win64-lgpl-shared-8.1` zip, checked
+  against its `checksums.sha256`, into `{app}\ffmpeg\` (DLLs kept apart
+  from mpv's); `tools::find` looks there. No x264 in LGPL, so
+  `media::Encoder::pick` picks VideoToolbox, then x264, then `h264_mf`
+  (Media Foundation, untested on a real Windows machine). The release
+  workflow change has not run in CI yet: check the next tag's build.
 - Plan check (2026-12-24), against `docs/v0.7-plan.md`. Done: 1, 2, 3, 5,
   8, 8b, 9, 10, and 6's measuring (see above). Items 4, 7 and 9b move to
-  0.8. Left: bundle ffmpeg and the bug bash. 0.7.0 was already tagged on
+  0.8. ffmpeg is now bundled (below). Left: the bug bash. 0.7.0 was already tagged on
   2026-12-17, so these go in 0.7.x unless the owner moves them.
 
 ## 5a. Earlier state (2026-12-13)
@@ -620,6 +637,29 @@ before coding**; items marked *(verify)* were not confirmed.
   - XMLTV from the M3U `url-tvg` header or a chosen URL.
   - A grid guide, plus now/next on channel cards.
 - **F6: Year in review and a stats page** ★, from B1's history.
+- **F7: Android app** ★ (owner asked for it in 0.9, 2026-12-24)
+  - Rust builds for Android (`aarch64-linux-android`, `x86_64-linux-android`)
+    with the NDK and `cargo-ndk`. `crates/torrent` (librqbit, tokio, axum,
+    planner, library) should mostly build as is; check each dependency
+    builds for Android first.
+  - Desktop-only parts need Android versions or a stub: keep-awake,
+    media controls, updater, single instance, folder paths (use the app's
+    own storage), notifications.
+  - Playback: libmpv builds for Android (as mpv-android does), so
+    `player.rs` stays; the video surface is an Android `SurfaceView`.
+  - UI, decide before starting:
+    - (a) egui on Android (eframe with `android-activity`): one codebase,
+      but the desktop layout needs touch-sized controls, a phone layout,
+      the on-screen keyboard and the back button.
+    - (b) **Recommended:** a Kotlin/Jetpack Compose UI over the Rust core
+      through UniFFI, keeping the same `Command`/`Snapshot` boundary. It
+      feels native, gets Picture-in-Picture, lock-screen controls and the
+      Android TV (Leanback) layout for free, and is more work.
+  - Ship as a signed APK (GitHub releases, maybe F-Droid); Play Store rules
+    on torrent apps are strict, so don't count on it.
+  - Battery and data: download only on Wi-Fi by default, stop seeding when
+    the app is in the background, and use a foreground service while a
+    video plays or downloads.
 
 ### 0.10: Everywhere you are (G1–G4)
 

@@ -116,10 +116,13 @@ impl SajiloApp {
             snap.settings.light_theme,
             snap.settings.reduce_motion,
         );
-        if snap.ready {
+        // The saved library arrives before the engine has started, and with
+        // it the real settings: Home is usable from then on.
+        let loaded = snap.ready || !snap.titles.is_empty();
+        if loaded {
             super::stats::note_ready();
         }
-        if snap.ready && self.look != Some(look) {
+        if loaded && self.look != Some(look) {
             self.look = Some(look);
             theme::apply(&ctx, look.1, look.2);
             theme::set_reduce_motion(&ctx, look.3);

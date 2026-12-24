@@ -17,6 +17,11 @@ env:
   SAJILO_TMDB_KEY: ${{ secrets.TMDB_API_KEY }}
   # Windows libmpv (shinchiro's builds); bump together with its checksum-free URL.
   MPV_WINDOWS_DEV: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+  # LGPL ffmpeg and ffprobe for Windows (BtbN's shared builds, newest 8.1.x),
+  # checked against the checksums published with them. macOS builds its own
+  # from source: scripts/build-ffmpeg-macos.sh.
+  FFMPEG_WINDOWS_RELEASE: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+  FFMPEG_WINDOWS_ZIP: ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip
   # Code signing is off until the certificates exist. To turn it on, set these
   # to 'true' and add the secrets each signing step names.
   MACOS_SIGNING: 'false'
@@ -34,6 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
       - run: brew install mpv dylibbundler
       - run: cargo build --release --locked -p sajilo
+      - name: Build LGPL ffmpeg
+        run: scripts/build-ffmpeg-macos.sh "$RUNNER_TEMP/ffmpeg"
       - name: Package Sajilo.app with mpv bundled
         run: |
           app=dist/Sajilo.app/Contents
@@ -72,6 +79,9 @@ jobs:
                 done
               done
           done
+          # ffmpeg and ffprobe sit next to the app, where `tools::find` looks first.
+          cp "$RUNNER_TEMP/ffmpeg/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffprobe" "$app/MacOS/"
+          codesign --force --sign - "$app/MacOS/ffmpeg" "$app/MacOS/ffprobe"
           # `--deep` doesn't reach Contents/libs: sign each library after editing it.
           for f in "$app"/libs/*.dylib; do codesign --force --sign - "$f"; done
           for f in "$app/MacOS/sajilo" "$app"/libs/*.dylib; do
@@ -81,7 +91,8 @@ jobs:
           done
           # Licenses for Sajilo and the bundled GPL/LGPL libraries.
           lic="$app/Resources/licenses"
-          mkdir -p "$lic/mpv" "$lic/ffmpeg"
+          mkdir -p "$lic/mpv" "$lic/ffmpeg" "$lic/ffmpeg-tools"
+          cp "$RUNNER_TEMP/ffmpeg"/{LICENSE.md,COPYING.LGPLv2.1} "$lic/ffmpeg-tools/"
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md "$lic/"
           cp "$(brew --prefix mpv)"/{LICENSE,COPYING,Copyright}* "$lic/mpv/" 2>/dev/null || true
           cp "$(brew --prefix ffmpeg)"/{LICENSE,COPYING}* "$lic/ffmpeg/" 2>/dev/null || true
@@ -107,6 +118,9 @@ jobs:
           security list-keychains -d user -s "$keychain"
           find dist/Sajilo.app/Contents/libs -name '*.dylib' -exec \
             codesign --force --timestamp --options runtime --sign "$IDENTITY" {} \;
+          for tool in ffmpeg ffprobe; do
+            codesign --force --timestamp --options runtime --sign "$IDENTITY" "dist/Sajilo.app/Contents/MacOS/$tool"
+          done
           codesign --force --timestamp --options runtime --sign "$IDENTITY" dist/Sajilo.app
           codesign --verify --strict --verbose=2 dist/Sajilo.app
       - name: Notarize
@@ -150,6 +164,27 @@ jobs:
           New-Item -ItemType Directory -Force -Path mpv | Out-Null
           Invoke-WebRequest -Uri $env:MPV_WINDOWS_DEV -OutFile mpv.7z
           7z x -ompv mpv.7z
+      - name: Fetch LGPL ffmpeg for Windows
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "$env:FFMPEG_WINDOWS_RELEASE/$env:FFMPEG_WINDOWS_ZIP" -OutFile ffmpeg.zip
+          Invoke-WebRequest -Uri "$env:FFMPEG_WINDOWS_RELEASE/checksums.sha256" -OutFile ffmpeg.sha256
+          $line = Get-Content ffmpeg.sha256 | Where-Object { $_ -match ([regex]::Escape($env:FFMPEG_WINDOWS_ZIP) + '$') }
+          if (-not $line) { throw "no checksum listed for $env:FFMPEG_WINDOWS_ZIP" }
+          $want = ($line -split '\s+')[0].ToLower()
+          $got = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "ffmpeg.zip checksum $got, expected $want" }
+          7z x -offmpeg ffmpeg.zip
+          $bin = Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $bin) { throw "ffmpeg.exe not in $env:FFMPEG_WINDOWS_ZIP" }
+          # The shared build: ffmpeg.exe and ffprobe.exe share their DLLs, half
+          # the size of two static programs. They get their own folder so the
+          # DLLs never meet mpv's.
+          New-Item -ItemType Directory -Force -Path ffmpeg-bin | Out-Null
+          Copy-Item $bin.FullName, (Join-Path $bin.DirectoryName ffprobe.exe) ffmpeg-bin\
+          Copy-Item (Join-Path $bin.DirectoryName *.dll) ffmpeg-bin\
+          Copy-Item (Join-Path (Split-Path $bin.DirectoryName) LICENSE.txt) ffmpeg-bin\
+          if (& ffmpeg-bin\ffmpeg.exe -hide_banner -buildconf | Select-String -- '--enable-gpl') { throw "this ffmpeg has GPL parts" }
       - name: Build release binary
         shell: pwsh
         env:
@@ -168,6 +203,8 @@ jobs:
           if (Test-Path mpv\mpv-2.dll) { Copy-Item mpv\mpv-2.dll dist\windows\ }
           Get-ChildItem mpv -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|Copyright)' } |
             ForEach-Object { Copy-Item $_.FullName "dist\windows\mpv-$($_.Name)" }
+          New-Item -ItemType Directory -Force -Path dist\windows\ffmpeg | Out-Null
+          Copy-Item ffmpeg-bin\* dist\windows\ffmpeg\
           if ($env:WINDOWS_SIGNING -eq 'true') { & "$env:GITHUB_WORKSPACE\installer\sign.ps1" dist\windows\sajilo.exe }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y }
@@ -231,9 +268,9 @@ jobs:
           - **Windows (x64):** `Sajilo-Setup-*.exe` — per-user installer (no admin required), creates Start Menu shortcut and supports automatic in-app updates. SmartScreen may warn because the installer is unsigned: choose **More info → Run anyway**. No prompt at all: `irm https://raw.githubusercontent.com/SurajAdhikari01/sajilo-player/main/scripts/install.ps1 | iex` in PowerShell.
           - **Linux (x64):** `Sajilo-*-linux-x64.tar.gz` — needs libmpv (`sudo apt install libmpv2` or your distro's mpv package).
 
-          Seek-bar thumbnails need `ffmpeg` on your PATH.
+          On Linux, seek-bar thumbnails and phone playback need `ffmpeg` (`sudo apt install ffmpeg`).
 
-          The macOS and Windows packages bundle mpv (GPL); see `THIRD_PARTY_NOTICES.md` for licenses and sources. Sajilo includes no indexers or add-ons: only play content you have the right to.
+          The macOS and Windows packages bundle mpv (GPL) and an LGPL ffmpeg; see `THIRD_PARTY_NOTICES.md` for licenses and sources. Sajilo includes no indexers or add-ons: only play content you have the right to.
           EOF
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \

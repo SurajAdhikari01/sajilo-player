@@ -68,6 +68,8 @@ Done: 0.2 streaming core, 0.3 finished player.
   everywhere, under 1 s cold start; published benchmarks.
 - Live TV guide (EPG/XMLTV).
 - ★ **Year in review** and a stats page.
+- ★ **Android app** (phones first, then Android TV): the same Rust core,
+  libmpv for playback, sideloaded APK.
 
 ## 0.10: Everywhere you are
 - ★ **Continue on phone** (handoff to the LAN web player) and phone as a remote.

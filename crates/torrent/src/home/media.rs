@@ -275,8 +275,72 @@ pub fn video_plan(probe: &Probe, caps: Caps) -> VideoPlan {
 pub enum Encoder {
     /// The Mac's hardware encoder: fast and cool.
     VideoToolbox,
-    /// The software encoder, everywhere else.
+    /// Windows' own encoder (Media Foundation), in the LGPL ffmpeg Sajilo
+    /// ships there, which has no x264.
+    MediaFoundation,
+    /// The software encoder, in an ffmpeg the viewer installed.
     X264,
+}
+
+impl Encoder {
+    /// The best encoder in `ffmpeg -encoders` output: hardware first, then
+    /// x264, then Windows' own. x264 when the list says nothing useful.
+    #[must_use]
+    pub fn pick(encoders: &str, macos: bool) -> Self {
+        let has = |name: &str| encoders.split_whitespace().any(|word| word == name);
+        if macos && has("h264_videotoolbox") {
+            Self::VideoToolbox
+        } else if has("libx264") {
+            Self::X264
+        } else if has("h264_mf") {
+            Self::MediaFoundation
+        } else {
+            Self::X264
+        }
+    }
+}
+
+/// The `-c:v …` arguments for `encoder`; `saver` asks for a smaller stream.
+fn encoder_args(encoder: Encoder, saver: bool) -> Vec<String> {
+    match encoder {
+        Encoder::VideoToolbox => strings(&[
+            "-c:v",
+            "h264_videotoolbox",
+            "-realtime",
+            "1",
+            "-allow_sw",
+            "1",
+            "-profile:v",
+            "high",
+            "-b:v",
+            if saver { "2500k" } else { "6M" },
+        ])
+        .collect(),
+        Encoder::MediaFoundation => strings(&[
+            "-c:v",
+            "h264_mf",
+            "-rate_control",
+            "u_vbr",
+            "-b:v",
+            if saver { "2500k" } else { "6M" },
+        ])
+        .collect(),
+        Encoder::X264 => strings(&[
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-profile:v",
+            "high",
+            "-crf",
+            if saver { "26" } else { "22" },
+            "-maxrate",
+            if saver { "2500k" } else { "8M" },
+            "-bufsize",
+            if saver { "5M" } else { "16M" },
+        ])
+        .collect(),
+    }
 }
 
 /// Length of each HLS piece, in seconds.
@@ -337,34 +401,7 @@ pub fn ffmpeg_args(job: &Job<'_>, start_secs: f64, out_dir: &Path) -> Vec<String
                 "-vf".to_owned(),
                 format!("scale=-2:'min(ih,{max_height})',format=yuv420p"),
             ]);
-            match job.encoder {
-                Encoder::VideoToolbox => args.extend(strings(&[
-                    "-c:v",
-                    "h264_videotoolbox",
-                    "-realtime",
-                    "1",
-                    "-allow_sw",
-                    "1",
-                    "-profile:v",
-                    "high",
-                    "-b:v",
-                    if saver { "2500k" } else { "6M" },
-                ])),
-                Encoder::X264 => args.extend(strings(&[
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-profile:v",
-                    "high",
-                    "-crf",
-                    if saver { "26" } else { "22" },
-                    "-maxrate",
-                    if saver { "2500k" } else { "8M" },
-                    "-bufsize",
-                    if saver { "5M" } else { "16M" },
-                ])),
-            }
+            args.extend(encoder_args(job.encoder, saver));
             args.extend([
                 "-force_key_frames".to_owned(),
                 format!("expr:gte(t,n_forced*{SEGMENT_SECS})"),
@@ -656,6 +693,28 @@ mod tests {
         assert!(joined.contains("-an"));
         assert!(!joined.contains("-c:a"));
         assert!(joined.contains("expr:gte(t,n_forced*4)"));
+    }
+
+    #[test]
+    fn the_encoder_is_hardware_then_x264_then_windows_own() {
+        let mac = " V....D h264_videotoolbox    VideoToolbox H.264 Encoder\n V....D libx264 x264";
+        assert_eq!(Encoder::pick(mac, true), Encoder::VideoToolbox);
+        assert_eq!(Encoder::pick(mac, false), Encoder::X264);
+        let lgpl_windows = " V....D h264_mf              H264 via MediaFoundation";
+        assert_eq!(Encoder::pick(lgpl_windows, false), Encoder::MediaFoundation);
+        let both = " V....D libx264 x264\n V....D h264_mf MF";
+        assert_eq!(Encoder::pick(both, false), Encoder::X264);
+        assert_eq!(Encoder::pick("", false), Encoder::X264);
+        let job = Job {
+            input: "/v.mkv",
+            plan: VideoPlan::Encode { max_height: 1080 },
+            encoder: Encoder::MediaFoundation,
+            audio: None,
+            subtitles: &[],
+        };
+        let joined = ffmpeg_args(&job, 0.0, Path::new("/tmp/j")).join(" ");
+        assert!(joined.contains("-c:v h264_mf"));
+        assert!(joined.contains("-b:v 6M"));
     }
 
     #[test]

@@ -24,12 +24,14 @@ pub fn find(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Where to look for `file`, in order: the app's folder (and a macOS
-/// bundle's `Resources`), the usual install folders, then `PATH`.
+/// Where to look for `file`, in order: the app's folder, its `ffmpeg`
+/// folder (Windows keeps the bundled ffmpeg and its DLLs there), a macOS
+/// bundle's `Resources`, the usual install folders, then `PATH`.
 fn candidates(own_dir: Option<PathBuf>, path_dirs: &[PathBuf], file: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dir) = own_dir {
         out.push(dir.join(file));
+        out.push(dir.join("ffmpeg").join(file));
         if let Some(contents) = dir.parent() {
             out.push(contents.join("Resources").join(file));
         }
@@ -68,6 +70,12 @@ mod tests {
         );
         assert_eq!(
             found.get(1),
+            Some(&PathBuf::from(
+                "/Applications/Sajilo.app/Contents/MacOS/ffmpeg/ffmpeg"
+            ))
+        );
+        assert_eq!(
+            found.get(2),
             Some(&PathBuf::from(
                 "/Applications/Sajilo.app/Contents/Resources/ffmpeg"
             ))

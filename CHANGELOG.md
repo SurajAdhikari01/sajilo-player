@@ -17,6 +17,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Play to its first frame, and how long each UI frame takes.
 
 ### Changed
+- **Faster start**: Home shows your library in about a third of a second,
+  instead of waiting seconds for the downloads to reload.
+- **ffmpeg comes with Sajilo** on macOS and Windows, so phone playback, seek
+  previews and subtitle timing work without installing anything. It is an
+  LGPL build; on Windows, converting for phones uses Windows' own H.264
+  encoder when x264 isn't there.
 - **The Watch together page** now looks like the rest of Sajilo: a big
   heading, a card with the party's picture, who joined and a large code to
   scan, cards to pick what to watch (what's playing here first), and the

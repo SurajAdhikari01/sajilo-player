@@ -1702,105 +1702,7 @@ impl Controller {
 
     /// Library titles for Home and the Library page.
     pub(super) fn title_views(&self) -> Vec<TitleView> {
-        self.library
-            .titles
-            .iter()
-            .map(|title| {
-                let downloads: Vec<&Download> = self.library.downloads_of(&title.id).collect();
-                let order = titles::watch_order(title, downloads.iter().copied());
-                let meta = title.metadata.clone().unwrap_or_default();
-                let up_next = titles::up_next(title, &order).map(|next| {
-                    let key = next.key().to_owned();
-                    let progress = title.progress.get(&key).cloned().unwrap_or_default();
-                    let episode = crate::library::parse_episode_key(&key)
-                        .and_then(|(s, e)| meta.episode(s, e));
-                    VideoRef {
-                        label: if title.kind == crate::library::TitleKind::Movie {
-                            String::new()
-                        } else {
-                            episode_label(&key)
-                        },
-                        name: episode
-                            .map(|e| e.name.clone())
-                            .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
-                        still_url: episode.and_then(|e| e.still_url.clone()),
-                        position_secs: progress.position_secs,
-                        duration_secs: progress.duration_secs,
-                        resume: matches!(next, titles::UpNext::Resume(_)),
-                        key,
-                    }
-                });
-                TitleView {
-                    id: title.id.clone(),
-                    kind: title.kind,
-                    name: if meta.title.is_empty() {
-                        title.name.clone()
-                    } else {
-                        meta.title.clone()
-                    },
-                    year: meta.year,
-                    overview: meta.overview.clone(),
-                    poster_url: meta.poster_url.clone(),
-                    backdrop_url: meta.backdrop_url,
-                    added_at: title.added_at,
-                    last_watched_at: title.last_watched_at,
-                    keep_downloaded: title.keep_downloaded,
-                    offline_until: title.offline_until,
-                    watchlist: title.watchlist,
-                    favorite: title.favorite,
-                    follow: title.follow,
-                    rating: meta
-                        .rating
-                        .and_then(|r| crate::addon::rating_tenths(&r.to_string())),
-                    download: downloads
-                        .iter()
-                        .max_by_key(|d| d.added_at)
-                        .map(|d| d.id.clone()),
-                    downloads: downloads.len(),
-                    bytes_on_disk: downloads
-                        .iter()
-                        .map(|d| self.bytes_on_disk(&d.id))
-                        .sum::<u64>()
-                        + self
-                            .library
-                            .files
-                            .iter()
-                            .filter(|f| f.title_id == title.id)
-                            .map(|f| f.size)
-                            .sum::<u64>(),
-                    up_next,
-                    watched: titles::watched_count(title, &order),
-                    total: order.len(),
-                    hidden_from_continue: title.hidden_from_continue(),
-                    kids_ok: crate::metadata::kids_allowed(
-                        meta.certification.as_deref(),
-                        &meta.genres,
-                    ),
-                    file_keys: self
-                        .library
-                        .files
-                        .iter()
-                        .filter(|f| f.title_id == title.id)
-                        .map(|f| f.key.clone())
-                        .collect(),
-                    needs_match: title.needs_match,
-                    has_local_file: self.library.files.iter().any(|f| {
-                        f.title_id == title.id
-                            && matches!(f.location(), crate::library::Location::Path(_))
-                    }),
-                    has_server: self.library.files.iter().any(|f| {
-                        f.title_id == title.id
-                            && matches!(f.location(), crate::library::Location::Url(_))
-                    }),
-                    is_anime: crate::anime::is_anime(
-                        &title.id,
-                        meta.original_language.as_deref(),
-                        &meta.genres,
-                    ),
-                    anime_audio: title.anime_audio,
-                }
-            })
-            .collect()
+        library_title_views(&self.library, |id| self.bytes_on_disk(id))
     }
 
     /// The active household profile and all of them, as the UI shows them.
@@ -2138,6 +2040,105 @@ pub fn visible_titles(mut titles: Vec<TitleView>, kids_profile: bool) -> Vec<Tit
     titles
 }
 
+/// Library titles for Home and the Library page, from the saved library
+/// alone; `bytes_on_disk` adds what the engine has downloaded so far.
+pub fn library_title_views(
+    library: &crate::library::Library,
+    bytes_on_disk: impl Fn(&str) -> u64,
+) -> Vec<TitleView> {
+    library
+        .titles
+        .iter()
+        .map(|title| {
+            let downloads: Vec<&Download> = library.downloads_of(&title.id).collect();
+            let order = titles::watch_order(title, downloads.iter().copied());
+            let meta = title.metadata.clone().unwrap_or_default();
+            let up_next = titles::up_next(title, &order).map(|next| {
+                let key = next.key().to_owned();
+                let progress = title.progress.get(&key).cloned().unwrap_or_default();
+                let episode =
+                    crate::library::parse_episode_key(&key).and_then(|(s, e)| meta.episode(s, e));
+                VideoRef {
+                    label: if title.kind == crate::library::TitleKind::Movie {
+                        String::new()
+                    } else {
+                        episode_label(&key)
+                    },
+                    name: episode
+                        .map(|e| e.name.clone())
+                        .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
+                    still_url: episode.and_then(|e| e.still_url.clone()),
+                    position_secs: progress.position_secs,
+                    duration_secs: progress.duration_secs,
+                    resume: matches!(next, titles::UpNext::Resume(_)),
+                    key,
+                }
+            });
+            TitleView {
+                id: title.id.clone(),
+                kind: title.kind,
+                name: if meta.title.is_empty() {
+                    title.name.clone()
+                } else {
+                    meta.title.clone()
+                },
+                year: meta.year,
+                overview: meta.overview.clone(),
+                poster_url: meta.poster_url.clone(),
+                backdrop_url: meta.backdrop_url,
+                added_at: title.added_at,
+                last_watched_at: title.last_watched_at,
+                keep_downloaded: title.keep_downloaded,
+                offline_until: title.offline_until,
+                watchlist: title.watchlist,
+                favorite: title.favorite,
+                follow: title.follow,
+                rating: meta
+                    .rating
+                    .and_then(|r| crate::addon::rating_tenths(&r.to_string())),
+                download: downloads
+                    .iter()
+                    .max_by_key(|d| d.added_at)
+                    .map(|d| d.id.clone()),
+                downloads: downloads.len(),
+                bytes_on_disk: downloads.iter().map(|d| bytes_on_disk(&d.id)).sum::<u64>()
+                    + library
+                        .files
+                        .iter()
+                        .filter(|f| f.title_id == title.id)
+                        .map(|f| f.size)
+                        .sum::<u64>(),
+                up_next,
+                watched: titles::watched_count(title, &order),
+                total: order.len(),
+                hidden_from_continue: title.hidden_from_continue(),
+                kids_ok: crate::metadata::kids_allowed(meta.certification.as_deref(), &meta.genres),
+                file_keys: library
+                    .files
+                    .iter()
+                    .filter(|f| f.title_id == title.id)
+                    .map(|f| f.key.clone())
+                    .collect(),
+                needs_match: title.needs_match,
+                has_local_file: library.files.iter().any(|f| {
+                    f.title_id == title.id
+                        && matches!(f.location(), crate::library::Location::Path(_))
+                }),
+                has_server: library.files.iter().any(|f| {
+                    f.title_id == title.id
+                        && matches!(f.location(), crate::library::Location::Url(_))
+                }),
+                is_anime: crate::anime::is_anime(
+                    &title.id,
+                    meta.original_language.as_deref(),
+                    &meta.genres,
+                ),
+                anime_audio: title.anime_audio,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod visible_titles_tests {
     use super::{TitleView, visible_titles};
@@ -2156,6 +2157,19 @@ mod visible_titles_tests {
         let ids = |v: Vec<TitleView>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
         assert_eq!(ids(visible_titles(all.clone(), true)), ["a", "c"]);
         assert_eq!(ids(visible_titles(all, false)), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn the_saved_library_lists_its_titles_before_the_engine_starts() {
+        let mut library = crate::library::Library::default();
+        library.add_title(crate::library::Title {
+            id: "tt0903747".to_owned(),
+            ..crate::library::Title::default()
+        });
+        let views = super::library_title_views(&library, |_| 0);
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].id, "tt0903747");
+        assert_eq!(views[0].bytes_on_disk, 0);
     }
 }
 
