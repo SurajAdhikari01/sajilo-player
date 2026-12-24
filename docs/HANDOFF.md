@@ -212,8 +212,26 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
   (`ui/together.rs`), LAN ports 80 → 28483 → any, HEVC fallback on phones,
   snapshot shared as `Arc<Snapshot>` (Kids filter in `visible_titles`),
   release-only warnings checked in CI.
-- Left for 0.7: plan items 2 (frame budget) and 6 (speed targets), bundle
-  ffmpeg, bug bash, release. Items 4, 7 and 9b move to 0.8.
+- Watch together finished (2026-12-24): the computer can watch along in
+  step (`party::follow` and `Followed::after`, pure and tested; the
+  controller's `follow_party` runs them every second against mpv), the page
+  was redone in the shared page style, and a phone joining a paused party
+  no longer starts it. Parties refresh every second while any is on
+  (`refresh_parties`).
+- Frame budget (plan item 2), part done 2026-12-24: grid pages skip
+  laying out rows far off screen (`theme::row_on_screen`, used by Library,
+  Search, Downloads, episode grids, Following and Watch together). Still to
+  do: the frame-time readout and measuring against the 8 ms target.
+- `sajilo.local` is announced IPv4 only (`discovery::Announcer::start`
+  disables IPv6 in mDNS), because the LAN server binds IPv4 only. Announcing
+  the IPv6 addresses made browsers hang on them (2026-12-24).
+- Plan check (2026-12-24), against `docs/v0.7-plan.md`. Done: 1, 8, 8b, 9,
+  10. Part done: 2 (culling only). Not started: 3 (mod.rs 5,416 lines,
+  settings.rs 4,635, player_view.rs 4,398; no size ratchet yet), 5 (poster
+  fade-in, page transitions), 6 (cold start, time to first frame in the
+  stats overlay). Items 4, 7 and 9b move to 0.8. Also left: bundle ffmpeg
+  and the bug bash. 0.7.0 was already tagged on 2026-12-17, so these go in
+  0.7.x unless the owner moves them.
 
 ## 5a. Earlier state (2026-12-13)
 

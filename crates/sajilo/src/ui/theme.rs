@@ -972,6 +972,20 @@ pub fn control_style(ui: &mut egui::Ui) {
     }
 }
 
+/// Reserves the next grid row, `height` tall and as wide as `ui`, and says
+/// whether it's near the screen. A row far off screen keeps its place, so
+/// the scroll bar and position stay right, but nothing in it is laid out or
+/// painted: long pages cost only what shows.
+pub fn row_on_screen(ui: &mut Ui, height: f32) -> bool {
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    // A row's worth of slack, so a row scrolling in is ready.
+    if ui.is_rect_visible(rect.expand2(vec2(0.0, height))) {
+        return true;
+    }
+    ui.allocate_space(rect.size());
+    false
+}
+
 /// A page header: the heading on the left and the controls in one row on the
 /// right, centred on the heading. Narrower than `wide_from`, the controls wrap
 /// under the heading.
@@ -1299,15 +1313,45 @@ mod tests {
     const RAW_COLOURS_ALLOWED: usize = 14;
     const RAW_RADII_ALLOWED: usize = 47;
 
+    /// Every `.rs` file under `src/ui`, in subfolders too.
+    fn ui_files() -> std::io::Result<Vec<std::path::PathBuf>> {
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui")];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// The longest a UI file may be (plan 0.7 item 3). Lower it as files
+    /// shrink, never raise it: split a file that grows past it.
+    const LONGEST_UI_FILE: usize = 1500;
+
+    #[test]
+    fn ui_files_stay_short() -> std::io::Result<()> {
+        for path in ui_files()? {
+            let lines = std::fs::read_to_string(&path)?.lines().count();
+            assert!(
+                lines <= LONGEST_UI_FILE,
+                "{} has {lines} lines (most allowed {LONGEST_UI_FILE}): split it",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn ui_files_take_colours_and_radii_from_theme() -> std::io::Result<()> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
         let (mut colours, mut radii) = (0, 0);
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|e| e != "rs")
-                || path.file_name().is_some_and(|n| n == "theme.rs")
-            {
+        for path in ui_files()? {
+            if path.file_name().is_some_and(|n| n == "theme.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&path)?;

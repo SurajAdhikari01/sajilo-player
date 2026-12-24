@@ -412,6 +412,10 @@ fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut
     #[expect(clippy::cast_precision_loss, reason = "a few columns")]
     let card_w = gap.mul_add(-((columns - 1) as f32), width) / columns as f32;
     for row in stored.chunks(columns) {
+        if !theme::row_on_screen(ui, STORED_CARD_H) {
+            ui.add_space(gap);
+            continue;
+        }
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spacing_mut().item_spacing.x = gap;

@@ -5,6 +5,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **The computer watches along.** On the Watch together page, **Watch on
+  this computer** plays the party's video here too and keeps it in step
+  with the phones: pause, play or skip here and everyone follows; small
+  drift closes by playing a touch faster or slower, big gaps by seeking.
+  Starting a party while a video plays here starts it from where you are.
+
+### Changed
+- **The Watch together page** now looks like the rest of Sajilo: a big
+  heading, a card with the party's picture, who joined and a large code to
+  scan, cards to pick what to watch (what's playing here first), and the
+  connected phones in a side panel. A playing party's clock runs live.
+
+- **Long pages scroll lighter.** Library, Search, Downloads, Following,
+  episode grids and Watch together no longer lay out cards far off screen
+  each frame, so big libraries cost only what shows.
+
+### Fixed
+- `http://sajilo.local` opens straight away. It used to announce this
+  computer's IPv6 addresses too, which the server doesn't serve, so phones
+  waited for those to time out and often gave up.
+- The address button on Watch together shows "Copied" when clicked.
+- A phone joining a paused watch party no longer starts it for everyone.
+- A paused party stays paused when a phone has to restart its video after
+  a skip.
+- Play and pause for everyone now also work for parties started on a phone.
+- A party started on the computer no longer depends on the page refreshing
+  to stay open.
+
 ## [0.7.0] - 2026-12-17
 
 > Note: On-the-fly video conversion for phones uses `ffmpeg` installed on the computer.

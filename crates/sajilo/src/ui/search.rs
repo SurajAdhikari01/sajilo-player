@@ -364,6 +364,10 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     let per_row = super::posters::per_row(width, gap);
 
     for row in cards.chunks(per_row) {
+        let row_h = super::posters::WIDTH.mul_add(1.5, super::posters::CAPTION);
+        if !theme::row_on_screen(ui, row_h) {
+            continue;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for card in row {
