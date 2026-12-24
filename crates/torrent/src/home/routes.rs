@@ -229,10 +229,11 @@ impl HomeShared {
             .collect()
     }
 
-    /// The computer starts a group watching `key`, paused so people can
-    /// join first. Returns its code.
-    pub fn start_party_here(&self, key: &str) -> Option<String> {
-        use super::party::{COMPUTER, Member, Play, Start};
+    /// The computer starts a group watching `key` from `play` (paused at
+    /// the start so people can join first, or where the computer's player
+    /// is). Returns its code.
+    pub fn start_party_here(&self, key: &str, play: super::party::Play) -> Option<String> {
+        use super::party::{COMPUTER, Member, Start};
         let item = self.item(key)?;
         let now = super::party::now_ms();
         let start = Start {
@@ -246,10 +247,7 @@ impl HomeShared {
             key: item.key.clone(),
             title_id: item.title_id.clone(),
             label: item.label(),
-            play: Play {
-                position_secs: 0.0,
-                paused: true,
-            },
+            play,
             together: true,
         };
         let id = self.parties.lock().ok()?.start(start, now);
@@ -257,22 +255,55 @@ impl HomeShared {
         id
     }
 
-    /// The computer plays or pauses group `id` for everyone.
+    /// The computer plays or pauses group `id` for everyone, where it is now.
     pub fn steer_party(&self, id: &str, paused: bool) {
-        use super::party::{COMPUTER, Play};
         let now = super::party::now_ms();
         if let Ok(mut parties) = self.parties.lock() {
             let Some(at) = parties.get(id).map(|p| p.expected_secs(now)) else {
                 return;
             };
-            let play = Play {
+            let play = super::party::Play {
                 position_secs: at,
                 paused,
             };
-            if parties.set(id, COMPUTER, play, now).is_none() {
-                // Not the computer's: it joins to steer.
-            }
+            let _ = parties.steer(id, play, now);
         }
+    }
+
+    /// The computer's own player paused, played or skipped in group `id`:
+    /// the same rules as a phone's. Returns the group's version after.
+    pub fn tell_party(&self, id: &str, play: super::party::Play) -> Option<u64> {
+        let now = super::party::now_ms();
+        let mut parties = self.parties.lock().ok()?;
+        parties
+            .set(id, super::party::COMPUTER, play, now)
+            .map(|p| p.version)
+    }
+
+    /// The computer joins group `id` to watch along. Returns the group.
+    pub fn join_party_here(&self, id: &str) -> Option<super::party::Party> {
+        use super::party::{COMPUTER, Member};
+        let now = super::party::now_ms();
+        let member = Member {
+            name: "This computer".to_owned(),
+            device: "Sajilo".to_owned(),
+            seen_ms: 0,
+            joined_ms: 0,
+        };
+        let party = self
+            .parties
+            .lock()
+            .ok()?
+            .join(id, COMPUTER, member, now)
+            .cloned();
+        self.devices_changed();
+        party
+    }
+
+    /// Group `id` as it is now.
+    #[must_use]
+    pub fn party(&self, id: &str) -> Option<super::party::Party> {
+        self.parties.lock().ok()?.get(id).cloned()
     }
 
     /// Ends group `id` for everyone.
@@ -289,9 +320,7 @@ impl HomeShared {
         self.parties
             .lock()
             .map(|mut p| {
-                let now = super::party::now_ms();
-                p.computer_seen(now);
-                p.prune(now);
+                p.prune(super::party::now_ms());
                 p.all().into_iter().cloned().collect()
             })
             .unwrap_or_default()
@@ -449,7 +478,17 @@ impl HomeShared {
         }
     }
 
-    fn item(&self, key: &str) -> Option<MediaItem> {
+    /// The first video that `wanted` picks.
+    pub fn find_item(&self, wanted: impl Fn(&MediaItem) -> bool) -> Option<MediaItem> {
+        self.catalog
+            .read()
+            .ok()
+            .and_then(|c| c.items.iter().find(|i| wanted(i)).cloned())
+    }
+
+    /// The video devices know by `key`.
+    #[must_use]
+    pub fn item(&self, key: &str) -> Option<MediaItem> {
         self.catalog
             .read()
             .ok()

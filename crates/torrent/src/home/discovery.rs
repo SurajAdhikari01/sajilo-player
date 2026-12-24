@@ -69,6 +69,10 @@ impl Announcer {
     /// Fails when mDNS can't start or the service can't be registered.
     pub fn start(name: &str, label: &str, port: u16) -> anyhow::Result<Self> {
         let daemon = mdns_sd::ServiceDaemon::new()?;
+        // The server listens on IPv4 only. Announcing this computer's IPv6
+        // addresses too makes phones try those first and hang until they
+        // time out, so `sajilo.local` seems not to work.
+        daemon.disable_interface(mdns_sd::IfKind::IPv6)?;
         let host = format!("{label}.local.");
         let txt = [("path", "/"), ("version", env!("CARGO_PKG_VERSION"))];
         for service in [HTTP_SERVICE, SAJILO_SERVICE] {

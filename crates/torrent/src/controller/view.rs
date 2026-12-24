@@ -502,6 +502,12 @@ pub enum Command {
     },
     /// The computer ends a watch party for everyone.
     EndParty(String),
+    /// The computer joins a watch party and plays it here too, in step.
+    /// Send it before the `Play` or `PlayFile` that starts the video.
+    WatchPartyHere(String),
+    /// The computer stops keeping its player in step with a watch party (it
+    /// stays in the party).
+    StopPartyHere,
     /// Allow, block or forget a device the computer knows.
     JudgeDevice {
         /// The device's id.
@@ -669,23 +675,84 @@ pub struct KnownDeviceView {
 
 /// A group watching together.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one party, shown as they are"
+)]
 pub struct PartyView {
     /// Its code.
     pub id: String,
-    /// What they watch.
+    /// What they watch ("Show · S01E02").
     pub label: String,
-    /// Who's in it.
-    pub members: Vec<String>,
+    /// Who leads it ("This computer", or a person's name).
+    pub host: String,
+    /// Everyone pauses, plays and skips together (else the host leads).
+    pub together: bool,
+    /// Who's in it, the computer left out.
+    pub members: Vec<PartyMemberView>,
     /// Paused.
     pub paused: bool,
-    /// Where the video is now, in seconds.
+    /// Where the video was at `clock_ms`, in seconds.
     pub position_secs: f64,
-    /// The computer started it, from the Watch together page.
+    /// When this was read (Unix ms), to run the clock on from.
+    pub clock_ms: u64,
+    /// The computer is in it (it started it here, or joined).
     pub hosted_here: bool,
+    /// The computer's player is keeping in step with it now.
+    pub watching_here: bool,
+    /// How the computer plays its video, to watch along.
+    pub play_here: Option<PlayHere>,
     /// The code to scan to join it.
     pub join_url: Option<String>,
-    /// Its picture.
+    /// Its picture (backdrop, else poster).
     pub image: Option<String>,
+    /// Its poster.
+    pub poster: Option<String>,
+}
+
+impl PartyView {
+    /// Where the video is at `now_ms`.
+    #[must_use]
+    pub fn position_at(&self, now_ms: u64) -> f64 {
+        if self.paused {
+            self.position_secs
+        } else {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "milliseconds since the last read are small"
+            )]
+            let gone = now_ms.saturating_sub(self.clock_ms) as f64 / 1000.0;
+            self.position_secs + gone
+        }
+    }
+}
+
+/// Someone in a watch party.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartyMemberView {
+    /// Their name.
+    pub name: String,
+    /// Their device ("iPhone").
+    pub device: String,
+}
+
+/// How the computer plays a video it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayHere {
+    /// A file of a download.
+    Download {
+        /// The download's id.
+        show: String,
+        /// The file.
+        file_id: usize,
+    },
+    /// One of the viewer's own files.
+    File {
+        /// The title id.
+        title: String,
+        /// The video key.
+        key: String,
+    },
 }
 
 /// Something the computer offers to watch together.
@@ -699,6 +766,8 @@ pub struct PartyPickView {
     pub episode: String,
     /// Its poster.
     pub poster: Option<String>,
+    /// Playing on the computer now: a party starts from where it is.
+    pub playing: bool,
 }
 
 impl HomeView {

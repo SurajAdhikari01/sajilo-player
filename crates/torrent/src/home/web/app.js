@@ -809,6 +809,7 @@ async function playerView(key) {
       P.partyInfo = joined;
       P.remotePaused = joined.paused;
       startAt = joined.expected_secs;
+      if (joined.paused) toast("You're in the watch party. It starts when someone presses play.");
     } catch (e) {
       if (e instanceof SignedOut) throw e;
       toast(e.message);
@@ -1069,6 +1070,9 @@ async function playerView(key) {
     const want = st.paused ? st.expected_secs : st.expected_secs + P.rtt / 2000;
     const drift = absolute() - want;
     const gap = Math.abs(drift);
+    // Restarts (a seek past what's converted) follow the group's play state,
+    // or a paused group would start playing again when the video comes back.
+    P.wantPlay = !st.paused;
     if (st.paused && !video.paused) video.pause();
     const converted = want - P.offset >= 0 && want - P.offset <= readyEnd() - 0.5;
     const canSeek = converted || Date.now() - P.lastRestart > 15000;
@@ -1461,7 +1465,8 @@ async function playerView(key) {
     state.loaded = 0;
   };
 
-  begin(startAt);
+  // Joining a paused party: wait paused with everyone, don't start it.
+  begin(startAt, !!P.party && P.remotePaused === true);
 }
 
 // ---------- keeping in touch ----------
