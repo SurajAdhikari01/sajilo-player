@@ -5,7 +5,8 @@
 use super::theme;
 use eframe::egui::{self, Color32, FontId, Rect, Ui, vec2};
 use libmpv2::Mpv;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// The frame budget: 120 frames a second.
 pub const FRAME_BUDGET_MS: f32 = 8.0;
@@ -196,6 +197,7 @@ pub fn lines(
     p: &Playback,
     transfer: Option<Transfer>,
     frames: Option<FrameSummary>,
+    first_frame: Option<Duration>,
 ) -> Vec<(&'static str, String)> {
     let mut rows = vec![
         (
@@ -253,6 +255,9 @@ pub fn lines(
     if let Some(f) = frames {
         rows.push(("UI frame", f.line()));
     }
+    if let Some(took) = first_frame {
+        rows.push(("First frame", format!("{} ms after Play", took.as_millis())));
+    }
     if let Some(t) = transfer {
         rows.push((
             "Torrent",
@@ -268,9 +273,53 @@ pub fn lines(
     rows
 }
 
+/// When the app process started, for the cold-start time.
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// Notes the moment the app started. Call first thing in `main`.
+pub fn mark_process_start() {
+    STARTED.get_or_init(Instant::now);
+}
+
+/// How long since `mark_process_start`, once.
+#[must_use]
+pub fn since_process_start() -> Option<Duration> {
+    STARTED.get().map(Instant::elapsed)
+}
+
+/// Logs once how long the app took from launch to a usable Home (target under 1 s).
+pub fn note_ready() {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Some(took) = since_process_start() {
+        tracing::info!(ms = took.as_millis(), "cold start: home ready");
+    }
+}
+
+fn first_frame_id() -> egui::Id {
+    egui::Id::NULL.with("stats-first-frame")
+}
+
+/// Notes how long the video being played took from Play to its first frame.
+pub fn record_first_frame(ctx: &egui::Context, took: Duration) {
+    tracing::info!(ms = took.as_millis(), "first video frame");
+    ctx.data_mut(|d| d.insert_temp(first_frame_id(), took));
+}
+
+fn first_frame(ctx: &egui::Context) -> Option<Duration> {
+    ctx.data(|d| d.get_temp(first_frame_id()))
+}
+
 /// Paints the overlay in the video's top-left corner.
 pub fn paint(ui: &Ui, rect: Rect, mpv: &Mpv, transfer: Option<Transfer>) {
-    let rows = lines(&Playback::read(mpv), transfer, frame_summary(ui.ctx()));
+    let rows = lines(
+        &Playback::read(mpv),
+        transfer,
+        frame_summary(ui.ctx()),
+        first_frame(ui.ctx()),
+    );
     let line_height = 16.0;
     #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
     let height = (rows.len() as f32).mul_add(line_height, 20.0);
@@ -330,6 +379,7 @@ mod tests {
                 p95: 5.0,
                 worst: 9.0,
             }),
+            Some(Duration::from_millis(840)),
         );
         let get = |label| {
             rows.iter()
@@ -345,7 +395,8 @@ mod tests {
         assert!(get("Torrent").contains("12 peers (4 seeds)"));
         assert!(get("Torrent").starts_with("↓ 8.4 Mbps"));
         assert_eq!(get("UI frame"), "3.1 ms · p95 5.0 · worst 9.0");
-        let plain = lines(&Playback::default(), None, None);
+        assert_eq!(get("First frame"), "840 ms after Play");
+        let plain = lines(&Playback::default(), None, None, None);
         assert!(plain.iter().all(|(l, _)| *l != "Torrent" && *l != "Speed"));
         assert!(
             plain

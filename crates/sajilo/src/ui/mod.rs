@@ -27,7 +27,7 @@ mod search;
 mod settings;
 mod settings_index;
 mod sleep;
-mod stats;
+pub mod stats;
 mod stream_picker;
 pub mod theme;
 mod title_page;
@@ -223,6 +223,9 @@ impl Motion {
 
     #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
     fn progress(&self, now: f64) -> f32 {
+        if theme::reduce_motion() {
+            return 1.0;
+        }
         ((now - self.start) / MOVE_SECS).clamp(0.0, 1.0) as f32
     }
 
@@ -266,7 +269,7 @@ impl Motion {
     /// The closed video's last spot and how far its fade-out is (0–1), while it lasts.
     #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
     fn closing(&self, now: f64) -> Option<(Rect, f32)> {
-        let (rect, at) = self.closed?;
+        let (rect, at) = self.closed.filter(|_| !theme::reduce_motion())?;
         let t = (now - at) / 0.25;
         (t < 1.0).then_some((rect, t.max(0.0) as f32))
     }
@@ -378,7 +381,7 @@ pub struct SajiloApp {
     /// `(title, video key)` once it has.
     resume_pending: Option<(String, String)>,
     /// The UI scale and density last applied.
-    look: Option<(f32, bool, bool)>,
+    look: Option<(f32, bool, bool, bool)>,
     /// The app icon, for the top bar.
     logo: Option<egui::TextureHandle>,
     /// The picture fit last given to mpv.

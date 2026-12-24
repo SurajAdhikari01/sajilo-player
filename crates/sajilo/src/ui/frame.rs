@@ -114,10 +114,15 @@ impl SajiloApp {
             snap.settings.ui_scale.clamp(0.75, 1.75),
             snap.settings.compact,
             snap.settings.light_theme,
+            snap.settings.reduce_motion,
         );
+        if snap.ready {
+            super::stats::note_ready();
+        }
         if snap.ready && self.look != Some(look) {
             self.look = Some(look);
             theme::apply(&ctx, look.1, look.2);
+            theme::set_reduce_motion(&ctx, look.3);
             ctx.set_zoom_factor(look.0);
         }
         if let Some(preview) = &mut self.preview {
@@ -192,8 +197,8 @@ impl SajiloApp {
                     .as_ref()
                     .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
             });
-        if started {
-            self.launching = None;
+        if started && let Some(l) = self.launching.take() {
+            super::stats::record_first_frame(&ctx, l.waited());
         }
 
         let playing = snap.now_playing.clone();
@@ -398,7 +403,7 @@ impl SajiloApp {
                     let startup_fade = ctx.animate_bool_with_time(
                         egui::Id::NULL.with("app-startup-fade"),
                         true,
-                        0.24,
+                        theme::motion_secs(0.24),
                     );
                     if startup_fade < 1.0 {
                         ui.multiply_opacity(ease(startup_fade));
@@ -407,9 +412,13 @@ impl SajiloApp {
                         self.shown_screen = (self.screen.clone(), Some(Instant::now()));
                     }
                     // Pages fade in when switched to; the player has its own launch fades.
-                    let page_in = self.shown_screen.1.map_or(1.0, |since| {
-                        (since.elapsed().as_secs_f32() / PAGE_FADE_SECS).min(1.0)
-                    });
+                    let page_in = self
+                        .shown_screen
+                        .1
+                        .filter(|_| !theme::reduce_motion())
+                        .map_or(1.0, |since| {
+                            (since.elapsed().as_secs_f32() / PAGE_FADE_SECS).min(1.0)
+                        });
                     if page_in < 1.0 && !player_page {
                         ui.multiply_opacity(ease(page_in));
                         ctx.request_repaint();

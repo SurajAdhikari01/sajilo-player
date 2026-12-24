@@ -50,7 +50,7 @@ pub fn show_from(
         .id_salt(id)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(target) = target {
-        let x = ctx.animate_value_with_time(glide, target, GLIDE);
+        let x = ctx.animate_value_with_time(glide, target, super::theme::motion_secs(GLIDE));
         area = area.horizontal_scroll_offset(x);
         if (x - target).abs() < 0.5 {
             ctx.data_mut(|d| d.remove::<f32>(id));

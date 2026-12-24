@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use torrent::controller::{EpisodeView, ShowView};
 
+mod paint;
+pub use paint::*;
+
 // Two palettes: Obsidian dark (#10131A canvas, #1D2027 cards) and a light one
 // (#F3F0F1 canvas, white cards); crimson #E5484D in both.
 static LIGHT: AtomicBool = AtomicBool::new(false);
@@ -15,6 +18,26 @@ static LIGHT: AtomicBool = AtomicBool::new(false);
 /// Switches every colour below between the dark and light palettes.
 pub fn set_light(light: bool) {
     LIGHT.store(light, Ordering::Relaxed);
+}
+
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Turns slides and fades off (Settings → Reduce motion), egui's own included.
+pub fn set_reduce_motion(ctx: &egui::Context, on: bool) {
+    REDUCE_MOTION.store(on, Ordering::Relaxed);
+    ctx.all_styles_mut(|style| style.animation_time = if on { 0.0 } else { 1.0 / 12.0 });
+}
+
+/// Whether the viewer asked for less motion.
+#[must_use]
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+/// `secs`, or no time at all when the viewer asked for less motion.
+#[must_use]
+pub fn motion_secs(secs: f32) -> f32 {
+    if reduce_motion() { 0.0 } else { secs }
 }
 
 /// Whether the light palette is in use.
@@ -265,146 +288,6 @@ pub fn apply(ctx: &egui::Context, compact: bool, light: bool) {
             ..egui::style::ScrollStyle::floating()
         };
     });
-}
-
-/// Two colours derived from the title, so every placeholder poster looks distinct
-/// but stays the same between runs.
-pub fn title_colors(title: &str) -> (Color32, Color32) {
-    let hash = title.bytes().fold(2_166_136_261_u32, |h, b| {
-        (h ^ u32::from(b)).wrapping_mul(16_777_619)
-    });
-    let hue = f32::from(u16::try_from(hash % 360).unwrap_or(0)) / 360.0;
-    let top = egui::ecolor::Hsva::new(hue, 0.55, 0.45, 1.0);
-    let bottom = egui::ecolor::Hsva::new((hue + 0.08) % 1.0, 0.7, 0.16, 1.0);
-    (top.into(), bottom.into())
-}
-
-/// Fills `rect` with a gradient from `top` to `bottom`.
-pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
-    gradient(ui, rect, [top, top, bottom, bottom]);
-}
-
-/// A top-to-bottom gradient with rounded corners: the placeholder under a
-/// rounded cover, so no square corner shows past the artwork's.
-pub fn rounded_gradient(ui: &Ui, rect: Rect, radius: u8, top: Color32, bottom: Color32) {
-    let r = f32::from(radius).min(rect.height() / 2.0);
-    if r <= 0.0 {
-        vertical_gradient(ui, rect, top, bottom);
-        return;
-    }
-    let corners_top = CornerRadius {
-        nw: radius,
-        ne: radius,
-        sw: 0,
-        se: 0,
-    };
-    let corners_bottom = CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: radius,
-        se: radius,
-    };
-    let painter = ui.painter();
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, pos2(rect.max.x, rect.top() + r)),
-        corners_top,
-        top,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(pos2(rect.min.x, rect.bottom() - r), rect.max),
-        corners_bottom,
-        bottom,
-    );
-    vertical_gradient(ui, rect.shrink2(egui::vec2(0.0, r)), top, bottom);
-}
-
-/// Fills `rect` with a gradient from `left` to `right`.
-pub fn horizontal_gradient(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
-    gradient(ui, rect, [left, right, right, left]);
-}
-
-/// Corner colours in order: top-left, top-right, bottom-right, bottom-left.
-fn gradient(ui: &Ui, rect: Rect, colors: [Color32; 4]) {
-    let mut mesh = Mesh::default();
-    for (pos, color) in [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-    ]
-    .into_iter()
-    .zip(colors)
-    {
-        mesh.colored_vertex(pos, color);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    ui.painter().add(mesh);
-}
-
-/// Paints an image so it covers `rect`, cropping the edges like CSS `object-fit: cover`.
-/// `aspect` is the image's width / height.
-pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8) {
-    // Off-screen posters in long grids and carousels cost nothing: no decode, no fetch.
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let target = rect.width() / rect.height().max(1.0);
-    let uv = if target > aspect {
-        let visible = aspect / target;
-        Rect::from_min_max(
-            pos2(0.0, (1.0 - visible) / 2.0),
-            pos2(1.0, f32::midpoint(1.0, visible)),
-        )
-    } else {
-        let visible = target / aspect;
-        Rect::from_min_max(
-            pos2((1.0 - visible) / 2.0, 0.0),
-            pos2(f32::midpoint(1.0, visible), 1.0),
-        )
-    };
-    // Nothing until the artwork is on disk; the placeholder underneath shows.
-    let Some(uri) = crate::artwork::uri(url) else {
-        return;
-    };
-    // No spinner while it decodes: egui sizes it to the image, so a full-screen
-    // backdrop showed a circle as big as the screen.
-    Image::new(uri)
-        .uv(uv)
-        .corner_radius(radius)
-        .show_loading_spinner(false)
-        .paint_at(ui, rect);
-}
-
-/// Whether the artwork at `url` is decoded and would draw this frame.
-pub fn cover_ready(ui: &Ui, url: &str, rect: Rect) -> bool {
-    let Some(uri) = crate::artwork::uri(url) else {
-        return false;
-    };
-    matches!(
-        Image::new(uri).load_for_size(ui.ctx(), rect.size()),
-        Ok(egui::load::TexturePoll::Ready { .. })
-    )
-}
-
-/// The artwork at `url` cropped into `rect`, or the title's colours until it
-/// has loaded. Never both: a placeholder left underneath bleeds through the
-/// image's anti-aliased rounded corners as a light rim.
-pub fn cover_or_colors(
-    ui: &Ui,
-    url: Option<&str>,
-    rect: Rect,
-    aspect: f32,
-    radius: u8,
-    (top, bottom): (Color32, Color32),
-) {
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    match url {
-        Some(url) if cover_ready(ui, url, rect) => paint_cover(ui, url, rect, aspect, radius),
-        _ => rounded_gradient(ui, rect, radius, top, bottom),
-    }
 }
 
 /// Draws wrapped text inside `width`, returning its height.
@@ -1285,6 +1168,15 @@ mod tests {
         pub static FORCE_LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     }
 
+    #[test]
+    fn posters_fade_in_from_nothing_to_full() {
+        use super::paint::fade_fraction;
+        assert!(fade_fraction(0.0, 0.22).abs() < f32::EPSILON);
+        assert!((fade_fraction(0.11, 0.22) - 0.5).abs() < 1e-4);
+        assert!((fade_fraction(0.5, 0.22) - 1.0).abs() < f32::EPSILON);
+        assert!(fade_fraction(-1.0, 0.22).abs() < f32::EPSILON);
+    }
+
     /// WCAG relative luminance of an opaque colour.
     fn luminance(c: Color32) -> f64 {
         let lin = |v: u8| {
@@ -1351,7 +1243,7 @@ mod tests {
     fn ui_files_take_colours_and_radii_from_theme() -> std::io::Result<()> {
         let (mut colours, mut radii) = (0, 0);
         for path in ui_files()? {
-            if path.file_name().is_some_and(|n| n == "theme.rs") {
+            if path.components().any(|c| c.as_os_str() == "theme") {
                 continue;
             }
             let text = std::fs::read_to_string(&path)?;

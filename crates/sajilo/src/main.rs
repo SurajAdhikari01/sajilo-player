@@ -83,6 +83,7 @@ fn migrate_old_data_dir(data_dir: &std::path::Path) {
 }
 
 fn main() -> anyhow::Result<()> {
+    ui::stats::mark_process_start();
     let args = Args::parse();
     torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);

@@ -848,6 +848,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                 }
             });
         }
+        Id::ReduceMotion => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.reduce_motion);
+        }),
         Id::Notifications => {
             let was_on =
                 draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;

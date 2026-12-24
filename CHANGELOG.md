@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with the phones: pause, play or skip here and everyone follows; small
   drift closes by playing a touch faster or slower, big gaps by seeking.
   Starting a party while a video plays here starts it from where you are.
+- **Reduce motion** in Settings → General: pages, posters, carousels and
+  the player switch at once instead of sliding and fading.
+- The stats overlay (`I` in the player) shows how long the video took from
+  Play to its first frame, and how long each UI frame takes.
 
 ### Changed
 - **The Watch together page** now looks like the rest of Sajilo: a big
@@ -21,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Long pages scroll lighter.** Library, Search, Downloads, Following,
   episode grids and Watch together no longer lay out cards far off screen
   each frame, so big libraries cost only what shows.
+- **Posters fade in** once their artwork loads instead of popping in over
+  the colours.
 
 ### Fixed
 - `http://sajilo.local` opens straight away. It used to announce this

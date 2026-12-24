@@ -220,18 +220,30 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
   (`refresh_parties`).
 - Frame budget (plan item 2), part done 2026-12-24: grid pages skip
   laying out rows far off screen (`theme::row_on_screen`, used by Library,
-  Search, Downloads, episode grids, Following and Watch together). Still to
-  do: the frame-time readout and measuring against the 8 ms target.
+  Search, Downloads, episode grids, Following and Watch together). The stats
+  overlay shows UI frame time (`stats::FrameTimes`); F12 in debug builds shows
+  a corner readout. `cargo test -p sajilo --release frame_bench -- --ignored
+  --nocapture` on 500 titles (M-series, 2026-12-24): Home 1.8 ms, p95 3.7;
+  Library 0.2 ms, p95 0.5 (target 8 ms).
+- Long UI files split into folders (plan item 3): `ui/settings/`,
+  `ui/player_view/`, `ui/home/`, `ui/detail/`, `ui/theme/`, and `ui/mod.rs`
+  into `frame`, `window`, `chrome`, `devices`, `actions`, `dialogs`,
+  `notices`. `theme::tests::ui_files_stay_short` caps every UI file at 1500
+  lines; lower it as files shrink.
+- Reduce motion (plan item 5): `Settings.reduce_motion`, row in General.
+  `theme::set_reduce_motion` zeroes egui's animation time, page fades, the
+  video `Motion`, carousel glide and poster fade-in (`theme::paint`,
+  `cover_or_colors` cross-fades once per poster per run).
+- Timing (plan item 6): the stats overlay shows "First frame N ms after Play"
+  (`Launch::waited`), and the log says `cold start: home ready` once
+  (`stats::mark_process_start` in `main`).
 - `sajilo.local` is announced IPv4 only (`discovery::Announcer::start`
   disables IPv6 in mDNS), because the LAN server binds IPv4 only. Announcing
   the IPv6 addresses made browsers hang on them (2026-12-24).
-- Plan check (2026-12-24), against `docs/v0.7-plan.md`. Done: 1, 8, 8b, 9,
-  10. Part done: 2 (culling only). Not started: 3 (mod.rs 5,416 lines,
-  settings.rs 4,635, player_view.rs 4,398; no size ratchet yet), 5 (poster
-  fade-in, page transitions), 6 (cold start, time to first frame in the
-  stats overlay). Items 4, 7 and 9b move to 0.8. Also left: bundle ffmpeg
-  and the bug bash. 0.7.0 was already tagged on 2026-12-17, so these go in
-  0.7.x unless the owner moves them.
+- Plan check (2026-12-24), against `docs/v0.7-plan.md`. Done: 1, 2, 3, 5,
+  8, 8b, 9, 10, and 6's measuring (see above). Items 4, 7 and 9b move to
+  0.8. Left: bundle ffmpeg and the bug bash. 0.7.0 was already tagged on
+  2026-12-17, so these go in 0.7.x unless the owner moves them.
 
 ## 5a. Earlier state (2026-12-13)
 

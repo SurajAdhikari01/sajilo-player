@@ -84,6 +84,7 @@ pub enum Id {
     QualityProfiles,
     Blocklist,
     InterfaceSize,
+    ReduceMotion,
     Notifications,
     Updates,
     BackupSync,
@@ -602,6 +603,20 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     basic(
+        Id::ReduceMotion,
+        Tab::General,
+        "Reduce motion",
+        "Pages, posters and the player switch at once instead of sliding and fading.",
+        &[
+            "animation",
+            "motion",
+            "fade",
+            "transitions",
+            "accessibility",
+            "slide",
+        ],
+    ),
+    basic(
         Id::Notifications,
         Tab::General,
         "Notifications",
@@ -710,6 +725,7 @@ pub fn copy_tab(tab: Tab, from: &Settings, to: &mut Settings) -> bool {
         Tab::General => {
             to.ui_scale = from.ui_scale;
             to.compact = from.compact;
+            to.reduce_motion = from.reduce_motion;
             to.notify_new_episode = from.notify_new_episode;
             to.notify_ready_download = from.notify_ready_download;
             to.notify_reminders = from.notify_reminders;
