@@ -122,10 +122,7 @@ pub(super) fn home_sharing_card(
             .color(theme::muted()),
     );
     ui.add_space(2.0);
-    for url in [home.local_url.as_deref(), home.ip_url.as_deref()]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(url) = home.ip_url.as_deref() {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(url)

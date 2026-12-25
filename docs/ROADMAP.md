@@ -53,29 +53,34 @@ Done: 0.2 streaming core, 0.3 finished player.
 - AniSkip, sub/dub preference per show, airing schedule.
 - Anime sources in the race, and Anime4K presets on by default for anime.
 
-## 0.8: Best picture, sound and subtitles
+## 0.8: Smooth, polished, and on Android
+Plan: docs/v0.8-plan.md. The picture and subtitle work below was built early.
+- **Smoothness first:** no freezes, torrents that play on few seeders, waits
+  that explain themselves, and one finish on every page.
+- Saving, publishing and planning cost what changed, not the library's size;
+  no work when idle.
+- ★ **Android app, phone preview:** the same Rust core, libmpv for playback,
+  sideloaded APK.
+- ★ **Command palette** (⌘K / Ctrl+K).
+- ★ **Ambient mode** and accent colour from each poster.
+- ★ **Year in review** and a stats page. ★ **Clip and share** with subtitles.
+- ★ **Language-learner mode:** click a word to translate, a vocabulary list,
+  and pause at each line.
+- Live TV guide (EPG/XMLTV); quality badges; external player option; extras.
+- 10-foot TV mode for keyboard and controller, then **Android TV**.
+
+### Built early: best picture, sound and subtitles
 - Upscaling presets (Anime4K, FSR), HDR tone-mapping, frame-rate matching.
 - ★ **Subtitles that just work:** auto-sync to audio, local AI subtitles
   (Whisper) when none match, and translate any subtitle.
-- ★ **Language-learner mode:** click a word to translate, a vocabulary list,
-  and pause at each line.
-- Quality badges (4K, HDR, DV, Atmos); external player option; extras.
 
-## 0.9: Feels alive
-- ★ **Command palette** (⌘K / Ctrl+K).
-- ★ **Ambient mode** and accent colour from each poster.
+## 0.9: Polish
 - Shared-element transitions, blurred artwork placeholders, 120 fps
-  everywhere, under 1 s cold start; published benchmarks.
-- Live TV guide (EPG/XMLTV).
-- ★ **Year in review** and a stats page.
-- ★ **Android app** (phones first, then Android TV): the same Rust core,
-  libmpv for playback, sideloaded APK.
+  everywhere; published benchmarks.
 
 ## 0.10: Everywhere you are
 - ★ **Continue on phone** (handoff to the LAN web player) and phone as a remote.
 - ★ **Sync between your own devices** on the same Wi-Fi, no account.
-- ★ **Clip and share** a moment with subtitles.
-- 10-foot TV mode for keyboard and controller.
 
 ## 0.11: Beta
 - Signed and notarised builds (macOS, Windows, Linux), crash reports

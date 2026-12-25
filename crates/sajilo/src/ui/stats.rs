@@ -13,6 +13,19 @@ pub const FRAME_BUDGET_MS: f32 = 8.0;
 /// Frames kept for the readout, about two seconds at 120 fps.
 const FRAMES_KEPT: usize = 240;
 
+/// CPU time this thread has used so far. `None` where it can't be read.
+#[cfg(unix)]
+pub fn thread_cpu() -> Option<Duration> {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::try_from(now).ok()
+}
+
+/// CPU time this thread has used so far. `None` where it can't be read.
+#[cfg(not(unix))]
+pub const fn thread_cpu() -> Option<Duration> {
+    None
+}
+
 /// How long the last frames took to lay out and paint, newest last.
 #[derive(Debug, Clone, Default)]
 pub struct FrameTimes {
@@ -402,6 +415,21 @@ mod tests {
             plain
                 .iter()
                 .any(|(l, v)| *l == "Decoder" && v == "Software")
+        );
+    }
+
+    /// The slow-frame log relies on waiting not counting as work.
+    #[cfg(unix)]
+    #[test]
+    fn waiting_uses_no_cpu_time() {
+        let before = thread_cpu();
+        std::thread::sleep(Duration::from_millis(60));
+        let used = before
+            .zip(thread_cpu())
+            .map(|(before, after)| after.saturating_sub(before));
+        assert!(
+            used.is_some_and(|used| used < Duration::from_millis(30)),
+            "{used:?}"
         );
     }
 

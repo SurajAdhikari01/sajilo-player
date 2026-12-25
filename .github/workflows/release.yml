@@ -57,9 +57,9 @@ jobs:
             <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>
             <key>NSHighResolutionCapable</key><true/>
-            <key>NSLocalNetworkUsageDescription</key><string>Sajilo finds TVs on your Wi-Fi to play videos on, and lets phones in your home open your library at sajilo.local.</string>
+            <key>NSLocalNetworkUsageDescription</key><string>Sajilo finds TVs on your Wi-Fi to play videos on, and lets phones in your home open your library.</string>
             <key>NSBonjourServices</key>
-            <array><string>_googlecast._tcp</string><string>_sajilo-sync._tcp</string><string>_sajilo._tcp</string><string>_http._tcp</string></array>
+            <array><string>_googlecast._tcp</string><string>_sajilo-sync._tcp</string></array>
             <key>CFBundleURLTypes</key>
             <array><dict>
               <key>CFBundleURLName</key><string>Sajilo link</string>
@@ -197,6 +197,7 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') { $ver = '0.0.0' }
           New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
           Copy-Item target\release\sajilo.exe dist\windows\
           if (Test-Path mpv\libmpv-2.dll) { Copy-Item mpv\libmpv-2.dll dist\windows\ }
@@ -248,6 +249,8 @@ jobs:
 
   publish:
     name: Publish release
+    # A run started by hand only tests the packaging: run one before tagging.
+    if: github.ref_type == 'tag'
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:

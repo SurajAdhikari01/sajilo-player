@@ -33,8 +33,8 @@ impl Controller {
             grew_at: Instant::now(),
             checked_at: Instant::now(),
             rate: 0.0,
-            kept_up_at: Instant::now(),
             peers: 0,
+            peers_now: 0,
         });
     }
 
@@ -79,6 +79,7 @@ impl Controller {
             if let Some(loaded) = self.loaded.get(id) {
                 let stats = crate::engine::Engine::stats(&loaded.handle);
                 failover.peers = failover.peers.max(stats.peers);
+                failover.peers_now = stats.peers;
                 // Once playing a while, the smoothed rate says what this
                 // connection gets.
                 if self.position_trusted
@@ -106,9 +107,6 @@ impl Controller {
                     failover.grew_at = now;
                 }
                 let bitrate = crate::planner::estimated_bitrate_bps(len, Some(duration));
-                if failover.rate >= bitrate {
-                    failover.kept_up_at = now;
-                }
                 // Set every check, not only on a change: a reload resets mpv to 1 s.
                 if let Some(player) = self.player.as_ref() {
                     let wait = crate::planner::cache_pause_wait(failover.rate, bitrate);
@@ -129,7 +127,7 @@ impl Controller {
             let freeze = Freeze {
                 frozen_for: since.elapsed().as_secs_f32(),
                 idle_for: failover.grew_at.elapsed().as_secs_f32(),
-                short_for: failover.kept_up_at.elapsed().as_secs_f32(),
+                peers: failover.peers_now,
             };
             if crate::planner::switch_on_freeze(&freeze) {
                 self.mid_stall_since = None;
@@ -154,7 +152,7 @@ impl Controller {
             complete,
             waiting_on_viewer,
             buffer_ahead,
-            started: self.position_trusted,
+            peers: failover.peers_now,
         };
         match crate::planner::stalled(&watch) {
             Some(stall) => self.fail_over(stall).await,
@@ -212,7 +210,7 @@ impl Controller {
         let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
         let switching = |this: &mut Self| {
             this.set_notice(
-                "Switching to a faster source…".to_owned(),
+                "That source stopped responding. Trying another…".to_owned(),
                 undo_block.clone(),
             );
             this.begin_loading_state(&failed.request);

@@ -5,6 +5,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-25
+
+### Changed
+- **A new loading screen.** The title's logo sits over its picture and fills
+  up as the video loads. One line under it says how many people are sharing
+  the video and how fast it comes in. If it takes a while, a recap or the
+  story shows at the bottom.
+- **Slow torrents get proper time.** Sajilo waits a minute for a torrent to
+  answer, and a minute without data while anyone is connected (30 seconds
+  when nobody is). Before, it moved on after 10 to 20 seconds, or 6 seconds
+  into a freeze. A slow source that still sends is kept for up to two
+  minutes of freezing; you can switch yourself at any time.
+- **Lighter in the background.** Sajilo no longer starts a second, hidden
+  video player at launch. It was left from hover previews, which are gone.
+- The log says how much of a slow frame was work and how much was waiting,
+  so freezes can be traced.
+
+### Fixed
+- The search box on Watch together is as wide as the cards under it. The
+  ones in Settings and Live TV fill their space too.
+- Buttons in popups have room around their text again, such as **Manage** in
+  the phone popup at the bottom of the window.
+- Subtitle sync, speech-to-text and seek-bar previews use the ffmpeg that
+  comes with Sajilo. They looked only for one installed separately.
+- Large libraries no longer run out of open files on macOS, which stopped
+  torrents from loading and the torrent list from being saved.
+- Other peers can connect again straight after one hangs up early. Each one
+  used to block new connections for 10 seconds, sometimes for hours.
+- The address shown for phones is right with a VPN on, and after joining
+  another Wi-Fi while Sajilo is open.
+- Windows: seek previews, phone playback, notifications and the
+  metered-connection check no longer flash a console window.
+
+### Removed
+- `sajilo.local`: it didn't open reliably on other devices. Scan the code, or
+  open the address shown (such as `http://192.168.1.20`).
+
 ## [0.7.1] - 2026-12-24
 
 ### Added

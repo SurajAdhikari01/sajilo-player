@@ -247,7 +247,7 @@ pub(super) fn current_local_hour() -> u8 {
 /// Best-effort OS check for whether the active internet connection is metered.
 #[cfg(target_os = "windows")]
 fn is_connection_metered() -> bool {
-    let Ok(out) = std::process::Command::new("powershell")
+    let Ok(out) = crate::tools::quiet("powershell")
         .args([
             "-NoProfile",
             "-WindowStyle",

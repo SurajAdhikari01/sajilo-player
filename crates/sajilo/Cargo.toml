@@ -47,6 +47,10 @@ tracing-subscriber.workspace = true
 # On-device Whisper subtitles (E5); needs CMake and a C++ compiler.
 whisper = ["torrent/whisper"]
 
+[target.'cfg(unix)'.dependencies]
+# How much CPU time a slow frame used, to tell work from waiting (already in the tree).
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = "0.3"

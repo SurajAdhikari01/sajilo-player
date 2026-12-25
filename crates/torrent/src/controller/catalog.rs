@@ -112,6 +112,42 @@ impl Controller {
         }
     }
 
+    /// Looks up the logo of `title` for the loading screen, once per run, when
+    /// it was saved without one.
+    pub(super) fn find_logo(&mut self, title: &crate::library::Title) {
+        let Some(key) = metadata::tmdb_key(&self.library.settings.tmdb_api_key) else {
+            return;
+        };
+        if !self.logos_tried.insert(title.id.clone()) {
+            return;
+        }
+        let (tx, title) = (self.catalog_tx.clone(), title.clone());
+        tokio::spawn(async move {
+            match crate::discovery::logo(&title, &key).await {
+                Ok(Some(url)) => {
+                    let _closed_receiver_is_fine = tx.send(CatalogReply::Logo(title.id, url)).await;
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!(error = format!("{e:#}"), "no title logo"),
+            }
+        });
+    }
+
+    /// A logo came in: show it on the loading screen and keep it.
+    pub(super) fn logo_found(&mut self, id: &str, url: String) {
+        if let Some(meta) = self.library.title_mut(id).and_then(|t| t.metadata.as_mut()) {
+            meta.logo_url = Some(url.clone());
+            self.dirty = true;
+        }
+        if let Some(race) = self
+            .loading_race
+            .as_mut()
+            .filter(|r| r.request.title.id == id)
+        {
+            race.logo_url = Some(url);
+        }
+    }
+
     /// Fills in the library's copy of title `id` from details just looked up.
     pub(super) fn merge_details(&mut self, id: &str, title: &crate::library::Title) {
         let Some(saved) = self.library.title_mut(id) else {
@@ -127,6 +163,9 @@ impl Controller {
             let mut metadata = title.metadata.clone();
             if let (Some(new), Some(old)) = (metadata.as_mut(), saved.metadata.as_ref()) {
                 crate::metadata::keep_airstamps(&mut new.episodes, &old.episodes);
+                if new.logo_url.is_none() {
+                    new.logo_url.clone_from(&old.logo_url);
+                }
             }
             saved.metadata = metadata;
         }

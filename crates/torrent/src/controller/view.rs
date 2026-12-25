@@ -621,9 +621,7 @@ pub struct HomeView {
     pub guest: bool,
     /// The name set for it (empty: "Sajilo").
     pub name: String,
-    /// `http://sajilo.local`, to type on a device.
-    pub local_url: Option<String>,
-    /// The same by IP, for devices that can't look up `.local` names.
+    /// The address to open on a device, such as `http://192.168.1.20`.
     pub ip_url: Option<String>,
     /// The code's link: it signs a phone in as the profile in use here.
     pub pair_url: Option<String>,
@@ -1580,6 +1578,8 @@ pub struct LoadingSnapshot {
     pub title_id: String,
     /// Episode key (`"1:2"`) or movie key.
     pub video_key: String,
+    /// The title's logo, when known.
+    pub logo_url: Option<String>,
     /// Current loading phase.
     pub phase: LoadingPhase,
     /// Seconds elapsed since Play was clicked.
@@ -1590,10 +1590,10 @@ pub struct LoadingSnapshot {
     pub show_switch_button: bool,
     /// Debug-only: active source name (for Stats for Nerds).
     pub source_name: String,
-    /// Debug-only: connected peer count (for Stats for Nerds).
+    /// Peers connected right now.
     pub peers: usize,
-    /// Debug-only: current download speed in Mbps (for Stats for Nerds).
-    pub speed_mbps: f64,
+    /// Current download speed, in MiB a second.
+    pub speed_mibps: f64,
     /// Debug-only: startup buffer percentage `0.0..=100.0` (for Stats for Nerds).
     pub buffer_pct: f32,
 }

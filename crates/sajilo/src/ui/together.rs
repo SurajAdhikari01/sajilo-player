@@ -118,7 +118,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         if !home.enabled {
             return;
         }
-        if let Some(url) = &home.local_url {
+        if let Some(url) = &home.ip_url {
             let copied_id = egui::Id::NULL.with("together-url-copied");
             let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
             let just_copied = copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5);
@@ -673,6 +673,9 @@ fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
             ui.set_height(28.0);
             ui.horizontal_centered(|ui| {
                 ui.label(icons::sized(Icon::Search, 15.0).color(theme::muted()));
+                // Room for Clear only while it shows, so the box always ends
+                // where the cards below it do.
+                let clear_w = if query.is_empty() { 0.0 } else { 30.0 };
                 let response = ui.add(
                     TextEdit::singleline(query)
                         .id(id)
@@ -680,7 +683,7 @@ fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
                         .align(Align2::LEFT_CENTER)
                         .hint_text("Find a show or film")
                         .font(FontId::proportional(14.5))
-                        .desired_width(ui.available_width() - 30.0),
+                        .desired_width(ui.available_width() - clear_w),
                 );
                 if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     query.clear();
@@ -806,7 +809,7 @@ fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                         .color(theme::text()),
                 );
                 let address = home
-                    .local_url
+                    .ip_url
                     .as_deref()
                     .map_or_else(String::new, |u| format!(", or open {u}"));
                 ui.label(

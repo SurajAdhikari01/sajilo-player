@@ -1000,6 +1000,11 @@ impl Session {
                                     .instrument(span)
                             );
                         }
+                        Err(e) if peer_left_early(&e) => {
+                            debug!("peer left before it was accepted: {e:#}");
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            continue
+                        }
                         Err(e) => {
                             warn!("error accepting: {e:#}");
                             // Whatever is the reason, ensure we are not stuck trying to
@@ -1009,7 +1014,10 @@ impl Session {
                         }
                     }
                 },
-                Some(Ok((live, checked))) = futs.next(), if !futs.is_empty() => {
+                Some(checked) = futs.next(), if !futs.is_empty() => {
+                    // Already logged. Matching only `Ok` above would stop the
+                    // other handshakes until the next connection comes in.
+                    let Ok((live, checked)) = checked else { continue };
                     let (addr, kind) = (checked.addr, checked.kind);
                     if let Err(e) = live.add_incoming_peer(checked) {
                         warn!(?addr, ?kind, "error handing over incoming connection: {e:#}");
@@ -1863,5 +1871,48 @@ mod tests {
         assert_eq!(parsed.info_hash, generated_parsed.info_hash);
         assert_eq!(parsed.info, generated_parsed.info);
         assert_eq!(parsed_trackers, get_trackers(&generated_parsed));
+    }
+}
+
+/// The connection was gone before `accept` returned it: the listener is fine,
+/// so the next one can be accepted straight away. macOS hands over such a
+/// connection without an address, which mio reports as `InvalidInput`.
+fn peer_left_early(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind;
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(|e| {
+            matches!(
+                e.kind(),
+                ErrorKind::InvalidInput
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::Interrupted
+            )
+        })
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use std::io::{Error, ErrorKind};
+
+    use anyhow::Context as _;
+
+    use super::peer_left_early;
+
+    fn accepting(kind: ErrorKind) -> anyhow::Error {
+        Err::<(), _>(Error::from(kind))
+            .context("error accepting TCP")
+            .unwrap_err()
+    }
+
+    #[test]
+    fn only_a_lost_peer_skips_the_wait() {
+        assert!(peer_left_early(&accepting(ErrorKind::InvalidInput)));
+        assert!(peer_left_early(&accepting(ErrorKind::ConnectionAborted)));
+        assert!(!peer_left_early(&accepting(ErrorKind::PermissionDenied)));
+        let too_many_files = anyhow::Error::from(Error::from_raw_os_error(24));
+        assert!(!peer_left_early(&too_many_files));
     }
 }

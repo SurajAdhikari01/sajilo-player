@@ -160,7 +160,7 @@ pub fn is_placeholder(text: &str) -> bool {
 /// # Errors
 /// Fails when `ffmpeg` can't be started or fails.
 pub fn audio_chunk(source: &str, start: u32, secs: u32) -> anyhow::Result<Vec<f32>> {
-    let output = std::process::Command::new("ffmpeg")
+    let output = crate::tools::command("ffmpeg")?
         .args([
             "-v",
             "error",
@@ -175,7 +175,7 @@ pub fn audio_chunk(source: &str, start: u32, secs: u32) -> anyhow::Result<Vec<f3
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .context("starting ffmpeg (is it installed?)")?;
+        .context("starting ffmpeg")?;
     anyhow::ensure!(
         output.status.success(),
         "ffmpeg couldn't read the audio: {}",

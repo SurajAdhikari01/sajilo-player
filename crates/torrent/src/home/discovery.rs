@@ -1,49 +1,11 @@
-//! Telling the house where Sajilo is.
+//! The address other devices in the house open.
 //!
-//! Over mDNS (Bonjour) this computer answers to `sajilo.local` (or a name made
-//! from the server's name), so phones can type a short address, and it
-//! announces an `_http._tcp` service, which Bonjour browsers and TV apps
-//! list, plus `_sajilo._tcp` for other copies of Sajilo.
+//! There was a `sajilo.local` name too, announced over mDNS. It resolved on
+//! this computer but not dependably on phones, so only the IP address is shown.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
-/// The service other copies of Sajilo look for.
-pub const SAJILO_SERVICE: &str = "_sajilo._tcp.local.";
-/// The plain web service Bonjour browsers list.
-const HTTP_SERVICE: &str = "_http._tcp.local.";
-
-/// The host label for server `name`: lower-case letters, digits and dashes,
-/// "sajilo" when nothing usable is left.
-#[must_use]
-pub fn host_label(name: &str) -> String {
-    let mut label = String::new();
-    for c in name.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            label.push(c.to_ascii_lowercase());
-        } else if !label.is_empty() && !label.ends_with('-') {
-            label.push('-');
-        }
-    }
-    let label = label.trim_end_matches('-');
-    let label: String = label.chars().take(40).collect();
-    if label.is_empty() {
-        "sajilo".to_owned()
-    } else {
-        label
-    }
-}
-
-/// The address to type: `http://label.local`, with the port unless it's 80.
-#[must_use]
-pub fn local_url(label: &str, port: u16) -> String {
-    if port == 80 {
-        format!("http://{label}.local")
-    } else {
-        format!("http://{label}.local:{port}")
-    }
-}
-
-/// The address by IP, for devices that can't look up `.local` names.
+/// The address to open on a device, with the port unless it's 80.
 #[must_use]
 pub fn ip_url(ip: IpAddr, port: u16) -> String {
     let host = match ip {
@@ -57,56 +19,79 @@ pub fn ip_url(ip: IpAddr, port: u16) -> String {
     }
 }
 
-/// The announcement; it stops when dropped.
-pub struct Announcer {
-    daemon: mdns_sd::ServiceDaemon,
+/// This computer's address on the home network, out of `interfaces`.
+///
+/// Each is a name and an address. `route` is the address used to reach the internet: right on most
+/// computers, but a VPN's own address while one is on, which phones can't open.
+#[must_use]
+pub fn home_address(
+    route: Option<Ipv4Addr>,
+    interfaces: &[(String, Ipv4Addr)],
+) -> Option<Ipv4Addr> {
+    let mut at_home = interfaces
+        .iter()
+        .filter(|(name, ip)| ip.is_private() && !is_virtual(name))
+        .map(|(_, ip)| *ip);
+    if route.is_some_and(|r| at_home.clone().any(|ip| ip == r)) {
+        return route;
+    }
+    at_home.next().or(route)
 }
 
-impl Announcer {
-    /// Announces server `name` on `port` as `label.local`.
-    ///
-    /// # Errors
-    /// Fails when mDNS can't start or the service can't be registered.
-    pub fn start(name: &str, label: &str, port: u16) -> anyhow::Result<Self> {
-        let daemon = mdns_sd::ServiceDaemon::new()?;
-        // The server listens on IPv4 only. Announcing this computer's IPv6
-        // addresses too makes phones try those first and hang until they
-        // time out, so `sajilo.local` seems not to work.
-        daemon.disable_interface(mdns_sd::IfKind::IPv6)?;
-        let host = format!("{label}.local.");
-        let txt = [("path", "/"), ("version", env!("CARGO_PKG_VERSION"))];
-        for service in [HTTP_SERVICE, SAJILO_SERVICE] {
-            let info = mdns_sd::ServiceInfo::new(service, name, &host, "", port, &txt[..])?
-                .enable_addr_auto();
-            daemon.register(info)?;
-        }
-        Ok(Self { daemon })
-    }
-}
-
-impl Drop for Announcer {
-    fn drop(&mut self) {
-        let _best_effort = self.daemon.shutdown();
-    }
+/// Tunnels, and networks that exist only inside this computer.
+fn is_virtual(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    crate::vpn::is_vpn_interface(name)
+        || [
+            "bridge",
+            "docker",
+            "br-",
+            "veth",
+            "virbr",
+            "vmnet",
+            "vboxnet",
+            "vethernet",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn host_labels_are_dns_safe() {
-        assert_eq!(host_label("Sajilo"), "sajilo");
-        assert_eq!(host_label("Living Room TV!"), "living-room-tv");
-        assert_eq!(host_label("  "), "sajilo");
-        assert_eq!(host_label("सजिलो"), "sajilo");
+    const WIFI: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
+    const TUNNEL: Ipv4Addr = Ipv4Addr::new(10, 2, 0, 2);
+
+    fn on(list: &[(&str, Ipv4Addr)]) -> Vec<(String, Ipv4Addr)> {
+        list.iter().map(|(n, ip)| ((*n).to_owned(), *ip)).collect()
     }
 
     #[test]
     fn urls_leave_out_port_80() {
-        assert_eq!(local_url("sajilo", 80), "http://sajilo.local");
-        assert_eq!(local_url("sajilo", 8483), "http://sajilo.local:8483");
-        let ip: IpAddr = [192, 168, 1, 20].into();
-        assert_eq!(ip_url(ip, 8483), "http://192.168.1.20:8483");
+        assert_eq!(ip_url(WIFI.into(), 80), "http://192.168.1.20");
+        assert_eq!(ip_url(WIFI.into(), 8483), "http://192.168.1.20:8483");
+    }
+
+    #[test]
+    fn a_vpn_never_hides_the_home_address() {
+        let interfaces = on(&[("utun4", TUNNEL), ("en0", WIFI)]);
+        assert_eq!(home_address(Some(TUNNEL), &interfaces), Some(WIFI));
+    }
+
+    #[test]
+    fn the_connected_network_wins_over_others() {
+        let cable = Ipv4Addr::new(192, 168, 1, 30);
+        let docker = Ipv4Addr::new(172, 17, 0, 1);
+        let interfaces = on(&[("docker0", docker), ("en0", WIFI), ("en7", cable)]);
+        assert_eq!(home_address(Some(cable), &interfaces), Some(cable));
+        assert_eq!(home_address(None, &interfaces), Some(WIFI));
+    }
+
+    #[test]
+    fn falls_back_to_the_route_and_then_to_nothing() {
+        let public = Ipv4Addr::new(203, 0, 113, 9);
+        assert_eq!(home_address(Some(public), &[]), Some(public));
+        assert_eq!(home_address(None, &[]), None);
     }
 }

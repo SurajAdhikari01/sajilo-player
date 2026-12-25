@@ -59,11 +59,14 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | E4 | Subtitle auto-sync (own MIT aligner) + SubDL | 0.8 | done |
 | E5 | Whisper subtitles + translation | 0.8 | done (see agent log) |
 | E6 | Language-learner mode, badges, external player, extras | 0.8 | todo |
-| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.9 | todo |
-| F7 | Android app (phones, then Android TV) | 0.9 | todo (owner asked, 2026-12-24) |
+| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.8 | todo (F3 done in 0.7.1) |
+| S | **0.8 comes first: smoothness, few-seeder torrents, polish** (`docs/v0.8-plan.md` Part S, with requirements) | 0.8 | doing (Claude) |
+| P1 | Lighter core: journal saves, sectioned snapshot, no idle work (`docs/v0.8-plan.md` B) | 0.8 | todo |
+| P2 | Platform boundary; core builds for Android in CI (`docs/v0.8-plan.md` C) | 0.8 | todo |
+| F7 | Android app: phone preview in 0.8 (`docs/v0.8-plan.md` D), then Android TV | 0.8 | todo (owner moved it to 0.8, 2026-12-25) |
 | G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
-| G3–G4 | Clips, 10-foot mode | 0.10 | todo |
+| G3–G4 | Clips, 10-foot mode | 0.8 | todo |
 | S0 | Streaming: startup diagnostics + `stream_bench` (see `docs/streaming-plan.md`) | 0.4.3 | done |
 | S1 | Streaming: stop librqbit stream permits running out (8 permits) | 0.4.3 | done |
 | S2–S3 | Streaming: listen + UPnP + uTP; bundled trackers | 0.4.3 | done |
@@ -245,7 +248,7 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
   after; first frame 297–425 ms (fonts); RSS 147–214 MB (target 500 MB).
   For 0.8: open the window before mpv, skip re-checking finished torrents,
   warm the first frame and first page visits (2026-12-24).
-- `sajilo.local` is announced IPv4 only (`discovery::Announcer::start`
+- ~~Removed 2026-12-25 (Claude, owner's request).~~ `sajilo.local` was announced IPv4 only (`discovery::Announcer::start`
   disables IPv6 in mDNS), because the LAN server binds IPv4 only. Announcing
   the IPv6 addresses made browsers hang on them (2026-12-24).
 - ffmpeg bundled, LGPL only (owner chose LGPL, 2026-12-24). macOS:
@@ -637,7 +640,7 @@ before coding**; items marked *(verify)* were not confirmed.
   - XMLTV from the M3U `url-tvg` header or a chosen URL.
   - A grid guide, plus now/next on channel cards.
 - **F6: Year in review and a stats page** ★, from B1's history.
-- **F7: Android app** ★ (owner asked for it in 0.9, 2026-12-24)
+- **F7: Android app** ★ (~~owner asked for it in 0.9, 2026-12-24~~ moved to 0.8 by the owner, 2026-12-25; plan in `docs/v0.8-plan.md`)
   - Rust builds for Android (`aarch64-linux-android`, `x86_64-linux-android`)
     with the NDK and `cargo-ndk`. `crates/torrent` (librqbit, tokio, axum,
     planner, library) should mostly build as is; check each dependency
@@ -767,3 +770,6 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-13 | Claude | Settings, v0.6 plan item 1 finished.<br>• `library::choices`: `IntroSkip` (Off / Show a button / Automatically; new `Settings.skip_button`, default true) and `InterfaceSize` (Compact folded in), both tested. `VideoView.skip` replaces `auto_skip`.<br>• `settings_index::copy_tab` (tested) backs "Reset … to defaults" with Undo (10 s); it never touches sources, accounts, the download folder or VPN/proxy.<br>• Sources tab opens with status cards (`SOURCES`, `source_status`) and Add a source; the picked card's block opens below.<br>• Space used + limit are one entry (`Id::SpaceUsed`); `Id::SpaceLimit` and `Id::Compact` are gone. Find missing subtitles and About moved to Advanced (19 rows shown).<br>• TMDB key shows "Built in" when `metadata::tmdb_key("")` has one.<br>• Live TV country, Discover rows and LAN-on-cast already live where they're used.<br>• Next: player menu groups and per-title memory; release 0.6.0 when the owner says. |
 | 2026-12-17 | Claude | v0.6 plan items 2, 4 and 6.<br>• `library::look` (tested): `Look { fit, shader, smooth, blend, loudness }` with `of`/`apply` onto the old Settings fields; `Title.look` (own look, else the default) via `Library::look_for`; `Title.speed` via `remembered_speed`/`start_speed`.<br>• `Command::SetLook` mirrors `SetSubtitleStyle`; `Snapshot.look`/`look_own`. `Controller::apply_look` (was `apply_video_settings`) also applies loudness and speed, at every play start and on Live TV (title-less: default look, 1×).<br>• `PlayerEvent::Speed` is recorded for the title once the file settles (`on_speed`), like the delays.<br>• `Player::level_loudness` removes before adding, so repeating it is safe.<br>• UI: `player_view::Picture` is now `Look`; `PlayerAction::SetLook` replaces `SetFit`/`SetPicture`; Picture and Sound pages end with "Only for this title" (`scope_switch`).<br>• Tests: `settings_index` — no jargon (Torznab, SOCKS, mpv, JSON…) in rows shown by default; titles in sentence case. `theme` — WCAG AA (4.5:1) for text, muted and status colours on every background in both palettes (thread-local `FORCE_LIGHT` override); the light palette's muted and status colours were darkened to pass.<br>• Known: white on `ACCENT` buttons is ~3.9:1 (AA for large text only). |
 | 2026-12-17 | Claude | v0.6 plan items 3 and 4 (rest).<br>• `ui::error_fix` (tested): error toasts get one fix button (open the matching setting, or go to Downloads / Live TV); every settings fix must find a row in `settings_index`.<br>• Empty states with a next step: Downloads (Browse series), stream picker (Open sources), Genre (Try again).<br>• `theme` ratchet test: raw `Color32::from_rgb(` (≤14) and literal `corner_radius(` (≤47) outside `theme.rs` may only go down. |
+| 2026-12-25 | Claude | Wrote `docs/v0.8-plan.md`: lighter core, platform boundary, Android phone preview (moved from 0.9 by the owner), command palette. The owner then put ambient, TV guide, year in review, clips, 10-foot mode, E6 and Android TV in 0.8 too (Part F).<br>• Bug pass from the owner's log: `tools::command`/`tools::quiet` start every helper program (a test forbids bare `ffmpeg`), `try_increase_nofile_limit` in `Engine::start_with_vpn`, `peer_left_early` in the vendored librqbit, `discovery::home_address` (pure, tested) picks the LAN address and `LanServer::addr()` looks it up each time.<br>• `sajilo.local` and its mDNS announcement removed on the owner's request: it never worked from their other devices. |
+| 2026-12-25 | Claude | 0.7.2: shared buttons keep their padding in popups (`theme::Btn`; egui's menu style cuts it to 2 px), the unused hover-preview player removed (`preview.rs`), slow-frame log now gives CPU time (`stats::thread_cpu`), Rust pinned to 1.101.0 in `rust-toolchain.toml`, and the release workflow can be run by hand to test packaging without publishing.<br>• Researched competitors, viewers' complaints, performance and few-seeder streaming; requirements in `docs/v0.8-plan.md` Part S, built first in 0.8. |
+| 2026-12-25 | Claude | 0.7.2, owner's requests:<br>• Loading screen rebuilt (`ui/launch.rs`): the logo fills up as the video loads. `Metadata.logo_url` comes from TMDB's `images` or an add-on's `logo`; `Controller::find_logo` looks it up for titles saved without one.<br>• Automatic switching waits longer (`planner::stall_timeout`, `switch_on_freeze`): 60 s with a peer, 30 s without, 120 s for a freeze that still gets data.<br>• Search boxes fill their row. |

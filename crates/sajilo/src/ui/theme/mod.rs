@@ -583,6 +583,11 @@ impl<'a> Btn<'a> {
         } else {
             medium()
         });
+        // egui's popups and menus shrink button padding to 2 px for their plain
+        // rows, which would press this button's text against its edges.
+        let padding = ui.spacing().button_padding;
+        let themed = ui.ctx().global_style().spacing.button_padding;
+        ui.spacing_mut().button_padding = padding.max(themed);
         let response = ui.add_enabled(
             self.enabled,
             egui::Button::new(text)
@@ -591,6 +596,7 @@ impl<'a> Btn<'a> {
                 .corner_radius(radius)
                 .min_size(vec2(self.min_width, self.size.height())),
         );
+        ui.spacing_mut().button_padding = padding;
         // Brighten on hover, eased, so every button answers the pointer the same way.
         let hover = ui.ctx().animate_bool_with_time(
             response.id.with("hover"),
@@ -1320,6 +1326,26 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
         // White on the deep fills that carry white labels.
         assert!(contrast(Color32::WHITE, GOOD_DEEP) >= 4.5);
+    }
+
+    /// The phone popup's Manage button once sat flush against its own edges.
+    #[test]
+    fn buttons_keep_their_padding_in_popups() {
+        let ctx = egui::Context::default();
+        apply(&ctx, false, false);
+        let mut widths = (0.0, 0.0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            widths.0 = secondary_button(ui, "Manage").rect.width();
+            egui::containers::menu::menu_style(ui.style_mut());
+            widths.1 = secondary_button(ui, "Manage").rect.width();
+            // The popup's own rows keep egui's tighter padding.
+            assert!(ui.spacing().button_padding.x < 3.0);
+        });
+        output.textures_delta.clear();
+        // Popups drop the button's outline, which is worth a pixel a side;
+        // losing the padding took off more than twenty.
+        assert!(widths.0 > 0.0);
+        assert!((widths.0 - widths.1).abs() <= 2.5, "{widths:?}");
     }
 
     #[test]

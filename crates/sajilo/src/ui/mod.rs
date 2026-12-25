@@ -435,8 +435,6 @@ pub struct SajiloApp {
     /// Where the window was before full screen moved it to the main screen,
     /// and whether it is waiting to go back there.
     fullscreen_return: Option<(egui::Pos2, bool)>,
-    /// Muted player for card hover previews.
-    preview: Option<crate::preview::Preview>,
     updater: crate::updater::Updater,
     welcome: welcome::WelcomeState,
     back_stack: Vec<Screen>,
@@ -453,7 +451,6 @@ impl SajiloApp {
         mpv: Option<&'static Mpv>,
         player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
         video: Option<VideoSurface>,
-        preview: Option<crate::preview::Preview>,
         inbox: Option<crate::single_instance::Inbox>,
         media: Option<crate::media_controls::MediaKeys>,
     ) -> Self {
@@ -461,7 +458,6 @@ impl SajiloApp {
         let _full_queue_is_retried_on_next_visit = commands.try_send(Command::LoadDiscover);
         Self {
             scroll_lock: scroll_lock::ScrollLock::default(),
-            preview,
             updater: crate::updater::Updater::new(),
             commands,
             snapshot,
@@ -690,6 +686,7 @@ impl eframe::App for SajiloApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
+        let cpu_before = stats::thread_cpu();
         self.draw(ui, frame);
         self.knock_prompt(ui.ctx());
         if started.duration_since(self.images_checked) >= IMAGE_CHECK_EVERY {
@@ -717,8 +714,14 @@ impl eframe::App for SajiloApp {
             }
         }
         if took > SLOW_FRAME {
+            // Much less CPU time than time passed means the frame sat waiting:
+            // for the disk, for memory to come back from swap, or for a lock.
+            let cpu_ms = cpu_before
+                .zip(stats::thread_cpu())
+                .map(|(before, after)| after.saturating_sub(before).as_millis());
             tracing::warn!(
                 ms = took.as_millis(),
+                ?cpu_ms,
                 screen = ?self.screen,
                 frame = ui.ctx().cumulative_frame_nr(),
                 "slow frame"
@@ -732,7 +735,6 @@ impl eframe::App for SajiloApp {
         let _ignored = self.commands.try_send(Command::ChooseStream);
         let _ignored = self.commands.try_send(Command::StopPlayback);
         self.video = None;
-        self.preview = None;
     }
 }
 

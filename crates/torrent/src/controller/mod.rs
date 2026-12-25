@@ -99,10 +99,10 @@ struct Failover {
     checked_at: Instant,
     /// The video's download rate in bytes a second, smoothed.
     rate: f64,
-    /// When the download last kept up with the video's bitrate.
-    kept_up_at: Instant,
     /// The most peers connected at once: none means a dead swarm.
     peers: u32,
+    /// Peers connected at the last check.
+    peers_now: u32,
 }
 
 enum CatalogReply {
@@ -128,6 +128,8 @@ enum CatalogReply {
     Streams(String, String, u64, crate::streams::Found),
     Titles(String, crate::discovery::Found),
     TitleDetails(String, anyhow::Result<Box<crate::library::Title>>),
+    /// A title's logo, looked up for the loading screen.
+    Logo(String, String),
     /// A genre's films and series.
     Genre(
         String,
@@ -387,6 +389,7 @@ pub async fn run(
         grab_tried: HashMap::new(),
         refreshing: None,
         timed: HashSet::new(),
+        logos_tried: HashSet::new(),
         last_grab_check: Instant::now(),
         planned: HashMap::new(),
         free_space: None,
@@ -413,7 +416,6 @@ pub async fn run(
         home_reports_tx,
         home_reports_rx,
         home_refreshed: Instant::now(),
-        home_announced: false,
         knocks_notified: std::collections::HashSet::new(),
         party_here: None,
         home: view::HomeView::default(),
@@ -563,6 +565,8 @@ struct Controller {
     refreshing: Option<String>,
     /// Followed series refreshed this session, so each gets its air times.
     timed: HashSet<String>,
+    /// Titles whose logo was looked up this run.
+    logos_tried: HashSet<String>,
     /// When followed series were last checked for episodes to fetch.
     last_grab_check: Instant,
     /// Bytes fetched and wanted of what the planner picked, by download id.
@@ -597,8 +601,6 @@ struct Controller {
     home_reports_rx: mpsc::UnboundedReceiver<crate::home::routes::HomeReport>,
     /// When the library devices see was last rebuilt.
     home_refreshed: Instant,
-    /// The server is announced on the network under the current name.
-    home_announced: bool,
     /// Join requests already announced with a system notification.
     knocks_notified: std::collections::HashSet<String>,
     /// The watch party the computer's player keeps in step with.
@@ -1659,6 +1661,7 @@ impl Controller {
         match reply {
             CatalogReply::VpnStatus(up) => self.on_vpn_status(up).await,
             CatalogReply::VpnInterfaces(list) => self.vpn_interfaces = list,
+            CatalogReply::Logo(id, url) => self.logo_found(&id, url),
             CatalogReply::IpCheck(result) => {
                 self.ip_check = match result {
                     Ok(res) => crate::vpn::IpCheckStatus::Done(res),

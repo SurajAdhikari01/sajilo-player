@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 /// Seconds of video that share one preview frame.
@@ -32,7 +32,7 @@ impl Thumbnailer {
         let dir = std::env::temp_dir().join(format!("sajilo-thumbs-{}", std::process::id()));
         let _exists_is_fine = std::fs::create_dir_all(&dir);
         Self {
-            ffmpeg: find_ffmpeg(),
+            ffmpeg: torrent::tools::find("ffmpeg"),
             dir,
             state: Arc::default(),
         }
@@ -113,7 +113,7 @@ fn key(url: &str, secs: f64) -> Key {
 /// keyframes are decoded, never the frames between one and `at`, and only a
 /// little of the file is probed, which keeps a grab to a fraction of a second.
 fn grab(ffmpeg: &Path, url: &str, at: f64, out: &Path) -> bool {
-    Command::new(ffmpeg)
+    torrent::tools::quiet(ffmpeg)
         .args([
             "-nostdin",
             "-loglevel",
@@ -141,24 +141,6 @@ fn grab(ffmpeg: &Path, url: &str, at: f64, out: &Path) -> bool {
         .status()
         .is_ok_and(|s| s.success())
         && out.exists()
-}
-
-fn find_ffmpeg() -> Option<PathBuf> {
-    [
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-        "/usr/bin/ffmpeg",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .find(|p| p.is_file())
-    .or_else(|| {
-        std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths)
-                .map(|d| d.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)))
-                .find(|p| p.is_file())
-        })
-    })
 }
 
 #[cfg(test)]

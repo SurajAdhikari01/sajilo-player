@@ -116,6 +116,27 @@ fn paint_cover_tinted(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8, t
         .paint_at(ui, rect);
 }
 
+/// The size of the artwork at `url` in points, once it is decoded.
+pub fn artwork_size(ui: &Ui, url: &str) -> Option<egui::Vec2> {
+    let uri = crate::artwork::uri(url)?;
+    match Image::new(uri).load_for_size(ui.ctx(), egui::Vec2::INFINITY) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            Some(texture.size).filter(|s| s.x > 0.0 && s.y > 0.0)
+        }
+        _ => None,
+    }
+}
+
+/// Paints the whole artwork at `url` into `rect`, uncropped. Nothing until it loads.
+pub fn paint_whole(ui: &Ui, url: &str, rect: Rect, tint: Color32) {
+    if let Some(uri) = crate::artwork::uri(url) {
+        Image::new(uri)
+            .tint(tint)
+            .show_loading_spinner(false)
+            .paint_at(ui, rect);
+    }
+}
+
 /// Whether the artwork at `url` is decoded and would draw this frame.
 pub fn cover_ready(ui: &Ui, url: &str, rect: Rect) -> bool {
     let Some(uri) = crate::artwork::uri(url) else {

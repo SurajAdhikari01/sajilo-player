@@ -16,7 +16,6 @@ mod artwork;
 mod logging;
 mod media_controls;
 mod menubar;
-mod preview;
 mod single_instance;
 mod sleep_guard;
 mod thumbnails;
@@ -185,16 +184,12 @@ fn main() -> anyhow::Result<()> {
                     .inspect_err(|e| tracing::error!(error = format!("{e:#}"), "video surface"))
                     .ok()
             });
-            let preview = preview::Preview::new(cc)
-                .inspect_err(|e| tracing::warn!(error = format!("{e:#}"), "hover previews off"))
-                .ok();
             Ok(Box::new(ui::SajiloApp::new(
                 commands,
                 snapshot_rx,
                 mpv,
                 player_state,
                 video,
-                preview,
                 Some(inbox),
                 media,
             )))

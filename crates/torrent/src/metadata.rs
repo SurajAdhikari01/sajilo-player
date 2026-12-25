@@ -40,6 +40,9 @@ pub struct Metadata {
     pub poster_url: Option<String>,
     /// Wide backdrop image URL.
     pub backdrop_url: Option<String>,
+    /// The title drawn as its logo, on a transparent background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
     /// Release or first-air year.
     pub year: Option<u16>,
     /// Average rating out of 10.
@@ -336,6 +339,7 @@ pub async fn lookup(
         overview: hit.overview,
         poster_url: hit.poster_path.map(|p| format!("{IMAGES}/w342{p}")),
         backdrop_url: hit.backdrop_path.map(|p| format!("{IMAGES}/w1280{p}")),
+        logo_url: None,
         year: date.get(..4).and_then(|y| y.parse().ok()),
         rating: hit.vote_average.filter(|r| *r > 0.0),
         tmdb_id: Some(hit.id),

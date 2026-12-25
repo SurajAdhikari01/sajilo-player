@@ -766,6 +766,7 @@ struct TmdbDetails {
     credits: Option<TmdbCredits>,
     recommendations: Option<MultiResponse>,
     videos: Option<TmdbVideos>,
+    images: Option<TmdbImages>,
     #[serde(default)]
     genres: Vec<TmdbGenre>,
     original_language: Option<String>,
@@ -773,6 +774,72 @@ struct TmdbDetails {
     release_dates: Option<TmdbResults<TmdbReleases>>,
     /// Series' ratings, per country.
     content_ratings: Option<TmdbResults<TmdbRating>>,
+}
+
+#[derive(Deserialize)]
+struct TmdbImages {
+    #[serde(default)]
+    logos: Vec<TmdbLogo>,
+}
+
+#[derive(Deserialize)]
+struct TmdbLogo {
+    file_path: String,
+    iso_639_1: Option<String>,
+}
+
+/// Languages to ask for logos in: English, or none (a symbol or plain mark).
+const LOGO_LANGUAGES: &str = "en,null";
+
+/// The logo to show: TMDB lists the best liked first, so its first English one,
+/// else its first. SVGs are skipped: egui can't draw them here.
+fn best_logo(images: &TmdbImages) -> Option<String> {
+    let mut drawable = images
+        .logos
+        .iter()
+        .filter(|l| !l.file_path.to_ascii_lowercase().ends_with(".svg"));
+    let first = drawable.clone().next();
+    drawable
+        .find(|l| l.iso_639_1.as_deref() == Some("en"))
+        .or(first)
+        .map(|l| format!("{}/w500{}", metadata::IMAGES, l.file_path))
+}
+
+/// Looks up only the logo of `title`, for one saved before logos were kept.
+///
+/// # Errors
+///
+/// Fails when TMDB can't be reached or its answer can't be read.
+pub async fn logo(title: &Title, key: &str) -> anyhow::Result<Option<String>> {
+    let known = title
+        .metadata
+        .as_ref()
+        .and_then(|m| m.tmdb_id)
+        .or_else(|| tmdb_id_of(&title.id));
+    let tmdb_id = match (known, title.imdb_id.as_deref()) {
+        (Some(id), _) => id,
+        (None, Some(imdb)) => match find_by_imdb(key, imdb, title.kind).await? {
+            Some(id) => id,
+            None => return Ok(None),
+        },
+        (None, None) => return Ok(None),
+    };
+    let request = client()?
+        .get(format!(
+            "{}/{}/{tmdb_id}/images",
+            metadata::API,
+            title.kind.tmdb()
+        ))
+        .query(&[("include_image_language", LOGO_LANGUAGES)]);
+    let images: TmdbImages = metadata::authorize(request, key)
+        .send()
+        .await
+        .context("contacting TMDB")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB's images")?;
+    Ok(best_logo(&images))
 }
 
 #[derive(Deserialize)]
@@ -942,13 +1009,20 @@ pub(crate) async fn find_by_imdb(
 async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<Title> {
     let request = client()?
         .get(format!("{}/{}/{tmdb_id}", metadata::API, title.kind.tmdb()))
-        .query(&[(
-            "append_to_response",
-            match title.kind {
-                TitleKind::Movie => "external_ids,credits,recommendations,videos,release_dates",
-                TitleKind::Series => "external_ids,credits,recommendations,videos,content_ratings",
-            },
-        )]);
+        .query(&[
+            (
+                "append_to_response",
+                match title.kind {
+                    TitleKind::Movie => {
+                        "external_ids,credits,recommendations,videos,images,release_dates"
+                    }
+                    TitleKind::Series => {
+                        "external_ids,credits,recommendations,videos,images,content_ratings"
+                    }
+                },
+            ),
+            ("include_image_language", LOGO_LANGUAGES),
+        ]);
     let details: TmdbDetails = metadata::authorize(request, key)
         .send()
         .await
@@ -1003,6 +1077,7 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         backdrop_url: details
             .backdrop_path
             .map(|p| format!("{}/w1280{p}", metadata::IMAGES)),
+        logo_url: details.images.as_ref().and_then(best_logo),
         year: year_of(date.as_deref()),
         rating: details.vote_average.filter(|r| *r > 0.0),
         tmdb_id: Some(tmdb_id),
@@ -1119,6 +1194,10 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
         overview: meta.description.unwrap_or(previous.overview),
         poster_url: meta.poster.or(previous.poster_url),
         backdrop_url: meta.background.or(previous.backdrop_url),
+        logo_url: meta
+            .logo
+            .filter(|l| l.starts_with("https://"))
+            .or(previous.logo_url),
         year: year_of(meta.release_info.as_deref()).or(previous.year),
         imdb_id: title.imdb_id.clone(),
         rating: meta
@@ -1186,6 +1265,29 @@ mod tests {
             r#"{"content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-MA"}]}}"#,
         )?;
         assert_eq!(certification_of(&series), Some("TV-MA".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn picks_an_english_logo_it_can_draw() -> anyhow::Result<()> {
+        let pick = |logos: serde_json::Value| -> anyhow::Result<Option<String>> {
+            let images: TmdbImages = serde_json::from_value(serde_json::json!({"logos": logos}))?;
+            Ok(best_logo(&images))
+        };
+        let url = |p: &str| Some(format!("{}/w500{p}", metadata::IMAGES));
+        assert_eq!(
+            pick(serde_json::json!([
+                {"file_path": "/a.svg", "iso_639_1": "en"},
+                {"file_path": "/b.png", "iso_639_1": null},
+                {"file_path": "/c.png", "iso_639_1": "en"},
+            ]))?,
+            url("/c.png")
+        );
+        assert_eq!(
+            pick(serde_json::json!([{"file_path": "/b.png", "iso_639_1": null}]))?,
+            url("/b.png")
+        );
+        assert_eq!(pick(serde_json::json!([]))?, None);
         Ok(())
     }
 

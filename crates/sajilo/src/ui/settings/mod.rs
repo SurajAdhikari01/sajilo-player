@@ -121,6 +121,7 @@ fn search_field(ui: &mut Ui, query: &mut String) {
             ui.set_height(28.0);
             ui.horizontal_centered(|ui| {
                 ui.label(icons::sized(Icon::Search, 15.0).color(theme::muted()));
+                let clear_w = if query.is_empty() { 0.0 } else { 30.0 };
                 let response = ui.add(
                     TextEdit::singleline(query)
                         .id(id)
@@ -128,7 +129,7 @@ fn search_field(ui: &mut Ui, query: &mut String) {
                         .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Search settings")
                         .font(FontId::proportional(14.5))
-                        .desired_width(ui.available_width() - 30.0),
+                        .desired_width(ui.available_width() - clear_w),
                 );
                 if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     query.clear();

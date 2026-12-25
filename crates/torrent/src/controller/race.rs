@@ -34,6 +34,7 @@ pub(super) struct RaceEntry {
 pub(super) struct LoadingRace {
     pub id: u64,
     pub request: StreamRequest,
+    pub logo_url: Option<String>,
     pub started: Instant,
     pub phase: LoadingPhase,
     pub max_progress: f32,
@@ -42,7 +43,7 @@ pub(super) struct LoadingRace {
     pub tasks: Vec<tokio::task::AbortHandle>,
     pub source_name: String,
     pub peers: usize,
-    pub speed_mbps: f64,
+    pub speed_mibps: f64,
     pub buffer_pct: f32,
     /// A `TorBox` Usenet answer is still to come; the race isn't lost until it is.
     pub service_pending: bool,
@@ -85,14 +86,26 @@ impl LoadingRace {
         LoadingSnapshot {
             title_id: self.request.title.id.clone(),
             video_key: self.request.video_key.clone(),
+            logo_url: self.logo_url.clone(),
             phase: self.phase.clone(),
             elapsed_secs,
             progress: self.max_progress,
             show_switch_button: failed || elapsed_secs >= 12.0,
             source_name: self.source_name.clone(),
             peers: self.peers,
-            speed_mbps: self.speed_mbps,
+            speed_mibps: self.speed_mibps,
             buffer_pct: self.buffer_pct,
+        }
+    }
+
+    /// The source is chosen and the player waits for its first frame: `watched`,
+    /// its peers and bytes per second, is what the wait is about.
+    fn await_first_frame(&mut self, watched: Option<(u32, f64)>) {
+        let elapsed = self.started.elapsed().as_secs_f32();
+        self.advance_progress(0.85 + (elapsed * 0.01).min(0.11));
+        if let Some((peers, rate)) = watched {
+            self.peers = usize::try_from(peers).unwrap_or(usize::MAX);
+            self.speed_mibps = rate / (1024.0 * 1024.0);
         }
     }
 
@@ -118,9 +131,11 @@ impl Controller {
     pub(super) fn begin_loading_state(&mut self, request: &StreamRequest) {
         self.cancel_race_handles();
         self.race_seq += 1;
+        let logo_url = self.logo_for(&request.title);
         self.loading_race = Some(LoadingRace {
             id: self.race_seq,
             request: request.clone(),
+            logo_url,
             started: Instant::now(),
             phase: LoadingPhase::RacingSources,
             max_progress: 0.04,
@@ -129,12 +144,27 @@ impl Controller {
             tasks: Vec::new(),
             source_name: String::new(),
             peers: 0,
-            speed_mbps: 0.0,
+            speed_mibps: 0.0,
             buffer_pct: 0.0,
             service_pending: false,
             ready_at: None,
             metadata_ms: None,
         });
+    }
+
+    /// The logo of `title` for the loading screen. Looked up when it was saved
+    /// without one, and shown once found.
+    fn logo_for(&mut self, title: &crate::library::Title) -> Option<String> {
+        let logo_of = |t: &crate::library::Title| t.metadata.as_ref()?.logo_url.clone();
+        let known = self
+            .library
+            .title(&title.id)
+            .and_then(logo_of)
+            .or_else(|| logo_of(title));
+        if known.is_none() {
+            self.find_logo(title);
+        }
+        known
     }
 
     /// Marks the loading state as `Ready` when `libmpv` renders frame 1.
@@ -310,9 +340,11 @@ impl Controller {
             .first()
             .map(|e| e.candidate.title.clone())
             .unwrap_or_default();
+        let logo_url = self.logo_for(&request.title);
         self.loading_race = Some(LoadingRace {
             id: race_id,
             request,
+            logo_url,
             started: Instant::now(),
             phase: LoadingPhase::RacingSources,
             max_progress: 0.08,
@@ -321,7 +353,7 @@ impl Controller {
             tasks,
             source_name,
             peers: 0,
-            speed_mbps: 0.0,
+            speed_mibps: 0.0,
             buffer_pct: 0.0,
             service_pending,
             ready_at: None,
@@ -397,9 +429,10 @@ impl Controller {
         }
     }
 
-    /// Polls active race candidates, prunes dead ones at 2s, primes headers/buffers,
-    /// and promotes the winning candidate.
+    /// Polls the racing sources, drops only those that can't play the video,
+    /// primes headers/buffers, and promotes the winner.
     pub(super) async fn tick_race(&mut self) -> anyhow::Result<()> {
+        let watched = self.failover.as_ref().map(|f| (f.peers_now, f.rate));
         let Some(race) = self.loading_race.as_mut() else {
             return Ok(());
         };
@@ -407,10 +440,8 @@ impl Controller {
             race.phase,
             LoadingPhase::Ready | LoadingPhase::Failed(_) | LoadingPhase::StartingDecoder
         ) {
-            // Once StartingDecoder is reached, still check for pre-frame-1 stalls.
             if matches!(race.phase, LoadingPhase::StartingDecoder) && !self.position_trusted {
-                let elapsed = race.started.elapsed().as_secs_f32();
-                race.advance_progress(0.85 + (elapsed * 0.01).min(0.11));
+                race.await_first_frame(watched);
             }
             return Ok(());
         }
@@ -427,7 +458,7 @@ impl Controller {
         // without a gap, the others get a moment to show they're faster, then the
         // best of those ready wins. The UI shows "Try Another Stream" after 12 s.
         let mut best_peers = 0_usize;
-        let mut best_speed_mbps = 0.0_f64;
+        let mut best_speed = 0.0_f64;
         let mut best_buf_pct = 0.0_f32;
         let mut best_name = String::new();
         let mut ready = Vec::new();
@@ -454,8 +485,8 @@ impl Controller {
             if usize::try_from(stats.peers).unwrap_or(usize::MAX) > best_peers {
                 best_peers = usize::try_from(stats.peers).unwrap_or(usize::MAX);
             }
-            if stats.down_mibps > best_speed_mbps {
-                best_speed_mbps = stats.down_mibps;
+            if stats.down_mibps > best_speed {
+                best_speed = stats.down_mibps;
                 best_name.clone_from(&entry.candidate.title);
             }
             let Some(fid) = entry.file_id else {
@@ -489,7 +520,7 @@ impl Controller {
         }
 
         race.peers = best_peers;
-        race.speed_mbps = best_speed_mbps;
+        race.speed_mibps = best_speed;
         race.buffer_pct = best_buf_pct;
         if !best_name.is_empty() {
             race.source_name = best_name;

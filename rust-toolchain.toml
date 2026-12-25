@@ -1,4 +1,5 @@
 [toolchain]
-# Current stable for development; the minimum supported version is in Cargo.toml.
-channel = "stable"
+# Pinned, so a new Rust's lints can't fail CI or a release by surprise: raise it
+# on purpose. The minimum supported version is in Cargo.toml.
+channel = "1.101.0"
 components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]

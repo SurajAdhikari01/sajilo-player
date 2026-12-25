@@ -436,6 +436,421 @@ impl<R: AsyncRead> AsyncRead for TrackedRead<R> {
     }
 }
 
+/// Running opt-in LAN HTTP server for casting to TVs and mobile browsers.
+pub struct LanServer {
+    /// Port the LAN listener is bound to, on every interface.
+    port: u16,
+    /// Per-session random token required on every LAN URL.
+    pub token: String,
+    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
+    caption_url: Arc<RwLock<Option<String>>>,
+    watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
+    progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
+    /// Home sharing: who's signed in, the library they see, conversions.
+    pub home: Arc<crate::home::routes::HomeShared>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for LanServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl LanServer {
+    /// Registers a subtitle file under `id` and returns its LAN SRT and VTT URLs.
+    #[must_use]
+    pub fn register_subtitle(&self, id: &str, path: PathBuf) -> (String, String) {
+        if let Ok(mut map) = self.subtitles.write() {
+            map.insert(id.to_owned(), path);
+        }
+        let srt = format!("http://{}/subtitles/{}/{id}.srt", self.addr(), self.token);
+        let vtt = format!("http://{}/subtitles/{}/{id}.vtt", self.addr(), self.token);
+        if let Ok(mut cap) = self.caption_url.write() {
+            *cap = Some(srt.clone());
+        }
+        (srt, vtt)
+    }
+
+    /// Clears registered subtitles and the active `CaptionInfo.sec` URL.
+    pub fn clear_subtitles(&self) {
+        if let Ok(mut map) = self.subtitles.write() {
+            map.clear();
+        }
+        if let Ok(mut cap) = self.caption_url.write() {
+            *cap = None;
+        }
+    }
+
+    /// Builds the tokenized LAN stream URL for a torrent file.
+    #[must_use]
+    pub fn stream_url(&self, torrent_id: usize, file_id: usize, path: &str) -> String {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        format!(
+            "http://{}/stream/{}/{torrent_id}/{file_id}/{}",
+            self.addr(),
+            self.token,
+            crate::webseed::encode_segment(name)
+        )
+    }
+
+    /// Returns the tokenized LAN web player URL (`GET /watch/{token}`).
+    #[must_use]
+    pub fn watch_url(&self) -> String {
+        format!("http://{}/watch/{}", self.addr(), self.token)
+    }
+
+    /// Where other devices reach the server. Looked up each time: joining
+    /// another Wi-Fi or turning a VPN on changes it while Sajilo is open.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        SocketAddr::new(
+            lan_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            self.port,
+        )
+    }
+
+    /// The address to open on a device.
+    #[must_use]
+    pub fn ip_url(&self) -> String {
+        crate::home::discovery::ip_url(self.addr().ip(), self.port)
+    }
+
+    /// The link in the computer's code: it signs a phone in as the profile in
+    /// use, then opens `play` (an item key) at `at` seconds, if given.
+    #[must_use]
+    pub fn pair_url(&self, play: Option<(&str, f64)>) -> String {
+        let code = self.home.pair_code();
+        let base = format!("{}/pair/{code}", self.ip_url());
+        match play {
+            Some((key, at)) => format!("{base}?play={key}&at={at:.0}"),
+            None => base,
+        }
+    }
+
+    /// A code that signs a device in and drops it into watch party `party`,
+    /// watching `key`. Many devices may scan it while it's shown.
+    #[must_use]
+    pub fn party_url(&self, key: &str, party: &str) -> String {
+        let code = self.home.pair_code();
+        format!("{}/pair/{code}?play={key}&party={party}", self.ip_url())
+    }
+
+    /// Returns the tokenized progress endpoint (`POST /api/progress/{token}`).
+    #[must_use]
+    pub fn progress_url(&self) -> String {
+        format!("http://{}/api/progress/{}", self.addr(), self.token)
+    }
+
+    /// Updates the active web player parameters and progress channel.
+    pub fn set_watch_session(
+        &self,
+        params: Option<WebPlayerParams>,
+        tx: Option<mpsc::UnboundedSender<ProgressUpdate>>,
+    ) {
+        if let Ok(mut w) = self.watch_params.write() {
+            *w = params;
+        }
+        if let Ok(mut p) = self.progress_tx.write() {
+            *p = tx;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LanState {
+    engine: Option<Engine>,
+    token: String,
+    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
+    caption_url: Arc<RwLock<Option<String>>>,
+    watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
+    progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
+}
+
+/// This computer's address on the home network, never a VPN's.
+#[must_use]
+pub fn lan_ip() -> Option<IpAddr> {
+    let interfaces: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.ip() {
+            IpAddr::V4(ip) => Some((i.name, ip)),
+            IpAddr::V6(_) => None,
+        })
+        .collect();
+    crate::home::discovery::home_address(route_ip(), &interfaces).map(IpAddr::V4)
+}
+
+/// The address this computer reaches the internet from. Nothing is sent.
+fn route_ip() -> Option<Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    sock.connect((Ipv4Addr::new(192, 0, 2, 1), 80)).ok()?;
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Ports the LAN server tries, in order.
+///
+/// 80 keeps the address
+/// short: just the computer's IP. If something else holds it,
+/// 28483 stays the same between runs, so bookmarks keep working; nothing well
+/// known uses it, and it sits below every system's range of temporary ports
+/// (32768 and up). 0 is any free port, as a last resort.
+pub const LAN_PORTS: [u16; 3] = [80, 28483, 0];
+
+/// Starts the LAN HTTP server (casting, the web player and home sharing) on
+/// every interface, with a fresh per-session token for casting.
+///
+/// # Errors
+/// Fails when no port can be bound.
+pub async fn start_lan(
+    engine: Engine,
+    home_sessions: Option<PathBuf>,
+    home_reports: mpsc::UnboundedSender<crate::home::routes::HomeReport>,
+) -> anyhow::Result<LanServer> {
+    let mut bound = None;
+    for port in LAN_PORTS {
+        match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+            Ok(listener) => {
+                bound = Some(listener);
+                break;
+            }
+            Err(e) => tracing::debug!(port, error = %e, "LAN port taken"),
+        }
+    }
+    let listener = bound.context("binding LAN stream server")?;
+    let port = listener.local_addr()?.port();
+    let token = crate::torznab_server::new_api_key();
+    let subtitles = Arc::new(RwLock::new(HashMap::new()));
+    let caption_url = Arc::new(RwLock::new(None));
+    let watch_params = Arc::new(RwLock::new(None));
+    let progress_tx = Arc::new(RwLock::new(None));
+    let state = LanState {
+        engine: Some(engine),
+        token: token.clone(),
+        subtitles: Arc::clone(&subtitles),
+        caption_url: Arc::clone(&caption_url),
+        watch_params: Arc::clone(&watch_params),
+        progress_tx: Arc::clone(&progress_tx),
+    };
+    let home = Arc::new(crate::home::routes::HomeShared::new(
+        home_sessions,
+        home_reports,
+    ));
+    let app = lan_app(state, Arc::clone(&home));
+    let task = tokio::spawn(async move {
+        let service = app.into_make_service_with_connect_info::<SocketAddr>();
+        if let Err(e) = axum::serve(listener, service).await {
+            tracing::error!(error = %e, "LAN stream server stopped");
+        }
+    });
+    Ok(LanServer {
+        port,
+        token,
+        subtitles,
+        caption_url,
+        watch_params,
+        progress_tx,
+        home,
+        task,
+    })
+}
+
+/// Casting's routes and home sharing's, on one server.
+fn lan_app(state: LanState, home: Arc<crate::home::routes::HomeShared>) -> Router {
+    lan_router(state).merge(crate::home::routes::router(home))
+}
+
+fn lan_router(state: LanState) -> Router {
+    Router::new()
+        .route("/stream/{token}/{torrent}/{file}", get(lan_stream_file))
+        .route(
+            "/stream/{token}/{torrent}/{file}/{name}",
+            get(lan_stream_named_file),
+        )
+        .route("/subtitles/{token}/{id}", get(lan_subtitle))
+        // Chromecast's player fetches subtitles (and some media) cross-origin.
+        .route_layer(axum::middleware::map_response(allow_any_origin))
+        .route("/watch/{token}", get(lan_watch))
+        .route("/api/progress/{token}", post(lan_progress))
+        .with_state(state)
+}
+
+async fn allow_any_origin(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    response
+}
+
+async fn lan_watch(State(state): State<LanState>, Path(token): Path<String>) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let params = state.watch_params.read().ok().and_then(|w| w.clone());
+    let Some(params) = params else {
+        return (StatusCode::NOT_FOUND, "nothing is playing").into_response();
+    };
+    Html(render_html(&params)).into_response()
+}
+
+async fn lan_progress(
+    State(state): State<LanState>,
+    Path(token): Path<String>,
+    body: Bytes,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    if body.len() > 4096 {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response();
+    }
+    let Ok(update) = serde_json::from_slice::<ProgressUpdate>(&body) else {
+        return (StatusCode::BAD_REQUEST, "invalid progress json").into_response();
+    };
+    if let Ok(guard) = state.progress_tx.read()
+        && let Some(tx) = guard.as_ref()
+    {
+        let _closed = tx.send(update);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn token_matches(given: &str, expected: &str) -> bool {
+    let a = given.as_bytes();
+    let b = expected.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn apply_dlna_headers(headers: &mut HeaderMap, caption_url: Option<&str>) {
+    headers.insert(
+        HeaderName::from_static("transfermode.dlna.org"),
+        HeaderValue::from_static("Streaming"),
+    );
+    if let Some(url) = caption_url
+        && let Ok(val) = HeaderValue::from_str(url)
+    {
+        headers.insert(HeaderName::from_static("captioninfo.sec"), val);
+    }
+}
+
+async fn lan_stream_named_file(
+    State(state): State<LanState>,
+    Path((token, torrent_id, file_id, _name)): Path<(String, usize, usize, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    lan_stream_file(
+        State(state),
+        Path((token, torrent_id, file_id)),
+        method,
+        headers,
+    )
+    .await
+}
+
+async fn lan_stream_file(
+    State(state): State<LanState>,
+    Path((token, torrent_id, file_id)): Path<(String, usize, usize)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let Some(engine) = &state.engine else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
+    };
+    let caption = state.caption_url.read().ok().and_then(|c| c.clone());
+    match serve(
+        engine,
+        torrent_id,
+        file_id,
+        method == Method::HEAD,
+        &headers,
+        caption.as_deref(),
+    )
+    .await
+    {
+        Ok(mut response) => {
+            apply_dlna_headers(response.headers_mut(), caption.as_deref());
+            response
+        }
+        Err(e) => {
+            tracing::warn!(torrent_id, file_id, error = %e, "LAN stream request failed");
+            (StatusCode::NOT_FOUND, e.to_string()).into_response()
+        }
+    }
+}
+
+async fn lan_subtitle(
+    State(state): State<LanState>,
+    Path((token, id)): Path<(String, String)>,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let want_vtt = std::path::Path::new(&id)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("vtt"));
+    let key = id
+        .strip_suffix(".vtt")
+        .or_else(|| id.strip_suffix(".srt"))
+        .unwrap_or(&id);
+    let path = state
+        .subtitles
+        .read()
+        .ok()
+        .and_then(|map| map.get(key).cloned());
+    let Some(path) = path else {
+        return (StatusCode::NOT_FOUND, "subtitle not found").into_response();
+    };
+    let Ok(raw) = tokio::fs::read_to_string(&path).await else {
+        return (StatusCode::NOT_FOUND, "subtitle unreadable").into_response();
+    };
+    if want_vtt {
+        let vtt = if raw.trim_start().starts_with("WEBVTT") {
+            raw
+        } else {
+            srt_to_vtt(&raw)
+        };
+        ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response()
+    } else {
+        (
+            [(header::CONTENT_TYPE, "application/x-subrip; charset=utf-8")],
+            raw,
+        )
+            .into_response()
+    }
+}
+
+/// Converts `SubRip` (`.srt`) subtitle text into `WebVTT` (`.vtt`) for HTML5 `<track>`.
+#[must_use]
+pub fn srt_to_vtt(srt: &str) -> String {
+    let cleaned = srt.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut out = String::with_capacity(cleaned.len() + 16);
+    out.push_str("WEBVTT\n\n");
+    for line in cleaned.lines() {
+        if line.contains("-->") {
+            out.push_str(&line.replace(',', "."));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -640,421 +1055,4 @@ mod tests {
         task.abort();
         Ok(())
     }
-}
-
-/// Running opt-in LAN HTTP server for casting to TVs and mobile browsers.
-pub struct LanServer {
-    /// Address the LAN listener is bound to.
-    pub addr: SocketAddr,
-    /// Per-session random token required on every LAN URL.
-    pub token: String,
-    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
-    caption_url: Arc<RwLock<Option<String>>>,
-    watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
-    progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
-    /// Home sharing: who's signed in, the library they see, conversions.
-    pub home: Arc<crate::home::routes::HomeShared>,
-    /// Announces the server as `sajilo.local`; stops when dropped.
-    announcer: Option<crate::home::discovery::Announcer>,
-    /// The `.local` host label announced.
-    pub host_label: String,
-    task: JoinHandle<()>,
-}
-
-impl Drop for LanServer {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-impl LanServer {
-    /// Registers a subtitle file under `id` and returns its LAN SRT and VTT URLs.
-    #[must_use]
-    pub fn register_subtitle(&self, id: &str, path: PathBuf) -> (String, String) {
-        if let Ok(mut map) = self.subtitles.write() {
-            map.insert(id.to_owned(), path);
-        }
-        let srt = format!("http://{}/subtitles/{}/{id}.srt", self.addr, self.token);
-        let vtt = format!("http://{}/subtitles/{}/{id}.vtt", self.addr, self.token);
-        if let Ok(mut cap) = self.caption_url.write() {
-            *cap = Some(srt.clone());
-        }
-        (srt, vtt)
-    }
-
-    /// Clears registered subtitles and the active `CaptionInfo.sec` URL.
-    pub fn clear_subtitles(&self) {
-        if let Ok(mut map) = self.subtitles.write() {
-            map.clear();
-        }
-        if let Ok(mut cap) = self.caption_url.write() {
-            *cap = None;
-        }
-    }
-
-    /// Builds the tokenized LAN stream URL for a torrent file.
-    #[must_use]
-    pub fn stream_url(&self, torrent_id: usize, file_id: usize, path: &str) -> String {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        format!(
-            "http://{}/stream/{}/{torrent_id}/{file_id}/{}",
-            self.addr,
-            self.token,
-            crate::webseed::encode_segment(name)
-        )
-    }
-
-    /// Returns the tokenized LAN web player URL (`GET /watch/{token}`).
-    #[must_use]
-    pub fn watch_url(&self) -> String {
-        format!("http://{}/watch/{}", self.addr, self.token)
-    }
-
-    /// The address to type on a device: `http://sajilo.local`.
-    #[must_use]
-    pub fn local_url(&self) -> String {
-        crate::home::discovery::local_url(&self.host_label, self.addr.port())
-    }
-
-    /// The address by IP, for devices that can't look up `.local` names.
-    #[must_use]
-    pub fn ip_url(&self) -> String {
-        crate::home::discovery::ip_url(self.addr.ip(), self.addr.port())
-    }
-
-    /// The link in the computer's code: it signs a phone in as the profile in
-    /// use, then opens `play` (an item key) at `at` seconds, if given.
-    #[must_use]
-    pub fn pair_url(&self, play: Option<(&str, f64)>) -> String {
-        let code = self.home.pair_code();
-        let base = format!("{}/pair/{code}", self.ip_url());
-        match play {
-            Some((key, at)) => format!("{base}?play={key}&at={at:.0}"),
-            None => base,
-        }
-    }
-
-    /// A code that signs a device in and drops it into watch party `party`,
-    /// watching `key`. Many devices may scan it while it's shown.
-    #[must_use]
-    pub fn party_url(&self, key: &str, party: &str) -> String {
-        let code = self.home.pair_code();
-        format!("{}/pair/{code}?play={key}&party={party}", self.ip_url())
-    }
-
-    /// Announces the server on the network as `name`, or stops announcing.
-    pub fn announce(&mut self, name: Option<&str>) {
-        self.announcer = None;
-        let Some(name) = name else {
-            return;
-        };
-        self.host_label = crate::home::discovery::host_label(name);
-        match crate::home::discovery::Announcer::start(name, &self.host_label, self.addr.port()) {
-            Ok(announcer) => self.announcer = Some(announcer),
-            Err(e) => tracing::warn!(error = %e, "announcing home sharing"),
-        }
-    }
-
-    /// Returns the tokenized progress endpoint (`POST /api/progress/{token}`).
-    #[must_use]
-    pub fn progress_url(&self) -> String {
-        format!("http://{}/api/progress/{}", self.addr, self.token)
-    }
-
-    /// Updates the active web player parameters and progress channel.
-    pub fn set_watch_session(
-        &self,
-        params: Option<WebPlayerParams>,
-        tx: Option<mpsc::UnboundedSender<ProgressUpdate>>,
-    ) {
-        if let Ok(mut w) = self.watch_params.write() {
-            *w = params;
-        }
-        if let Ok(mut p) = self.progress_tx.write() {
-            *p = tx;
-        }
-    }
-}
-
-#[derive(Clone)]
-struct LanState {
-    engine: Option<Engine>,
-    token: String,
-    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
-    caption_url: Arc<RwLock<Option<String>>>,
-    watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
-    progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
-}
-
-/// Detects the active outbound LAN IPv4 address without sending any packets.
-#[must_use]
-pub fn lan_ip() -> Option<IpAddr> {
-    let sock = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    sock.connect((Ipv4Addr::new(192, 0, 2, 1), 80)).ok()?;
-    let ip = sock.local_addr().ok()?.ip();
-    (!ip.is_loopback()).then_some(ip)
-}
-
-/// Ports the LAN server tries, in order.
-///
-/// 80 makes the address just
-/// `http://sajilo.local`, nothing to remember. If something else holds it,
-/// 28483 stays the same between runs, so bookmarks keep working; nothing well
-/// known uses it, and it sits below every system's range of temporary ports
-/// (32768 and up). 0 is any free port, as a last resort.
-pub const LAN_PORTS: [u16; 3] = [80, 28483, 0];
-
-/// Starts the LAN HTTP server (casting, the web player and home sharing) on
-/// every interface, with a fresh per-session token for casting.
-///
-/// # Errors
-/// Fails when no port can be bound.
-pub async fn start_lan(
-    engine: Engine,
-    home_sessions: Option<PathBuf>,
-    home_reports: mpsc::UnboundedSender<crate::home::routes::HomeReport>,
-) -> anyhow::Result<LanServer> {
-    let mut bound = None;
-    for port in LAN_PORTS {
-        match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
-            Ok(listener) => {
-                bound = Some(listener);
-                break;
-            }
-            Err(e) => tracing::debug!(port, error = %e, "LAN port taken"),
-        }
-    }
-    let listener = bound.context("binding LAN stream server")?;
-    let port = listener.local_addr()?.port();
-    // Links handed to TVs and phones need an address they can reach.
-    let addr = SocketAddr::new(lan_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port);
-    let token = crate::torznab_server::new_api_key();
-    let subtitles = Arc::new(RwLock::new(HashMap::new()));
-    let caption_url = Arc::new(RwLock::new(None));
-    let watch_params = Arc::new(RwLock::new(None));
-    let progress_tx = Arc::new(RwLock::new(None));
-    let state = LanState {
-        engine: Some(engine),
-        token: token.clone(),
-        subtitles: Arc::clone(&subtitles),
-        caption_url: Arc::clone(&caption_url),
-        watch_params: Arc::clone(&watch_params),
-        progress_tx: Arc::clone(&progress_tx),
-    };
-    let home = Arc::new(crate::home::routes::HomeShared::new(
-        home_sessions,
-        home_reports,
-    ));
-    let app = lan_app(state, Arc::clone(&home));
-    let task = tokio::spawn(async move {
-        let service = app.into_make_service_with_connect_info::<SocketAddr>();
-        if let Err(e) = axum::serve(listener, service).await {
-            tracing::error!(error = %e, "LAN stream server stopped");
-        }
-    });
-    Ok(LanServer {
-        addr,
-        token,
-        subtitles,
-        caption_url,
-        watch_params,
-        progress_tx,
-        home,
-        announcer: None,
-        host_label: crate::home::discovery::host_label(""),
-        task,
-    })
-}
-
-/// Casting's routes and home sharing's, on one server.
-fn lan_app(state: LanState, home: Arc<crate::home::routes::HomeShared>) -> Router {
-    lan_router(state).merge(crate::home::routes::router(home))
-}
-
-fn lan_router(state: LanState) -> Router {
-    Router::new()
-        .route("/stream/{token}/{torrent}/{file}", get(lan_stream_file))
-        .route(
-            "/stream/{token}/{torrent}/{file}/{name}",
-            get(lan_stream_named_file),
-        )
-        .route("/subtitles/{token}/{id}", get(lan_subtitle))
-        // Chromecast's player fetches subtitles (and some media) cross-origin.
-        .route_layer(axum::middleware::map_response(allow_any_origin))
-        .route("/watch/{token}", get(lan_watch))
-        .route("/api/progress/{token}", post(lan_progress))
-        .with_state(state)
-}
-
-async fn allow_any_origin(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    response
-}
-
-async fn lan_watch(State(state): State<LanState>, Path(token): Path<String>) -> Response {
-    if !token_matches(&token, &state.token) {
-        return (StatusCode::FORBIDDEN, "invalid token").into_response();
-    }
-    let params = state.watch_params.read().ok().and_then(|w| w.clone());
-    let Some(params) = params else {
-        return (StatusCode::NOT_FOUND, "nothing is playing").into_response();
-    };
-    Html(render_html(&params)).into_response()
-}
-
-async fn lan_progress(
-    State(state): State<LanState>,
-    Path(token): Path<String>,
-    body: Bytes,
-) -> Response {
-    if !token_matches(&token, &state.token) {
-        return (StatusCode::FORBIDDEN, "invalid token").into_response();
-    }
-    if body.len() > 4096 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response();
-    }
-    let Ok(update) = serde_json::from_slice::<ProgressUpdate>(&body) else {
-        return (StatusCode::BAD_REQUEST, "invalid progress json").into_response();
-    };
-    if let Ok(guard) = state.progress_tx.read()
-        && let Some(tx) = guard.as_ref()
-    {
-        let _closed = tx.send(update);
-    }
-    StatusCode::NO_CONTENT.into_response()
-}
-
-fn token_matches(given: &str, expected: &str) -> bool {
-    let a = given.as_bytes();
-    let b = expected.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn apply_dlna_headers(headers: &mut HeaderMap, caption_url: Option<&str>) {
-    headers.insert(
-        HeaderName::from_static("transfermode.dlna.org"),
-        HeaderValue::from_static("Streaming"),
-    );
-    if let Some(url) = caption_url
-        && let Ok(val) = HeaderValue::from_str(url)
-    {
-        headers.insert(HeaderName::from_static("captioninfo.sec"), val);
-    }
-}
-
-async fn lan_stream_named_file(
-    State(state): State<LanState>,
-    Path((token, torrent_id, file_id, _name)): Path<(String, usize, usize, String)>,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    lan_stream_file(
-        State(state),
-        Path((token, torrent_id, file_id)),
-        method,
-        headers,
-    )
-    .await
-}
-
-async fn lan_stream_file(
-    State(state): State<LanState>,
-    Path((token, torrent_id, file_id)): Path<(String, usize, usize)>,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    if !token_matches(&token, &state.token) {
-        return (StatusCode::FORBIDDEN, "invalid token").into_response();
-    }
-    let Some(engine) = &state.engine else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
-    };
-    let caption = state.caption_url.read().ok().and_then(|c| c.clone());
-    match serve(
-        engine,
-        torrent_id,
-        file_id,
-        method == Method::HEAD,
-        &headers,
-        caption.as_deref(),
-    )
-    .await
-    {
-        Ok(mut response) => {
-            apply_dlna_headers(response.headers_mut(), caption.as_deref());
-            response
-        }
-        Err(e) => {
-            tracing::warn!(torrent_id, file_id, error = %e, "LAN stream request failed");
-            (StatusCode::NOT_FOUND, e.to_string()).into_response()
-        }
-    }
-}
-
-async fn lan_subtitle(
-    State(state): State<LanState>,
-    Path((token, id)): Path<(String, String)>,
-) -> Response {
-    if !token_matches(&token, &state.token) {
-        return (StatusCode::FORBIDDEN, "invalid token").into_response();
-    }
-    let want_vtt = std::path::Path::new(&id)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("vtt"));
-    let key = id
-        .strip_suffix(".vtt")
-        .or_else(|| id.strip_suffix(".srt"))
-        .unwrap_or(&id);
-    let path = state
-        .subtitles
-        .read()
-        .ok()
-        .and_then(|map| map.get(key).cloned());
-    let Some(path) = path else {
-        return (StatusCode::NOT_FOUND, "subtitle not found").into_response();
-    };
-    let Ok(raw) = tokio::fs::read_to_string(&path).await else {
-        return (StatusCode::NOT_FOUND, "subtitle unreadable").into_response();
-    };
-    if want_vtt {
-        let vtt = if raw.trim_start().starts_with("WEBVTT") {
-            raw
-        } else {
-            srt_to_vtt(&raw)
-        };
-        ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response()
-    } else {
-        (
-            [(header::CONTENT_TYPE, "application/x-subrip; charset=utf-8")],
-            raw,
-        )
-            .into_response()
-    }
-}
-
-/// Converts `SubRip` (`.srt`) subtitle text into `WebVTT` (`.vtt`) for HTML5 `<track>`.
-#[must_use]
-pub fn srt_to_vtt(srt: &str) -> String {
-    let cleaned = srt.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-    let mut out = String::with_capacity(cleaned.len() + 16);
-    out.push_str("WEBVTT\n\n");
-    for line in cleaned.lines() {
-        if line.contains("-->") {
-            out.push_str(&line.replace(',', "."));
-        } else {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
 }

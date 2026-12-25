@@ -5311,7 +5311,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sajilo"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -5330,6 +5330,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "rfd",
+ "rustix 1.1.6",
  "souvlaki",
  "tokio",
  "torrent",
@@ -6136,7 +6137,7 @@ dependencies = [
 
 [[package]]
 name = "torrent"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "axum",
