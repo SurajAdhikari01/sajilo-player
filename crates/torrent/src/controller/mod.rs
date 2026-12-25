@@ -1746,8 +1746,11 @@ impl Controller {
         self.maybe_poll_vpn();
         self.maybe_check_metered();
         self.update_prefetch_yield();
-        self.apply_all_plans().await?;
+        // One torrent that can't be planned mustn't hold up the rest of the tick.
         self.revive_failed(false).await;
+        if let Err(e) = self.apply_all_plans().await {
+            tracing::warn!(error = %e, "planning downloads");
+        }
         self.check_free_space();
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();

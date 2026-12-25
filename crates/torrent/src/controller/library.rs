@@ -200,7 +200,10 @@ impl Controller {
             self.dirty = true;
         }
         if let Some(keep) = self.library.download(&id).and_then(|d| d.files.as_ref()) {
-            videos.retain(|v| keep.contains(&v.file_id));
+            // A choice that fits none of its files would leave an empty page.
+            if videos.iter().any(|v| keep.contains(&v.file_id)) {
+                videos.retain(|v| keep.contains(&v.file_id));
+            }
         }
         let subtitles = match_subtitles(&videos, &Engine::files(&handle)?);
         self.loaded.insert(
@@ -490,9 +493,32 @@ impl Controller {
         Ok(())
     }
 
+    /// Loads anew any torrent whose handle the session no longer knows: it can
+    /// never start again, only be added again. Playback carries on once it's back.
+    fn reload_dropped(&mut self) {
+        let dropped: Vec<String> = self
+            .loaded
+            .iter()
+            .filter(|(_, loaded)| !self.engine.holds(&loaded.handle))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in dropped {
+            tracing::warn!(show = %id, "a torrent left the session; adding it again");
+            self.loaded.remove(&id);
+            self.planned.remove(&id);
+            if self.playing.as_ref().is_some_and(|(show, _)| *show == id)
+                && self.pending_play.is_none()
+            {
+                self.pending_play.clone_from(&self.playing);
+            }
+            self.retry_load(&id);
+        }
+    }
+
     /// Starts again any torrent that stopped on an error, at most every 30 seconds
     /// each (or right away when `now`), and tells the viewer what went wrong.
     pub(super) async fn revive_failed(&mut self, now: bool) {
+        self.reload_dropped();
         let failed: Vec<(String, TorrentHandle, String)> = self
             .loaded
             .iter()
@@ -518,7 +544,11 @@ impl Controller {
                     self.library.settings.download_dir.display()
                 )
             } else {
-                format!("A download stopped: {error}. Retrying…")
+                tracing::warn!(show = %id, %error, "a torrent stopped");
+                let name = self
+                    .display_name(&id)
+                    .unwrap_or_else(|| "A download".to_owned());
+                format!("{name} stopped downloading. Trying again…")
             });
             match self.engine.resume(&handle).await {
                 Ok(()) => tracing::info!(show = %id, "restarted a torrent after an error"),

@@ -1334,12 +1334,19 @@ impl Session {
             .unwrap_or_else(|| FilesystemStorageFactory::default().boxed());
 
         let id = if let Some(id) = opts.preferred_id {
-            id
-        } else if let Some(p) = self.persistence.as_ref() {
-            p.next_id().await?
-        } else {
             self.next_id
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .fetch_max(id + 1, std::sync::atomic::Ordering::Relaxed);
+            id
+        } else {
+            // Sajilo: the persistence's next id is only the highest stored one plus
+            // one, so torrents added side by side were given the same id (and the
+            // second was answered with the first one's handle), and an id came back
+            // once its torrent was deleted. Never hand the same id out twice.
+            let stored = match self.persistence.as_ref() {
+                Some(p) => p.next_id().await?,
+                None => 0,
+            };
+            unused_id(&self.next_id, stored)
         };
 
         let _permit = self.spawner.semaphore().acquire_owned().await?;
@@ -1826,8 +1833,26 @@ impl tracker_comms::TorrentStatsProvider for PeerRxTorrentInfo {
     }
 }
 
+/// The next torrent id: at least `stored`, and never one handed out before.
+fn unused_id(next: &AtomicUsize, stored: usize) -> usize {
+    use std::sync::atomic::Ordering;
+    next.fetch_max(stored, Ordering::Relaxed);
+    next.fetch_add(1, Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ids_are_never_handed_out_twice() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // Two torrents added side by side see the same stored highest id.
+        assert_eq!(super::unused_id(&next, 17), 17);
+        assert_eq!(super::unused_id(&next, 17), 18);
+        // Deleting the last torrent lowers the stored one.
+        assert_eq!(super::unused_id(&next, 17), 19);
+        assert_eq!(super::unused_id(&next, 40), 40);
+    }
+
     use buffers::ByteBuf;
     use itertools::Itertools;
     use librqbit_core::torrent_metainfo::{TorrentMetaV1, torrent_from_bytes};

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::addon::store::AddonStore;
-use crate::library::{Library, Title, now_secs};
+use crate::library::{Library, Location, Title, now_secs};
 
 const BUNDLE_VERSION: u32 = 1;
 const PBKDF2_ITERS: u32 = 100_000;
@@ -70,6 +70,10 @@ pub fn export_bundle(
     include_secrets: bool,
 ) -> BackupBundle {
     let mut lib = library.clone();
+    // Files on media servers and shares are listed again at the next sync, and
+    // their addresses hold the server's token or password.
+    lib.files
+        .retain(|f| matches!(f.location(), Location::Path(_)));
     if !include_secrets {
         let s = &mut lib.settings;
         s.tmdb_api_key.clear();
@@ -452,7 +456,22 @@ mod tests {
         });
         let addons = AddonStore::default();
 
+        lib.files.push(crate::library::LocalFile {
+            location: Some(Location::Url(
+                "http://plex.test/file.mkv?X-Plex-Token=hush".to_owned(),
+            )),
+            ..serde_json::from_value(json!({
+                "root": "", "path": "", "title_id": "t", "key": "movie", "size": 1,
+            }))
+            .expect("file")
+        });
+
         let stripped = export_bundle(&lib, &addons, false);
+        let text = serde_json::to_string(&stripped).expect("json");
+        assert!(
+            !text.contains("hush"),
+            "a server's token travels in no address"
+        );
         assert_eq!(stripped.library.settings.tmdb_api_key, "");
         assert_eq!(stripped.library.settings.debrid_token, "");
 

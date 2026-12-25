@@ -857,6 +857,9 @@ impl Controller {
         self.leave_playing_for(show, file_id);
         // Playing another title ends a shuffle; shuffle() sets it again after.
         self.shuffling = None;
+        // A torrent that stopped on an error (a full disk, say) is started again
+        // first; otherwise every read of the stream fails and mpv closes at once.
+        self.revive_failed(true).await;
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
@@ -869,9 +872,6 @@ impl Controller {
             title.last_watched_at = now;
             self.dirty = true;
         }
-        // A torrent that stopped on an error (a full disk, say) is started again
-        // first; otherwise every read of the stream fails and mpv closes at once.
-        self.revive_failed(true).await;
         let was_deleted = self.library.is_deleted(show, file_id);
         if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
             // Bring the file back: re-add the torrent so librqbit re-checks it, then play.

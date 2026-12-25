@@ -23,6 +23,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so freezes can be traced.
 
 ### Fixed
+- A film could be deleted the moment it started, and then never play
+  ("torrent is in empty state"). Sajilo prepares two versions side by side,
+  and both could get the same number, so clearing away the spare one removed
+  the one being watched. If a torrent does go missing, it is loaded again at
+  once instead of being retried forever.
+- Backups made without tokens no longer hold the token or password of your
+  media servers and network folders inside file addresses.
 - The search box on Watch together is as wide as the cards under it. The
   ones in Settings and Live TV fill their space too.
 - Buttons in popups have room around their text again, such as **Manage** in
