@@ -358,7 +358,10 @@ pub(super) fn access_picker(
         .show(|ui| {
             let mut everything = matches!(current, TitleAccess::Everything);
             if ui
-                .checkbox(&mut everything, "Everything, including what's added later")
+                .checkbox(
+                    &mut everything,
+                    t("Everything, including what's added later"),
+                )
                 .changed()
             {
                 changed = Some(if everything {

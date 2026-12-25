@@ -492,7 +492,7 @@ fn cast_words(
     if roomy {
         ui.add_space(4.0);
         let hint = if crate::lid_hold::AVAILABLE {
-            "Browse, watch something else or close the lid: the TV keeps playing."
+            t("Browse, watch something else or close the lid: the TV keeps playing.")
         } else {
             t("Browse or watch something else: the TV keeps playing.")
         };

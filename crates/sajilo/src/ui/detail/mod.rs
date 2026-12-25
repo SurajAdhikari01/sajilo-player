@@ -661,7 +661,7 @@ fn extras_button(ui: &mut Ui, meta: &torrent::metadata::Metadata) {
         ui,
         Icon::Clapperboard,
         false,
-        "Trailers and extras, in your browser",
+        t("Trailers and extras, in your browser"),
     );
     egui::Popup::menu(&button).width(320.0).show(|ui| {
         egui::ScrollArea::vertical()
@@ -818,7 +818,7 @@ fn title_actions(
                 Icon::Bookmark
             },
             if title.watchlist {
-                "On your Watchlist. Click to remove."
+                t("On your Watchlist. Click to remove.")
             } else {
                 "Add to Watchlist"
             },
@@ -828,7 +828,7 @@ fn title_actions(
             title.favorite,
             Icon::Heart,
             if title.favorite {
-                "A favorite. Click to remove."
+                t("A favorite. Click to remove.")
             } else {
                 "Add to Favorites"
             },
@@ -844,7 +844,7 @@ fn title_actions(
                 Icon::Bell
             },
             if title.follow {
-                "Following: new episodes show up in Following and the calendar. Click to stop."
+                t("Following: new episodes show up in Following and the calendar. Click to stop.")
             } else {
                 "Follow: see new episodes in Following and the calendar"
             },
@@ -861,9 +861,9 @@ fn title_actions(
     }
     if in_library && title.kind == TitleKind::Series {
         let tip = if shuffling {
-            "Shuffling: episodes play in random order. Click to play them in order again."
+            t("Shuffling: episodes play in random order. Click to play them in order again.")
         } else {
-            "Shuffle: play a random episode, then keep picking at random"
+            t("Shuffle: play a random episode, then keep picking at random")
         };
         if action_icon(ui, Icon::Shuffle, shuffling, tip).clicked() {
             actions.push(if shuffling {
@@ -876,7 +876,7 @@ fn title_actions(
     if in_library {
         let saved = title.keep_downloaded;
         let tip = if saved {
-            "Saved offline: kept on this device. Click to stop keeping it."
+            t("Saved offline: kept on this device. Click to stop keeping it.")
         } else {
             "Download for offline: keep its files on this device (30 days)"
         };
@@ -982,7 +982,7 @@ fn offline_expiry(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
             for (label, expiry) in [
                 ("7 days", OfflineExpiry::Days(7)),
                 ("30 days", OfflineExpiry::Days(30)),
-                ("Until removed", OfflineExpiry::Forever),
+                (t("Until removed"), OfflineExpiry::Forever),
             ] {
                 if ui.button(label).clicked() {
                     actions.push(Action::Send(Command::SetOffline {

@@ -367,8 +367,16 @@ pub fn paint_wrapped(
 
 /// A thin progress line, e.g. along the bottom of a poster.
 pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
-    ui.painter()
-        .rect_filled(rect, 0.0, Color32::from_black_alpha(160));
+    progress(ui, rect, fraction, [color, Color32::from_black_alpha(160)]);
+}
+
+/// [`progress_line`] on a card rather than over a picture.
+pub fn progress_on_card(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
+    progress(ui, rect, fraction, [color, border()]);
+}
+
+fn progress(ui: &Ui, rect: Rect, fraction: f32, [color, groove]: [Color32; 2]) {
+    ui.painter().rect_filled(rect, 0.0, groove);
     if fraction > 0.0 {
         let filled = Rect::from_min_size(
             rect.min,
@@ -402,37 +410,13 @@ pub fn dot_line(ui: &Ui, rect: Rect, fraction: f32, ink: Color32) {
 }
 
 /// A soft wash from the card colour to rose, behind a panel of rows.
-pub fn rose_panel(ui: &Ui, rect: Rect) {
+pub fn rose_panel(ui: &Ui, rect: Rect, radius: u8) {
     let rose = if is_light() {
         Color32::from_rgb(255, 228, 232)
     } else {
         surface().lerp_to_gamma(ACCENT, 0.14)
     };
-    // Rounded like every other card: its ends painted as rounded caps in the
-    // end colours, the gradient between them.
-    let r = 4.0;
-    let painter = ui.painter();
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, pos2(rect.left() + r, rect.bottom())),
-        CornerRadius {
-            nw: 4,
-            sw: 4,
-            ne: 0,
-            se: 0,
-        },
-        surface(),
-    );
-    painter.rect_filled(
-        Rect::from_min_max(pos2(rect.right() - r, rect.top()), rect.max),
-        CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: 4,
-            se: 4,
-        },
-        rose,
-    );
-    horizontal_gradient(ui, rect.shrink2(vec2(r, 0.0)), surface(), rose);
+    rounded_sideways(ui, rect, radius, surface(), rose);
 }
 
 /// A heading in two tones: a bold word over a soft grey one.

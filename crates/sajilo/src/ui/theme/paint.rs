@@ -43,20 +43,32 @@ pub fn rounded_gradient(ui: &Ui, rect: Rect, radius: u8, top: Color32, bottom: C
         return;
     }
     let soft = 0.5 / ui.ctx().pixels_per_point();
-    ui.painter().add(rounded_mesh(rect, r, soft, [top, bottom]));
+    let color = |at: egui::Pos2| {
+        let down = (at.y - rect.top()) / rect.height();
+        top.lerp_to_gamma(bottom, down.clamp(0.0, 1.0))
+    };
+    ui.painter().add(rounded_mesh(rect, r, soft, color));
+}
+
+/// [`rounded_gradient`] from left to right.
+pub fn rounded_sideways(ui: &Ui, rect: Rect, radius: u8, left: Color32, right: Color32) {
+    let r = f32::from(radius).min(rect.size().min_elem() / 2.0);
+    let soft = 0.5 / ui.ctx().pixels_per_point();
+    let color = |at: egui::Pos2| {
+        let along = (at.x - rect.left()) / rect.width();
+        left.lerp_to_gamma(right, along.clamp(0.0, 1.0))
+    };
+    ui.painter().add(rounded_mesh(rect, r, soft, color));
 }
 
 /// One mesh for the whole shape: pieces laid side by side show a line between
-/// them. Its edge fades over `soft` points on both sides.
-fn rounded_mesh(rect: Rect, r: f32, soft: f32, [top, bottom]: [Color32; 2]) -> Mesh {
+/// them. `color` must change evenly across it. Its edge fades over `soft`
+/// points on both sides.
+fn rounded_mesh(rect: Rect, r: f32, soft: f32, color: impl Fn(egui::Pos2) -> Color32) -> Mesh {
     /// Steps around each corner.
     const STEPS: u8 = 8;
-    let at = |y: f32| {
-        let down = (y - rect.top()) / rect.height();
-        top.lerp_to_gamma(bottom, down.clamp(0.0, 1.0))
-    };
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.center(), at(rect.center().y));
+    mesh.colored_vertex(rect.center(), color(rect.center()));
     let inner = rect.shrink(r);
     let corners = [
         inner.right_bottom(),
@@ -69,7 +81,7 @@ fn rounded_mesh(rect: Rect, r: f32, soft: f32, [top, bottom]: [Color32; 2]) -> M
             let turn = f32::from(quarter) + f32::from(step) / f32::from(STEPS);
             let out = egui::Vec2::angled(turn * std::f32::consts::FRAC_PI_2);
             let edge = corner + out * (r - soft);
-            mesh.colored_vertex(edge, at(edge.y));
+            mesh.colored_vertex(edge, color(edge));
             mesh.colored_vertex(corner + out * (r + soft), Color32::TRANSPARENT);
         }
     }

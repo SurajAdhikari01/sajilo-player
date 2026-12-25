@@ -270,7 +270,7 @@ fn row_frame(
         let top = (text.min_rect().bottom() + 6.0).min(inner.bottom() - 8.0);
         let bar = Rect::from_min_size(pos2(text_left, top), vec2(text_rect.width(), 4.0));
         ui.painter().rect_filled(bar, 2, theme::surface_highest());
-        theme::progress_line(ui, bar, fraction, color);
+        theme::progress_on_card(ui, bar, fraction, color);
     }
     let button_rect = Rect::from_min_max(
         pos2(inner.right() - buttons_width, inner.top()),

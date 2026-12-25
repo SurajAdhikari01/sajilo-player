@@ -267,7 +267,9 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     row(
         ui,
         t("Prefer words"),
-        "Codecs, HDR or release groups that go first among the same resolution, e.g. x265, HDR, NTb.",
+        t(
+            "Codecs, HDR or release groups that go first among the same resolution, e.g. x265, HDR, NTb.",
+        ),
         |ui| {
             field(ui, &mut profile.prefer_words, "x265, HDR", false);
         },
@@ -323,13 +325,13 @@ pub(super) fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
                         }
                     }
                 };
-                toggle_req("Require HDR / DV", Cond::Hdr);
-                toggle_req("Require Cached", Cond::Cached);
-                toggle_req("Require 1080p+", Cond::MinResolution("1080p".to_owned()));
+                toggle_req(t("Require HDR / DV"), Cond::Hdr);
+                toggle_req(t("Require Cached"), Cond::Cached);
+                toggle_req(t("Require 1080p+"), Cond::MinResolution("1080p".to_owned()));
 
                 let cam = Cond::Regex("^(.*\\b(CAM|HDCAM|TS|TELESYNC)\\b.*)$".to_owned());
                 let exc_cam = profile.rules.exclude.contains(&cam);
-                if theme::pill(ui, "Exclude CAM / TS", exc_cam).clicked() {
+                if theme::pill(ui, t("Exclude CAM / TS"), exc_cam).clicked() {
                     if exc_cam {
                         profile.rules.exclude.retain(|c| *c != cam);
                     } else {
@@ -339,7 +341,7 @@ pub(super) fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
             });
         },
     );
-    egui::CollapsingHeader::new("Advanced (Regex rules)")
+    egui::CollapsingHeader::new(t("Advanced (Regex rules)"))
         .id_salt(("profile-regex", &profile.id))
         .show(ui, |ui| {
             let pat_id = egui::Id::NULL.with(("profile-regex-input", &profile.id));

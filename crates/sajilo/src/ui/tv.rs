@@ -473,7 +473,7 @@ fn filter_bar(
 
         if has_offline
             && theme::Btn::new(
-                &icons::with_label(Icon::RotateCcw, "Retry offline"),
+                &icons::with_label(Icon::RotateCcw, t("Retry offline")),
                 theme::Kind::Chip,
             )
             .size(theme::Size::Small)
@@ -665,7 +665,7 @@ fn on_now(ui: &mut Ui, ch: &TvChannelView, snap: &Snapshot, card: Rect) -> bool 
         egui::pos2(card.left() + 72.0, card.bottom() - 10.0),
         vec2(card.width() - 84.0, 2.0),
     );
-    theme::progress_line(ui, line, super::tv_guide::passed(on, now), ACCENT);
+    theme::progress_on_card(ui, line, super::tv_guide::passed(on, now), ACCENT);
     if let Some(next) = next
         && ui.rect_contains_pointer(card)
     {
@@ -839,9 +839,9 @@ fn channel_card(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if ch.favorite {
-            "Remove from favorites"
+            t("Remove from favorites")
         } else {
-            "Add to favorites"
+            t("Add to favorites")
         });
 
     if fav_btn.clicked() {

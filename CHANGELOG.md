@@ -119,6 +119,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Going into and out of full screen no longer squeezes or stretches the picture:
   it glides there in its own shape while the page darkens behind it.
 - Size and quality labels on posters can be read in the light look.
+- On the Watch party page, "Start party" no longer lands on top of the text of
+  the card that is playing.
+- Level loudness, Smooth motion and Blend frames in the player are switches, as
+  they turn on and off. The round dots are kept for choosing one of several.
+- Progress lines in Live TV and Downloads can be seen in the light look.
 
 ### Fixed for movies, series and Live TV
 - **A movie is never treated as a series.** A movie with a bonus clip counted as

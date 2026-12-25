@@ -726,7 +726,7 @@ impl SajiloApp {
             );
         }
         let hover_text = match (home.watching(), on_now) {
-            _ if knocking > 0 => "A device is asking to join".to_owned(),
+            _ if knocking > 0 => t("A device is asking to join").to_owned(),
             _ if !home.enabled => t("Watch on phones and TVs (off)").to_owned(),
             (0, 0) => t("Watch on phones and TVs").to_owned(),
             (0, n) => tf(format!("{n} on now")),

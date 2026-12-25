@@ -327,7 +327,7 @@ pub(super) fn up_next_into(
     (columns, col_w): (usize, f32),
     actions: &mut Vec<Action>,
 ) {
-    theme::rose_panel(ui, rect);
+    theme::rose_panel(ui, rect, 4);
     let inner = rect.shrink(PANEL_PAD);
     let ink = (theme::text(), theme::muted());
     paint_two_tone(ui, inner.min, ("Up", "next"), 22.0, ink, inner.width());

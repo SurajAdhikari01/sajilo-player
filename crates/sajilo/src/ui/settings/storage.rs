@@ -376,11 +376,17 @@ pub(super) fn cloud_sync_row(ui: &mut Ui, actions: &mut Vec<Action>) {
                     sized_field(
                         ui,
                         &mut gist_token,
-                        "GitHub token (gist scope)",
+                        t("GitHub token (gist scope)"),
                         true,
                         175.0,
                     );
-                    sized_field(ui, &mut gist_id, "Gist ID (blank to create)", false, 165.0);
+                    sized_field(
+                        ui,
+                        &mut gist_id,
+                        t("Gist ID (blank to create)"),
+                        false,
+                        165.0,
+                    );
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -430,7 +436,7 @@ pub(super) fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
 
     stacked_row(
         ui,
-        "LAN Device Sync (Wi-Fi)",
+        t("LAN Device Sync (Wi-Fi)"),
         t(
             "Share progress, watchlist, and follows directly with another Sajilo device on your local network.",
         ),

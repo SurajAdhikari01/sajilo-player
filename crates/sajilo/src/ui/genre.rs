@@ -16,7 +16,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
     ui.add_space(24.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        ui.label(RichText::new(name).size(28.0).strong());
+        ui.label(RichText::new(t(name)).size(28.0).strong());
         if genre.loading {
             ui.spinner();
         }

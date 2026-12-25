@@ -213,7 +213,7 @@ fn show_card(
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let is_new = matches!(standing, Standing::New(..));
     if is_new {
-        theme::rose_panel(ui, rect);
+        theme::rose_panel(ui, rect, 4);
     } else {
         ui.painter().rect_filled(
             rect,

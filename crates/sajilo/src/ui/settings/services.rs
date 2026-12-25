@@ -23,7 +23,9 @@ pub(super) fn live_tv(
     row(
         ui,
         t("Public directory"),
-        "Free, publicly listed IPTV channels from iptv-org (only channels with working feeds appear).",
+        t(
+            "Free, publicly listed IPTV channels from iptv-org (only channels with working feeds appear).",
+        ),
         |ui| {
             if has_iptv_org {
                 if ui
@@ -63,7 +65,7 @@ pub(super) fn live_tv(
                 .show(ui)
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Playlists", &["m3u", "m3u8"])
+                    .add_filter(t("Playlists"), &["m3u", "m3u8"])
                     .pick_file()
             {
                 loc = path.display().to_string();
@@ -90,7 +92,7 @@ pub(super) fn live_tv(
             continue;
         }
         divider(ui);
-        row(ui, source.label(), "M3U playlist", |ui| {
+        row(ui, source.label(), t("M3U playlist"), |ui| {
             if ui
                 .button(icons::with_label(Icon::Trash2, t("Remove")))
                 .clicked()
@@ -106,8 +108,10 @@ pub(super) fn live_tv(
     divider(ui);
     row(
         ui,
-        "TV guide",
-        "What is on, and what follows. Playlists often bring their own; an XMLTV address or file here is used first.",
+        t("TV guide"),
+        t(
+            "What is on, and what follows. Playlists often bring their own; an XMLTV address or file here is used first.",
+        ),
         |ui| {
             // Sent when it is left, not at every letter: each change is fetched.
             let id = egui::Id::NULL.with("iptv-guide-address");
@@ -229,9 +233,9 @@ pub(super) fn media_servers(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Acti
             });
         sized_field(ui, &mut url, "https://media.example.com", false, 210.0);
         let user_hint = if kind == ServerKind::Plex {
-            "Server name (optional)"
+            t("Server name (optional)")
         } else {
-            "Username"
+            t("Username")
         };
         let pass_hint = if kind == ServerKind::Plex {
             "X-Plex-Token"
@@ -266,7 +270,7 @@ pub(super) fn media_servers(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Acti
                         .strong()
                         .color(ACCENT),
                 );
-                ui.hyperlink_to("Sign in at plex.tv", auth_url);
+                ui.hyperlink_to(t("Sign in at plex.tv"), auth_url);
                 if theme::Btn::new("Check", theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .enabled(!snap.servers_busy)
@@ -411,7 +415,7 @@ pub(super) fn vpn_guard(
     divider(ui);
     row(
         ui,
-        "SOCKS5 proxy",
+        t("SOCKS5 proxy"),
         "Optional socks5h:// proxy for torrent peers & trackers (no admin rights needed). Restart Sajilo after changing.",
         |ui| {
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
@@ -845,7 +849,13 @@ pub(super) fn speech_ui(
             );
             match t.kind {
                 TranslatorKind::LibreTranslate => {
-                    sized_field(ui, &mut t.api_key, "API key (if needed)", true, 180.0);
+                    sized_field(
+                        ui,
+                        &mut t.api_key,
+                        crate::ui::i18n::t("API key (if needed)"),
+                        true,
+                        180.0,
+                    );
                 }
                 TranslatorKind::Ollama => {
                     sized_field(
@@ -989,7 +999,7 @@ pub(super) fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
                             ui.selectable_value(&mut account.service, svc, svc.name());
                         }
                     });
-                sized_field(ui, &mut account.token, "Backup API token", true, 220.0);
+                sized_field(ui, &mut account.token, t("Backup API token"), true, 220.0);
                 if step_button(ui, Icon::X, true).clicked() {
                     remove_idx = Some(idx);
                 }
@@ -1074,7 +1084,7 @@ pub(super) fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut Str
             ui,
             key,
             if built_in {
-                "Optional: your own key"
+                t("Optional: your own key")
             } else {
                 t("Paste your API key")
             },

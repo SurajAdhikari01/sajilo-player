@@ -261,7 +261,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     painter.galley(pos2(text_left, title_y), title_galley, theme::text());
 
     let row_tag = if tile.playing {
-        Some("PLAYING")
+        Some(t("PLAYING"))
     } else if tile.progress > 0.0 && !tile.watched {
         Some("WATCHING")
     } else if tile.up_next {

@@ -133,7 +133,7 @@ pub fn settings_menu(
                         picture.shader == preset,
                         None,
                         preset.label(),
-                        shader_detail(preset),
+                        t(shader_detail(preset)),
                     )
                     .clicked()
                     {
@@ -147,29 +147,24 @@ pub fn settings_menu(
             ui.add_space(6.0);
             menu_heading(ui, t("Motion"));
             menu_card(ui, |ui| {
-                if menu_row(
+                if switch_row(
                     ui,
                     picture.smooth,
-                    None,
                     t("Smooth motion"),
                     t("Match your screen's refresh rate so pans don't judder"),
-                )
-                .clicked()
-                {
+                ) {
                     set(Picture {
                         smooth: !picture.smooth,
                         ..picture
                     });
                 }
                 if picture.smooth
-                    && menu_row(
+                    && switch_row(
                         ui,
                         picture.blend,
-                        None,
                         t("Blend frames"),
                         t("Smoother still; uses more graphics power"),
                     )
-                    .clicked()
                 {
                     set(Picture {
                         blend: !picture.blend,
@@ -185,15 +180,12 @@ pub fn settings_menu(
             }
             let (picture, own) = video.picture;
             menu_card(ui, |ui| {
-                if menu_row(
+                if switch_row(
                     ui,
                     picture.loudness,
-                    None,
                     t("Level loudness"),
                     t("Quiet voices louder, loud scenes softer"),
-                )
-                .clicked()
-                {
+                ) {
                     actions.push(PlayerAction::SetLook {
                         look: Some(Picture {
                             loudness: !picture.loudness,
@@ -232,7 +224,7 @@ pub fn settings_menu(
                 }
             });
             if let Some(note) = sleep_label(video.sleep, std::time::Instant::now()) {
-                hint(ui, &format!("Pauses {note}."));
+                hint(ui, &tf(format!("Pauses {note}.")));
             }
         }
         Page::Intro => {
@@ -768,7 +760,7 @@ pub fn delay_label(delay: f64) -> String {
 fn sleep_label(sleep: SleepTimer, now: std::time::Instant) -> Option<String> {
     match sleep {
         SleepTimer::Off => None,
-        SleepTimer::EndOfVideo => Some("at the end of this video".to_owned()),
+        SleepTimer::EndOfVideo => Some(t("at the end of this video").to_owned()),
         SleepTimer::At(_) => sleep.minutes_left(now).map(|m| tf(format!("in {m} min"))),
     }
 }

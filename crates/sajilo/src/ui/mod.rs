@@ -589,7 +589,7 @@ impl SajiloApp {
                 let urls = addon_link::offered_urls(urls);
                 if urls.is_empty() {
                     self.toast = Some((
-                        "That link has no add-ons Sajilo can add.".to_owned(),
+                        i18n::t("That link has no add-ons Sajilo can add.").to_owned(),
                         Instant::now(),
                     ));
                 } else {
@@ -598,7 +598,7 @@ impl SajiloApp {
             }
             Some(DeepLink::Party(_)) => {
                 self.toast = Some((
-                    "Watch parties aren't in this version of Sajilo yet.".to_owned(),
+                    i18n::t("Watch parties aren't in this version of Sajilo yet.").to_owned(),
                     Instant::now(),
                 ));
             }

@@ -254,10 +254,10 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
         let rating = RATINGS
             .iter()
             .find(|(r, _)| *r == filter.rating)
-            .map_or_else(|| t("Any rating"), |(_, name)| name);
+            .map_or_else(|| t("Any rating"), |(_, name)| t(name));
         combo(ui, id.with("rating"), rating, |ui| {
             for (option, name) in RATINGS {
-                ui.selectable_value(&mut filter.rating, option, name);
+                ui.selectable_value(&mut filter.rating, option, t(name));
             }
         });
         combo(
@@ -266,7 +266,7 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
             &tf(format!("Sort: {}", filter.order.label())),
             |ui| {
                 for (option, name) in Order::ALL {
-                    ui.selectable_value(&mut filter.order, option, name);
+                    ui.selectable_value(&mut filter.order, option, t(name));
                 }
             },
         );

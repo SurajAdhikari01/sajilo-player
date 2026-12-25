@@ -982,7 +982,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     row(
         ui,
         t("Size"),
-        "Text size, from half to twice the normal size.",
+        t("Text size, from half to twice the normal size."),
         |ui| {
             percent(ui, &mut style.size, 50..=200);
         },
@@ -1000,13 +1000,13 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     row(
         ui,
         t("Backdrop"),
-        "A dark box behind the text, for busy or bright scenes. 0% draws only an outline.",
+        t("A dark box behind the text, for busy or bright scenes. 0% draws only an outline."),
         |ui| {
             percent(ui, &mut style.background, 0..=100);
         },
     );
     divider(ui);
-    row(ui, t("Colour"), "The colour of the text.", |ui| {
+    row(ui, t("Colour"), t("The colour of the text."), |ui| {
         if let Some(c) = theme::color_swatches(ui, style.color, &torrent::player::SUBTITLE_COLORS) {
             style.color = c;
         }
@@ -1015,7 +1015,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     row(
         ui,
         t("Outline"),
-        "The edge around each letter, and its colour. 0 draws none.",
+        t("The edge around each letter, and its colour. 0 draws none."),
         |ui| {
             if let Some(c) =
                 theme::color_swatches(ui, style.outline_color, &torrent::player::OUTLINE_COLORS)
@@ -1053,11 +1053,11 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
     let state = updater.state();
     let status = match &state {
         State::Idle => String::new(),
-        State::Checking => "Checking…".to_owned(),
-        State::UpToDate => "You're up to date.".to_owned(),
+        State::Checking => t("Checking…").to_owned(),
+        State::UpToDate => t("You're up to date.").to_owned(),
         State::Available(r) => tf(format!("v{} available.", r.version)),
         State::Installing(r) => tf(format!("Downloading & installing v{}…", r.version)),
-        State::Ready => "Restart to apply.".to_owned(),
+        State::Ready => t("Restart to apply.").to_owned(),
         State::Failed { message, .. } => message.clone(),
     };
     let description = if status.is_empty() {
@@ -1065,10 +1065,10 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
     } else {
         format!("Sajilo {VERSION} · {status}")
     };
-    row(ui, "Version", &description, |ui| match &state {
+    row(ui, t("Version"), &description, |ui| match &state {
         State::Available(release) => {
             if let Some(how) = release.manual {
-                ui.hyperlink_to("Open releases page", &release.page_url)
+                ui.hyperlink_to(t("Open releases page"), &release.page_url)
                     .on_hover_text(how);
             } else if ui
                 .button(icons::with_label(Icon::Download, t("Update & Restart")))
@@ -1085,7 +1085,7 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
             ..
         } => {
             ui.horizontal(|ui| {
-                ui.hyperlink_to("Open releases page", url);
+                ui.hyperlink_to(t("Open releases page"), url);
                 if ui
                     .button(icons::with_label(Icon::RefreshCw, t("Check for Updates")))
                     .clicked()

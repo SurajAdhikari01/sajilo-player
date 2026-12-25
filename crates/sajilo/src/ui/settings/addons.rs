@@ -52,7 +52,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
     });
     ui.checkbox(
         &mut allow_local,
-        "It runs on this computer or my local network",
+        t("It runs on this computer or my local network"),
     )
     .on_hover_text(t(
         "Off by default, so a pasted URL can't reach private services.",
@@ -116,11 +116,13 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
     ui.add_space(2.0);
     hint(
         ui,
-        "Your email and password are used once to fetch your add-ons and watch history, then discarded immediately.",
+        t(
+            "Your email and password are used once to fetch your add-ons and watch history, then discarded immediately.",
+        ),
     );
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        sized_field(ui, &mut email, "Stremio email", false, 210.0);
+        sized_field(ui, &mut email, t("Stremio email"), false, 210.0);
         sized_field(ui, &mut password, t("Password"), true, 180.0);
         let ready = !snap.stremio_import.busy && !email.trim().is_empty() && !password.is_empty();
         if theme::Btn::new("Import from Stremio", theme::Kind::Primary)
@@ -136,7 +138,7 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
             file_err = None;
         }
         if theme::Btn::new(
-            &icons::with_label(Icon::Upload, "Import exported addons (.json)"),
+            &icons::with_label(Icon::Upload, t("Import exported addons (.json)")),
             theme::Kind::Secondary,
         )
         .size(theme::Size::Small)
@@ -259,7 +261,7 @@ pub(super) fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &m
         ui.label(
             RichText::new(icons::with_label(
                 Icon::TriangleAlert,
-                "Needs configuring first: use Configure, then install the URL it gives you.",
+                t("Needs configuring first: use Configure, then install the URL it gives you."),
             ))
             .size(12.0)
             .color(theme::warn()),
