@@ -69,7 +69,8 @@ Live TV, Library, Downloads, your lists and the calendar) is one click or a
 keyboard shortcut away.
 
 ### Finding something
-<kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> searches your library, movies, series and
+<kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> goes straight to any title, page, setting or
+profile. The search box (<kbd>/</kbd>) searches your library, movies, series and
 Live TV channels together. It understands what you type: "dune 2021", "90s
 comedy" or "horror series" work, and so do small typing slips. Narrow the
 results by type, genre, years, rating or what is already in your library.

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+
+- <kbd>⌘K</kbd> (<kbd>Ctrl K</kbd>) opens one box that goes to any title, page,
+  setting or profile, forgives typing slips and starts with what you watched
+  last. <kbd>/</kbd> still puts the cursor in the sidebar's search.
+- First start: a free film (Big Buck Bunny or Sintel) in one click, before any
+  set-up.
 - **An opening.** "Sajilo" writes itself and slides into the S while Home loads
   underneath. A click or a key skips it, and reduced motion turns it off.
 - **Wait and watch without stops.** When a video downloads slower than it
@@ -40,6 +46,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   channels show in search once the channel list has loaded.
 
 ### Changed
+
+- A film uses about 230 MB less memory: the player reads 90 seconds ahead
+  instead of always filling its 256 MB buffer.
 - **A TV no longer stops to load when the drive is busy.** Sajilo read the video
   for it in small pieces, so each pause of a slow USB drive reached the TV; now
   up to 24 MB are kept ready.

@@ -318,6 +318,13 @@ pub(super) fn intro_available_id() -> egui::Id {
     egui::Id::NULL.with("player-intro-available")
 }
 
+/// The keys for the box that opens anything (`palette.rs`).
+const QUICK_OPEN: &str = if cfg!(target_os = "macos") {
+    "⌘K"
+} else {
+    "Ctrl K"
+};
+
 /// The shortcuts, by group: what each does and its keys.
 pub(super) const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
     (
@@ -357,6 +364,7 @@ pub(super) const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
             ("Mini-player", &["P"]),
             ("Float on top of other windows", &["Shift", "P"]),
             ("Stats for nerds", &["I"]),
+            ("Go to any title, page or setting", &[QUICK_OPEN]),
             ("This list", &["?"]),
             ("Back, or leave full screen", &["Esc"]),
         ],

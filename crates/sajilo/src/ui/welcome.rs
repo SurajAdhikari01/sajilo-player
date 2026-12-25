@@ -80,13 +80,26 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong().color(theme::text()));
+            ui.label(
+                RichText::new("Welcome to Sajilo")
+                    .size(30.0)
+                    .strong()
+                    .color(theme::text()),
+            );
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Two quick questions, then you're watching.")
                     .size(15.0)
                     .color(theme::muted()),
             );
+            ui.add_space(20.0);
+            super::free_films::heading(ui);
+            ui.add_space(8.0);
+            let film = ui.horizontal_wrapped(super::free_films::buttons).inner;
+            if let Some(play) = film {
+                finish(state, snap, actions);
+                actions.push(play);
+            }
             ui.add_space(28.0);
 
             question(ui, "1", "Subtitles in");
@@ -110,12 +123,14 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             ui.horizontal(|ui| {
                 let connected = connected_count(state, snap);
                 let note = if connected == 0 {
-                    "Nothing added yet: you can still browse, and add a source when you want to watch."
-                        .to_owned()
+                    "Nothing added yet. You can browse now and add a source later.".to_owned()
                 } else {
                     String::new()
                 };
-                ui.label(RichText::new(note).size(12.5).color(theme::muted()));
+                // Room for the button: long words wrap instead of running under it.
+                ui.allocate_ui(vec2((width - 160.0).max(120.0), 44.0), |ui| {
+                    ui.label(RichText::new(note).size(12.5).color(theme::muted()));
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::primary_button(ui, "Start watching").clicked() {
                         finish(state, snap, actions);

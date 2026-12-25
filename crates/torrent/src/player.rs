@@ -827,8 +827,15 @@ const OPTIONS: &[(&str, &str)] = &[
     ("keep-open", "yes"),
     ("ytdl", "no"),
     ("cache", "yes"),
+    // With the cache on, mpv reads ahead for hours unless told otherwise, so every
+    // film filled the whole 256 MB and lent what it didn't use to the past.
+    // 90 s is well past what `planner::falls_behind` waits for, and a heavy 4K
+    // film can still use all of it.
     ("demuxer-max-bytes", "256MiB"),
+    ("cache-secs", "90"),
     ("demuxer-readahead-secs", "60"),
+    ("demuxer-max-back-bytes", "32MiB"),
+    ("demuxer-donate-buffer", "no"),
     // A deeper audio buffer than mpv's 0.2 s: when the Mac is short of memory the
     // app can stall for a moment, and an empty buffer replays a blip of sound.
     ("audio-buffer", "0.5"),

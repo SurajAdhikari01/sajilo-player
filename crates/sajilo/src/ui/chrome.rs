@@ -50,15 +50,10 @@ impl SajiloApp {
 
             ui.add_space(16.0);
 
-            // Sidebar Search Input (⌘K or /)
+            // Sidebar Search Input (/)
             let search_id = ui.make_persistent_id("title-search");
             let typing = ui.ctx().memory(|m| m.focused().is_some());
-            let from_menu = ui.ctx().data_mut(|d| {
-                d.remove_temp::<bool>(egui::Id::NULL.with(FOCUS_SEARCH))
-                    .unwrap_or(false)
-            });
-            let cmd_k = from_menu || ui.input(|i| i.modifiers.command && i.key_pressed(Key::K));
-            if cmd_k || (!typing && ui.input(|i| i.key_pressed(Key::Slash))) {
+            if !typing && ui.input(|i| i.key_pressed(Key::Slash)) {
                 ui.ctx().memory_mut(|m| m.request_focus(search_id));
             }
             let focused = ui.ctx().memory(|m| m.has_focus(search_id));
@@ -89,15 +84,7 @@ impl SajiloApp {
                                 .align(Align2::LEFT_CENTER)
                                 .hint_text(RichText::new("Search").size(13.0).color(theme::muted()))
                                 .font(egui::FontId::proportional(13.0))
-                                .desired_width(
-                                    (ui.available_width()
-                                        - if cfg!(target_os = "macos") {
-                                            34.0
-                                        } else {
-                                            48.0
-                                        })
-                                    .max(60.0),
-                                ),
+                                .desired_width((ui.available_width() - 26.0).max(60.0)),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if self.title_search.query.is_empty() {
@@ -107,7 +94,7 @@ impl SajiloApp {
                                     .inner_margin(vec2(5.0, 2.0))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new(shortcut_search_chip())
+                                            RichText::new("/")
                                                 .size(10.5)
                                                 .monospace()
                                                 .color(theme::muted()),
@@ -797,6 +784,19 @@ impl SajiloApp {
                     self.go(Screen::Search);
                 }
             });
+            ui.add_space(24.0);
+            super::free_films::heading(ui);
+            ui.add_space(8.0);
+            let film = ui
+                .horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 390.0).max(0.0) / 2.0);
+                    super::free_films::buttons(ui)
+                })
+                .inner;
+            if let Some(play) = film {
+                let ctx = ui.ctx().clone();
+                self.apply(&ctx, snap, play);
+            }
         });
     }
 }

@@ -2,7 +2,7 @@
 //! system media keys, the sleep timer, join requests and the phone handoff.
 
 use super::{
-    Action, Command, Duration, FOCUS_SEARCH, Icon, Instant, KnockAnswer, PlayerAction, REPORT_URL,
+    Action, Command, Duration, Icon, Instant, KnockAnswer, OPEN_PALETTE, PlayerAction, REPORT_URL,
     Rect, SajiloApp, Screen, Snapshot, ViewportCommand, WINDOW_MIN, dim_picture, egui, knock_card,
     next_episode, now_playing_info, player_view, settings, sleep, theme, timer_card,
 };
@@ -199,7 +199,7 @@ impl SajiloApp {
             M::Library => self.go(Screen::Library),
             M::Downloads => self.go(Screen::Downloads),
             M::Search => {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(FOCUS_SEARCH), true));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(OPEN_PALETTE), true));
             }
             M::FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));

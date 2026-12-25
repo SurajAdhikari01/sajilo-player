@@ -14,6 +14,7 @@ mod filters;
 mod following;
 #[cfg(test)]
 mod frame_bench;
+mod free_films;
 mod genre;
 mod home;
 pub mod icons;
@@ -62,6 +63,7 @@ mod actions;
 mod dialogs;
 mod frame;
 mod notices;
+mod palette;
 use frame::{
     VolumeSaver, dim_picture, local_key_matches, next_episode, now_playing_info, playing_title_id,
     subtitle_query_for, timer_card,
@@ -73,21 +75,11 @@ mod devices;
 pub use devices::*;
 
 /// Set by View → Search to focus the search field.
-const FOCUS_SEARCH: &str = "menu-focus-search";
+const OPEN_PALETTE: &str = "menu-open-palette";
 /// Where Help → Report a Problem goes.
 /// Where Sajilo lives.
 const PROJECT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player";
 const REPORT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player/issues/new";
-
-#[cfg(target_os = "macos")]
-const fn shortcut_search_chip() -> &'static str {
-    "⌘K"
-}
-
-#[cfg(not(target_os = "macos"))]
-const fn shortcut_search_chip() -> &'static str {
-    "Ctrl K"
-}
 
 #[cfg(target_os = "macos")]
 const fn shortcut_paste_hint() -> &'static str {
@@ -374,6 +366,8 @@ pub struct SajiloApp {
     media: Option<crate::media_controls::MediaKeys>,
     /// What is being started, shown full screen until its video plays.
     launching: Option<launch::Launch>,
+    /// The ⌘K box.
+    palette: palette::Palette,
     /// The Who's watching screen.
     profiles: profiles::Picker,
     /// When the viewer cancelled a start: a video that starts anyway soon
@@ -486,6 +480,7 @@ impl SajiloApp {
             inbox,
             media,
             launching: None,
+            palette: palette::Palette::default(),
             profiles: profiles::Picker::default(),
             cancelled_launch: None,
             detail_focus: None,
