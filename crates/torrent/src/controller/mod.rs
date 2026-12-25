@@ -235,6 +235,11 @@ pub async fn run(
         tracing::info!("library migrated to version 2:\n{report}");
     }
     let mut library = loaded.library;
+    let mut journal = crate::library::journal::Journal::beside(&library_path);
+    let moved = journal.read_back(&mut library);
+    if moved > 0 {
+        tracing::info!(moved, "places read back after an unfinished save");
+    }
     let notify_defaults = library.settings.apply_notify_defaults();
     if library.settings.notify_new_episode
         || library.settings.notify_ready_download
@@ -322,6 +327,8 @@ pub async fn run(
         stream_addr,
         library,
         library_path,
+        journal,
+        journal_written: Instant::now(),
         torrents_dir: data_dir.join("torrents"),
         loaded: HashMap::new(),
         loading: HashSet::new(),
@@ -684,6 +691,9 @@ struct Controller {
     stream_addr: SocketAddr,
     library: Library,
     library_path: PathBuf,
+    /// Where videos are, between saves of the whole library.
+    journal: crate::library::journal::Journal,
+    journal_written: Instant,
     torrents_dir: PathBuf,
     loaded: HashMap<String, Loaded>,
     /// Shows already in the library that are being (re)loaded.
@@ -1246,7 +1256,11 @@ impl Controller {
                 }
             }
             Command::SetPrivateSession(on) => match (on, self.private.take()) {
-                (true, None) => self.private = Some(self.library.watch_history()),
+                (true, None) => {
+                    // What moved so far belongs to the viewer, not the session.
+                    self.write_journal();
+                    self.private = Some(self.library.watch_history());
+                }
                 (false, Some(saved)) => {
                     self.library.restore_watch_history(&saved);
                     self.dirty = true;
@@ -1845,6 +1859,7 @@ impl Controller {
         {
             self.record_save_result(task.await);
         }
+        self.write_places();
         if self.dirty
             && self.save_task.is_none()
             && self.last_save.elapsed() >= Duration::from_secs(2)
@@ -1870,9 +1885,63 @@ impl Controller {
 
     fn record_save_result(&mut self, result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
         match result {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => {
+                // Left alone in a private session, whose places it must not hold.
+                if self.private.is_none()
+                    && let Err(e) = self.journal.saved(&self.library)
+                {
+                    tracing::warn!(error = format!("{e:#}"), "tidying saved places");
+                }
+            }
             Ok(Err(e)) => self.last_error = Some(format!("couldn't save library: {e:#}")),
             Err(e) => self.last_error = Some(format!("library save task failed: {e}")),
+        }
+    }
+
+    /// Adds where videos are to the journal every few seconds, and has the whole
+    /// library saved now and then so the journal stays short.
+    fn write_places(&mut self) {
+        const EVERY: Duration = Duration::from_secs(4);
+        const SAVE_ALL: Duration = Duration::from_secs(300);
+        if self.journal_written.elapsed() >= EVERY {
+            self.journal_written = Instant::now();
+            self.write_journal();
+        }
+        if self.journal.ahead() && self.last_save.elapsed() >= SAVE_ALL {
+            self.dirty = true;
+        }
+    }
+
+    fn write_journal(&mut self) {
+        // A private session leaves no places behind.
+        if self.private.is_none()
+            && let Err(e) = self.journal.write(&self.library)
+        {
+            // The whole library then keeps them, as it always did.
+            tracing::warn!(error = format!("{e:#}"), "writing places");
+            self.dirty = true;
+        }
+    }
+
+    /// The active profile's place in a video moved.
+    fn note_place(&mut self, title: String, key: String) {
+        if self.private.is_none() {
+            self.journal.moved(crate::library::journal::Video {
+                profile: self.library.active_profile.clone(),
+                title,
+                key,
+            });
+        }
+    }
+
+    /// As [`Self::note_place`], for a file of a download.
+    fn note_download_place(&mut self, show: &str, file: usize) {
+        let video = self
+            .library
+            .download(show)
+            .map(|d| (d.title_id.clone(), d.video_key(file)));
+        if let Some((title, key)) = video {
+            self.note_place(title, key);
         }
     }
 
@@ -1892,6 +1961,7 @@ impl Controller {
         let library = self.library_to_save();
         let path = self.library_path.clone();
         self.dirty = false;
+        self.journal.saving();
         self.last_save = Instant::now();
         self.save_task = Some(tokio::task::spawn_blocking(move || library.save(&path)));
     }
@@ -1900,10 +1970,11 @@ impl Controller {
         if let Some(task) = self.save_task.take() {
             self.record_save_result(task.await);
         }
-        if self.dirty {
+        if self.dirty || self.journal.ahead() {
             let library = self.library_to_save();
             let path = self.library_path.clone();
             self.dirty = false;
+            self.journal.saving();
             let result = tokio::task::spawn_blocking(move || library.save(&path)).await;
             self.record_save_result(result);
         }

@@ -260,6 +260,40 @@ impl Library {
             .get(key)
     }
 
+    /// Puts back a place written after the library was saved. False when the
+    /// library already knows a later one, or the profile or title is gone.
+    pub fn put_progress(&mut self, video: &super::journal::Video, progress: Progress) -> bool {
+        let at = progress.last_watched_at;
+        if self
+            .progress_as(&video.profile, &video.title, &video.key)
+            .is_some_and(|known| known.last_watched_at >= at)
+            || !self.record_progress_as(
+                &video.profile,
+                &video.title,
+                &video.key,
+                progress.position_secs,
+                progress.duration_secs,
+                at,
+            )
+        {
+            return false;
+        }
+        // As it was, watched or not: that is decided when a video is left.
+        let state = if video.profile == self.active_profile {
+            self.title_mut(&video.title).map(|t| &mut t.progress)
+        } else {
+            self.profiles
+                .iter_mut()
+                .find(|p| p.id == video.profile)
+                .and_then(|p| p.titles.iter_mut().find(|t| t.title_id == video.title))
+                .map(|t| &mut t.progress)
+        };
+        if let Some(state) = state {
+            state.insert(video.key.clone(), progress);
+        }
+        true
+    }
+
     /// Records that profile `profile_id` got to `position_secs` of video
     /// `key` of title `title_id` (on another device), marking it watched past
     /// the watched threshold. False when the profile or title is gone.

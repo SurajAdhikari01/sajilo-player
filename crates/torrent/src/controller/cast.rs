@@ -877,7 +877,11 @@ impl Controller {
                 now_secs(),
             )
         {
-            self.dirty = true;
+            self.journal.moved(crate::library::journal::Video {
+                profile: profile.to_owned(),
+                title,
+                key,
+            });
         }
     }
 
@@ -1301,7 +1305,10 @@ impl Controller {
                 progress.duration_secs = duration_secs;
             }
             progress.record_position(secs, now);
-            self.dirty = true;
+            match source {
+                Source::Download(show, file) => self.note_download_place(show, *file),
+                Source::Direct { title, key, .. } => self.note_place(title.clone(), key.clone()),
+            }
         }
     }
 }

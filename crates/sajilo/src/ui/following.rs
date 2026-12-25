@@ -282,7 +282,10 @@ fn show_card(
         painter.text(
             pos2(inner.left(), line.bottom() + 4.0),
             egui::Align2::LEFT_TOP,
-            format!("▸ {} of {} watched", title.watched, title.total),
+            super::icons::with_label(
+                super::icons::Icon::Play,
+                &format!("{} of {} watched", title.watched, title.total),
+            ),
             small.clone(),
             theme::muted(),
         );

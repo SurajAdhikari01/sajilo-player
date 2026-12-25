@@ -827,7 +827,7 @@ fn continue_card(
         ui.painter().text(
             pos2(text.left(), time_y),
             egui::Align2::LEFT_TOP,
-            format!("▸ {time}"),
+            super::icons::with_label(super::icons::Icon::Play, &time),
             FontId::proportional(13.0),
             theme::muted(),
         );

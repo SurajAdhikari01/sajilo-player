@@ -209,7 +209,7 @@ pub(super) fn coming_row(
     painter.text(
         pos2(left, y),
         egui::Align2::LEFT_TOP,
-        "▸",
+        crate::ui::icons::icon(crate::ui::icons::Icon::Play),
         FontId::proportional(13.0),
         ACCENT,
     );
@@ -419,7 +419,7 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
     painter.text(
         pos2(left, y),
         egui::Align2::LEFT_TOP,
-        "▸",
+        crate::ui::icons::icon(crate::ui::icons::Icon::Play),
         FontId::proportional(13.0),
         ACCENT,
     );
@@ -581,7 +581,7 @@ pub(super) fn show_card(
     painter.text(
         pos2(inner.left(), foot_y),
         egui::Align2::LEFT_TOP,
-        "▸",
+        crate::ui::icons::icon(crate::ui::icons::Icon::Play),
         FontId::proportional(12.5),
         ACCENT,
     );

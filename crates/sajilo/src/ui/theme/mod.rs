@@ -158,11 +158,10 @@ pub const GOOD_DEEP: Color32 = Color32::from_rgb(16, 122, 87);
 /// Needs attention.
 #[must_use]
 pub fn warn() -> Color32 {
-    pick(
-        Color32::from_rgb(245, 181, 70),
-        Color32::from_rgb(138, 88, 12),
-    )
+    pick(WARN_ON_DARK, Color32::from_rgb(138, 88, 12))
 }
+/// A caution over the player, which is dark in either look.
+pub const WARN_ON_DARK: Color32 = Color32::from_rgb(245, 181, 70);
 /// Failed.
 #[must_use]
 pub fn error() -> Color32 {

@@ -16,6 +16,7 @@
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
 pub mod choices;
+pub mod journal;
 pub mod look;
 pub mod profiles;
 pub mod torrent_files;

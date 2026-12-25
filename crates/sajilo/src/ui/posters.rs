@@ -99,15 +99,15 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     if let Some(url) = &card.poster {
         theme::cover_or_colors(ui, Some(url), image, 2.0 / 3.0, RADIUS, (top, bottom));
     } else {
-        ui.painter().rect_filled(image, RADIUS, bottom);
-        theme::vertical_gradient(ui, image.shrink(f32::from(RADIUS)), top, bottom);
+        theme::rounded_gradient(ui, image, RADIUS, top, bottom);
         let inner = image.shrink(14.0);
         theme::paint_wrapped(
             ui,
             inner.min,
             &card.name,
             FontId::proportional(18.0),
-            theme::text(),
+            // On the title's own dark colours, in either look.
+            Color32::WHITE,
             inner.width(),
         );
     }
@@ -123,7 +123,12 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         pos2(outer.left(), outer.top() + height + 8.0),
         vec2(width, 50.0),
     );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    // From the top: a row that centres its cards would centre the name onto the year.
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     child.add(
         egui::Label::new(
             egui::RichText::new(&card.name)

@@ -471,7 +471,7 @@ fn cast_words(
     }
     let (note, color) = cast.error.as_ref().map_or_else(
         || (cast_subtitle_line(&cast.subtitles), MUTED),
-        |e| (e.clone(), theme::warn()),
+        |e| (e.clone(), theme::WARN_ON_DARK),
     );
     line(ui, &note, 13.0, color, 3);
     ui.add_space(8.0);

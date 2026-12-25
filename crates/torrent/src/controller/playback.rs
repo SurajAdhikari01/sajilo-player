@@ -127,7 +127,7 @@ impl Controller {
         match *event {
             PlayerEvent::Position { secs } if trusted => {
                 progress.record_position(secs, now_secs());
-                self.dirty = true;
+                self.note_place(title_id, key);
             }
             PlayerEvent::Duration { secs } => {
                 progress.duration_secs = secs;
@@ -244,8 +244,7 @@ impl Controller {
             PlayerEvent::Position { secs } => {
                 self.progress_mut(&show, file_id)?
                     .record_position(secs, now_secs());
-                // Saved on the next tick (at most once a second), so the spot survives restarts.
-                self.dirty = true;
+                self.note_download_place(&show, file_id);
             }
             PlayerEvent::Duration { secs } => {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;

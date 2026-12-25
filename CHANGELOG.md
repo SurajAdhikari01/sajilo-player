@@ -49,6 +49,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Far less written to the disk while you watch.** Only your place is saved every
+  few seconds, on one short line, instead of the whole library. A crash loses at
+  most the last few seconds, and a private session still leaves nothing.
 - A film uses about 230 MB less memory: the player reads 90 seconds ahead
   instead of always filling its 256 MB buffer.
 - **A TV no longer stops to load when the drive is busy.** Sajilo read the video
@@ -75,7 +78,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Less memory.** Every poster was kept in memory twice; now once. On a Mac
   short of memory, those copies went to disk and helped freeze the app.
 
-### Fixed when moving around
+### Fixed w- Posters without artwork: no thick frame, a readable name, and captions that
+  aren't squashed. The empty box before "min left" is a play sign again.
+hen moving around
 
 - Back returns to the page a title was opened from. It used to be greyed out or
   skip a page, because opening a title wasn't remembered.
