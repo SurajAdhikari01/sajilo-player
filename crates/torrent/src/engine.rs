@@ -410,6 +410,13 @@ impl Engine {
             transport,
             public_trackers,
         } = network;
+        // macOS starts apps with room for 256 open files. Torrents keep every
+        // file of theirs open, so a few seasons use that up: then torrents
+        // stop loading and the session can't be saved.
+        match librqbit::try_increase_nofile_limit() {
+            Ok(limit) => tracing::debug!(limit, "open files allowed"),
+            Err(e) => tracing::warn!(error = %e, "raising the open-file limit"),
+        }
         for dir in [&download_dir, &state_dir] {
             tokio::fs::create_dir_all(dir)
                 .await

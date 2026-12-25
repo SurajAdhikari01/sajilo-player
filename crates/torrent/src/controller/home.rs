@@ -62,27 +62,14 @@ impl Controller {
         self.ensure_home().await
     }
 
-    /// Starts the server and the announcement if home sharing is on.
+    /// Starts the server if home sharing is on.
     pub(super) async fn ensure_home(&mut self) -> anyhow::Result<()> {
         if !self.library.settings.home_sharing.enabled {
             return Ok(());
         }
-        let fresh = self.lan_server.is_none();
         self.ensure_lan_server().await?;
-        if fresh || !self.home_announced {
-            self.announce_home();
-        }
         self.refresh_home();
         Ok(())
-    }
-
-    fn announce_home(&mut self) {
-        let name = self.library.settings.home_sharing.display_name().to_owned();
-        let enabled = self.library.settings.home_sharing.enabled;
-        if let Some(server) = &mut self.lan_server {
-            server.announce(enabled.then_some(name.as_str()));
-            self.home_announced = enabled;
-        }
     }
 
     /// Turns home sharing on or off, renames it, or lets guests in or not.
@@ -94,19 +81,14 @@ impl Controller {
         ask_new_devices: bool,
     ) -> anyhow::Result<()> {
         let sharing = &mut self.library.settings.home_sharing;
-        let renamed = sharing.name.trim() != name.trim();
         sharing.enabled = enabled;
         sharing.guest = guest;
         sharing.ask_new_devices = ask_new_devices;
         name.trim().clone_into(&mut sharing.name);
         self.dirty = true;
         if enabled {
-            if renamed {
-                self.home_announced = false;
-            }
             self.ensure_home().await?;
         } else {
-            self.announce_home();
             // Casting still needs the server; otherwise it can stop.
             if self.cast.active_device.is_none() && self.cast.watch_url.is_none() {
                 self.lan_server = None;
@@ -504,7 +486,6 @@ impl Controller {
         let directory = crate::home::directory(&self.library);
         if sharing.enabled {
             view.running = true;
-            view.local_url = Some(server.local_url());
             view.ip_url = Some(server.ip_url());
             view.pair_url = Some(server.pair_url(None));
             view.continue_url = self

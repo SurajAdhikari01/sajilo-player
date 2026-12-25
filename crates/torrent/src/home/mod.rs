@@ -1,7 +1,7 @@
 //! Home sharing: this computer as a media server for the house.
 //!
 //! Any phone, tablet or computer on the same Wi-Fi opens the address Sajilo
-//! shows (`http://sajilo.local`, or the computer's IP), picks a household
+//! shows (the computer's IP), picks a household
 //! profile (with its PIN, if it has one) or continues as a guest, and browses
 //! and plays the library in the browser. Scanning the code in Sajilo signs the
 //! phone straight in as the profile in use on the computer.

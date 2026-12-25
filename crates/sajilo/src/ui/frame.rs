@@ -128,9 +128,6 @@ impl SajiloApp {
             theme::set_reduce_motion(&ctx, look.3);
             ctx.set_zoom_factor(look.0);
         }
-        if let Some(preview) = &mut self.preview {
-            preview.begin_frame(&ctx, frame);
-        }
         self.add_dropped_files(&ctx);
         if let Screen::Title(id) = &self.screen
             && !snap.shows.iter().any(|s| &s.id == id)

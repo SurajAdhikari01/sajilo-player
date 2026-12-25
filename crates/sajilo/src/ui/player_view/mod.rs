@@ -897,7 +897,7 @@ fn pause_indicator(ui: &Ui, rect: Rect, status: &Status) {
         return;
     }
     let since = now - changed_at;
-    let pulse = (since < PAUSE_PULSE_SECS).then(|| (since / PAUSE_PULSE_SECS) as f32);
+    let pulse = (since < PAUSE_PULSE_SECS).then_some((since / PAUSE_PULSE_SECS) as f32);
     let resting = ui
         .ctx()
         .animate_bool_with_time(id.with("resting"), status.paused, 0.25);

@@ -5,6 +5,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-25
+
+### Changed
+- **Lighter in the background.** Sajilo no longer starts a second, hidden
+  video player at launch. It was left from hover previews, which are gone.
+- The log says how much of a slow frame was work and how much was waiting,
+  so freezes can be traced.
+
+### Fixed
+- Buttons in popups have room around their text again, such as **Manage** in
+  the phone popup at the bottom of the window.
+- Subtitle sync, speech-to-text and seek-bar previews use the ffmpeg that
+  comes with Sajilo. They looked only for one installed separately.
+- Large libraries no longer run out of open files on macOS, which stopped
+  torrents from loading and the torrent list from being saved.
+- Other peers can connect again straight after one hangs up early. Each one
+  used to block new connections for 10 seconds, sometimes for hours.
+- The address shown for phones is right with a VPN on, and after joining
+  another Wi-Fi while Sajilo is open.
+- Windows: seek previews, phone playback, notifications and the
+  metered-connection check no longer flash a console window.
+
+### Removed
+- `sajilo.local`: it didn't open reliably on other devices. Scan the code, or
+  open the address shown (such as `http://192.168.1.20`).
+
 ## [0.7.1] - 2026-12-24
 
 ### Added

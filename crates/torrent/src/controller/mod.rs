@@ -413,7 +413,6 @@ pub async fn run(
         home_reports_tx,
         home_reports_rx,
         home_refreshed: Instant::now(),
-        home_announced: false,
         knocks_notified: std::collections::HashSet::new(),
         party_here: None,
         home: view::HomeView::default(),
@@ -597,8 +596,6 @@ struct Controller {
     home_reports_rx: mpsc::UnboundedReceiver<crate::home::routes::HomeReport>,
     /// When the library devices see was last rebuilt.
     home_refreshed: Instant,
-    /// The server is announced on the network under the current name.
-    home_announced: bool,
     /// Join requests already announced with a system notification.
     knocks_notified: std::collections::HashSet<String>,
     /// The watch party the computer's player keeps in step with.

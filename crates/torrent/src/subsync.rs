@@ -382,7 +382,7 @@ pub async fn extract_pcm_16k(media_source: &str, max_secs: u32) -> anyhow::Resul
     let dur = max_secs.to_string();
     let media_source = media_source.to_owned();
     tokio::task::spawn_blocking(move || {
-        let output = std::process::Command::new("ffmpeg")
+        let output = crate::tools::command("ffmpeg")?
             .args([
                 "-v",
                 "error",
@@ -430,7 +430,7 @@ pub async fn extract_subtitle_srt(
     let map_arg = format!("0:s:{sub_stream_idx}");
     let media_source = media_source.to_owned();
     tokio::task::spawn_blocking(move || {
-        let output = std::process::Command::new("ffmpeg")
+        let output = crate::tools::command("ffmpeg")?
             .args([
                 "-v",
                 "error",

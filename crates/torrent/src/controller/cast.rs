@@ -66,7 +66,6 @@ impl Controller {
                 self.home_reports_tx.clone(),
             )
             .await?;
-            self.home_announced = false;
             self.cast.watch_url = Some(server.watch_url());
             self.lan_server = Some(server);
         }

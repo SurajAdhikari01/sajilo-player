@@ -165,7 +165,7 @@ impl HlsJobs {
             audio,
             subtitles: &subtitles,
         };
-        let child = tokio::process::Command::new(&ffmpeg)
+        let child = tokio::process::Command::from(crate::tools::quiet(&ffmpeg))
             .args(media::ffmpeg_args(&job, at, &dir))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -318,7 +318,7 @@ impl HlsJobs {
         )?;
         let output = tokio::time::timeout(
             Duration::from_secs(60),
-            tokio::process::Command::new(ffprobe)
+            tokio::process::Command::from(crate::tools::quiet(ffprobe))
                 .args(media::ffprobe_args(&item.source))
                 .stdin(Stdio::null())
                 .kill_on_drop(true)
@@ -343,7 +343,7 @@ impl HlsJobs {
 
 /// The best H.264 encoder this ffmpeg has (`Encoder::pick`).
 async fn pick_encoder(ffmpeg: PathBuf) -> Encoder {
-    let output = tokio::process::Command::new(ffmpeg)
+    let output = tokio::process::Command::from(crate::tools::quiet(ffmpeg))
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
         .kill_on_drop(true)

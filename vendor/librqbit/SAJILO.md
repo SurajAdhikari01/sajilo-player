@@ -17,6 +17,9 @@ Sajilo's own changes on top, in the spirit of libtorrent's piece deadlines:
 - **Background streams** (`ManagedTorrent::stream_in_background`): the first
   16 MiB after every foreground stream's position come before any background
   stream's pieces. Sajilo's priming reads are background.
+- **Incoming peers** (`session::task_listener`): a peer that hangs up before
+  it is accepted no longer stops all incoming connections for 10 seconds, and
+  a failed handshake no longer holds up the others.
 
 The test helper in `src/tests/e2e_stream.rs` merges #777 and #693 by hand.
 The web UI is left out: Sajilo doesn't enable the `webui` feature.

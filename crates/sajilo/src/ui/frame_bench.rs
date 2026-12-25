@@ -59,7 +59,7 @@ fn measure(page: impl Fn(&mut egui::Ui, &Snapshot, &mut Vec<Action>)) -> FrameTi
     };
     for frame in 0..FRAMES + 10 {
         let started = Instant::now();
-        let _output = ctx.run_ui(input(), |ui| {
+        let mut output = ctx.run_ui(input(), |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut actions = Vec::new();
                 page(ui, &snap, &mut actions);
@@ -68,6 +68,7 @@ fn measure(page: impl Fn(&mut egui::Ui, &Snapshot, &mut Vec<Action>)) -> FrameTi
         if frame >= 10 {
             times.push(started.elapsed());
         }
+        output.textures_delta.clear();
     }
     times
 }

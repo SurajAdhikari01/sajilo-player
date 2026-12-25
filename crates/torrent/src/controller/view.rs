@@ -621,9 +621,7 @@ pub struct HomeView {
     pub guest: bool,
     /// The name set for it (empty: "Sajilo").
     pub name: String,
-    /// `http://sajilo.local`, to type on a device.
-    pub local_url: Option<String>,
-    /// The same by IP, for devices that can't look up `.local` names.
+    /// The address to open on a device, such as `http://192.168.1.20`.
     pub ip_url: Option<String>,
     /// The code's link: it signs a phone in as the profile in use here.
     pub pair_url: Option<String>,

@@ -43,7 +43,7 @@ fn send_os(title: &str, body: &str) -> std::io::Result<()> {
 #[cfg(target_os = "windows")]
 fn send_os(title: &str, body: &str) -> std::io::Result<()> {
     let ps = powershell_script();
-    let _ = std::process::Command::new("powershell")
+    let _ = crate::tools::quiet("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
         .env("SAJILO_NOTIFY_TITLE", title)
         .env("SAJILO_NOTIFY_BODY", body)

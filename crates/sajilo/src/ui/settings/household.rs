@@ -103,10 +103,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
         "Open it in any browser on your Wi-Fi. Phones can also scan the code under the phone button at the bottom left.",
         |ui| {
             ui.vertical(|ui| {
-                for url in [home.local_url.as_deref(), home.ip_url.as_deref()]
-                    .into_iter()
-                    .flatten()
-                {
+                if let Some(url) = home.ip_url.as_deref() {
                     ui.horizontal(|ui| {
                         if ui
                             .small_button(icons::icon(Icon::Copy))

@@ -118,7 +118,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         if !home.enabled {
             return;
         }
-        if let Some(url) = &home.local_url {
+        if let Some(url) = &home.ip_url {
             let copied_id = egui::Id::NULL.with("together-url-copied");
             let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
             let just_copied = copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5);
@@ -806,7 +806,7 @@ fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                         .color(theme::text()),
                 );
                 let address = home
-                    .local_url
+                    .ip_url
                     .as_deref()
                     .map_or_else(String::new, |u| format!(", or open {u}"));
                 ui.label(
