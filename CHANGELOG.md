@@ -73,6 +73,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Less memory.** Every poster was kept in memory twice; now once. On a Mac
   short of memory, those copies went to disk and helped freeze the app.
 
+### Fixed when moving around
+
+- Back returns to the page a title was opened from. It used to be greyed out or
+  skip a page, because opening a title wasn't remembered.
+- Cancelling a video that is still loading returns to where it was started.
+- On the first page, a note no longer runs under the Start watching button.
+
 ### Fixed for movies, series and Live TV
 - **A movie is never treated as a series.** A movie with a bonus clip counted as
   one: it offered "Episodes", "Next episode" and autoplay. Its extras now have

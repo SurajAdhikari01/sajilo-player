@@ -162,11 +162,7 @@ impl SajiloApp {
             _ => false,
         };
         if on_playing_page {
-            if self.back_stack.is_empty() {
-                self.go(Screen::Home);
-            } else {
-                self.go_back();
-            }
+            self.back_or_home();
         } else if snap.now_playing_live.is_some() {
             self.go(Screen::Tv);
         } else if let Some((show, _)) = &snap.now_playing {

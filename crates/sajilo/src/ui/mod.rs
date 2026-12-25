@@ -16,6 +16,7 @@ mod following;
 mod frame_bench;
 mod free_films;
 mod genre;
+mod history;
 mod home;
 pub mod icons;
 mod launch;
@@ -437,8 +438,9 @@ pub struct SajiloApp {
     fullscreen_return: Option<(egui::Pos2, bool)>,
     updater: crate::updater::Updater,
     welcome: welcome::WelcomeState,
-    back_stack: Vec<Screen>,
-    forward_stack: Vec<Screen>,
+    history: history::History,
+    /// Titles opened lately, so Back can open them again.
+    opened: Vec<torrent::discovery::TitleCard>,
     stats_for_nerds: bool,
     /// Pending window close while macOS exits native full screen first.
     closing: Option<Instant>,
@@ -522,8 +524,8 @@ impl SajiloApp {
             knock_alerted: None,
             fullscreen_return: None,
             welcome: welcome::WelcomeState::default(),
-            back_stack: Vec::new(),
-            forward_stack: Vec::new(),
+            history: history::History::default(),
+            opened: Vec::new(),
             stats_for_nerds: false,
             closing: None,
             quit_asked: false,

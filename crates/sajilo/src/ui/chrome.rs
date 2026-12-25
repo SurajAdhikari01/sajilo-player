@@ -119,13 +119,13 @@ impl SajiloApp {
                         if search.changed() {
                             self.title_search.typed();
                             if !self.title_search.query.trim().is_empty() {
-                                self.screen = Screen::Search;
+                                self.visit(Screen::Search);
                             }
                         }
                         let entered =
                             search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if entered && !self.title_search.query.trim().is_empty() {
-                            self.screen = Screen::Search;
+                            self.visit(Screen::Search);
                         }
                         if let Some(query) = self.title_search.due(entered) {
                             self.send(Command::SearchTitles(query));
@@ -264,8 +264,9 @@ impl SajiloApp {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, player_page: bool) {
         ui.horizontal_centered(|ui| {
             ui.add_space(16.0);
-            let can_back = !self.back_stack.is_empty();
-            let can_fwd = !self.forward_stack.is_empty();
+            let there = |s: &Screen| Self::still_there(snap, s);
+            let can_back = self.history.can_go_back(&self.screen, there);
+            let can_fwd = self.history.can_go_forward(&self.screen, there);
             ui.spacing_mut().item_spacing.x = 4.0;
             if nav_button(ui, Icon::ChevronLeft, can_back, "Back") {
                 self.go_back();

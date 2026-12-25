@@ -157,7 +157,7 @@ impl SajiloApp {
                     || matches!(self.screen, Screen::Title(_))
                     || self.fullscreen)
             {
-                self.screen = Screen::Title(show.clone());
+                self.visit(Screen::Title(show.clone()));
                 self.season = None;
             }
             if snap.now_playing.is_some() {
@@ -314,14 +314,9 @@ impl SajiloApp {
             } else if self.fullscreen {
                 self.set_fullscreen(&ctx, false);
             } else if self.launching.is_some() {
-                self.cancel_launch();
-                if self.back_stack.is_empty() {
-                    self.go(Screen::Home);
-                } else {
-                    self.go_back();
-                }
+                self.leave_launch();
             } else {
-                self.screen = Screen::Home;
+                self.visit(Screen::Home);
             }
         }
 
