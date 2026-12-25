@@ -315,6 +315,11 @@ as watch time; `examples/stream_bench.rs`, plus `metadata_ms` and `failovers`).
 - Built: `Failover.keep` marks a torrent the library held. Failing over
   stops streaming it and re-plans it, but doesn't delete it. The next source
   plays through `play_stream` until S8 makes failover race.
+- **Changed 2026-12-25 (0.7.2), at the owner's request:** real swarms are slow,
+  so the deadlines below were too short. Now 60 s for the file list
+  (`METADATA_TIMEOUT`), 60 s without a byte with a peer connected
+  (`QUIET_WITH_PEERS`), 30 s with none (`QUIET_ALONE`), plus what is buffered,
+  at most 120 s. A freeze that still gets data switches only after 120 s.
 - Deadlines in `planner::stalled`: `METADATA_TIMEOUT` 45 s → 20 s, and before
   the first frame `STARTUP_IDLE_TIMEOUT` = 10 s with no new byte. After the
   first frame the buffer-aware `stall_timeout` applies as before.

@@ -1578,6 +1578,8 @@ pub struct LoadingSnapshot {
     pub title_id: String,
     /// Episode key (`"1:2"`) or movie key.
     pub video_key: String,
+    /// The title's logo, when known.
+    pub logo_url: Option<String>,
     /// Current loading phase.
     pub phase: LoadingPhase,
     /// Seconds elapsed since Play was clicked.
@@ -1588,10 +1590,10 @@ pub struct LoadingSnapshot {
     pub show_switch_button: bool,
     /// Debug-only: active source name (for Stats for Nerds).
     pub source_name: String,
-    /// Debug-only: connected peer count (for Stats for Nerds).
+    /// Peers connected right now.
     pub peers: usize,
-    /// Debug-only: current download speed in Mbps (for Stats for Nerds).
-    pub speed_mbps: f64,
+    /// Current download speed, in MiB a second.
+    pub speed_mibps: f64,
     /// Debug-only: startup buffer percentage `0.0..=100.0` (for Stats for Nerds).
     pub buffer_pct: f32,
 }

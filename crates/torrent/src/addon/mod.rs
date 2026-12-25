@@ -224,6 +224,8 @@ pub struct Meta {
     pub poster: Option<String>,
     /// Background image URL.
     pub background: Option<String>,
+    /// The title drawn as its logo, an image URL.
+    pub logo: Option<String>,
     /// Description.
     pub description: Option<String>,
     /// Year or range.

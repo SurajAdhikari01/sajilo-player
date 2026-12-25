@@ -334,6 +334,7 @@ fn filter_bar(
                             theme::muted()
                         },
                     ));
+                    let clear_w = if filter.query.is_empty() { 0.0 } else { 22.0 };
                     ui.add(
                         TextEdit::singleline(&mut filter.query)
                             .id(search_id)
@@ -345,7 +346,7 @@ fn filter_bar(
                                     .size(13.5)
                                     .color(theme::muted()),
                             )
-                            .desired_width(ui.available_width() - 22.0),
+                            .desired_width(ui.available_width() - clear_w),
                     );
                     if !filter.query.is_empty()
                         && ui

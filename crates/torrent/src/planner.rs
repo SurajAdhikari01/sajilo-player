@@ -1089,40 +1089,37 @@ fn contains_words(name: &[String], phrase: &str) -> bool {
 }
 
 /// How long a stream may go without its torrent's file list before it fails over.
-/// A healthy magnet gets it in a few seconds; past this the viewer is better
-/// served by the next source.
-pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Finding the first peer of a small swarm often takes most of a minute.
+pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How long a stream may go without a new byte before its first frame, with
-/// the viewer looking at a spinner, before it fails over.
-pub const STARTUP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a stream may go without a new byte while nobody is connected.
+pub const QUIET_ALONE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The longest a stream's video may go without a new byte before it fails over,
-/// whether or not any peer is connected: the limit when plenty is buffered.
-pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long it may go without a new byte while peers are connected: a peer
+/// often queues a new downloader for half a minute before it sends anything.
+pub const QUIET_WITH_PEERS: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The shortest such limit: when the player has nothing buffered and the viewer
-/// is looking at a spinner.
-pub const STALL_TIMEOUT_MIN: std::time::Duration = std::time::Duration::from_secs(20);
+/// The longest a stream may go without a new byte, however much is buffered.
+pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// How long a stream may go without a new byte before it fails over.
 ///
-/// [`STALL_TIMEOUT_MIN`] plus the `buffer_ahead` seconds of video the player still
-/// holds, at most [`STALL_TIMEOUT`]: the less is left to watch, the sooner it
-/// gives up.
+/// [`QUIET_WITH_PEERS`] while any of `peers` is connected, else [`QUIET_ALONE`],
+/// plus the `buffer_ahead` seconds of video the player still holds, at most
+/// [`STALL_TIMEOUT`]: real swarms are slow, and moving on starts the wait over.
 #[must_use]
-pub fn stall_timeout(buffer_ahead: f64) -> std::time::Duration {
-    let min = STALL_TIMEOUT_MIN.as_secs_f64();
-    let secs = (min + buffer_ahead.max(0.0)).min(STALL_TIMEOUT.as_secs_f64());
+pub fn stall_timeout(buffer_ahead: f64, peers: u32) -> std::time::Duration {
+    let quiet = if peers > 0 {
+        QUIET_WITH_PEERS
+    } else {
+        QUIET_ALONE
+    };
+    let secs = (quiet.as_secs_f64() + buffer_ahead.max(0.0)).min(STALL_TIMEOUT.as_secs_f64());
     std::time::Duration::from_secs_f64(secs)
 }
 
 /// What is known about a stream that was just started.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts about one stream, read once a second"
-)]
 pub struct StreamWatch {
     /// Time since the stream was chosen.
     pub since_start: std::time::Duration,
@@ -1136,8 +1133,8 @@ pub struct StreamWatch {
     pub waiting_on_viewer: bool,
     /// Seconds of video the player has buffered ahead of the play head.
     pub buffer_ahead: f64,
-    /// The video showed its first frame.
-    pub started: bool,
+    /// Peers connected right now.
+    pub peers: u32,
 }
 
 /// Why a stream is given up on.
@@ -1154,7 +1151,7 @@ impl Stall {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::NoMetadata => "no peers sent its file list in 20 s",
+            Self::NoMetadata => "no peers sent its file list in a minute",
             Self::NoData => "it stopped downloading",
         }
     }
@@ -1249,16 +1246,8 @@ pub const MAX_RACE_CANDIDATES: usize = 3;
 /// the start of the video wins.
 pub const RACE_HANDSHAKE_SECS: f32 = 2.0;
 
-/// Seconds playback may freeze, with no new data arriving, before it moves to the
-/// next stream.
-pub const MID_PLAYBACK_STALL_SECS: f32 = 6.0;
-
-/// Seconds a stream may keep downloading slower than the video plays before a
-/// freeze moves it to the next one: a short dip doesn't cost a healthy swarm.
-pub const SHORTFALL_SWITCH_SECS: f32 = 25.0;
-
-/// Seconds a freeze may last before moving on however fast data arrives.
-pub const FREEZE_MAX_SECS: f32 = 30.0;
+/// Seconds a freeze may last while data still arrives, before moving on.
+pub const FREEZE_MAX_SECS: f32 = 120.0;
 
 /// A playback freeze, seen once a second while the stream is watched.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1267,23 +1256,19 @@ pub struct Freeze {
     pub frozen_for: f32,
     /// Seconds since the video last gained a byte.
     pub idle_for: f32,
-    /// Seconds the download has stayed slower than the video's bitrate.
-    pub short_for: f32,
+    /// Peers connected right now.
+    pub peers: u32,
 }
 
 /// Whether a freeze mid-video should move playback to the next stream.
 ///
-/// Fast when nothing arrives ([`MID_PLAYBACK_STALL_SECS`]); when data arrives but
-/// too slowly, only once that has lasted [`SHORTFALL_SWITCH_SECS`]; and anyway
-/// after [`FREEZE_MAX_SECS`] of waiting.
+/// Only once nothing has arrived for as long as [`stall_timeout`] allows, or
+/// after [`FREEZE_MAX_SECS`] of waiting: a slow stream that still delivers is
+/// worth waiting for until then.
 #[must_use]
 pub fn switch_on_freeze(freeze: &Freeze) -> bool {
-    if freeze.frozen_for < MID_PLAYBACK_STALL_SECS {
-        return false;
-    }
-    freeze.idle_for >= MID_PLAYBACK_STALL_SECS
-        || freeze.short_for >= SHORTFALL_SWITCH_SECS
-        || freeze.frozen_for >= FREEZE_MAX_SECS
+    let quiet = stall_timeout(0.0, freeze.peers).as_secs_f32();
+    freeze.frozen_for.min(freeze.idle_for) >= quiet || freeze.frozen_for >= FREEZE_MAX_SECS
 }
 
 /// The download rate, smoothed: `previous` moved part of the way to `sample`
@@ -1644,11 +1629,7 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
     if !watch.has_metadata {
         return (watch.since_start >= METADATA_TIMEOUT).then_some(Stall::NoMetadata);
     }
-    let limit = if watch.started {
-        stall_timeout(watch.buffer_ahead)
-    } else {
-        STARTUP_IDLE_TIMEOUT
-    };
+    let limit = stall_timeout(watch.buffer_ahead, watch.peers);
     (watch.idle_for >= limit).then_some(Stall::NoData)
 }
 
@@ -2405,25 +2386,24 @@ mod tests {
             complete: false,
             waiting_on_viewer: false,
             buffer_ahead: 60.0,
-            started: false,
+            peers: 0,
         };
         assert_eq!(stalled(&fresh), None);
         let no_metadata = StreamWatch {
-            since_start: secs(45),
-            idle_for: secs(45),
+            since_start: secs(60),
+            idle_for: secs(60),
             ..fresh
         };
         assert_eq!(stalled(&no_metadata), Some(Stall::NoMetadata));
         let loaded = StreamWatch {
-            since_start: secs(100),
+            since_start: secs(200),
             has_metadata: true,
-            idle_for: secs(59),
-            started: true,
+            idle_for: secs(89),
             ..fresh
         };
-        assert_eq!(stalled(&loaded), None, "moving within the minute");
+        assert_eq!(stalled(&loaded), None, "a minute still buffered");
         let dead = StreamWatch {
-            idle_for: secs(60),
+            idle_for: secs(90),
             ..loaded
         };
         assert_eq!(
@@ -2450,100 +2430,66 @@ mod tests {
     }
 
     #[test]
-    fn a_start_with_no_bytes_gives_up_in_seconds() {
+    fn a_slow_start_gets_proper_time() {
         let secs = std::time::Duration::from_secs;
         let starting = StreamWatch {
-            since_start: secs(12),
-            has_metadata: true,
-            idle_for: secs(9),
-            complete: false,
-            waiting_on_viewer: false,
-            buffer_ahead: 0.0,
-            started: false,
-        };
-        assert_eq!(stalled(&starting), None, "bytes came 9 s ago");
-        let dead = StreamWatch {
-            idle_for: secs(10),
-            ..starting
-        };
-        assert_eq!(stalled(&dead), Some(Stall::NoData));
-        assert_eq!(
-            stalled(&StreamWatch {
-                since_start: secs(19),
-                has_metadata: false,
-                ..starting
-            }),
-            None,
-            "the file list may still come"
-        );
-        assert_eq!(
-            stalled(&StreamWatch {
-                since_start: secs(20),
-                has_metadata: false,
-                ..starting
-            }),
-            Some(Stall::NoMetadata)
-        );
-    }
-
-    #[test]
-    fn gives_up_sooner_the_less_is_buffered() {
-        let secs = std::time::Duration::from_secs;
-        assert_eq!(stall_timeout(0.0), STALL_TIMEOUT_MIN, "spinner on screen");
-        assert_eq!(stall_timeout(-3.0), STALL_TIMEOUT_MIN);
-        assert_eq!(stall_timeout(15.0), secs(35));
-        assert_eq!(stall_timeout(40.0), STALL_TIMEOUT);
-        assert_eq!(
-            stall_timeout(600.0),
-            STALL_TIMEOUT,
-            "never longer than before"
-        );
-        let spinner = StreamWatch {
             since_start: secs(100),
             has_metadata: true,
-            idle_for: secs(20),
+            idle_for: secs(29),
             complete: false,
             waiting_on_viewer: false,
             buffer_ahead: 0.0,
-            started: true,
+            peers: 0,
         };
-        assert_eq!(stalled(&spinner), Some(Stall::NoData));
-        assert_eq!(
+        let idle = |idle_for, peers| {
             stalled(&StreamWatch {
-                buffer_ahead: 30.0,
-                ..spinner
-            }),
-            None,
-            "still watching what is buffered"
-        );
+                idle_for: secs(idle_for),
+                peers,
+                ..starting
+            })
+        };
+        assert_eq!(idle(29, 0), None, "someone may still turn up");
+        assert_eq!(idle(30, 0), Some(Stall::NoData), "nobody is there");
+        assert_eq!(idle(59, 1), None, "waiting its turn with a peer");
+        assert_eq!(idle(60, 1), Some(Stall::NoData));
+        let no_file_list = |since_start| {
+            stalled(&StreamWatch {
+                since_start: secs(since_start),
+                has_metadata: false,
+                ..starting
+            })
+        };
+        assert_eq!(no_file_list(59), None, "the file list may still come");
+        assert_eq!(no_file_list(60), Some(Stall::NoMetadata));
     }
 
     #[test]
-    fn a_freeze_spares_a_slow_but_healthy_swarm() {
-        let freeze = |frozen_for, idle_for, short_for| Freeze {
+    fn waits_longer_the_more_is_buffered() {
+        assert_eq!(stall_timeout(0.0, 0), QUIET_ALONE);
+        assert_eq!(stall_timeout(-3.0, 0), QUIET_ALONE);
+        assert_eq!(stall_timeout(0.0, 3), QUIET_WITH_PEERS);
+        assert_eq!(
+            stall_timeout(15.0, 0),
+            QUIET_ALONE + std::time::Duration::from_secs(15)
+        );
+        assert_eq!(stall_timeout(600.0, 3), STALL_TIMEOUT);
+    }
+
+    #[test]
+    fn a_freeze_spares_any_swarm_that_still_delivers() {
+        let freeze = |frozen_for, idle_for, peers| Freeze {
             frozen_for,
             idle_for,
-            short_for,
+            peers,
         };
+        assert!(!switch_on_freeze(&freeze(5.0, 60.0, 0)), "just froze");
+        assert!(!switch_on_freeze(&freeze(29.0, 29.0, 0)));
+        assert!(switch_on_freeze(&freeze(30.0, 30.0, 0)), "nobody is there");
+        assert!(!switch_on_freeze(&freeze(45.0, 45.0, 2)), "peers may send");
+        assert!(switch_on_freeze(&freeze(60.0, 60.0, 2)));
+        assert!(!switch_on_freeze(&freeze(90.0, 1.0, 1)), "slow, but coming");
         assert!(
-            !switch_on_freeze(&freeze(5.0, 60.0, 60.0)),
-            "too short a freeze"
-        );
-        assert!(switch_on_freeze(&freeze(6.0, 6.0, 6.0)), "nothing arriving");
-        assert!(
-            !switch_on_freeze(&freeze(10.0, 0.0, 10.0)),
-            "a short dip below the bitrate"
-        );
-        assert!(
-            switch_on_freeze(&freeze(10.0, 0.0, SHORTFALL_SWITCH_SECS)),
-            "slow for too long"
-        );
-        assert!(
-            !switch_on_freeze(&freeze(20.0, 0.0, 0.0)),
-            "keeping up: just a hiccup"
-        );
-        assert!(
-            switch_on_freeze(&freeze(FREEZE_MAX_SECS, 0.0, 0.0)),
+            switch_on_freeze(&freeze(FREEZE_MAX_SECS, 0.0, 1)),
             "waited enough"
         );
     }

@@ -593,7 +593,7 @@ impl SajiloApp {
             }) {
                 let left = format!(
                     "Streaming · {} peers · {:.1} MiB/s",
-                    ls.peers, ls.speed_mbps
+                    ls.peers, ls.speed_mibps
                 );
                 ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
