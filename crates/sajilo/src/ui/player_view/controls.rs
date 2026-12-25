@@ -3,12 +3,12 @@
 
 use super::{
     ACCENT, Align2, BACK_SIDE, Color32, EPISODE_HEADING, EPISODE_MENU_WIDTH, EPISODE_ROW, FontId,
-    Icon, Mpv, PHONE_START_WAIT, PlayerAction, Rect, Sense, Status, Ui, VideoFrame, access, alpha,
-    back_button, capsule, cast_menu, cast_remote_controls, cast_status_row, default_season, egui,
-    ends_at, episode_heading, episode_list, episode_scroll_index, fraction, icon_button, icons,
-    jump_secs, menu_card, menu_row, menu_scroll, menu_settled, next_download_ring, note_skip,
-    phone_card, phone_handoff_url, player_heading, player_menu, popup, pos2, round_button,
-    seek_bar, seek_relative, theme, toggle_pause, up_next, vec2, volume_slider,
+    Icon, PHONE_START_WAIT, PlayerAction, Rect, Remote, Sense, Status, Ui, VideoFrame, access,
+    alpha, back_button, capsule, cast_menu, cast_remote_controls, cast_status_row, default_season,
+    egui, ends_at, episode_heading, episode_list, episode_scroll_index, fraction, icon_button,
+    icons, jump_secs, menu_card, menu_row, menu_scroll, menu_settled, next_download_ring,
+    note_skip, phone_card, phone_handoff_url, player_heading, player_menu, popup, pos2,
+    round_button, seek_bar, seek_relative, theme, toggle_pause, up_next, vec2, volume_slider,
 };
 
 pub(super) fn full_controls(
@@ -178,7 +178,7 @@ pub(super) fn full_controls(
     )
     .clicked()
     {
-        let _ignored = mpv.set_property("mute", !status.muted);
+        mpv.set_property("mute", !status.muted);
     }
     if fit.slider {
         volume_slider(
@@ -604,7 +604,7 @@ pub(super) fn time_texts(video: &VideoFrame<'_>, status: &Status) -> Vec<String>
 pub(super) fn compact_controls(
     ui: &Ui,
     rect: Rect,
-    mpv: &Mpv,
+    mpv: &Remote,
     status: &Status,
     actions: &mut Vec<PlayerAction>,
 ) {

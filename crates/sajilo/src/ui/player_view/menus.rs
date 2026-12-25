@@ -2,7 +2,7 @@
 //! rows, and the audio and subtitle track lists.
 
 use super::{
-    ACCENT, Align2, Color32, FontId, Icon, Mpv, PlayerAction, Rect, Sense, Stroke, Ui, Vec2,
+    ACCENT, Align2, Color32, FontId, Icon, PlayerAction, Rect, Remote, Sense, Stroke, Ui, Vec2,
     access, alpha, egui, icons, player_menu, pos2, theme, vec2,
 };
 
@@ -286,13 +286,19 @@ pub(super) fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 
 /// A timing stepper for an mpv delay property (`sub-delay`, `audio-delay`):
 /// earlier, the offset in words, later, and back in sync.
-pub(in crate::ui) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, delay: f64, what: &str) {
+pub(in crate::ui) fn adjust_delay(
+    ui: &mut Ui,
+    mpv: &Remote,
+    property: &str,
+    delay: f64,
+    what: &str,
+) {
     ui.horizontal(|ui| {
         ui.set_min_height(44.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(8.0);
         if mini_button(ui, Icon::Minus, &format!("{what} earlier by 0.1 s")).clicked() {
-            let _ignored = mpv.set_property(property, delay - 0.1);
+            mpv.set_property(property, delay - 0.1);
         }
         let (value, _) = ui.allocate_exact_size(vec2(110.0, 30.0), Sense::hover());
         let color = if delay.abs() < 0.05 {
@@ -308,12 +314,12 @@ pub(in crate::ui) fn adjust_delay(ui: &mut Ui, mpv: &Mpv, property: &str, delay:
             color,
         );
         if mini_button(ui, Icon::Plus, &format!("{what} later by 0.1 s")).clicked() {
-            let _ignored = mpv.set_property(property, delay + 0.1);
+            mpv.set_property(property, delay + 0.1);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
             if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked() {
-                let _ignored = mpv.set_property(property, 0.0);
+                mpv.set_property(property, 0.0);
             }
         });
     });
@@ -484,7 +490,7 @@ pub(in crate::ui) fn showing_track(
 /// `secondary-sid`) picks from, with Off for subtitles.
 pub(in crate::ui) fn track_menu(
     ui: &mut Ui,
-    mpv: &Mpv,
+    mpv: &Remote,
     state: &torrent::player::PlayerState,
     kind: &str,
     property: &str,
@@ -494,7 +500,7 @@ pub(in crate::ui) fn track_menu(
         if kind == "sub"
             && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked()
         {
-            let _ignored = mpv.set_property(property, "no");
+            mpv.set_property(property, "no");
         }
         if list.is_empty() {
             ui.horizontal(|ui| {
@@ -524,7 +530,7 @@ pub(in crate::ui) fn track_menu(
                 detail.clone()
             };
             if menu_row(ui, track.selected, None, title, &detail).clicked() {
-                let _ignored = mpv.set_property(property, track.id);
+                mpv.set_property(property, track.id);
             }
         }
     });

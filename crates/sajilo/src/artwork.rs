@@ -13,14 +13,14 @@ use tokio::sync::Semaphore;
 /// Downloads at once.
 const WORKERS: usize = 4;
 
-/// The longest side an image is kept at. egui holds every image it has shown
-/// twice, as pixels and as a texture, so a 5000-pixel original costs over
-/// 100 MB; at this size a backdrop costs about 4 MB and still fills the window.
+/// The longest side an image is kept at. A 5000-pixel original costs over
+/// 60 MB; at this size a backdrop costs about 4 MB and still fills the window.
 const MAX_SIDE: u32 = 1280;
 
-/// Memory loaded images may hold (files, pixels and textures) before all are
-/// dropped and the ones on screen load again from disk.
-pub const LOADED_BUDGET: usize = 256 * 1024 * 1024;
+/// Memory loaded images may hold (textures, and the files and pixels of those
+/// still loading) before all are dropped and the ones on screen load again
+/// from disk. About 230 posters.
+pub const LOADED_BUDGET: usize = 160 * 1024 * 1024;
 
 /// Bytes egui holds for the images it has loaded: their files, decoded pixels
 /// and textures.
@@ -78,6 +78,10 @@ fn file_uri_from_str(path: &str) -> String {
 
 /// Starts the cache in `dir`. Without it, images load straight from the web.
 pub fn install(ctx: &egui::Context, dir: PathBuf, runtime: tokio::runtime::Handle) {
+    // Once an image is a texture its file and pixels are never read again, but
+    // egui keeps them unless told not to. On an 8 GB Mac they were swapped out,
+    // and the app froze while they came back.
+    ctx.options_mut(|o| o.reduce_texture_memory = true);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         tracing::warn!(error = %e, dir = %dir.display(), "artwork cache off");
         return;

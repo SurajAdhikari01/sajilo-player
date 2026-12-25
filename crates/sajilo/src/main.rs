@@ -16,6 +16,7 @@ mod artwork;
 mod logging;
 mod media_controls;
 mod menubar;
+mod remote;
 mod single_instance;
 mod sleep_guard;
 mod thumbnails;
@@ -132,6 +133,12 @@ fn main() -> anyhow::Result<()> {
     if let Some(mpv) = mpv {
         sleep_guard::start(mpv, snapshot_rx.clone());
     }
+    // One player for the whole run, so its remote can live as long.
+    let remote = mpv
+        .map(remote::Remote::new)
+        .transpose()
+        .context("starting the player's order thread")?
+        .map(|remote| &*Box::leak(Box::new(remote)));
 
     let controller = runtime.spawn({
         let snapshot_tx = snapshot_tx;
@@ -187,7 +194,7 @@ fn main() -> anyhow::Result<()> {
             Ok(Box::new(ui::SajiloApp::new(
                 commands,
                 snapshot_rx,
-                mpv,
+                remote,
                 player_state,
                 video,
                 Some(inbox),

@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **An opening.** "Sajilo" writes itself and slides into the S while Home loads
+  underneath. A click or a key skips it, and reduced motion turns it off.
+- Settings ends with the version and who made the app.
+
+### Changed
+- **The player's buttons and keys never wait for the video.** Seeking, pausing
+  and changing the volume used to hold up the whole window until the video
+  player answered. Dragging along the seek bar goes straight to where you let go.
+- **Less memory.** Every poster was kept in memory twice; now once. On a Mac
+  short of memory, those copies went to disk and helped freeze the app.
+
 ## [0.7.2] - 2026-12-25
 
 ### Changed

@@ -27,6 +27,7 @@ mod search;
 mod settings;
 mod settings_index;
 mod sleep;
+mod splash;
 pub mod stats;
 mod stream_picker;
 pub mod theme;
@@ -44,10 +45,10 @@ use eframe::egui::{
     TextEdit, ViewportCommand, Window, vec2,
 };
 
+use crate::remote::Remote;
 use crate::video::VideoSurface;
 use access::Named as _;
 use icons::Icon;
-use libmpv2::Mpv;
 use player_view::{PlayerAction, VideoFrame};
 use tokio::sync::{mpsc, watch};
 use torrent::controller::{Command, Snapshot};
@@ -396,7 +397,7 @@ pub struct SajiloApp {
     notice_dismissed: Option<u64>,
     mpv_warning_dismissed: bool,
     last_error_seen: Option<String>,
-    mpv: Option<&'static Mpv>,
+    mpv: Option<&'static Remote>,
     player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
     video: Option<VideoSurface>,
     /// Pixel size the video was drawn at last frame; mpv renders at this size.
@@ -442,13 +443,15 @@ pub struct SajiloApp {
     stats_for_nerds: bool,
     /// Pending window close while macOS exits native full screen first.
     closing: Option<Instant>,
+    /// The opening, until it has played.
+    splash: Option<splash::Splash>,
 }
 
 impl SajiloApp {
     pub fn new(
         commands: mpsc::Sender<Command>,
         snapshot: watch::Receiver<std::sync::Arc<Snapshot>>,
-        mpv: Option<&'static Mpv>,
+        mpv: Option<&'static Remote>,
         player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
         video: Option<VideoSurface>,
         inbox: Option<crate::single_instance::Inbox>,
@@ -518,6 +521,7 @@ impl SajiloApp {
             forward_stack: Vec::new(),
             stats_for_nerds: false,
             closing: None,
+            splash: Some(splash::Splash::default()),
         }
     }
 
@@ -659,7 +663,7 @@ impl SajiloApp {
         };
         if player_state.duration > 0.0 {
             if let Some(at) = watch.at {
-                let _ignored = mpv.set_property("time-pos", at);
+                mpv.set_property("time-pos", at);
             }
             self.link_watch = None;
         }
@@ -689,6 +693,15 @@ impl eframe::App for SajiloApp {
         let cpu_before = stats::thread_cpu();
         self.draw(ui, frame);
         self.knock_prompt(ui.ctx());
+        if let Some(splash) = &mut self.splash {
+            let loaded = {
+                let snap = self.snapshot.borrow();
+                snap.ready || !snap.titles.is_empty()
+            };
+            if splash.show(ui.ctx(), loaded) {
+                self.splash = None;
+            }
+        }
         if started.duration_since(self.images_checked) >= IMAGE_CHECK_EVERY {
             self.images_checked = started;
             let held = crate::artwork::loaded_bytes(ui.ctx());

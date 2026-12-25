@@ -86,7 +86,19 @@ pub fn show(
             } else {
                 results(ui, width, &query, &mut page);
             }
-            ui.add_space(40.0);
+            ui.add_space(32.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Sajilo {} · Developed by {}",
+                        crate::updater::VERSION,
+                        super::splash::DEVELOPER
+                    ))
+                    .size(13.0)
+                    .color(theme::muted()),
+                );
+            });
+            ui.add_space(32.0);
         });
     });
 }

@@ -519,7 +519,7 @@ impl SajiloApp {
                                 .pick_file(),
                         )
                     {
-                        let _ignored = mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                        mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
                     }
                     ui.label(
                         egui::RichText::new("The video keeps playing while subtitles load.")

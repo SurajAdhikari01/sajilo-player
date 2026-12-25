@@ -217,7 +217,7 @@ focus ring for keyboard navigation.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan to 0.9.
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan to 0.8.
 
 ## Build from source
 

@@ -134,7 +134,7 @@ pub(super) fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &St
             ScrubSeek::Fast => "absolute+keyframes",
             ScrubSeek::Exact => "absolute+exact",
         };
-        let _ignored = mpv.command("seek", &[&format!("{target:.1}"), flags]);
+        mpv.command("seek", &[&format!("{target:.1}"), flags]);
         ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
     }
 

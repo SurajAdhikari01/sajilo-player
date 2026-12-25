@@ -1,7 +1,7 @@
 //! Chapters, the next-episode countdown and the skip-intro prompt.
 
 use super::{
-    ACCENT, Align2, Color32, FontId, Icon, Mpv, PlayerAction, Rect, Sense, Status, Stroke, Ui,
+    ACCENT, Align2, Color32, FontId, Icon, PlayerAction, Rect, Remote, Sense, Status, Stroke, Ui,
     access, egui, icons, pos2, theme, vec2,
 };
 
@@ -197,7 +197,7 @@ pub(super) fn auto_skip_target(marks: torrent::player::Marks, position: f64) -> 
 pub(super) fn skip_prompt(
     ui: &Ui,
     rect: Rect,
-    mpv: &Mpv,
+    mpv: &Remote,
     range: Option<(f64, f64)>,
     label: &str,
     tip: &str,
@@ -259,6 +259,6 @@ pub(super) fn skip_prompt(
         Color32::WHITE.gamma_multiply(t),
     );
     if showing && response.clicked() {
-        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
+        mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
 }

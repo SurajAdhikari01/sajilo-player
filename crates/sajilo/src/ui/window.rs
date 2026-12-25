@@ -214,7 +214,7 @@ impl SajiloApp {
                 };
                 match command {
                     M::PlayPause => {
-                        let _ignored = mpv.command("cycle", &["pause"]);
+                        mpv.command("cycle", &["pause"]);
                     }
                     M::NextEpisode => actions.push(Action::Video(PlayerAction::NextEpisode)),
                     M::Back10 => player_view::seek_relative(mpv, -10.0),
@@ -264,13 +264,13 @@ impl SajiloApp {
                 Remote::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
                 _ if !active => {}
                 Remote::Play => {
-                    let _ignored = mpv.set_property("pause", false);
+                    mpv.set_property("pause", false);
                 }
                 Remote::Pause => {
-                    let _ignored = mpv.set_property("pause", true);
+                    mpv.set_property("pause", true);
                 }
                 Remote::Toggle => {
-                    let _ignored = mpv.command("cycle", &["pause"]);
+                    mpv.command("cycle", &["pause"]);
                 }
                 Remote::Next => {
                     if let Some((show, file_id)) = next_episode(snap) {
@@ -278,15 +278,15 @@ impl SajiloApp {
                     }
                 }
                 Remote::Restart => {
-                    let _ignored = mpv.command("seek", &["0", "absolute"]);
+                    mpv.command("seek", &["0", "absolute"]);
                 }
                 Remote::Stop => actions.push(Action::Video(PlayerAction::Close)),
                 Remote::SeekBy(secs) => player_view::seek_relative(mpv, secs),
                 Remote::SeekTo(secs) => {
-                    let _ignored = mpv.command("seek", &[&format!("{secs:.1}"), "absolute"]);
+                    mpv.command("seek", &[&format!("{secs:.1}"), "absolute"]);
                 }
                 Remote::Volume(volume) => {
-                    let _ignored = mpv.set_property("volume", volume);
+                    mpv.set_property("volume", volume);
                 }
             }
         }
@@ -336,7 +336,7 @@ impl SajiloApp {
             interacted,
             snap.settings.still_there_after,
         ) {
-            let _ignored = mpv.set_property("pause", true);
+            mpv.set_property("pause", true);
         }
         let position = player_state.position;
         let duration = player_state.duration;
@@ -344,7 +344,7 @@ impl SajiloApp {
         match self.sleep.tick(now, position, end) {
             sleep::SleepTick::Nothing => {}
             sleep::SleepTick::Pause => {
-                let _ignored = mpv.set_property("pause", true);
+                mpv.set_property("pause", true);
                 self.sleep = sleep::SleepTimer::Off;
                 self.toast = Some(("Sleep timer paused the video".to_owned(), now));
             }
@@ -377,7 +377,7 @@ impl SajiloApp {
             match timer_card(ctx, "still-card", Icon::Tv, &text, "Continue", "Stop") {
                 Some(true) => {
                     self.still_there.answered();
-                    let _ignored = mpv.set_property("pause", false);
+                    mpv.set_property("pause", false);
                 }
                 Some(false) => {
                     self.still_there.answered();
@@ -435,7 +435,7 @@ impl SajiloApp {
         &mut self,
         ctx: &egui::Context,
         snap: &Snapshot,
-        mpv: &libmpv2::Mpv,
+        mpv: &crate::remote::Remote,
         player_state: &torrent::player::PlayerState,
         now: Instant,
     ) {
@@ -471,7 +471,7 @@ impl SajiloApp {
             "Stay here",
         ) {
             Some(true) => {
-                let _ignored = mpv.command("seek", &[&format!("{remote_secs:.3}"), "absolute"]);
+                mpv.command("seek", &[&format!("{remote_secs:.3}"), "absolute"]);
                 self.handoff_offer = None;
             }
             Some(false) => {

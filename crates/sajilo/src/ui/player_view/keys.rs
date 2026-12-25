@@ -1,7 +1,7 @@
 //! Keyboard shortcuts in the player and the shortcuts overlay.
 
 use super::{
-    ACCENT, Align2, Color32, FontId, Icon, Mpv, Rect, SKIP_SECS, Stroke, Ui, egui, icon_button,
+    ACCENT, Align2, Color32, FontId, Icon, Rect, Remote, SKIP_SECS, Stroke, Ui, egui, icon_button,
     note_skip, player_menu, pos2, seek_relative, theme, toggle_pause, toggle_shortcuts, vec2,
 };
 
@@ -24,7 +24,7 @@ pub struct KeyResult {
 
 pub fn handle_keys(
     ctx: &egui::Context,
-    mpv: &Mpv,
+    mpv: &Remote,
     state: &torrent::player::PlayerState,
 ) -> KeyResult {
     if ctx.egui_wants_keyboard_input() {
@@ -68,39 +68,39 @@ pub fn handle_keys(
         }
     }
     if pressed(egui::Key::ArrowUp) {
-        let _ignored = mpv.command("add", &["volume", "5"]);
+        mpv.command("add", &["volume", "5"]);
     }
     if pressed(egui::Key::ArrowDown) {
-        let _ignored = mpv.command("add", &["volume", "-5"]);
+        mpv.command("add", &["volume", "-5"]);
     }
     // Shift with , or . (that is < and >) changes speed; alone they step frames.
     let slower = typed("<") || (shift && pressed(egui::Key::Comma));
     let faster = typed(">") || (shift && pressed(egui::Key::Period));
     if slower || faster {
         let speed = state.speed;
-        let _ignored = mpv.set_property("speed", step_speed(speed, faster));
+        mpv.set_property("speed", step_speed(speed, faster));
     } else {
         if pressed(egui::Key::Comma) {
-            let _ignored = mpv.command("frame-back-step", &[]);
+            mpv.command("frame-back-step", &[]);
         }
         if pressed(egui::Key::Period) {
-            let _ignored = mpv.command("frame-step", &[]);
+            mpv.command("frame-step", &[]);
         }
     }
     if pressed(egui::Key::OpenBracket) {
-        let _ignored = mpv.command("multiply", &["speed", "0.9"]);
+        mpv.command("multiply", &["speed", "0.9"]);
     }
     if pressed(egui::Key::CloseBracket) {
-        let _ignored = mpv.command("multiply", &["speed", "1.1111"]);
+        mpv.command("multiply", &["speed", "1.1111"]);
     }
     if pressed(egui::Key::Z) {
-        let _ignored = mpv.command("add", &["sub-delay", "-0.1"]);
+        mpv.command("add", &["sub-delay", "-0.1"]);
     }
     if pressed(egui::Key::X) {
-        let _ignored = mpv.command("add", &["sub-delay", "0.1"]);
+        mpv.command("add", &["sub-delay", "0.1"]);
     }
     if pressed(egui::Key::M) {
-        let _ignored = mpv.command("cycle", &["mute"]);
+        mpv.command("cycle", &["mute"]);
     }
     if pressed(egui::Key::C) {
         toggle_subtitles(ctx, mpv, state.sid);
@@ -112,7 +112,7 @@ pub fn handle_keys(
     if let Some(digit) = digit
         && let Some(at) = percent_target(digit, state.duration)
     {
-        let _ignored = mpv.command("seek", &[&format!("{at:.3}"), "absolute"]);
+        mpv.command("seek", &[&format!("{at:.3}"), "absolute"]);
     }
     let (has_next, intro_end) = ctx.data(|d| {
         (
@@ -123,7 +123,7 @@ pub fn handle_keys(
     if pressed(egui::Key::S)
         && let Some(end) = intro_end
     {
-        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
+        mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
     KeyResult {
         toggle_fullscreen: pressed(egui::Key::F),
@@ -204,18 +204,18 @@ pub(super) fn percent_target(digit: u8, duration: f64) -> Option<f64> {
 }
 
 /// Turns subtitles off, or back on with the track that was showing before.
-pub(super) fn toggle_subtitles(ctx: &egui::Context, mpv: &Mpv, current: Option<i64>) {
+pub(super) fn toggle_subtitles(ctx: &egui::Context, mpv: &Remote, current: Option<i64>) {
     let last_id = egui::Id::NULL.with("player-last-subtitle");
     if let Some(id) = current {
         ctx.data_mut(|d| d.insert_temp(last_id, id));
-        let _ignored = mpv.set_property("sid", "no");
+        mpv.set_property("sid", "no");
     } else {
         match ctx.data(|d| d.get_temp::<i64>(last_id)) {
             Some(id) => {
-                let _ignored = mpv.set_property("sid", id);
+                mpv.set_property("sid", id);
             }
             None => {
-                let _ignored = mpv.set_property("sid", "auto");
+                mpv.set_property("sid", "auto");
             }
         }
     }

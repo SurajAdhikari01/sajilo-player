@@ -87,7 +87,7 @@ pub fn settings_menu(
                     )
                     .clicked()
                     {
-                        let _ignored = mpv.set_property("speed", option);
+                        mpv.set_property("speed", option);
                         go(ui, id, Page::Main);
                     }
                 }
@@ -405,8 +405,7 @@ pub fn subtitles_menu(
                             .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
                             .pick_file()
                         {
-                            let _ignored =
-                                mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                            mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
                         }
                     }
                 }

@@ -3,8 +3,8 @@
 //! Controls talk to mpv directly (pause, seek, volume, tracks); everything that
 //! affects downloading goes through the controller.
 
+use crate::remote::Remote;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use libmpv2::Mpv;
 
 use super::access;
 use super::icons::{self, Icon};
@@ -107,7 +107,7 @@ pub type Picture = torrent::library::look::Look;
     reason = "independent per-frame facts the window passes in"
 )]
 pub struct VideoFrame<'a> {
-    pub mpv: &'static Mpv,
+    pub mpv: &'static Remote,
     /// Live playback properties from `mpv-events` (never blocks on `mpv`).
     pub state: &'a torrent::player::PlayerState,
     pub texture: Option<egui::TextureId>,
@@ -441,7 +441,7 @@ pub fn show(
         if let Some(state) = video.loading_state {
             super::launch::paint_stats_for_nerds(ui, rect, state);
         } else {
-            super::stats::paint(ui, rect, video.mpv, video.transfer);
+            super::stats::paint(ui, rect, video.mpv.mpv(), video.transfer);
         }
     }
 
@@ -491,7 +491,7 @@ pub fn show(
         && !video.moving
         && let Some(end) = auto_skip_target(video.marks, status.position)
     {
-        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
+        mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
     if !small && !video.moving {
         ui.ctx().data_mut(|d| {
@@ -558,16 +558,16 @@ pub fn show(
 
 /// Scrolling over the video turns the volume up or down, and the page does not
 /// scroll with it.
-fn wheel_volume(ui: &Ui, mpv: &Mpv, status: &Status) {
+fn wheel_volume(ui: &Ui, mpv: &Remote, status: &Status) {
     let delta = ui.input_mut(|i| {
         let delta = i.smooth_scroll_delta.y;
         i.smooth_scroll_delta = Vec2::ZERO;
         delta
     });
     if let Some(volume) = wheel_step(status.volume, delta) {
-        let _ignored = mpv.set_property("volume", volume);
+        mpv.set_property("volume", volume);
         if status.muted && volume > 0.0 {
-            let _ignored = mpv.set_property("mute", false);
+            mpv.set_property("mute", false);
         }
     }
 }
@@ -669,7 +669,7 @@ pub(super) fn intro_marker_rows(
 }
 
 /// Saves the current frame (without subtitles) to `~/Pictures/Sajilo`.
-pub(super) fn screenshot(mpv: &Mpv) {
+pub(super) fn screenshot(mpv: &Remote) {
     let dir = torrent::library::home_dir().join("Pictures").join("Sajilo");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -678,7 +678,7 @@ pub(super) fn screenshot(mpv: &Mpv) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let path = dir.join(format!("Sajilo-{stamp}.png"));
-    let _ignored = mpv.command("screenshot-to-file", &[&path.to_string_lossy(), "video"]);
+    mpv.command("screenshot-to-file", &[&path.to_string_lossy(), "video"]);
 }
 
 pub(super) fn format_speed(speed: f64) -> String {
@@ -731,23 +731,23 @@ fn round_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
 }
 
 /// Gives mpv the picture fit: whole picture, cropped to fill, or stretched.
-pub fn apply_fit(mpv: &Mpv, fit: torrent::library::VideoFit) {
+pub fn apply_fit(mpv: &Remote, fit: torrent::library::VideoFit) {
     use torrent::library::VideoFit;
     let (keep_aspect, panscan) = match fit {
         VideoFit::Fit => ("yes", 0.0),
         VideoFit::Fill => ("yes", 1.0),
         VideoFit::Stretch => ("no", 0.0),
     };
-    let _ignored = mpv.set_property("keepaspect", keep_aspect);
-    let _ignored = mpv.set_property("panscan", panscan);
+    mpv.set_property("keepaspect", keep_aspect);
+    mpv.set_property("panscan", panscan);
 }
 
-pub fn toggle_pause(mpv: &Mpv, paused: bool) {
-    let _ignored = mpv.set_property("pause", !paused);
+pub fn toggle_pause(mpv: &Remote, paused: bool) {
+    mpv.set_property("pause", !paused);
 }
 
-pub fn seek_relative(mpv: &Mpv, secs: f64) {
-    let _ignored = mpv.command("seek", &[&format!("{secs}"), "relative"]);
+pub fn seek_relative(mpv: &Remote, secs: f64) {
+    mpv.command("seek", &[&format!("{secs}"), "relative"]);
 }
 
 #[expect(
@@ -781,7 +781,7 @@ fn px(value: f32) -> i32 {
 
 /// A slim volume bar: white fill on a faint track, with a knob that grows on hover.
 /// Click or drag to set; muted shows as empty.
-fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
+fn volume_slider(ui: &Ui, rect: Rect, mpv: &Remote, status: &Status) {
     let response = ui
         .interact(rect, ui.scope_id().with("volume"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -793,9 +793,9 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
     {
         volume =
             f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) * 100.0).round();
-        let _ignored = mpv.set_property("volume", volume);
+        mpv.set_property("volume", volume);
         if status.muted {
-            let _ignored = mpv.set_property("mute", false);
+            mpv.set_property("mute", false);
         }
     }
 
@@ -1002,7 +1002,7 @@ const SUB_MARGIN: f32 = 12.0;
 
 /// Raises subtitles by `lift` points above the bottom while the control bar
 /// shows, so they never sit under the seek bar.
-fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, lift: f32) {
+fn lift_subtitles(ui: &Ui, mpv: &Remote, rect: Rect, lift: f32) {
     let lift = lift / rect.height().max(1.0) * 720.0;
     let margin = (SUB_MARGIN + lift).round();
     let id = egui::Id::NULL.with("sajilo-sub-margin");
@@ -1013,7 +1013,7 @@ fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, lift: f32) {
             clippy::cast_possible_truncation,
             reason = "a margin of a few hundred units"
         )]
-        let _ignored = mpv.set_property("sub-margin-y", margin as i64);
+        mpv.set_property("sub-margin-y", margin as i64);
     }
 }
 
