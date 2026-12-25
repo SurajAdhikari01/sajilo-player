@@ -458,7 +458,22 @@ mod tests {
         });
         let addons = AddonStore::default();
 
+        lib.files.push(crate::library::LocalFile {
+            location: Some(Location::Url(
+                "http://plex.test/file.mkv?X-Plex-Token=hush".to_owned(),
+            )),
+            ..serde_json::from_value(json!({
+                "root": "", "path": "", "title_id": "t", "key": "movie", "size": 1,
+            }))
+            .expect("file")
+        });
+
         let stripped = export_bundle(&lib, &addons, false);
+        let text = serde_json::to_string(&stripped).expect("json");
+        assert!(
+            !text.contains("hush"),
+            "a server's token travels in no address"
+        );
         assert_eq!(stripped.library.settings.tmdb_api_key, "");
         assert_eq!(stripped.library.settings.debrid_token, "");
 
