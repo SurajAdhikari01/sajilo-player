@@ -381,8 +381,9 @@ impl Controller {
             self.add_stream_source(link, target);
         } else {
             let tx = self.catalog_tx.clone();
+            let own = indexer::origins(&self.library.settings.indexers);
             tokio::spawn(async move {
-                let resolved = indexer::resolve(&link).await;
+                let resolved = indexer::resolve(&link, &own).await;
                 let _closed_receiver_is_fine = tx
                     .send(CatalogReply::StreamLink(Box::new(target), resolved))
                     .await;

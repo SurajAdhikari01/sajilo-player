@@ -8,7 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **An opening.** "Sajilo" writes itself and slides into the S while Home loads
   underneath. A click or a key skips it, and reduced motion turns it off.
-- Settings ends with the version and who made the app.
+- The bar at the bottom shows the version and who made Sajilo, and opens its
+  page on GitHub.
 
 ### Changed
 - **The player's buttons and keys never wait for the video.** Seeking, pausing
@@ -26,6 +27,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Moving from Stremio brings every watched episode, the place in the last one,
   posters and titles you only started. Titles already here are joined, not
   added twice.
+
+- **Trakt and Simkl work both ways, by themselves.** What you watch, your place
+  and your Watchlist go out within a minute and come in every 15 minutes, and a
+  sign-in renews itself. Before, nothing was ever sent. Simkl can't drop a
+  title from its list without its history, so removals go to Trakt only.
+- **Plex, Jellyfin and Emby** hear how far you got, and an older place there no
+  longer replaces a newer one here. Jellyfin accounts without a password work.
+- Network folders (WebDAV) are read with all their subfolders and again every
+  30 minutes.
+- Changing a setting no longer signs you out of services or removes servers
+  added while the page was open.
+- MDBList lists load. Anime lists hear about an episode left during its credits.
+
+### Fixed in sources and subtitles
+- Results from a Prowlarr or Jackett on your own computer can be played. Their
+  download links were refused as "a local address".
+- Subtitle languages match by the whole language, so Spanish, Portuguese and
+  Chinese are found. A season pack gives the episode you are watching.
+- "Find subtitles" uses its whole width, with every button in line.
+- Channel logos keep their shape and take a fraction of the memory.
+
+### Fixed in backup and sync
+- A backup made without tokens holds none: server and playlist addresses with a
+  password inside are left out too.
+- Importing brings settings you haven't changed here, every profile and the
+  watching history. The same film saved under two ids is joined, not doubled.
+- Cloud backups over 1 MB come back whole.
+- Sharing with another device stops after ten wrong PINs.
+
+### Fixed in playing
+- A film could be deleted the moment it started, and then never play
+  ("torrent is in empty state"). See 0.7.2.
+
+### Settings
+- "Reset" sits beside the tabs, and only when something was changed. "Advanced"
+  is a card like the others and lists what is inside.
 
 ## [0.7.2] - 2026-12-25
 
@@ -45,6 +82,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so freezes can be traced.
 
 ### Fixed
+- A film could be deleted the moment it started, and then never play
+  ("torrent is in empty state"). Sajilo prepares two versions side by side,
+  and both could get the same number, so clearing away the spare one removed
+  the one being watched. If a torrent does go missing, it is loaded again at
+  once instead of being retried forever.
+- Backups made without tokens no longer hold the token or password of your
+  media servers and network folders inside file addresses.
 - The search box on Watch together is as wide as the cards under it. The
   ones in Settings and Live TV fill their space too.
 - Buttons in popups have room around their text again, such as **Manage** in

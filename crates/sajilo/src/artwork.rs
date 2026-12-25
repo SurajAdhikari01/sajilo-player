@@ -17,6 +17,21 @@ const WORKERS: usize = 4;
 /// 60 MB; at this size a backdrop costs about 4 MB and still fills the window.
 const MAX_SIDE: u32 = 1280;
 
+/// Ends the address of an image only ever drawn small, such as a channel's
+/// logo: it is kept at [`SMALL_SIDE`]. A page of logos kept at full size cost
+/// hundreds of megabytes.
+pub const SMALL: &str = "#small";
+const SMALL_SIDE: u32 = 160;
+
+/// The longest side to keep the image at `url` at.
+fn side_for(url: &str) -> u32 {
+    if url.ends_with(SMALL) {
+        SMALL_SIDE
+    } else {
+        MAX_SIDE
+    }
+}
+
 /// Memory loaded images may hold (textures, and the files and pixels of those
 /// still loading) before all are dropped and the ones on screen load again
 /// from disk. About 230 posters.
@@ -184,8 +199,9 @@ async fn download(client: &reqwest::Client, url: &str, path: &Path) -> anyhow::R
     let bytes = response.bytes().await?;
     anyhow::ensure!(!bytes.is_empty(), "empty image");
     let path = path.to_path_buf();
+    let side = side_for(url);
     tokio::task::spawn_blocking(move || {
-        let smaller = shrink(&bytes);
+        let smaller = shrink(&bytes, side);
         write_atomic(&path, smaller.as_deref().unwrap_or(&bytes))
     })
     .await??;
@@ -193,26 +209,26 @@ async fn download(client: &reqwest::Client, url: &str, path: &Path) -> anyhow::R
 }
 
 /// The size to scale a `width` by `height` image to, or `None` when it already
-/// fits within [`MAX_SIDE`].
-fn fitted(width: u32, height: u32) -> Option<(u32, u32)> {
+/// fits within `side`.
+fn fitted(width: u32, height: u32, side: u32) -> Option<(u32, u32)> {
     let longest = width.max(height);
-    if longest <= MAX_SIDE {
+    if longest <= side {
         return None;
     }
-    let scale = |side: u32| {
-        u32::try_from(u64::from(side) * u64::from(MAX_SIDE) / u64::from(longest))
-            .unwrap_or(MAX_SIDE)
+    let scale = |length: u32| {
+        u32::try_from(u64::from(length) * u64::from(side) / u64::from(longest))
+            .unwrap_or(side)
             .max(1)
     };
     Some((scale(width), scale(height)))
 }
 
-/// `bytes` re-encoded at most [`MAX_SIDE`] pixels on the longest side, in the
-/// same format; `None` when the image is already small enough or can't be read.
-fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+/// `bytes` re-encoded at most `side` pixels on the longest side, in the same
+/// format; `None` when the image is already small enough or can't be read.
+fn shrink(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     let format = image::guess_format(bytes).ok()?;
     let image = image::load_from_memory_with_format(bytes, format).ok()?;
-    let (width, height) = fitted(image.width(), image.height())?;
+    let (width, height) = fitted(image.width(), image.height(), side)?;
     let mut small = image.resize(width, height, image::imageops::FilterType::Triangle);
     if format == image::ImageFormat::Jpeg {
         small = image::DynamicImage::ImageRgb8(small.to_rgb8());
@@ -251,14 +267,14 @@ fn shrink_cached(dir: &Path) {
             .and_then(image::ImageReader::with_guessed_format)
             .ok()
             .and_then(|reader| reader.into_dimensions().ok())
-            .is_some_and(|(width, height)| fitted(width, height).is_some());
+            .is_some_and(|(width, height)| fitted(width, height, MAX_SIDE).is_some());
         if !too_big {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        if let Some(smaller) = shrink(&bytes)
+        if let Some(smaller) = shrink(&bytes, MAX_SIDE)
             && write_atomic(&path, &smaller).is_ok()
         {
             shrunk += 1;
@@ -320,17 +336,17 @@ mod tests {
 
     #[test]
     fn large_images_shrink_to_the_longest_side_limit() {
-        assert_eq!(fitted(1280, 720), None);
-        assert_eq!(fitted(500, 750), None);
-        assert_eq!(fitted(5582, 3140), Some((1280, 720)));
-        assert_eq!(fitted(2000, 3000), Some((853, 1280)));
-        assert_eq!(fitted(100_000, 10), Some((1280, 1)));
+        assert_eq!(fitted(1280, 720, MAX_SIDE), None);
+        assert_eq!(fitted(500, 750, MAX_SIDE), None);
+        assert_eq!(fitted(5582, 3140, MAX_SIDE), Some((1280, 720)));
+        assert_eq!(fitted(2000, 3000, MAX_SIDE), Some((853, 1280)));
+        assert_eq!(fitted(100_000, 10, MAX_SIDE), Some((1280, 1)));
 
         let big = image::DynamicImage::new_rgb8(2560, 1440);
         let mut png = std::io::Cursor::new(Vec::new());
         big.write_to(&mut png, image::ImageFormat::Png)
             .expect("encode test image");
-        let small = shrink(png.get_ref()).expect("shrinks");
+        let small = shrink(png.get_ref(), side_for("https://x.test/a.png")).expect("shrinks");
         assert_eq!(
             image::guess_format(&small).expect("format"),
             image::ImageFormat::Png
@@ -341,7 +357,9 @@ mod tests {
         image::DynamicImage::new_rgb8(640, 360)
             .write_to(&mut fits, image::ImageFormat::Png)
             .expect("encode test image");
-        assert!(shrink(fits.get_ref()).is_none());
+        assert!(shrink(fits.get_ref(), MAX_SIDE).is_none());
+        let logo = shrink(fits.get_ref(), side_for("https://x.test/a.png#small"));
+        assert!(logo.is_some(), "a channel's logo is kept small");
     }
 
     #[test]

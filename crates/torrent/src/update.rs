@@ -180,14 +180,16 @@ fn parse_version(text: &str) -> Vec<u64> {
         .collect()
 }
 
-/// Whether `candidate` is a later version than `current`.
+/// Whether `candidate` is a later version than `current`. The finished version
+/// comes after its previews (`0.8.0-preview.2`).
 #[must_use]
 pub fn is_newer(current: &str, candidate: &str) -> bool {
     let (mut a, mut b) = (parse_version(current), parse_version(candidate));
     let len = a.len().max(b.len());
     a.resize(len, 0);
     b.resize(len, 0);
-    !b.is_empty() && b > a
+    let preview = |version: &str| version.contains('-');
+    !b.is_empty() && (b > a || (b == a && preview(current) && !preview(candidate)))
 }
 
 fn client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
@@ -514,6 +516,9 @@ mod tests {
     #[test]
     fn compares_versions() {
         assert!(is_newer("0.1.0", "v0.2.0"));
+        assert!(is_newer("0.8.0-preview.1", "v0.8.0"));
+        assert!(!is_newer("0.8.0", "v0.8.0-preview.1"));
+        assert!(!is_newer("0.8.0", "v0.8.0"));
         assert!(is_newer("0.1.0", "0.1.1"));
         assert!(is_newer("0.9.0", "0.10.0"));
         assert!(is_newer("0.1", "0.1.1"));

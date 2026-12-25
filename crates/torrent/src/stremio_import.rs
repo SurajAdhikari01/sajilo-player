@@ -459,7 +459,7 @@ fn add_watched(progress: &mut Vec<(String, Progress)>, watched: &[String], last:
 }
 
 /// Runs `lookup` on every item, a few at a time, and returns what each found.
-async fn look_up<I, T, F>(items: Vec<I>, lookup: impl Fn(I) -> F) -> Vec<T>
+pub(crate) async fn look_up<I, T, F>(items: Vec<I>, lookup: impl Fn(I) -> F) -> Vec<T>
 where
     F: Future<Output = Option<T>> + Send + 'static,
     T: Send + 'static,

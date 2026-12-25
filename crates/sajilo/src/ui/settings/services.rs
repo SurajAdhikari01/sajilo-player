@@ -143,12 +143,7 @@ pub(super) fn live_tv(
 
 /// An API key row: a status chip, the key field and a link to get one.
 /// Folders of the viewer's own videos: what each holds, and adding more.
-pub(super) fn media_servers(
-    ui: &mut Ui,
-    draft: &Settings,
-    snap: &Snapshot,
-    actions: &mut Vec<Action>,
-) {
+pub(super) fn media_servers(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     use torrent::mediaserver::ServerKind;
 
     let kind_id = egui::Id::NULL.with("ms-kind");
@@ -166,7 +161,7 @@ pub(super) fn media_servers(
         "Media servers",
         "Connect a Jellyfin, Emby, or Plex server to browse and direct-play its library alongside your own files.",
         |ui| {
-            if !draft.servers.is_empty()
+            if !(snap.settings.servers.is_empty() && snap.settings.webdav_shares.is_empty())
                 && theme::Btn::new(
                     &icons::with_label(Icon::RefreshCw, "Sync now"),
                     theme::Kind::Secondary,
@@ -180,7 +175,7 @@ pub(super) fn media_servers(
             }
         },
     );
-    for server in &draft.servers {
+    for server in &snap.settings.servers {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(icons::with_label(Icon::ServerCog, &server.name))
@@ -218,7 +213,8 @@ pub(super) fn media_servers(
         let ready = !snap.servers_busy
             && !url.trim().is_empty()
             && (kind == ServerKind::Plex || !username.trim().is_empty())
-            && !password.trim().is_empty();
+            // Jellyfin and Emby accounts may have no password.
+            && (kind != ServerKind::Plex || !password.trim().is_empty());
         if theme::Btn::new("Connect", theme::Kind::Primary)
             .size(theme::Size::Small)
             .enabled(ready)
@@ -291,7 +287,7 @@ pub(super) fn media_servers(
     let mut wd_url = ui.data_mut(|d| d.get_temp::<String>(wd_url_id).unwrap_or_default());
     let mut wd_user = ui.data_mut(|d| d.get_temp::<String>(wd_user_id).unwrap_or_default());
     let mut wd_pass = ui.data_mut(|d| d.get_temp::<String>(wd_pass_id).unwrap_or_default());
-    for share in &draft.webdav_shares {
+    for share in &snap.settings.webdav_shares {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(icons::with_label(Icon::FolderOpen, &share.name))
@@ -474,7 +470,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
     row(
         ui,
         "Trackers (Trakt & Simkl)",
-        "Two-way watch history, resume points, and watchlist sync. Never active in private sessions or kids profiles.",
+        "What you watch, where you left off and your Watchlist, kept the same here and there. Syncs by itself, for the profile that connects it; never in private sessions or kids profiles.",
         |ui| {
             if (snap.trackers.trakt_connected || snap.trackers.simkl_connected)
                 && theme::Btn::new(
@@ -511,7 +507,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
                     .color(ACCENT),
             );
             ui.hyperlink_to("Open Trakt", url);
-            if theme::Btn::new("I entered the code", theme::Kind::Primary)
+            if theme::Btn::new("Check now", theme::Kind::Primary)
                 .size(theme::Size::Small)
                 .enabled(!snap.trackers.busy)
                 .show(ui)
@@ -566,7 +562,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
                     .color(ACCENT),
             );
             ui.hyperlink_to("Open Simkl", url);
-            if theme::Btn::new("I entered the PIN", theme::Kind::Primary)
+            if theme::Btn::new("Check now", theme::Kind::Primary)
                 .size(theme::Size::Small)
                 .enabled(!snap.trackers.busy)
                 .show(ui)

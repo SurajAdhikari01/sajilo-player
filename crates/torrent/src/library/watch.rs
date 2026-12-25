@@ -135,6 +135,7 @@ mod tests {
                             duration_secs: 1_000.0,
                             last_watched_at,
                             sync: None,
+                            on_trackers: 0,
                         },
                     )
                 })

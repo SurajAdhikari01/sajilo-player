@@ -193,7 +193,9 @@ showing an endless spinner.
 - Jellyfin, Emby and Plex servers, WebDAV and local folders in one library
   with source badges; Fix match for anything unmatched.
 - Move from Stremio: import add-ons, library and progress in one click.
-- Trakt and Simkl two-way sync, MDBList ratings and lists.
+- Trakt and Simkl sync both ways by themselves: watched videos, where you left
+  off, and the Watchlist.
+- MDBList ratings and lists.
 
 **Living-room**
 - Cast to **Chromecast / Google TV** and **DLNA TVs**, or open a LAN web player

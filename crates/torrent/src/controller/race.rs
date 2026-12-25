@@ -368,9 +368,10 @@ impl Controller {
         let engine = self.engine.clone();
         let tx = self.catalog_tx.clone();
         let torrents_dir = self.torrents_dir.clone();
+        let own = crate::indexer::origins(&self.library.settings.indexers);
         tokio::spawn(async move {
             let result = async {
-                let source = resolve_race_link(link, &torrents_dir).await?;
+                let source = resolve_race_link(link, &own, &torrents_dir).await?;
                 let handle = engine.add_for_race(&source).await?;
                 anyhow::Ok((source, handle))
             }
@@ -779,11 +780,15 @@ fn readiness(
 
 /// A magnet as it is; an indexer's download link followed to its magnet, or to a
 /// `.torrent` saved under `torrents_dir`.
-async fn resolve_race_link(link: String, torrents_dir: &std::path::Path) -> anyhow::Result<String> {
+async fn resolve_race_link(
+    link: String,
+    own: &[String],
+    torrents_dir: &std::path::Path,
+) -> anyhow::Result<String> {
     if link.starts_with("magnet:") {
         return Ok(link);
     }
-    match crate::indexer::resolve(&link).await? {
+    match crate::indexer::resolve(&link, own).await? {
         crate::indexer::Resolved::Magnet(magnet) => Ok(magnet),
         crate::indexer::Resolved::Torrent(bytes) => {
             let id = super::streams::fnv1a_64_pub(&bytes);

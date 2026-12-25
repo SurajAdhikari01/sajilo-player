@@ -194,6 +194,7 @@ pub fn migrate(
                     0
                 },
                 sync: None,
+                on_trackers: 0,
             };
             if progress == Progress::default() {
                 continue;

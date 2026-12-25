@@ -461,6 +461,13 @@ impl SajiloApp {
                     let season = &mut self.season;
                     let title_search = &self.title_search;
                     let thumbnails = &self.thumbnails;
+                    if self.settings_rev != snap.settings_rev {
+                        // An imported backup brought settings: don't undo them.
+                        self.settings_rev = snap.settings_rev;
+                        if let Some(draft) = &mut self.settings_draft {
+                            draft.clone_from(&snap.settings);
+                        }
+                    }
                     let settings_draft = &mut self.settings_draft;
                     let updater = &mut self.updater;
                     let detail_focus = &mut self.detail_focus;

@@ -82,7 +82,8 @@ pub mod fake {
                     log.lock().expect("log").push(asked);
                     (
                         StatusCode::from_u16(status).expect("status"),
-                        body.to_string(),
+                        body.as_str()
+                            .map_or_else(|| body.to_string(), str::to_owned),
                     )
                 }
             });

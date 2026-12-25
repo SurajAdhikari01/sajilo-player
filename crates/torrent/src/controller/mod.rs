@@ -115,7 +115,7 @@ enum CatalogReply {
     },
     AddonTested(String, Result<String, String>),
     StremioImport(anyhow::Result<crate::stremio_import::StremioImportResult>),
-    MediaServerSync(anyhow::Result<servers::ServerSyncOutcome>),
+    MediaServerSync(Result<servers::ServerSyncOutcome, (String, anyhow::Error)>),
     PlexPin(Result<crate::mediaserver::plex::PlexPin, String>),
     PlexAuthed(Result<Vec<crate::mediaserver::MediaServer>, String>),
     Tracker(trackers::TrackerReply),
@@ -290,6 +290,9 @@ pub async fn run(
         }
         Err(err) => return Err(err),
     };
+    if initial_vpn_state == crate::planner::VpnState::PausedByVpn {
+        engine.hold();
+    }
     engine
         .forget_others(&library.downloads.iter().map(|d| d.id.clone()).collect())
         .await;
@@ -372,6 +375,7 @@ pub async fn run(
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
         sync_status: None,
+        settings_rev: 0,
         lan_sync: None,
         lan_sync_task: None,
         stream_targets: HashMap::new(),
@@ -430,6 +434,7 @@ pub async fn run(
         stremio_import: StremioImportView::default(),
         servers_busy: false,
         servers_message: None,
+        server_desk: servers::Desk::new(),
         plex_pending: None,
         trakt_pending: None,
         simkl_pending: None,
@@ -441,8 +446,9 @@ pub async fn run(
         anime_linking: HashSet::new(),
         aniskip_asked: HashSet::new(),
         tracker_status: None,
-        tracker_busy: false,
+        tracker_desk: trackers::Desk::new(),
         mdblist_cache: HashMap::new(),
+        mdblist_read: None,
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
         server_status: ServerStatus::default(),
@@ -472,10 +478,10 @@ pub async fn run(
     controller.check_debrid_account();
     controller.tidy_debrid();
     controller.scan_folders();
-    controller
-        .event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)
-        .await;
+    Box::pin(controller.event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)).await;
     controller.finish_measurement();
+    controller.close_trackers();
+    controller.close_servers().await;
     controller.shutdown_speculative().await;
     controller.flush_save().await;
     Ok(())
@@ -622,6 +628,7 @@ struct Controller {
     stremio_import: StremioImportView,
     servers_busy: bool,
     servers_message: Option<String>,
+    server_desk: servers::Desk,
     plex_pending: Option<crate::mediaserver::plex::PlexPin>,
     trakt_pending: Option<crate::trackers::trakt::TraktDeviceCode>,
     simkl_pending: Option<crate::trackers::simkl::SimklPin>,
@@ -638,9 +645,13 @@ struct Controller {
     /// Episodes `AniSkip` was asked about this run.
     aniskip_asked: HashSet<(String, String)>,
     tracker_status: Option<String>,
-    tracker_busy: bool,
+    tracker_desk: trackers::Desk,
     mdblist_cache: HashMap<String, crate::mdblist::MdblistCacheEntry>,
+    /// The lists last read for Home, and when.
+    mdblist_read: Option<(Vec<crate::mdblist::MdblistList>, Instant)>,
     sync_status: Option<String>,
+    /// Counts settings changed other than on the Settings page.
+    settings_rev: u32,
     lan_sync: Option<(String, u16)>,
     lan_sync_task: Option<tokio::task::JoinHandle<()>>,
     /// Sajilo's Torznab API while it runs.
@@ -883,6 +894,13 @@ impl Controller {
                 entry.last_watched_at = now_secs();
                 if !watched {
                     entry.position_secs = 0.0;
+                    if self.private.is_none()
+                        && let Some(id) = self.library.title_of(&show).map(|t| t.id.clone())
+                        && let Some(key) =
+                            self.library.download(&show).map(|d| d.video_key(file_id))
+                    {
+                        self.library.note_unwatched(&id, &key);
+                    }
                 }
                 self.dirty = true;
                 self.apply_plan(&show).await?;
@@ -946,48 +964,16 @@ impl Controller {
                 settings
                     .home_sharing
                     .clone_from(&self.library.settings.home_sharing);
-                let key_changed = settings.tmdb_api_key != self.library.settings.tmdb_api_key;
-                let debrid_changed = settings.debrid_service
-                    != self.library.settings.debrid_service
-                    || settings.debrid_token != self.library.settings.debrid_token
-                    || settings.debrid_accounts != self.library.settings.debrid_accounts;
-                let vpn_changed = settings.vpn_interface != self.library.settings.vpn_interface;
-                let restyle = settings.subtitle_style != self.library.settings.subtitle_style;
-                let video_changed = crate::library::look::Look::of(&settings)
-                    != crate::library::look::Look::of(&self.library.settings)
-                    || settings.anime_upscale != self.library.settings.anime_upscale;
-                self.library.settings = settings;
-                if restyle {
-                    self.apply_subtitle_style();
-                }
-                if video_changed {
-                    self.apply_look();
-                }
-                if key_changed {
-                    self.discover = DiscoverView::default();
-                    self.meta_requested.clear();
-                    let ids: Vec<String> = self.loaded.keys().cloned().collect();
-                    for id in ids {
-                        self.request_metadata(&id);
-                    }
-                }
-                if debrid_changed {
-                    self.check_debrid_account();
-                }
-                if vpn_changed {
-                    let iface = self
-                        .library
-                        .settings
-                        .vpn_interface
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToOwned::to_owned);
-                    self.poll_vpn_now(iface);
-                }
-                self.dirty = true;
-                self.sync_server().await;
-                self.apply_all_plans().await?;
+                // So do accounts and servers: an old copy would undo a sign-in
+                // made, or renewed, since the page opened.
+                let now = &self.library.settings;
+                settings.trakt.clone_from(&now.trakt);
+                settings.simkl.clone_from(&now.simkl);
+                settings.anilist.clone_from(&now.anilist);
+                settings.mal.clone_from(&now.mal);
+                settings.servers.clone_from(&now.servers);
+                settings.webdav_shares.clone_from(&now.webdav_shares);
+                self.use_settings(settings).await?;
                 self.publish();
             }
             Command::FindStreams(request) => {
@@ -1149,7 +1135,7 @@ impl Controller {
                 password,
             } => self.add_media_server(kind, url, username, password),
             Command::RemoveMediaServer(id) => self.remove_media_server(&id),
-            Command::SyncMediaServers => self.sync_media_servers(),
+            Command::SyncMediaServers => self.sync_media_servers(true),
             Command::StartPlexAuth => self.start_plex_auth(),
             Command::PollPlexAuth => self.poll_plex_auth(),
             Command::AddWebDavShare {
@@ -1561,6 +1547,52 @@ impl Controller {
         }
     }
 
+    /// Puts `settings` in place and has everything they touch follow.
+    async fn use_settings(&mut self, settings: crate::library::Settings) -> anyhow::Result<()> {
+        let before = std::mem::replace(&mut self.library.settings, settings);
+        let now = &self.library.settings;
+        let key_changed = now.tmdb_api_key != before.tmdb_api_key;
+        let debrid_changed = now.debrid_service != before.debrid_service
+            || now.debrid_token != before.debrid_token
+            || now.debrid_accounts != before.debrid_accounts;
+        let vpn_changed = now.vpn_interface != before.vpn_interface;
+        let restyle = now.subtitle_style != before.subtitle_style;
+        let video_changed = crate::library::look::Look::of(now)
+            != crate::library::look::Look::of(&before)
+            || now.anime_upscale != before.anime_upscale;
+        if restyle {
+            self.apply_subtitle_style();
+        }
+        if video_changed {
+            self.apply_look();
+        }
+        if key_changed {
+            self.discover = DiscoverView::default();
+            self.meta_requested.clear();
+            let ids: Vec<String> = self.loaded.keys().cloned().collect();
+            for id in ids {
+                self.request_metadata(&id);
+            }
+        }
+        if debrid_changed {
+            self.check_debrid_account();
+        }
+        if vpn_changed {
+            let iface = self
+                .library
+                .settings
+                .vpn_interface
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            self.poll_vpn_now(iface);
+        }
+        self.dirty = true;
+        self.sync_server().await;
+        self.apply_all_plans().await
+    }
+
     async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
         match reply {
             CatalogReply::AddonManifest {
@@ -1652,8 +1684,7 @@ impl Controller {
                 return Ok(());
             }
             CatalogReply::BackupSync(reply) => {
-                self.handle_backup_reply(*reply);
-                return Ok(());
+                return self.handle_backup_reply(*reply).await;
             }
             _ => {}
         }
@@ -1738,6 +1769,8 @@ impl Controller {
         self.sample_swarms();
         self.check_live_timeout();
         self.poll_cast_position();
+        self.tick_trackers();
+        self.tick_servers();
         self.tick_home();
         self.follow_party();
         self.tick_prewarms().await;
@@ -1749,8 +1782,11 @@ impl Controller {
         self.maybe_poll_vpn();
         self.maybe_check_metered();
         self.update_prefetch_yield();
-        self.apply_all_plans().await?;
+        // One torrent that can't be planned mustn't hold up the rest of the tick.
         self.revive_failed(false).await;
+        if let Err(e) = self.apply_all_plans().await {
+            tracing::warn!(error = %e, "planning downloads");
+        }
         self.check_free_space();
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();

@@ -354,6 +354,35 @@ pub async fn lookup(
     }))
 }
 
+/// The poster of a film or series known by its `TMDB` id.
+///
+/// # Errors
+/// Fails on network errors or when TMDB rejects the key.
+pub async fn poster(
+    api_key: &str,
+    kind: crate::library::TitleKind,
+    tmdb_id: u64,
+) -> anyhow::Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Details {
+        poster_path: Option<String>,
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let request = client.get(format!("{API}/{}/{tmdb_id}", kind.tmdb()));
+    let details: Details = authorize(request, api_key)
+        .send()
+        .await
+        .context("contacting TMDB")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB response")?;
+    Ok(details.poster_path.map(|p| format!("{IMAGES}/w342{p}")))
+}
+
 #[derive(Deserialize)]
 struct ExternalIds {
     imdb_id: Option<String>,

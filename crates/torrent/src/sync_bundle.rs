@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -18,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::addon::store::AddonStore;
-use crate::library::{Library, Title, now_secs};
+use crate::endpoint;
+use crate::iptv::IptvSource;
+use crate::library::{Library, Location, Title, now_secs};
 
 const BUNDLE_VERSION: u32 = 1;
 const PBKDF2_ITERS: u32 = 100_000;
@@ -57,6 +60,8 @@ pub struct MergeReport {
     pub progress_updated: usize,
     /// Number of new add-ons installed.
     pub addons_added: usize,
+    /// Number of settings taken over because they weren't chosen here.
+    pub settings_taken: usize,
 }
 
 /// Exports the local library and add-ons into a [`BackupBundle`].
@@ -70,6 +75,10 @@ pub fn export_bundle(
     include_secrets: bool,
 ) -> BackupBundle {
     let mut lib = library.clone();
+    // Files on media servers and shares are listed again at the next sync, and
+    // their addresses hold the server's token or password.
+    lib.files
+        .retain(|f| matches!(f.location(), Location::Path(_)));
     if !include_secrets {
         let s = &mut lib.settings;
         s.tmdb_api_key.clear();
@@ -85,13 +94,15 @@ pub fn export_bundle(
         s.translator.api_key.clear();
         s.torznab_server.api_key.clear();
         s.socks5_proxy.clear();
-        for srv in &mut s.servers {
-            srv.token.clear();
-        }
-        for share in &mut s.webdav_shares {
-            share.username.clear();
-            share.password.clear();
-        }
+        // A server is no use without its sign-in.
+        s.servers.clear();
+        s.webdav_shares
+            .retain(|share| share.username.is_empty() && share.password.is_empty());
+        // A playlist's address can carry the viewer's name and password.
+        s.iptv_sources.retain(|source| match source {
+            IptvSource::IptvOrg => true,
+            IptvSource::M3u { location, .. } => !location.contains(['?', '@']),
+        });
         for idx in &mut s.indexers {
             idx.api_key.clear();
         }
@@ -102,51 +113,6 @@ pub fn export_bundle(
         library: lib,
         addons: addons.clone(),
     }
-}
-
-/// Merges `bundle` into `library` and `addons` without losing local progress.
-pub fn merge_bundle(
-    library: &mut Library,
-    addons: &mut AddonStore,
-    bundle: BackupBundle,
-) -> MergeReport {
-    let mut report = MergeReport::default();
-
-    for addon in bundle.addons.addons {
-        let exists = addons
-            .addons
-            .iter()
-            .any(|a| a.manifest.id == addon.manifest.id || a.manifest_url == addon.manifest_url);
-        if !exists {
-            addons.upsert(addon);
-            report.addons_added += 1;
-        }
-    }
-
-    for incoming in bundle.library.titles {
-        if let Some(existing) = library.title_mut(&incoming.id) {
-            existing.watchlist |= incoming.watchlist;
-            existing.favorite |= incoming.favorite;
-            existing.follow |= incoming.follow;
-            for (key, prog) in incoming.progress {
-                let before = existing.progress.get(&key).cloned();
-                existing
-                    .progress
-                    .entry(key)
-                    .and_modify(|p| p.merge(prog.clone()))
-                    .or_insert_with(|| prog.clone());
-                if before.is_none_or(|b| b != prog) {
-                    report.progress_updated += 1;
-                }
-            }
-        } else {
-            report.progress_updated += incoming.progress.len();
-            library.titles.push(incoming);
-            report.titles_added += 1;
-        }
-    }
-
-    report
 }
 
 /// Client-side encrypted backup envelope (`PBKDF2-HMAC-SHA256` + `ChaCha20-Poly1305`).
@@ -189,7 +155,7 @@ pub fn encrypt_bundle(bundle: &BackupBundle, passphrase: &str) -> anyhow::Result
         nonce: to_hex(&nonce_bytes),
         ciphertext: to_hex(&in_out),
     };
-    serde_json::to_string_pretty(&env).context("serializing encrypted envelope")
+    serde_json::to_string(&env).context("serializing encrypted envelope")
 }
 
 /// Decrypts an [`EncryptedEnvelope`] JSON string with `passphrase`.
@@ -280,8 +246,8 @@ pub async fn push_gist(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map_or_else(
-            || client.post("https://api.github.com/gists"),
-            |id| client.patch(format!("https://api.github.com/gists/{id}")),
+            || client.post(endpoint::at("https://api.github.com/gists")),
+            |id| client.patch(endpoint::at(&format!("https://api.github.com/gists/{id}"))),
         );
     let resp: GistResp = req
         .bearer_auth(token.trim())
@@ -306,6 +272,9 @@ pub async fn pull_gist(token: &str, gist_id: &str) -> anyhow::Result<String> {
     #[derive(Deserialize)]
     struct GistFile {
         content: Option<String>,
+        #[serde(default)]
+        truncated: bool,
+        raw_url: Option<String>,
     }
     #[derive(Deserialize)]
     struct GistGet {
@@ -317,7 +286,10 @@ pub async fn pull_gist(token: &str, gist_id: &str) -> anyhow::Result<String> {
         .user_agent(concat!("Sajilo/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let resp: GistGet = client
-        .get(format!("https://api.github.com/gists/{}", gist_id.trim()))
+        .get(endpoint::at(&format!(
+            "https://api.github.com/gists/{}",
+            gist_id.trim()
+        )))
         .bearer_auth(token.trim())
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -328,9 +300,30 @@ pub async fn pull_gist(token: &str, gist_id: &str) -> anyhow::Result<String> {
         .json()
         .await
         .context("parsing GitHub Gist")?;
-    resp.files
+    let file = resp
+        .files
         .get("sajilo-sync.json")
-        .and_then(|f| f.content.clone())
+        .context("Gist has no sajilo-sync.json file")?;
+    // GitHub cuts files over 1 MB short here; the whole one has its own address,
+    // which takes no token.
+    if file.truncated {
+        let whole = file
+            .raw_url
+            .as_deref()
+            .context("Gist file has no address")?;
+        return client
+            .get(endpoint::at(whole))
+            .send()
+            .await
+            .context("fetching the backup from GitHub")?
+            .error_for_status()
+            .context("GitHub wouldn't hand out the backup")?
+            .text()
+            .await
+            .context("reading the backup from GitHub");
+    }
+    file.content
+        .clone()
         .context("Gist has no sajilo-sync.json file")
 }
 
@@ -341,9 +334,15 @@ pub struct LanSyncPayload {
     pub titles: Vec<Title>,
 }
 
+/// Wrong PINs before sharing has to be started again, with a new PIN: a million
+/// guesses go quickly over Wi-Fi.
+const PIN_TRIES: u32 = 10;
+
 #[derive(Clone)]
 struct LanSyncState {
     pin: String,
+    /// Wrong PINs so far; sharing stops answering after [`PIN_TRIES`].
+    wrong: Arc<AtomicU32>,
     payload: Arc<LanSyncPayload>,
 }
 
@@ -356,11 +355,15 @@ async fn lan_sync_handler(
     State(state): State<LanSyncState>,
     Query(q): Query<PinQuery>,
 ) -> Result<([(header::HeaderName, &'static str); 1], String), StatusCode> {
+    if state.wrong.load(Ordering::Relaxed) >= PIN_TRIES {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
     if q.pin.trim() == state.pin {
         serde_json::to_string(&*state.payload)
             .map(|body| ([(header::CONTENT_TYPE, "application/json")], body))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     } else {
+        state.wrong.fetch_add(1, Ordering::Relaxed);
         Err(StatusCode::UNAUTHORIZED)
     }
 }
@@ -396,6 +399,7 @@ pub async fn start_lan_sync_server(
 
     let state = LanSyncState {
         pin,
+        wrong: Arc::default(),
         payload: Arc::new(payload),
     };
     let app = Router::new()
@@ -424,11 +428,13 @@ pub async fn pull_lan_sync(addr: &str, pin: &str) -> anyhow::Result<LanSyncPaylo
         .send()
         .await
         .context("connecting to LAN peer")?;
-    anyhow::ensure!(
-        resp.status().is_success(),
-        "LAN peer rejected PIN or returned {}",
-        resp.status()
-    );
+    match resp.status() {
+        StatusCode::UNAUTHORIZED => anyhow::bail!("that PIN isn't right"),
+        StatusCode::TOO_MANY_REQUESTS => {
+            anyhow::bail!("too many wrong PINs; start sharing again on the other device")
+        }
+        status => anyhow::ensure!(status.is_success(), "the other device answered {status}"),
+    }
     resp.json().await.context("reading LAN sync payload")
 }
 
@@ -519,7 +525,7 @@ mod tests {
             ..BackupBundle::default()
         };
         let mut addons = AddonStore::default();
-        let report = merge_bundle(&mut local, &mut addons, bundle);
+        let report = crate::sync_merge::merge_bundle(&mut local, &mut addons, bundle);
         assert_eq!(report.titles_added, 1);
         assert_eq!(report.progress_updated, 1);
         assert!(local.title("tmdb:movie:1").expect("t1").watchlist);
@@ -532,5 +538,98 @@ mod tests {
                 .expect("p")
                 .watched
         );
+    }
+
+    #[test]
+    fn a_backup_without_secrets_has_none() {
+        let mut lib = Library::default();
+        let settings = &mut lib.settings;
+        settings.servers.push(crate::mediaserver::MediaServer {
+            token: "hush-1".to_owned(),
+            ..Default::default()
+        });
+        settings.webdav_shares.push(crate::webdav::WebDavShare {
+            username: "me".to_owned(),
+            password: "hush-2".to_owned(),
+            ..Default::default()
+        });
+        settings.iptv_sources.push(IptvSource::M3u {
+            name: "TV".to_owned(),
+            location: "http://tv.test/get.php?username=me&password=hush-3".to_owned(),
+        });
+        settings.debrid_token = "hush-4".to_owned();
+        lib.files.push(crate::library::LocalFile {
+            location: Some(Location::Url(
+                "http://plex.test/file.mkv?X-Plex-Token=hush-1".to_owned(),
+            )),
+            ..serde_json::from_value(json!({
+                "root": "", "path": "", "title_id": "t", "key": "movie", "size": 1,
+            }))
+            .expect("file")
+        });
+        let text = |secrets| {
+            serde_json::to_string(&export_bundle(&lib, &AddonStore::default(), secrets))
+                .expect("json")
+        };
+        assert!(!text(false).contains("hush"), "{}", text(false));
+        assert!(text(true).contains("hush-2"));
+    }
+
+    #[tokio::test]
+    async fn a_gist_goes_up_and_comes_back_whole() {
+        let github = crate::endpoint::fake::Fake::start("https://api.github.com", |asked| {
+            match asked.line.as_str() {
+                "POST /gists" | "PATCH /gists/abc" => (201, json!({"id": "abc"})),
+                "GET /gists/abc" => (
+                    200,
+                    json!({"files": {"sajilo-sync.json": {
+                        "content": "cut sh", "truncated": true,
+                        "raw_url": "https://gist.githubusercontent.com/raw/1",
+                    }}}),
+                ),
+                _ => (404, json!({})),
+            }
+        })
+        .await;
+        let raw = crate::endpoint::fake::Fake::start("https://gist.githubusercontent.com", |_| {
+            (200, json!("the whole backup"))
+        })
+        .await;
+        assert_eq!(push_gist("tok", None, "data").await.expect("new"), "abc");
+        assert_eq!(
+            push_gist("tok", Some("abc"), "data").await.expect("again"),
+            "abc"
+        );
+        assert_eq!(
+            pull_gist("tok", "abc").await.expect("pull"),
+            "the whole backup"
+        );
+        assert_eq!(github.asked()[0].auth, "Bearer tok");
+        assert_eq!(raw.asked()[0].auth, "", "the token stays with the API");
+    }
+
+    #[tokio::test]
+    async fn sharing_over_wifi_needs_the_pin_and_stops_guessing() {
+        let payload = LanSyncPayload {
+            titles: vec![Title {
+                id: "tt1".to_owned(),
+                ..Title::default()
+            }],
+        };
+        let (addr, server) = start_lan_sync_server("123456".to_owned(), payload)
+            .await
+            .expect("server");
+        let addr = format!("127.0.0.1:{}", addr.port());
+        assert!(pull_lan_sync(&addr, "000000").await.is_err());
+        let got = pull_lan_sync(&addr, " 123456 ").await.expect("titles");
+        assert_eq!(got.titles[0].id, "tt1");
+        for _ in 0..PIN_TRIES {
+            assert!(pull_lan_sync(&addr, "000000").await.is_err());
+        }
+        assert!(
+            pull_lan_sync(&addr, "123456").await.is_err(),
+            "no more guesses, not even the right one"
+        );
+        server.abort();
     }
 }

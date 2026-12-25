@@ -196,7 +196,13 @@ pub struct Engine {
     speculative: Arc<Mutex<Speculative>>,
     /// How many streams are open and how long opening them waited.
     streams: Arc<StreamCounters>,
+    /// The VPN guard paused everything: nothing may start until it is over.
+    held: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// Why nothing starts while the VPN guard holds the engine.
+const HELD: &str =
+    "Your VPN is off, so Sajilo is not connecting to anyone. Turn it on and try again.";
 
 /// Streams open in the session, for diagnosing waits on librqbit's permits.
 #[derive(Debug, Default)]
@@ -326,41 +332,58 @@ async fn open_stream(
 /// torrent a library download uses: deleting the loser must not delete that.
 #[derive(Debug, Default)]
 struct Speculative {
-    /// Torrent id to how many races and pre-warms hold it.
-    holders: HashMap<usize, usize>,
+    /// Torrent id to who holds it.
+    held: HashMap<usize, Held>,
+    /// Torrents the library took over: never deleted as speculative.
+    adopted: HashSet<usize>,
+}
+
+/// How races and pre-warms hold one torrent.
+#[derive(Debug, Default)]
+struct Held {
+    /// How many of them hold it.
+    count: usize,
+    /// One of them brought it into the session, so it is theirs to delete.
+    ours: bool,
 }
 
 impl Speculative {
     /// A race or pre-warm got torrent `id`; `fresh` when the session didn't
     /// have it before. One it already had belongs to someone else, unless
-    /// another race or pre-warm is the one holding it.
+    /// another race or pre-warm brought it (which may only be reported later:
+    /// the one that found it there can hear back first).
     fn added(&mut self, id: usize, fresh: bool) {
-        if fresh {
-            self.holders.insert(id, 1);
-        } else if let Some(count) = self.holders.get_mut(&id) {
-            *count += 1;
+        if self.adopted.contains(&id) {
+            return;
         }
+        let held = self.held.entry(id).or_default();
+        held.count += 1;
+        held.ours |= fresh;
     }
 
     /// The library took torrent `id` over: it is never deleted as speculative.
     fn adopt(&mut self, id: usize) {
-        self.holders.remove(&id);
+        self.held.remove(&id);
+        self.adopted.insert(id);
+    }
+
+    /// Torrent `id` left the session.
+    fn removed(&mut self, id: usize) {
+        self.held.remove(&id);
+        self.adopted.remove(&id);
     }
 
     /// A race or pre-warm let go of torrent `id`: true when that was the last
     /// holder and nothing adopted it, so its files can go.
     fn release(&mut self, id: usize) -> bool {
-        match self.holders.get_mut(&id) {
-            Some(count) if *count > 1 => {
-                *count -= 1;
-                false
-            }
-            Some(_) => {
-                self.holders.remove(&id);
-                true
-            }
-            None => false,
+        let Some(held) = self.held.get_mut(&id) else {
+            return false;
+        };
+        held.count = held.count.saturating_sub(1);
+        if held.count > 0 {
+            return false;
         }
+        self.held.remove(&id).is_some_and(|h| h.ours)
     }
 }
 
@@ -506,6 +529,7 @@ impl Engine {
             primed: Arc::default(),
             state_dir,
             speculative: Arc::default(),
+            held: Arc::default(),
             streams: Arc::default(),
         })
     }
@@ -582,6 +606,8 @@ impl Engine {
     /// # Errors
     /// Fails when the source cannot be read or parsed, or metadata never arrives.
     pub async fn add(&self, source: &str) -> anyhow::Result<TorrentHandle> {
+        // A magnet asks other people for its file list.
+        anyhow::ensure!(!(self.is_held() && source.starts_with("magnet:")), HELD);
         let add = if source.starts_with("magnet:")
             || source.starts_with("http://")
             || source.starts_with("https://")
@@ -617,6 +643,7 @@ impl Engine {
     /// # Errors
     /// Fails when the source cannot be read or parsed.
     pub async fn add_for_race(&self, source: &str) -> anyhow::Result<TorrentHandle> {
+        anyhow::ensure!(!self.is_held(), HELD);
         let add = if source.starts_with("magnet:")
             || source.starts_with("http://")
             || source.starts_with("https://")
@@ -644,6 +671,21 @@ impl Engine {
         Ok(handle)
     }
 
+    /// Whether the VPN guard holds the engine.
+    fn is_held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Keeps every torrent from starting until [`Self::release_hold`].
+    pub fn hold(&self) {
+        self.held.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lets torrents start again.
+    pub fn release_hold(&self) {
+        self.held.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn speculative(&self) -> std::sync::MutexGuard<'_, Speculative> {
         self.speculative
             .lock()
@@ -667,7 +709,7 @@ impl Engine {
         let (last, still_held) = {
             let mut speculative = self.speculative();
             let last = speculative.release(id);
-            (last, speculative.holders.contains_key(&id))
+            (last, speculative.held.contains_key(&id))
         };
         if last {
             self.remove(handle, true).await
@@ -706,6 +748,7 @@ impl Engine {
     /// Fails when librqbit cannot remove it.
     pub async fn remove(&self, handle: &TorrentHandle, delete_files: bool) -> anyhow::Result<()> {
         self.forget_reads(handle.id());
+        self.speculative().removed(handle.id());
         self.session
             .delete(TorrentIdOrHash::Id(handle.id()), delete_files)
             .await
@@ -870,6 +913,7 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot restart it.
     pub async fn resume(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.is_held(), HELD);
         self.session.unpause(handle).await
     }
 
@@ -884,8 +928,10 @@ impl Engine {
         self.session.pause(handle).await
     }
 
-    /// Pauses every currently active (unpaused) torrent and returns their session IDs.
+    /// Pauses every active torrent and keeps all from starting (the VPN guard).
+    /// Returns the ids of the ones it paused, for [`Self::resume_ids`].
     pub async fn pause_all(&self) -> Vec<usize> {
+        self.hold();
         let active: Vec<(usize, TorrentHandle)> = self.session.with_torrents(|torrents| {
             torrents
                 .filter(|(_, t)| !t.is_paused())
@@ -905,6 +951,7 @@ impl Engine {
 
     /// Resumes torrents in `ids` that are still paused and have at least one selected file.
     pub async fn resume_ids(&self, ids: &[usize]) {
+        self.release_hold();
         for &id in ids {
             let Some(handle) = self.get(id) else {
                 continue;
@@ -936,6 +983,14 @@ impl Engine {
         }
     }
 
+    /// Whether `handle` is still in the session. One that was removed can never
+    /// start again; its torrent has to be added anew.
+    #[must_use]
+    pub fn holds(&self, handle: &TorrentHandle) -> bool {
+        self.get(handle.id())
+            .is_some_and(|current| Arc::ptr_eq(&current, handle))
+    }
+
     /// Looks up a loaded torrent by its session id.
     #[must_use]
     pub fn get(&self, id: usize) -> Option<TorrentHandle> {
@@ -962,7 +1017,7 @@ impl Engine {
         }
         match (files.is_empty(), handle.is_paused()) {
             (true, false) => self.session.pause(handle).await?,
-            (false, true) => self.session.unpause(handle).await?,
+            (false, true) if !self.is_held() => self.session.unpause(handle).await?,
             _ => {}
         }
         Ok(())
@@ -1442,6 +1497,7 @@ fn dht_options(state_dir: &Path, port: Option<u16>) -> DhtSessionConfig {
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, reason = "test assertions")]
 mod tests {
     #[test]
     fn listening_falls_back_to_any_port_then_tcp_then_nothing() {
@@ -1511,6 +1567,19 @@ mod tests {
         adopted.added(4, true);
         adopted.adopt(4);
         assert!(!adopted.release(4), "the winner was kept");
+        adopted.added(4, true);
+        assert!(!adopted.release(4), "even when a race reports it late");
+        adopted.removed(4);
+        assert!(!adopted.release(4), "gone from the session");
+
+        // Two candidates turned out to be one torrent, and the one that found it
+        // already there heard back first. Dropping the loser once deleted the
+        // film that had just started.
+        let mut twice = Speculative::default();
+        twice.added(5, false);
+        twice.added(5, true);
+        assert!(!twice.release(5), "the winner still holds it");
+        assert!(twice.release(5));
     }
 
     use super::*;
@@ -1630,5 +1699,69 @@ mod tests {
         // More cells than pieces: one cell per piece.
         assert_eq!(bucketize(&bits, 7..9, 10), vec![255, 0]);
         assert_eq!(bucketize(&bits, 3..3, 10).len(), 0);
+    }
+
+    /// Two versions prepared side by side were given one id, and the second got
+    /// the first one's torrent. Letting the loser go then deleted the film that
+    /// had just started ("torrent is in empty state").
+    #[tokio::test(flavor = "multi_thread")]
+    async fn torrents_added_side_by_side_stay_apart() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let network = Network {
+            public_trackers: false,
+            ..Network::default()
+        };
+        let engine = Engine::start_with_vpn(
+            dir.path().join("downloads"),
+            dir.path().join("session"),
+            &HashMap::new(),
+            network,
+        )
+        .await
+        .expect("session");
+        let mut sources = Vec::new();
+        for n in 0..4_u8 {
+            let mut info = format!("d6:lengthi5e4:name5:{n}.mkv12:piece lengthi16384e6:pieces20:")
+                .into_bytes();
+            info.extend_from_slice(&[n; 20]);
+            info.push(b'e');
+            let path = dir.path().join(format!("{n}.torrent"));
+            std::fs::write(&path, crate::webseed::torrent_file(&info, &[])).expect("torrent");
+            sources.push(path.to_string_lossy().into_owned());
+        }
+        let added = tokio::join!(
+            engine.add_for_race(&sources[0]),
+            engine.add_for_race(&sources[1]),
+            engine.add_for_race(&sources[2]),
+            engine.add_for_race(&sources[3]),
+        );
+        let handles: Vec<TorrentHandle> = [added.0, added.1, added.2, added.3]
+            .into_iter()
+            .map(|handle| handle.expect("added"))
+            .collect();
+        let ids: HashSet<usize> = handles.iter().map(|h| h.id()).collect();
+        assert_eq!(ids.len(), 4, "every torrent has its own id");
+        for (n, handle) in handles.iter().enumerate() {
+            let files = Engine::files(handle).expect("files");
+            assert_eq!(files[0].1, format!("{n}.mkv"), "and is the one asked for");
+        }
+
+        engine.hold();
+        assert!(engine.add_for_race(&sources[0]).await.is_err());
+        assert!(engine.resume(&handles[0]).await.is_err());
+        engine.release_hold();
+
+        engine.adopt(&handles[0]);
+        for loser in &handles {
+            engine.discard(loser).await.expect("discard");
+        }
+        assert!(engine.holds(&handles[0]), "the winner stays");
+        assert!(!engine.holds(&handles[1]));
+
+        // The highest ids are free again now; a new torrent still gets a new one.
+        let again = engine.add_for_race(&sources[1]).await.expect("again");
+        assert!(!ids.contains(&again.id()));
+        assert!(!engine.holds(&handles[1]), "the old handle stays dead");
+        assert!(engine.holds(&again));
     }
 }

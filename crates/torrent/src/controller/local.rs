@@ -29,17 +29,17 @@ pub(super) struct LocalMatch {
 }
 
 /// What to ask TMDB about a title made from files.
-struct Lookup {
-    kind: TitleKind,
-    name: String,
-    year: Option<u16>,
+pub(super) struct Lookup {
+    pub(super) kind: TitleKind,
+    pub(super) name: String,
+    pub(super) year: Option<u16>,
     /// The TMDB id it must turn out to be, when known.
-    hint: Option<u64>,
-    seasons: Vec<u32>,
+    pub(super) hint: Option<u64>,
+    pub(super) seasons: Vec<u32>,
 }
 
 /// A stable id for a title known only by its files' name.
-fn local_id(kind: TitleKind, name: &str, year: Option<u16>) -> String {
+pub(super) fn local_id(kind: TitleKind, name: &str, year: Option<u16>) -> String {
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -186,7 +186,7 @@ impl Controller {
     }
 
     /// Asks TMDB (or the free sources) what a folder's title is, once.
-    fn request_local_metadata(&mut self, id: &str, lookup: Lookup) {
+    pub(super) fn request_local_metadata(&mut self, id: &str, lookup: Lookup) {
         let has = self
             .library
             .title(id)

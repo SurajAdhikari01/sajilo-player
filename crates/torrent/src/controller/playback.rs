@@ -371,6 +371,10 @@ impl Controller {
             p.position_secs = 0.0;
             p.last_watched_at = now;
             self.dirty = true;
+            // Most episodes end here, in the credits: anime lists hear of it too.
+            if let Some((title, key)) = self.playing_key() {
+                self.anime_record_finished(&title, &key);
+            }
         }
     }
 
@@ -857,6 +861,9 @@ impl Controller {
         self.leave_playing_for(show, file_id);
         // Playing another title ends a shuffle; shuffle() sets it again after.
         self.shuffling = None;
+        // A torrent that stopped on an error (a full disk, say) is started again
+        // first; otherwise every read of the stream fails and mpv closes at once.
+        self.revive_failed(true).await;
         if self.loading.contains(show) {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
@@ -869,9 +876,6 @@ impl Controller {
             title.last_watched_at = now;
             self.dirty = true;
         }
-        // A torrent that stopped on an error (a full disk, say) is started again
-        // first; otherwise every read of the stream fails and mpv closes at once.
-        self.revive_failed(true).await;
         let was_deleted = self.library.is_deleted(show, file_id);
         if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
             // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
@@ -970,13 +974,18 @@ impl Controller {
         );
         let now = now_secs();
         if let Some(title) = self.library.title_mut(title_id) {
-            for key in keys {
-                let entry = title.progress.entry(key).or_default();
+            for key in &keys {
+                let entry = title.progress.entry(key.clone()).or_default();
                 entry.watched = watched;
                 entry.position_secs = 0.0;
                 entry.last_watched_at = now;
             }
             title.last_watched_at = now;
+        }
+        if !watched && self.private.is_none() {
+            for key in &keys {
+                self.library.note_unwatched(title_id, key);
+            }
         }
         self.dirty = true;
         let ids: Vec<String> = self

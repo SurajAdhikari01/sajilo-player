@@ -1540,6 +1540,9 @@ pub struct Snapshot {
     pub whisper: WhisperView,
     /// Status message from the last backup / cloud sync / LAN sync operation.
     pub sync_status: Option<String>,
+    /// Goes up when settings change other than on the Settings page, whose
+    /// copy is stale then.
+    pub settings_rev: u32,
     /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
     pub lan_sync: Option<(String, u16)>,
     /// True when the VPN Guard paused torrent downloads because the chosen interface is down.
@@ -1868,6 +1871,7 @@ impl Controller {
             anime: self.anime_view(),
             whisper: self.whisper_view(),
             sync_status: self.sync_status.clone(),
+            settings_rev: self.settings_rev,
             lan_sync: self.lan_sync.clone(),
             vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,
             vpn_interfaces: self.vpn_interfaces.clone(),

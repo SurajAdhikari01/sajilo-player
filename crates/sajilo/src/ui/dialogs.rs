@@ -2,6 +2,7 @@
 //! remove a title.
 
 use super::*;
+use eframe::egui::pos2;
 
 impl SajiloApp {
     pub(super) fn add_dialog(&mut self, ctx: &egui::Context) {
@@ -404,132 +405,30 @@ impl SajiloApp {
         let Some(query) = self.subtitle_query.as_mut() else {
             return;
         };
-        let search = &snap.subtitle_search;
         let mut open = true;
-        let mut send = None;
+        let mut asked = SubtitleAsk::Nothing;
         Window::new(icons::with_label(Icon::Captions, "Find subtitles"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(520.0)
             .anchor(Align2::RIGHT_TOP, [-24.0, 90.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let field = ui.add(
-                        TextEdit::singleline(&mut query.text)
-                            .hint_text("Title or release name")
-                            .align(Align2::LEFT_CENTER)
-                            .desired_width(250.0),
-                    );
-                    ui.add(
-                        TextEdit::singleline(&mut query.languages)
-                            .hint_text("en,es")
-                            .align(Align2::LEFT_CENTER)
-                            .desired_width(70.0),
-                    );
-                    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui
-                        .button(icons::with_label(Icon::Search, "Search"))
-                        .clicked()
-                        || entered
-                    {
-                        send = Some(Command::SearchSubtitles(query.clone()));
-                    }
-                    if search.loading {
-                        ui.spinner();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let mut has_episode = query.season.is_some();
-                    if ui.checkbox(&mut has_episode, "Episode").changed() {
-                        query.season = has_episode.then_some(1);
-                        query.episode = has_episode.then_some(1);
-                    }
-                    if let (Some(season), Some(episode)) =
-                        (query.season.as_mut(), query.episode.as_mut())
-                    {
-                        ui.add(egui::DragValue::new(season).range(1..=99).prefix("S"));
-                        ui.add(egui::DragValue::new(episode).range(1..=999).prefix("E"));
-                    }
-                });
-                if let Some(error) = &search.error {
-                    ui.colored_label(theme::error(), error);
-                    if snap.settings.opensubtitles_api_key.trim().is_empty() {
-                        ui.hyperlink_to(
-                            "Get a free key at opensubtitles.com",
-                            "https://www.opensubtitles.com/en/consumers",
-                        );
-                    }
-                }
-                ui.separator();
-                ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                    for hit in &search.results {
-                        ui.horizontal(|ui| {
-                            let tag = egui::RichText::new(hit.language.to_uppercase())
-                                .strong()
-                                .color(theme::text())
-                                .background_color(theme::surface_hover());
-                            ui.label(tag);
-                            ui.vertical(|ui| {
-                                ui.set_width(340.0);
-                                let name = if hit.release.is_empty() {
-                                    &hit.file_name
-                                } else {
-                                    &hit.release
-                                };
-                                ui.add(egui::Label::new(name).truncate());
-                                let mut details = if hit.url.is_some() {
-                                    format!("from {}", hit.source)
-                                } else {
-                                    format!("{} downloads · OpenSubtitles", hit.downloads)
-                                };
-                                if hit.hearing_impaired {
-                                    details.push_str(" · hearing impaired");
-                                }
-                                ui.label(
-                                    egui::RichText::new(details)
-                                        .size(11.5)
-                                        .color(theme::muted()),
-                                );
-                            });
-                            if search.added == Some(hit.file_id) {
-                                ui.label(
-                                    egui::RichText::new(icons::with_label(Icon::Check, "Added"))
-                                        .color(theme::good()),
-                                );
-                            } else if ui
-                                .add_enabled(!search.loading, egui::Button::new("Use"))
-                                .clicked()
-                            {
-                                send = Some(Command::DownloadSubtitle(hit.clone()));
-                            }
-                        });
-                        ui.add_space(4.0);
-                    }
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(icons::with_label(Icon::FolderOpen, "Use my own file…"))
-                        .clicked()
-                        && let (Some(mpv), Some(path)) = (
-                            self.mpv,
-                            rfd::FileDialog::new()
-                                .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
-                                .pick_file(),
-                        )
-                    {
-                        mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
-                    }
-                    ui.label(
-                        egui::RichText::new("The video keeps playing while subtitles load.")
-                            .size(11.5)
-                            .color(theme::muted()),
-                    );
-                });
+                let has_key = !snap.settings.opensubtitles_api_key.trim().is_empty();
+                asked = subtitle_panel(ui, query, &snap.subtitle_search, has_key);
             });
-        if let Some(command) = send {
-            self.send(command);
+        match asked {
+            SubtitleAsk::Nothing => {}
+            SubtitleAsk::Send(command) => self.send(*command),
+            SubtitleAsk::OwnFile => {
+                if let (Some(mpv), Some(path)) = (
+                    self.mpv,
+                    rfd::FileDialog::new()
+                        .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
+                        .pick_file(),
+                ) {
+                    mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
+                }
+            }
         }
         if !open {
             self.subtitle_query = None;
@@ -587,4 +486,213 @@ impl SajiloApp {
             None => {}
         }
     }
+}
+
+/// What the viewer asked of the subtitle window.
+pub(super) enum SubtitleAsk {
+    Nothing,
+    Send(Box<Command>),
+    /// Pick a subtitle file from this computer.
+    OwnFile,
+}
+
+/// The inside of "Find subtitles": what to look for, what was found, and the
+/// viewer's own file.
+pub(super) fn subtitle_panel(
+    ui: &mut egui::Ui,
+    query: &mut torrent::subtitles::SubtitleQuery,
+    search: &torrent::controller::SubtitleSearchView,
+    has_key: bool,
+) -> SubtitleAsk {
+    const WIDTH: f32 = 500.0;
+    const FIELD_HEIGHT: f32 = 36.0;
+    let mut asked = SubtitleAsk::Nothing;
+    egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+        ui.set_width(WIDTH);
+        let mut entered = false;
+        ui.allocate_ui_with_layout(
+            vec2(WIDTH, FIELD_HEIGHT),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if theme::Btn::new(
+                    &icons::with_label(Icon::Search, "Search"),
+                    theme::Kind::Primary,
+                )
+                .enabled(!search.loading)
+                .show(ui)
+                .clicked()
+                {
+                    entered = true;
+                }
+                let mut field = |ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32| {
+                    let response = ui.add_sized(
+                        vec2(width, FIELD_HEIGHT),
+                        TextEdit::singleline(text)
+                            .hint_text(hint)
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    entered |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    response
+                };
+                field(ui, &mut query.languages, "en, es", 84.0)
+                    .on_hover_text("Languages, as codes: en, es");
+                let rest = ui.available_width();
+                field(ui, &mut query.text, "Title or release name", rest);
+            },
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let mut has_episode = query.season.is_some();
+            if ui.checkbox(&mut has_episode, "One episode").changed() {
+                query.season = has_episode.then_some(1);
+                query.episode = has_episode.then_some(1);
+            }
+            if let (Some(season), Some(episode)) = (query.season.as_mut(), query.episode.as_mut()) {
+                ui.add(egui::DragValue::new(season).range(1..=99).prefix("Season "));
+                ui.add(
+                    egui::DragValue::new(episode)
+                        .range(1..=999)
+                        .prefix("Episode "),
+                );
+            }
+        });
+        if entered && !search.loading {
+            asked = SubtitleAsk::Send(Box::new(Command::SearchSubtitles(query.clone())));
+        }
+        ui.add_space(6.0);
+        if let Some(error) = &search.error {
+            ui.colored_label(theme::error(), error);
+            if !has_key {
+                ui.hyperlink_to(
+                    "Get a free key at opensubtitles.com",
+                    "https://www.opensubtitles.com/en/consumers",
+                );
+            }
+        }
+        if search.loading {
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.0);
+                ui.spinner();
+                ui.add_space(12.0);
+            });
+        }
+        ScrollArea::vertical()
+            .max_height(380.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for hit in &search.results {
+                    if subtitle_hit(ui, hit, search) {
+                        asked = SubtitleAsk::Send(Box::new(Command::DownloadSubtitle(hit.clone())));
+                    }
+                }
+            });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if theme::Btn::new(
+                &icons::with_label(Icon::FolderOpen, "Use my own file…"),
+                theme::Kind::Secondary,
+            )
+            .show(ui)
+            .clicked()
+            {
+                asked = SubtitleAsk::OwnFile;
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("The video keeps playing meanwhile.")
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+        });
+    });
+    asked
+}
+
+/// One subtitle found: its language, release and source, and "Use" at the right
+/// edge. True when the viewer picked it.
+fn subtitle_hit(
+    ui: &mut egui::Ui,
+    hit: &torrent::subtitles::SubtitleHit,
+    search: &torrent::controller::SubtitleSearchView,
+) -> bool {
+    const HEIGHT: f32 = 52.0;
+    /// Room for the language on the left.
+    const TAG: f32 = 44.0;
+    let (row, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
+    if !ui.is_rect_visible(row) {
+        return false;
+    }
+    if response.contains_pointer() {
+        ui.painter().rect_filled(row, 8, theme::wash(8));
+    }
+    let tag = egui::Rect::from_center_size(
+        pos2(row.left() + 8.0 + TAG / 2.0 - 4.0, row.center().y),
+        vec2(34.0, 22.0),
+    );
+    ui.painter().rect_filled(tag, 6, theme::wash(16));
+    ui.painter().text(
+        tag.center(),
+        Align2::CENTER_CENTER,
+        hit.language.to_uppercase(),
+        egui::FontId::proportional(11.5),
+        theme::text(),
+    );
+
+    // The button first, from the right (clear of the scroll bar), so the name
+    // knows how much room is left.
+    let mut picked = false;
+    let inner = egui::Rect::from_min_max(
+        pos2(row.left() + 8.0 + TAG, row.top()),
+        pos2(row.right() - 14.0, row.bottom()),
+    );
+    let mut side = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    if search.added == Some(hit.file_id) {
+        side.label(
+            egui::RichText::new(icons::with_label(Icon::Check, "Added")).color(theme::good()),
+        );
+    } else {
+        picked = theme::Btn::new("Use", theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .enabled(!search.loading)
+            .show(&mut side)
+            .clicked();
+    }
+    let room = (side.min_rect().left() - inner.left() - 12.0).max(0.0);
+
+    let name = if hit.release.is_empty() {
+        &hit.file_name
+    } else {
+        &hit.release
+    };
+    let mut details = if hit.url.is_some() {
+        format!("from {}", hit.source)
+    } else {
+        format!("{} downloads · OpenSubtitles", hit.downloads)
+    };
+    if hit.hearing_impaired {
+        details.push_str(" · hearing impaired");
+    }
+    let line = |text: &str, size: f32, color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            egui::TextFormat::simple(egui::FontId::proportional(size), color),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        ui.painter().layout_job(job)
+    };
+    let name = line(name, 13.5, theme::text());
+    let details = line(&details, 11.5, theme::muted());
+    let top = row.center().y - (name.size().y + 3.0 + details.size().y) / 2.0;
+    let under = top + name.size().y + 3.0;
+    ui.painter()
+        .galley(pos2(inner.left(), top), name, theme::text());
+    ui.painter()
+        .galley(pos2(inner.left(), under), details, theme::muted());
+    picked
 }

@@ -138,6 +138,73 @@ fn is_extra(found: &Found) -> bool {
             .any(|w| w == "sample")
 }
 
+/// Shortens a path on a share to the title's own folder and what is in it.
+///
+/// That is what [`group`] expects: `Media/TV/Dark/Season 1/e1.mkv` becomes
+/// `Dark/Season 1/e1.mkv`, and `Films/Action/Heat (1995).mkv` becomes
+/// `Heat (1995).mkv`.
+#[must_use]
+pub fn title_path(path: &str) -> &str {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((file, folders)) = parts.split_last() else {
+        return path;
+    };
+    let extra = |p: &&str| EXTRA_FOLDERS.contains(&p.to_lowercase().trim());
+    let inner = folders
+        .iter()
+        .rposition(|p| !is_season_folder(p) && !extra(p));
+    let Some(own) = inner else {
+        return path;
+    };
+    let is_episode = crate::episode::parse_episode_number(path).is_some();
+    let (name, year) = name_and_year(folders[own], false);
+    let (own_name, _) = name_and_year(file, true);
+    let holds_it = is_episode
+        || year.is_some()
+        || (!name.is_empty() && own_name.to_lowercase().starts_with(&name.to_lowercase()))
+        || folders[own..].iter().any(extra);
+    // "TV/Dark.S01E01.mkv": the folder is a shelf, the file names itself.
+    let shelf = SHELVES.contains(&folders[own].to_lowercase().trim());
+    let from = if holds_it && !shelf {
+        own
+    } else {
+        folders.len()
+    };
+    let skip: usize = parts[..from].iter().map(|p| p.len() + 1).sum();
+    &path[skip..]
+}
+
+/// Folders that hold many titles rather than one.
+const SHELVES: [&str; 14] = [
+    "movies",
+    "films",
+    "film",
+    "movie",
+    "tv",
+    "tv shows",
+    "shows",
+    "series",
+    "tv series",
+    "anime",
+    "media",
+    "video",
+    "videos",
+    "downloads",
+];
+
+/// "Season 2", "S02", "Specials".
+fn is_season_folder(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    let number = ["season", "series", "staffel", "saison", "s"]
+        .iter()
+        .find_map(|word| name.strip_prefix(word));
+    name == "specials"
+        || number.is_some_and(|n| {
+            let n = n.trim();
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+        })
+}
+
 /// Turns a folder's videos into titles.
 #[must_use]
 pub fn group(kind: FolderKind, files: &[Found]) -> Vec<Group> {
@@ -291,6 +358,27 @@ pub fn scan(root: &Path) -> std::io::Result<Vec<Found>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_path_starts_at_the_titles_own_folder() {
+        for (path, short) in [
+            (
+                "Media/TV/Dark/Season 1/Dark S01E01.mkv",
+                "Dark/Season 1/Dark S01E01.mkv",
+            ),
+            ("TV Shows/Dark.S01E01.mkv", "Dark.S01E01.mkv"),
+            ("Films/Action/Heat (1995).mkv", "Heat (1995).mkv"),
+            (
+                "Films/Action/Heat (1995)/movie.mkv",
+                "Heat (1995)/movie.mkv",
+            ),
+            ("Films/Heat/Heat 1080p.mkv", "Heat/Heat 1080p.mkv"),
+            ("Films/Heat (1995)/Extras/x.mkv", "Heat (1995)/Extras/x.mkv"),
+            ("Heat (1995).mkv", "Heat (1995).mkv"),
+        ] {
+            assert_eq!(title_path(path), short, "{path}");
+        }
+    }
 
     const GB: u64 = 1024 * 1024 * 1024;
 

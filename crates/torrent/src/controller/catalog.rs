@@ -229,19 +229,25 @@ impl Controller {
     }
 
     pub(super) fn load_addon_shelves(&mut self) {
-        if !self.library.settings.mdblist_api_key.trim().is_empty()
-            && !self.library.settings.mdblist_lists.is_empty()
-        {
-            let api_key = self.library.settings.mdblist_api_key.clone();
-            let lists = self.library.settings.mdblist_lists.clone();
+        let api_key = self.library.settings.mdblist_api_key.trim().to_owned();
+        let lists = self.library.settings.mdblist_lists.clone();
+        // Free accounts get 1,000 requests a day, and every visit to Home
+        // comes by here.
+        let read_lately = self.mdblist_read.as_ref().is_some_and(|(read, at)| {
+            *read == lists && at.elapsed() < std::time::Duration::from_secs(3600)
+        });
+        if !api_key.is_empty() && !lists.is_empty() && !read_lately {
+            self.mdblist_read = Some((lists.clone(), std::time::Instant::now()));
             let tx_mdb = self.catalog_tx.clone();
             tokio::spawn(async move {
                 let mut rows = Vec::new();
                 for list in &lists {
-                    if let Ok(row) = crate::mdblist::fetch_list(&api_key, list).await
-                        && !row.1.is_empty()
-                    {
-                        rows.push(row);
+                    match crate::mdblist::fetch_list(&api_key, list).await {
+                        Ok(row) if !row.1.is_empty() => rows.push(row),
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(list = list.name, error = format!("{e:#}"), "MDBList");
+                        }
                     }
                 }
                 if !rows.is_empty() {

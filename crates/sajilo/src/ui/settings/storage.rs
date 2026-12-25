@@ -296,7 +296,7 @@ pub(super) fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
     row(
         ui,
         "Backup & Restore",
-        "Export library, add-ons, and settings to a .sajilo-backup file, or merge one in.",
+        "Save your library, add-ons and settings to a file, or merge one in. Add-on links are kept as they are, and some hold a debrid key: keep the file private.",
         |ui| {
             ui.checkbox(&mut include_secrets, "Include tokens & API keys");
             if theme::Btn::new("Export…", theme::Kind::Secondary)

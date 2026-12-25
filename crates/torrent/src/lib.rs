@@ -46,6 +46,7 @@ pub mod stremio_import;
 pub mod subsync;
 pub mod subtitles;
 pub mod sync_bundle;
+pub mod sync_merge;
 pub mod title;
 pub mod tools;
 pub mod torznab_server;

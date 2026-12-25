@@ -134,7 +134,7 @@ fn http() -> anyhow::Result<reqwest::Client> {
 
 async fn token_request(form: &[(&str, &str)]) -> anyhow::Result<TokenReply> {
     http()?
-        .post(TOKEN)
+        .post(crate::endpoint::at(TOKEN))
         .form(form)
         .send()
         .await
@@ -214,7 +214,7 @@ pub fn parse_list_state(body: &str) -> anyhow::Result<(u32, Option<u32>)> {
 pub async fn record_episode(token: &str, mal_id: u64, episode: u32) -> anyhow::Result<ListUpdate> {
     let client = http()?;
     let body = client
-        .get(format!("{API}/anime/{mal_id}"))
+        .get(crate::endpoint::at(&format!("{API}/anime/{mal_id}")))
         .query(&[("fields", "num_episodes,my_list_status")])
         .bearer_auth(token)
         .send()
@@ -231,7 +231,9 @@ pub async fn record_episode(token: &str, mal_id: u64, episode: u32) -> anyhow::R
         ListUpdate::Completed(n) => (n, "completed"),
     };
     client
-        .patch(format!("{API}/anime/{mal_id}/my_list_status"))
+        .patch(crate::endpoint::at(&format!(
+            "{API}/anime/{mal_id}/my_list_status"
+        )))
         .bearer_auth(token)
         .form(&[
             ("status", status.to_owned()),
@@ -253,6 +255,39 @@ mod tests {
             verifier: "v".repeat(64),
             state: "st4te".to_owned(),
         }
+    }
+
+    #[tokio::test]
+    async fn signs_in_and_moves_the_list_forward() -> anyhow::Result<()> {
+        let tokens = crate::endpoint::fake::Fake::start("https://myanimelist.net", |_| {
+            let token = serde_json::json!({
+                "access_token": "a", "refresh_token": "r", "expires_in": 100
+            });
+            (200, token)
+        })
+        .await;
+        let fake = crate::endpoint::fake::Fake::start("https://api.myanimelist.net", |_| {
+            let state = serde_json::json!({
+                "num_episodes": 12, "my_list_status": {"num_episodes_watched": 11}
+            });
+            (200, state)
+        })
+        .await;
+        let auth = exchange("cid", "code", &pending(), 1000).await?;
+        assert_eq!(auth.expires_at, 1100);
+        assert!(needs_refresh(&auth, 1000));
+        let auth = refresh("cid", &auth, 2000).await?;
+        assert_eq!(auth.expires_at, 2100);
+        assert!(tokens.asked()[1].body.contains("grant_type=refresh_token"));
+
+        assert_eq!(record_episode("a", 5, 11).await?, ListUpdate::Skip);
+        let sent = fake.asked().len();
+        assert_eq!(record_episode("a", 5, 12).await?, ListUpdate::Completed(12));
+        let asked = fake.asked();
+        assert_eq!(asked.len(), sent + 2);
+        assert!(asked[sent + 1].line.starts_with("PATCH "));
+        assert!(asked[sent + 1].body.contains("num_watched_episodes=12"));
+        Ok(())
     }
 
     #[test]

@@ -578,6 +578,8 @@ fn something_to_read(ui: &Ui, rect: Rect, clear_from: f32, about: &About, secs: 
     let alpha = ((secs - READ_AFTER_SECS) / 0.6).clamp(0.0, 1.0);
     let (label, text) = match &about.previously {
         Some((label, text)) => (label.as_str(), text.as_str()),
+        // Beside the page, the strip under the video already tells it.
+        None if rect.height() + 1.0 < ui.ctx().content_rect().height() => return,
         None => ("", about.overview.as_str()),
     };
     if alpha <= 0.0 || text.is_empty() {

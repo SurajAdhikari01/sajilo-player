@@ -87,18 +87,6 @@ pub fn show(
                 results(ui, width, &query, &mut page);
             }
             ui.add_space(32.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "Sajilo {} · Developed by {}",
-                        crate::updater::VERSION,
-                        super::splash::DEVELOPER
-                    ))
-                    .size(13.0)
-                    .color(theme::muted()),
-                );
-            });
-            ui.add_space(32.0);
         });
     });
 }
@@ -193,11 +181,7 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             tab = *picked;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new("Changes are saved automatically")
-                    .size(12.5)
-                    .color(theme::muted()),
-            );
+            reset_tab(ui, tab, page.draft);
         });
     });
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
@@ -228,10 +212,9 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
     if !advanced.is_empty() {
         advanced_fold(ui, width, tab, &advanced, page);
     }
-    reset_tab(ui, width, tab, page.draft);
 }
 
-/// The closed "Advanced" heading under a tab, and its rows when open.
+/// The rows few people need, folded into one card under a tab.
 fn advanced_fold(
     ui: &mut Ui,
     width: f32,
@@ -241,128 +224,120 @@ fn advanced_fold(
 ) {
     let open_id = ui.make_persistent_id(("settings-advanced", tab.label()));
     let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-    let names: Vec<&str> = advanced.iter().map(|e| e.title).take(3).collect();
-    let more = advanced.len().saturating_sub(names.len());
-    let summary = if more > 0 {
-        format!("{} and {more} more", names.join(", "))
-    } else {
-        names.join(", ")
-    };
-    // One row that takes the click, painted rather than built from labels
-    // (selectable labels would catch the click first).
-    let (row, header) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::click());
-    let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let painter = ui.painter();
-    if header.hovered() {
-        painter.rect_filled(row.expand2(egui::vec2(6.0, 0.0)), 8, theme::surface());
-    }
-    let mid = row.center().y;
-    painter.text(
-        egui::pos2(row.left(), mid),
-        egui::Align2::LEFT_CENTER,
-        icons::icon(if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        }),
-        FontId::proportional(15.0),
-        theme::muted(),
-    );
-    let title = painter.text(
-        egui::pos2(row.left() + 24.0, mid),
-        egui::Align2::LEFT_CENTER,
-        "Advanced",
-        FontId::proportional(15.0),
-        theme::text(),
-    );
-    if !open {
-        let room = (row.right() - title.right() - 12.0).max(0.0);
-        let mut job = egui::text::LayoutJob::single_section(
-            summary,
-            egui::TextFormat::simple(FontId::proportional(12.5), theme::muted()),
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-        let galley = painter.layout_job(job);
-        painter.galley(
-            egui::pos2(title.right() + 12.0, mid - galley.size().y / 2.0),
-            galley,
-            theme::muted(),
-        );
-    }
-    if header.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(open_id, open));
-    }
-    ui.add_space(if open { 8.0 } else { 16.0 });
-    if open {
-        card(ui, width, |ui| {
-            for (i, entry) in advanced.iter().enumerate() {
-                if i > 0 {
-                    divider(ui);
-                }
+    card(ui, width, |ui| {
+        if advanced_header(ui, advanced, open) {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(open_id, open));
+        }
+        if open {
+            for entry in advanced {
+                divider(ui);
                 draw(ui, entry.id, page);
             }
-        });
-    }
+        }
+    });
+}
+
+/// The fold's own row, laid out like a setting: its name, what is inside, and
+/// a chevron on the right. True when it was clicked.
+fn advanced_header(ui: &mut Ui, advanced: &[&index::Entry], open: bool) -> bool {
+    const HEIGHT: f32 = 60.0;
+    // One row that takes the click, painted rather than built from labels
+    // (selectable labels would catch the click first).
+    let (row, header) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+    let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let names: Vec<&str> = advanced.iter().map(|e| e.title).collect();
+    let mut job = egui::text::LayoutJob::single_section(
+        names.join(" · "),
+        egui::TextFormat::simple(FontId::proportional(12.5), theme::muted()),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - 48.0).max(0.0));
+    let inside = painter.layout_job(job);
+    painter.text(
+        pos2(row.left(), row.center().y - 1.0),
+        egui::Align2::LEFT_BOTTOM,
+        "Advanced",
+        FontId::proportional(14.5),
+        theme::text(),
+    );
+    painter.galley(
+        pos2(row.left(), row.center().y + 4.0),
+        inside,
+        theme::muted(),
+    );
+    painter.text(
+        pos2(row.right(), row.center().y),
+        egui::Align2::RIGHT_CENTER,
+        icons::icon(if open {
+            Icon::ChevronUp
+        } else {
+            Icon::ChevronDown
+        }),
+        FontId::proportional(18.0),
+        if header.hovered() {
+            theme::text()
+        } else {
+            theme::muted()
+        },
+    );
+    header.clicked()
 }
 
 /// How long "Undo" stays after a tab is reset, in seconds.
 const UNDO_FOR: f64 = 10.0;
 
-/// "Reset this tab" at the foot of a tab, then "Undo" for a few seconds.
-fn reset_tab(ui: &mut Ui, width: f32, tab: Tab, draft: &mut Settings) {
+/// "Reset" beside the tabs once something in this one was changed, then "Undo"
+/// for a few seconds. Laid out from the right.
+fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
     let id = egui::Id::NULL.with("settings-reset-undo");
     let now = ui.input(|i| i.time);
     let undo = ui
         .data(|d| d.get_temp::<(String, f64, Settings)>(id))
         .filter(|(label, at, _)| label == tab.label() && now - at < UNDO_FOR);
-    ui.allocate_ui_with_layout(
-        vec2(width, 32.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            if let Some((_, at, before)) = &undo {
-                ui.label(
-                    RichText::new(format!(
-                        "{} settings are back to their defaults.",
-                        tab.label()
-                    ))
-                    .size(13.0)
-                    .color(theme::text_soft()),
-                );
-                if theme::Btn::new(&icons::with_label(Icon::Undo2, "Undo"), theme::Kind::Secondary)
-                    .size(theme::Size::Small)
-                    .show(ui)
-                    .clicked()
-                {
-                    index::copy_tab(tab, before, draft);
-                    ui.data_mut(|d| d.remove::<(String, f64, Settings)>(id));
-                }
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(
-                        (UNDO_FOR - (now - at)).max(0.1),
-                    ));
-            } else {
-                let mut probe = draft.clone();
-                let defaults = Settings::default();
-                if !index::copy_tab(tab, &defaults, &mut probe) {
-                    return;
-                }
-                let changed = probe != *draft;
-                let text = format!("Reset {} to defaults", tab.label());
-                if theme::Btn::new(&icons::with_label(Icon::RotateCcw, &text), theme::Kind::Quiet)
-                    .size(theme::Size::Small)
-                    .enabled(changed)
-                    .show(ui)
-                    .on_hover_text("Puts this tab's choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.")
-                    .clicked()
-                {
-                    let before = draft.clone();
-                    *draft = probe;
-                    ui.data_mut(|d| d.insert_temp(id, (tab.label().to_owned(), now, before)));
-                }
-            }
-        },
-    );
+    let note = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).size(12.5).color(theme::muted()));
+    };
+    if let Some((_, at, before)) = &undo {
+        if theme::Btn::new(
+            &icons::with_label(Icon::Undo2, "Undo"),
+            theme::Kind::Secondary,
+        )
+        .size(theme::Size::Small)
+        .show(ui)
+        .clicked()
+        {
+            index::copy_tab(tab, before, draft);
+            ui.data_mut(|d| d.remove::<(String, f64, Settings)>(id));
+        }
+        note(ui, "Back to defaults");
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                (UNDO_FOR - (now - at)).max(0.1),
+            ));
+        return;
+    }
+    let mut probe = draft.clone();
+    if !index::copy_tab(tab, &Settings::default(), &mut probe) || probe == *draft {
+        note(ui, "Saved automatically");
+        return;
+    }
+    if theme::Btn::new(
+        &icons::with_label(Icon::RotateCcw, "Reset"),
+        theme::Kind::Secondary,
+    )
+    .size(theme::Size::Small)
+    .show(ui)
+    .on_hover_text(format!(
+        "Puts the {} choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.",
+        tab.label()
+    ))
+    .clicked()
+    {
+        let before = draft.clone();
+        *draft = probe;
+        ui.data_mut(|d| d.insert_temp(id, (tab.label().to_owned(), now, before)));
+    }
 }
 
 /// One card per kind of source on the Sources tab.
@@ -745,7 +720,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         | Id::PictureEnhancement
         | Id::SmoothMotion => {}
         Id::Folders => folders(ui, snap, actions),
-        Id::MediaServers => media_servers(ui, draft, snap, actions),
+        Id::MediaServers => media_servers(ui, snap, actions),
         Id::Addons => {
             addons(ui, &snap.addons, actions);
             stremio_import_block(ui, snap, actions);

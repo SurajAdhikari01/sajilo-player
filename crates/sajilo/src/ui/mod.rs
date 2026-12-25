@@ -74,6 +74,8 @@ pub use devices::*;
 /// Set by View → Search to focus the search field.
 const FOCUS_SEARCH: &str = "menu-focus-search";
 /// Where Help → Report a Problem goes.
+/// Where Sajilo lives.
+const PROJECT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player";
 const REPORT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player/issues/new";
 
 #[cfg(target_os = "macos")]
@@ -390,6 +392,8 @@ pub struct SajiloApp {
     add_open: bool,
     link: String,
     settings_draft: Option<Settings>,
+    /// The `settings_rev` that copy was made at.
+    settings_rev: u32,
     confirm_remove: Option<String>,
     toast: Option<(String, Instant)>,
     /// The controller's notice shown last, and since when.
@@ -487,6 +491,7 @@ impl SajiloApp {
             add_open: false,
             link: String::new(),
             settings_draft: None,
+            settings_rev: 0,
             confirm_remove: None,
             toast: None,
             notice_seen: None,

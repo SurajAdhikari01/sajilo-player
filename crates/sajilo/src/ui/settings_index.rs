@@ -544,7 +544,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::VpnGuard,
         Tab::Downloads,
         "VPN guard",
-        "Only download over your VPN, a SOCKS5 proxy, public trackers and an IP leak check.",
+        "Only download over your VPN, a SOCKS5 proxy, public trackers and an IP leak check. Restart Sajilo after changing the VPN or proxy.",
         &[
             "vpn",
             "proxy",

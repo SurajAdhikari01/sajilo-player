@@ -506,6 +506,10 @@ pub struct Progress {
     /// Subtitle timing and audio sync set while watching it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncOffsets>,
+    /// The tracking services that know it was watched
+    /// ([`crate::trackers::Service::bit`]).
+    #[serde(skip_serializing_if = "is_no_bits")]
+    pub on_trackers: u8,
 }
 
 /// Subtitle timing and audio sync, in seconds (mpv's `sub-delay` and
@@ -587,7 +591,18 @@ impl Progress {
         if other.last_watched_at > self.last_watched_at
             || (other.last_watched_at == self.last_watched_at && other.watched && !self.watched)
         {
+            let before = (self.on_trackers, self.sync, self.duration_secs);
             *self = other;
+            self.on_trackers |= before.0;
+            // A server or service knows neither.
+            if self.sync.is_none() {
+                self.sync = before.1;
+            }
+            if self.duration_secs <= 0.0 {
+                self.duration_secs = before.2;
+            }
+        } else {
+            self.on_trackers |= other.on_trackers;
         }
     }
 }
@@ -649,6 +664,10 @@ pub struct Title {
     pub offline_until: Option<u64>,
     /// On the viewer's Watchlist.
     pub watchlist: bool,
+    /// The tracking services whose watchlist has it
+    /// ([`crate::trackers::Service::bit`]).
+    #[serde(skip_serializing_if = "is_no_bits")]
+    pub listed_on: u8,
     /// One of the viewer's Favorites.
     pub favorite: bool,
     /// Followed: new episodes show in Upcoming and are fetched as they air.
@@ -734,6 +753,14 @@ impl Library {
 )]
 const fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_no_bits(bits: &u8) -> bool {
+    *bits == 0
 }
 
 /// Local-time hour window (`0..=23`) for background downloads (`C3`).

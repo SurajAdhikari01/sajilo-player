@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{MediaServer, ServerKind};
+use super::{MediaServer, PlayState, ServerEpisode, ServerItem, ServerKind, ServerVideo};
 use crate::library::TitleKind;
 
 /// Jellyfin/Emby ticks per second (100-nanosecond intervals).
@@ -37,42 +37,6 @@ pub fn secs_to_ticks(secs: f64) -> u64 {
     }
 }
 
-/// A movie or series item returned by `/Users/{uid}/Items`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ServerItem {
-    /// Jellyfin/Emby item id.
-    pub item_id: String,
-    /// Display name.
-    pub name: String,
-    /// Production year, if known.
-    pub year: Option<u16>,
-    /// Movie or Series.
-    pub kind: TitleKind,
-    /// Canonical Sajilo title id (`tmdb:movie:123`, `tmdb:tv:456`, or `server:...`).
-    pub title_id: String,
-    /// `IMDb` id, if present.
-    pub imdb_id: Option<String>,
-    /// Playback position in seconds.
-    pub position_secs: f64,
-    /// Whether marked played on the server.
-    pub played: bool,
-}
-
-/// One episode returned by `/Shows/{id}/Episodes`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ServerEpisode {
-    /// Episode item id.
-    pub item_id: String,
-    /// Season number.
-    pub season: u32,
-    /// Episode number.
-    pub episode: u32,
-    /// Playback position in seconds.
-    pub position_secs: f64,
-    /// Whether marked played on the server.
-    pub played: bool,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct AuthResponse {
@@ -101,13 +65,14 @@ struct RawItem {
     name: String,
     #[serde(rename = "Type", default)]
     kind: String,
-    production_year: Option<u16>,
+    run_time_ticks: Option<u64>,
     #[serde(default)]
     provider_ids: ProviderIds,
     #[serde(default)]
     user_data: UserData,
     index_number: Option<u32>,
     parent_index_number: Option<u32>,
+    location_type: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -124,6 +89,7 @@ struct UserData {
     played: bool,
     #[serde(default)]
     playback_position_ticks: u64,
+    last_played_date: Option<String>,
 }
 
 /// Builds the `MediaBrowser` authorization header for Jellyfin/Emby.
@@ -153,11 +119,22 @@ pub fn direct_play_url(server: &MediaServer, item_id: &str) -> String {
     )
 }
 
-/// Parses `/Users/{uid}/Items` JSON into [`ServerItem`]s.
-///
-/// # Errors
-/// Fails when the JSON is malformed.
-pub fn parse_items_json(server_id: &str, json: &str) -> anyhow::Result<Vec<ServerItem>> {
+impl RawItem {
+    fn video(&self, server: &MediaServer) -> ServerVideo {
+        ServerVideo {
+            url: direct_play_url(server, &self.id),
+            item_id: self.id.clone(),
+            played: self.user_data.played,
+            position_secs: ticks_to_secs(self.user_data.playback_position_ticks),
+            duration_secs: ticks_to_secs(self.run_time_ticks.unwrap_or_default()),
+            seen_at: crate::stremio_import::parse_last_watched_secs(
+                self.user_data.last_played_date.as_deref(),
+            ),
+        }
+    }
+}
+
+fn parse_items(server: &MediaServer, json: &str) -> anyhow::Result<Vec<ServerItem>> {
     let resp: ItemsResponse = serde_json::from_str(json).context("parsing media server items")?;
     Ok(resp
         .items
@@ -168,52 +145,41 @@ pub fn parse_items_json(server_id: &str, json: &str) -> anyhow::Result<Vec<Serve
                 "Series" => TitleKind::Series,
                 _ => return None,
             };
-            let title_id = raw
+            let tmdb_id = raw
                 .provider_ids
                 .tmdb
                 .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map_or_else(
-                    || format!("server:{server_id}:{}", raw.id),
-                    |tmdb| format!("tmdb:{}:{tmdb}", kind.tmdb()),
-                );
+                .and_then(|id| id.trim().parse::<u64>().ok());
             Some(ServerItem {
+                title_id: tmdb_id.map_or_else(
+                    || format!("server:{}:{}", server.id, raw.id),
+                    |tmdb| format!("tmdb:{}:{tmdb}", kind.tmdb()),
+                ),
+                tmdb_id,
+                kind,
+                video: (kind == TitleKind::Movie).then(|| raw.video(server)),
                 item_id: raw.id,
                 name: raw.name,
-                year: raw.production_year,
-                kind,
-                title_id,
                 imdb_id: raw.provider_ids.imdb,
-                position_secs: ticks_to_secs(raw.user_data.playback_position_ticks),
-                played: raw.user_data.played,
             })
         })
         .collect())
 }
 
-/// Parses `/Shows/{id}/Episodes` JSON into [`ServerEpisode`]s.
-///
-/// # Errors
-/// Fails when the JSON is malformed.
-pub fn parse_episodes_json(json: &str) -> anyhow::Result<Vec<ServerEpisode>> {
+fn parse_episodes(server: &MediaServer, json: &str) -> anyhow::Result<Vec<ServerEpisode>> {
     let resp: ItemsResponse =
         serde_json::from_str(json).context("parsing media server episodes")?;
     Ok(resp
         .items
         .into_iter()
+        // Jellyfin also lists episodes nobody has a file for.
+        .filter(|raw| raw.location_type.as_deref() != Some("Virtual"))
         .filter_map(|raw| {
-            let season = raw.parent_index_number?;
-            let episode = raw.index_number?;
-            if season == 0 || episode == 0 {
-                return None;
-            }
+            let episode = raw.index_number.filter(|e| *e > 0)?;
             Some(ServerEpisode {
-                item_id: raw.id,
-                season,
+                season: raw.parent_index_number?,
                 episode,
-                position_secs: ticks_to_secs(raw.user_data.playback_position_ticks),
-                played: raw.user_data.played,
+                video: raw.video(server),
             })
         })
         .collect())
@@ -221,7 +187,7 @@ pub fn parse_episodes_json(json: &str) -> anyhow::Result<Vec<ServerEpisode>> {
 
 fn client() -> anyhow::Result<reqwest::Client> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
         .user_agent(concat!("Sajilo/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("building media server HTTP client")
@@ -256,7 +222,13 @@ pub async fn authenticate(
         .await
         .with_context(|| format!("connecting to {}", kind.name()))?
         .error_for_status()
-        .with_context(|| format!("{} rejected username or password", kind.name()))?
+        .map_err(|e| match e.status().map(|s| s.as_u16()) {
+            Some(400 | 401 | 403) => {
+                anyhow::anyhow!("{} turned the username or password down", kind.name())
+            }
+            Some(404) => anyhow::anyhow!("no {} server answers at this address", kind.name()),
+            _ => anyhow::Error::new(e).context(format!("{} had a problem", kind.name())),
+        })?
         .json()
         .await
         .context("reading authentication response")?;
@@ -272,6 +244,7 @@ pub async fn authenticate(
         url: base,
         user_id: resp.user.id,
         token: resp.access_token,
+        other_urls: Vec::new(),
     })
 }
 
@@ -298,7 +271,7 @@ pub async fn list_items(server: &MediaServer) -> anyhow::Result<Vec<ServerItem>>
         .text()
         .await
         .context("reading media server library")?;
-    parse_items_json(&server.id, &text)
+    parse_items(server, &text)
 }
 
 /// Lists episodes of `series_item_id` on `server`.
@@ -327,25 +300,14 @@ pub async fn list_episodes(
         .text()
         .await
         .context("reading series episodes")?;
-    parse_episodes_json(&text)
+    parse_episodes(server, &text)
 }
 
-/// Playback lifecycle event to report to Jellyfin/Emby.
-#[derive(Debug, Clone, Copy)]
-pub enum PlayState {
-    /// Playback started.
-    Started,
-    /// Periodic progress update.
-    Progress,
-    /// Playback stopped.
-    Stopped,
-}
-
-/// Reports playback progress to `server`.
+/// Tells `server` where the viewer is in `item_id`.
 ///
 /// # Errors
-/// Fails when the HTTP request fails.
-pub async fn report_progress(
+/// Fails when the server can't be reached or turns it down.
+pub async fn report(
     server: &MediaServer,
     item_id: &str,
     state: PlayState,
@@ -354,21 +316,23 @@ pub async fn report_progress(
     let base = normalize_url(&server.url);
     let prefix = server.kind.api_prefix();
     let path = match state {
-        PlayState::Started => "/Sessions/Playing",
-        PlayState::Progress => "/Sessions/Playing/Progress",
-        PlayState::Stopped => "/Sessions/Playing/Stopped",
+        PlayState::Started => "/Sessions/Playing".to_owned(),
+        PlayState::Progress => "/Sessions/Playing/Progress".to_owned(),
+        PlayState::Stopped => "/Sessions/Playing/Stopped".to_owned(),
+        PlayState::Finished => format!("/Users/{}/PlayedItems/{item_id}", server.user_id),
     };
-    let url = format!("{base}{prefix}{path}");
     client()?
-        .post(&url)
+        .post(format!("{base}{prefix}{path}"))
         .header("Authorization", auth_header(Some(&server.token)))
         .header("X-Emby-Token", &server.token)
         .json(&json!({
             "ItemId": item_id,
+            "MediaSourceId": item_id,
             "PositionTicks": secs_to_ticks(position_secs),
         }))
         .send()
-        .await?
+        .await
+        .context("telling the media server where you are")?
         .error_for_status()?;
     Ok(())
 }
@@ -377,6 +341,7 @@ pub async fn report_progress(
 #[expect(clippy::expect_used, reason = "test fixtures and assertions")]
 mod tests {
     use super::*;
+    use crate::endpoint::fake::Fake;
 
     #[test]
     fn converts_ticks_and_seconds() {
@@ -385,54 +350,71 @@ mod tests {
         assert_eq!(secs_to_ticks(-1.0), 0);
     }
 
-    #[test]
-    fn parses_items_and_maps_tmdb_provider_ids() {
-        let sample = r#"{
-            "Items": [
-                {
-                    "Id": "item-1",
-                    "Name": "Inception",
-                    "Type": "Movie",
-                    "ProductionYear": 2010,
-                    "ProviderIds": { "Tmdb": "27205", "Imdb": "tt1375666" },
-                    "UserData": { "Played": false, "PlaybackPositionTicks": 6000000000 }
-                },
-                {
-                    "Id": "item-2",
-                    "Name": "Home Video",
-                    "Type": "Movie",
-                    "ProviderIds": {},
-                    "UserData": { "Played": true, "PlaybackPositionTicks": 0 }
+    #[tokio::test]
+    async fn signs_in_lists_and_reports() {
+        let fake = Fake::start("https://jellyfin.test", |asked| {
+            let line = &asked.line;
+            if line.contains("AuthenticateByName") {
+                if asked.body.contains("\"Pw\":\"right\"") {
+                    return (200, json!({"AccessToken": "tok", "User": {"Id": "u1"}}));
                 }
-            ]
-        }"#;
-        let items = parse_items_json("jf1", sample).expect("parse items");
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].title_id, "tmdb:movie:27205");
-        assert!((items[0].position_secs - 600.0).abs() < 1e-3);
-        assert!(!items[0].played);
-        assert_eq!(items[1].title_id, "server:jf1:item-2");
-        assert!(items[1].played);
-    }
+                return (401, json!({}));
+            }
+            if line.contains("/Users/u1/Items") {
+                return (200, json!({"Items": [
+                    {"Id": "m1", "Name": "Inception", "Type": "Movie", "RunTimeTicks": 88_800_000_000_u64,
+                     "ProviderIds": {"Tmdb": "27205", "Imdb": "tt1375666"},
+                     "UserData": {"Played": false, "PlaybackPositionTicks": 6_000_000_000_u64,
+                        "LastPlayedDate": "2025-05-01T10:00:00.0000000Z"}},
+                    {"Id": "m2", "Name": "Home Video", "Type": "Movie", "ProviderIds": {},
+                     "UserData": {"Played": true}},
+                    {"Id": "s1", "Name": "Dark", "Type": "Series", "ProviderIds": {"Tmdb": "70523"}}
+                ]}));
+            }
+            if line.contains("/Shows/s1/Episodes") {
+                return (200, json!({"Items": [
+                    {"Id": "e1", "ParentIndexNumber": 1, "IndexNumber": 1, "UserData": {"Played": true}},
+                    {"Id": "e0", "ParentIndexNumber": 0, "IndexNumber": 1},
+                    {"Id": "e9", "ParentIndexNumber": 1, "IndexNumber": 9, "LocationType": "Virtual"}
+                ]}));
+            }
+            (204, json!(""))
+        })
+        .await;
+        let base = crate::endpoint::at("https://jellyfin.test");
+        let wrong = authenticate(ServerKind::Jellyfin, &base, "ann", "wrong").await;
+        assert!(wrong.expect_err("refused").to_string().contains("password"));
+        let server = authenticate(ServerKind::Jellyfin, &format!("{base}/"), "ann", "right")
+            .await
+            .expect("signs in");
+        assert_eq!(
+            (server.user_id.as_str(), server.token.as_str()),
+            ("u1", "tok")
+        );
 
-    #[test]
-    fn parses_episodes_json() {
-        let sample = r#"{
-            "Items": [
-                {
-                    "Id": "ep-1",
-                    "Name": "Pilot",
-                    "Type": "Episode",
-                    "ParentIndexNumber": 1,
-                    "IndexNumber": 1,
-                    "UserData": { "Played": true, "PlaybackPositionTicks": 0 }
-                }
-            ]
-        }"#;
-        let eps = parse_episodes_json(sample).expect("parse episodes");
-        assert_eq!(eps.len(), 1);
-        assert_eq!(eps[0].season, 1);
-        assert_eq!(eps[0].episode, 1);
-        assert!(eps[0].played);
+        let items = list_items(&server).await.expect("items");
+        assert_eq!(items[0].title_id, "tmdb:movie:27205");
+        let film = items[0].video.as_ref().expect("a film has a file");
+        assert!((film.position_secs - 600.0).abs() < 1e-3);
+        assert!((film.duration_secs - 8880.0).abs() < 1e-3);
+        assert_eq!(film.seen_at, 1_746_093_600);
+        assert!(items[1].title_id.starts_with("server:jellyfin:"));
+        assert!(items[2].video.is_none());
+
+        let episodes = list_episodes(&server, "s1").await.expect("episodes");
+        let numbers: Vec<_> = episodes.iter().map(|e| (e.season, e.episode)).collect();
+        assert_eq!(numbers, [(1, 1), (0, 1)]);
+
+        report(&server, "m1", PlayState::Stopped, 700.0)
+            .await
+            .expect("stopped");
+        report(&server, "m1", PlayState::Finished, 0.0)
+            .await
+            .expect("finished");
+        let asked = fake.asked();
+        let stopped = &asked[asked.len() - 2];
+        assert_eq!(stopped.line, "POST /Sessions/Playing/Stopped");
+        assert!(stopped.body.contains("7000000000"));
+        assert!(fake.was_asked("POST /Users/u1/PlayedItems/m1"));
     }
 }

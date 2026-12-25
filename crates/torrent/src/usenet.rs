@@ -242,6 +242,49 @@ pub async fn remove(token: &str, id: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn plays_a_cached_release_and_leaves_others_alone() -> anyhow::Result<()> {
+        let nzb = "https://indexer.test/1.nzb?apikey=k";
+        let hash = md5_hex(nzb.as_bytes());
+        let fake = crate::endpoint::fake::Fake::start("https://api.torbox.app", move |asked| {
+            let line = &asked.line;
+            let answer = if line.contains(&format!("checkcached?hash={hash}")) {
+                serde_json::json!({"success": true, "data": [{"name": "x", "size": 1, "hash": hash}]})
+            } else if line.contains("checkcached") {
+                serde_json::json!({"success": true, "data": []})
+            } else if line.contains("createusenetdownload") {
+                serde_json::json!({"success": true, "data": {"usenetdownload_id": 42}})
+            } else if line.contains("mylist?id=42") {
+                serde_json::json!({"success": true, "data": {"files": [
+                    {"id": 1, "name": "Show/readme.nfo", "size": 1},
+                    {"id": 7, "name": "Show/Show.S01E02.mkv", "size": 900}]}})
+            } else if line.contains("requestdl") && line.contains("file_id=7") {
+                serde_json::json!({"success": true, "data": "https://cdn.test/show.mkv"})
+            } else {
+                serde_json::json!({"success": true})
+            };
+            (200, answer)
+        })
+        .await;
+        let ready = resolve("tok", nzb, "Show", None, "1:2").await?;
+        let ready = ready.ok_or_else(|| anyhow::anyhow!("it is cached"))?;
+        assert_eq!(ready.url, "https://cdn.test/show.mkv");
+        assert_eq!(ready.file_name, "Show.S01E02.mkv");
+        assert_eq!(ready.added.as_deref(), Some("usenet:42"));
+        remove("tok", "42").await?;
+        assert!(
+            fake.asked()
+                .last()
+                .is_some_and(|a| a.body.contains("\"usenet_id\":42"))
+        );
+
+        let before = fake.asked().len();
+        let other = resolve("tok", "https://indexer.test/2.nzb", "Other", None, "1:1").await?;
+        assert!(other.is_none());
+        assert_eq!(fake.asked().len(), before + 1, "nothing is added");
+        Ok(())
+    }
+
     #[test]
     fn md5_matches_rfc_1321() {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");

@@ -643,14 +643,15 @@ impl SajiloApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(20.0);
-                let right = if snap.settings.offline_mode || snap.auto_offline {
-                    "Offline Mode · Local Files"
-                } else if torrent::metadata::tmdb_key(&snap.settings.tmdb_api_key).is_some() {
-                    "TMDB Synced · Direct Play Ready"
-                } else {
-                    "Add-on Metadata · Direct Play Ready"
-                };
-                ui.label(RichText::new(right).size(12.0).color(theme::muted()));
+                credit(ui);
+                if snap.settings.offline_mode || snap.auto_offline {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Offline · playing what is on this computer")
+                            .size(12.0)
+                            .color(theme::muted()),
+                    );
+                }
             });
         });
     }
@@ -882,4 +883,32 @@ pub(super) fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str
         ink,
     );
     access::button(response, tip).clicked() && enabled
+}
+
+/// The version and who made Sajilo, opening its page on GitHub.
+fn credit(ui: &mut egui::Ui) {
+    let text = format!(
+        "Sajilo {} · Developed by {}",
+        crate::updater::VERSION,
+        super::splash::DEVELOPER
+    );
+    let galley = ui.painter().layout_no_wrap(
+        icons::with_label(Icon::ExternalLink, &text),
+        egui::FontId::proportional(12.0),
+        egui::Color32::PLACEHOLDER,
+    );
+    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open Sajilo on GitHub");
+    let color = if response.hovered() {
+        theme::text()
+    } else {
+        theme::muted()
+    };
+    ui.painter().galley(rect.min, galley, color);
+    if response.clicked() {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab(super::PROJECT_URL));
+    }
 }

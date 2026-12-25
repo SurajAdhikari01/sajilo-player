@@ -198,11 +198,12 @@ impl Controller {
             let tx = self.catalog_tx.clone();
             let torrents_dir = self.torrents_dir.clone();
             let tid = title_id.to_owned();
+            let own = crate::indexer::origins(&self.library.settings.indexers);
             let task = tokio::spawn(async move {
                 let resolved_source = if link.starts_with("magnet:") {
                     Ok(link)
                 } else {
-                    match crate::indexer::resolve(&link).await {
+                    match crate::indexer::resolve(&link, &own).await {
                         Ok(crate::indexer::Resolved::Magnet(m)) => Ok(m),
                         Ok(crate::indexer::Resolved::Torrent(bytes)) => {
                             let id = super::streams::fnv1a_64_pub(&bytes);

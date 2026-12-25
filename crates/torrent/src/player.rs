@@ -697,29 +697,71 @@ fn same_language(a: &str, b: &str) -> bool {
     language_key(a) == language_key(b)
 }
 
-fn language_key(tag: &str) -> String {
-    const TWO_LETTER: &[(&str, &[&str])] = &[
-        ("ar", &["ara"]),
-        ("de", &["ger", "deu"]),
-        ("en", &["eng"]),
-        ("es", &["spa"]),
-        ("fr", &["fre", "fra"]),
-        ("hi", &["hin"]),
-        ("it", &["ita"]),
-        ("ja", &["jpn"]),
-        ("ko", &["kor"]),
-        ("nl", &["dut", "nld"]),
-        ("pl", &["pol"]),
-        ("pt", &["por"]),
-        ("ru", &["rus"]),
-        ("tr", &["tur"]),
-        ("zh", &["chi", "zho"]),
+/// The two-letter code of a language however it is written: `spa`, `Spanish`
+/// and `es-419` are all `es`. Unknown ones come back in lower case.
+#[must_use]
+pub(crate) fn language_key(tag: &str) -> String {
+    const OTHER_NAMES: &[(&str, &[&str])] = &[
+        ("ar", &["ara", "arabic"]),
+        ("bg", &["bul", "bulgarian"]),
+        ("bn", &["ben", "bengali"]),
+        ("bs", &["bos", "bosnian"]),
+        ("ca", &["cat", "catalan"]),
+        ("cs", &["cze", "ces", "czech"]),
+        ("da", &["dan", "danish"]),
+        ("de", &["ger", "deu", "german"]),
+        ("el", &["gre", "ell", "greek"]),
+        ("en", &["eng", "english"]),
+        ("es", &["spa", "spn", "spanish"]),
+        ("et", &["est", "estonian"]),
+        ("eu", &["baq", "eus", "basque"]),
+        ("fa", &["per", "fas", "persian", "farsi"]),
+        ("fi", &["fin", "finnish"]),
+        ("fr", &["fre", "fra", "french"]),
+        ("gl", &["glg", "galician"]),
+        ("he", &["heb", "iw", "hebrew"]),
+        ("hi", &["hin", "hindi"]),
+        ("hr", &["hrv", "scr", "croatian"]),
+        ("hu", &["hun", "hungarian"]),
+        ("id", &["ind", "in", "indonesian"]),
+        ("is", &["ice", "isl", "icelandic"]),
+        ("it", &["ita", "italian"]),
+        ("ja", &["jpn", "japanese"]),
+        ("ka", &["geo", "kat", "georgian"]),
+        ("ko", &["kor", "korean"]),
+        ("lt", &["lit", "lithuanian"]),
+        ("lv", &["lav", "latvian"]),
+        ("mk", &["mac", "mkd", "macedonian"]),
+        ("ml", &["mal", "malayalam"]),
+        ("mr", &["mar", "marathi"]),
+        ("ms", &["may", "msa", "malay"]),
+        ("ne", &["nep", "nepali"]),
+        ("nl", &["dut", "nld", "dutch"]),
+        ("no", &["nor", "nob", "nb", "nn", "nno", "norwegian"]),
+        ("pl", &["pol", "polish"]),
+        ("pt", &["por", "pob", "pb", "portuguese"]),
+        ("ro", &["rum", "ron", "mo", "romanian"]),
+        ("ru", &["rus", "russian"]),
+        ("sk", &["slo", "slk", "slovak"]),
+        ("sl", &["slv", "slovenian"]),
+        ("sq", &["alb", "sqi", "albanian"]),
+        ("sr", &["srp", "scc", "serbian"]),
+        ("sv", &["swe", "swedish"]),
+        ("ta", &["tam", "tamil"]),
+        ("te", &["tel", "telugu"]),
+        ("th", &["tha", "thai"]),
+        ("tl", &["tgl", "fil", "tagalog", "filipino"]),
+        ("tr", &["tur", "turkish"]),
+        ("uk", &["ukr", "ukrainian"]),
+        ("ur", &["urd", "urdu"]),
+        ("vi", &["vie", "vietnamese"]),
+        ("zh", &["chi", "zho", "zht", "zhs", "ze", "chinese"]),
     ];
     let tag = tag.trim().to_ascii_lowercase();
-    let base = tag.split(['-', '_']).next().unwrap_or_default();
-    TWO_LETTER
+    let base = tag.split(['-', '_', ' ']).next().unwrap_or_default();
+    OTHER_NAMES
         .iter()
-        .find(|(_, three)| three.contains(&base))
+        .find(|(_, names)| names.contains(&base))
         .map_or_else(|| base.to_owned(), |(two, _)| (*two).to_owned())
 }
 

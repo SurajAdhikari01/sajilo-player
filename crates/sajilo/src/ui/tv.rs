@@ -686,7 +686,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         },
     );
     if let Some(url) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
-        theme::paint_cover(ui, url, logo_rect, 1.0, 8);
+        theme::paint_logo(ui, url, logo_rect.shrink(4.0));
     }
 
     // Channel name and compact monospace metadata.
@@ -825,7 +825,7 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
     let center = rect.center();
     let logo_rect = Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
     if let Some(logo) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
-        theme::paint_cover(ui, logo, logo_rect, 1.0, 10);
+        theme::paint_logo(ui, logo, logo_rect);
     } else {
         ui.painter().rect_filled(
             logo_rect,

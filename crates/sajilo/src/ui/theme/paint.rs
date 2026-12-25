@@ -137,6 +137,20 @@ pub fn paint_whole(ui: &Ui, url: &str, rect: Rect, tint: Color32) {
     }
 }
 
+/// Paints a small logo whole in the middle of `rect`, never stretched. Nothing
+/// until it loads.
+pub fn paint_logo(ui: &Ui, url: &str, rect: Rect) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let url = format!("{url}{}", crate::artwork::SMALL);
+    if let Some(size) = artwork_size(ui, &url) {
+        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+        let inside = Rect::from_center_size(rect.center(), size * scale);
+        paint_whole(ui, &url, inside, Color32::WHITE);
+    }
+}
+
 /// Whether the artwork at `url` is decoded and would draw this frame.
 pub fn cover_ready(ui: &Ui, url: &str, rect: Rect) -> bool {
     let Some(uri) = crate::artwork::uri(url) else {

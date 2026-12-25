@@ -183,11 +183,12 @@ pub async fn set_av_transport_uri(
          <item id=\"0\" parentID=\"-1\" restricted=\"1\">\
          <dc:title>{}</dc:title>\
          <upnp:class>object.item.videoItem</upnp:class>\
-         <res protocolInfo=\"http-get:*:video/mp4:*\">{}</res>\
+         <res protocolInfo=\"http-get:*:{}:*\">{}</res>\
          {caption}\
          </item>\
          </DIDL-Lite>",
         escape(title),
+        mime_type(media_url),
         escape(media_url),
     );
 
@@ -201,6 +202,22 @@ pub async fn set_av_transport_uri(
 
     let _resp = soap_call(control_url, "SetAVTransportURI", &body_inner).await?;
     Ok(())
+}
+
+/// The type announced for the video at `url`: a TV told an MKV is an MP4 can
+/// refuse it, or play it without sound.
+fn mime_type(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let ext = path.rsplit('.').next().unwrap_or_default();
+    match ext.to_ascii_lowercase().as_str() {
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "ts" | "m2ts" | "mts" => "video/mp2t",
+        "mov" => "video/quicktime",
+        "wmv" => "video/x-ms-wmv",
+        _ => "video/mp4",
+    }
 }
 
 /// Starts or resumes playback on an `AVTransport:1` renderer.
@@ -284,7 +301,7 @@ pub async fn get_position_info(control_url: &str) -> anyhow::Result<PositionInfo
 /// retries `seek` once.
 ///
 /// # Errors
-/// Fails if setting the URI, starting playback, or the final seek fails.
+/// Fails if setting the URI or starting playback fails.
 pub async fn start_and_seek(
     control_url: &str,
     media_url: &str,
@@ -310,7 +327,11 @@ pub async fn start_and_seek(
         let seek_res = seek(control_url, start_secs).await;
         if seek_res.is_err() || !is_playing {
             sleep(Duration::from_millis(1500)).await;
-            seek(control_url, start_secs).await?;
+            // Some renderers can't seek at all; playing from the start beats
+            // not playing.
+            if let Err(e) = seek(control_url, start_secs).await {
+                tracing::warn!(error = %e, "the TV couldn't jump to the saved place");
+            }
         }
     }
 
@@ -689,6 +710,13 @@ fn parse_soap_fields(xml: &str, mut on_element: impl FnMut(&str, &str)) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_the_tv_what_it_gets() {
+        let url = "http://192.168.1.2:80/stream/1/0/Show.S01E01.MKV?token=a.b";
+        assert_eq!(mime_type(url), "video/x-matroska");
+        assert_eq!(mime_type("http://192.168.1.2/film"), "video/mp4");
+    }
 
     #[test]
     fn format_hms_handles_standard_and_edge_cases() {
