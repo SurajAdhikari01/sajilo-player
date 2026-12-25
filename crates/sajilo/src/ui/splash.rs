@@ -2,6 +2,7 @@
 //! S gives way to Home. Home loads and draws underneath the whole time, so
 //! nothing waits for this; a click or a key ends it at once.
 
+use crate::ui::i18n::tf;
 use eframe::egui::{
     self, Align2, Color32, FontId, Galley, Id, LayerId, Order, Pos2, Rect, Sense, pos2, vec2,
 };
@@ -138,7 +139,7 @@ fn credit(painter: &egui::Painter, screen: Rect, alpha: f32) {
     painter.text(
         at,
         Align2::CENTER_BOTTOM,
-        format!("Developed by {DEVELOPER}"),
+        tf(format!("Developed by {DEVELOPER}")),
         FontId::new(13.0, theme::medium()),
         theme::muted().gamma_multiply(alpha),
     );

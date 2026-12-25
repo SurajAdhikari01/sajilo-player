@@ -2,6 +2,7 @@
 //! and watch without stops, switch to a lighter version, or play on.
 
 use super::{Color32, FontId, Icon, PlayerAction, Rect, Ui, egui, icons, pos2, theme, vec2};
+use crate::ui::i18n::tf;
 use crate::ui::launch::wait_words;
 use torrent::controller::{PaceChoice, PaceView};
 
@@ -19,11 +20,11 @@ fn version_words(candidate: &torrent::streams::Candidate) -> String {
 fn headline(pace: &PaceView) -> String {
     let wait = pace.wait_secs.and_then(wait_words);
     match (pace.waiting, wait) {
-        (true, Some(wait)) => format!("Getting ahead: it plays by itself in {wait}"),
+        (true, Some(wait)) => tf(format!("Getting ahead: it plays by itself in {wait}")),
         (true, None) => "Getting ahead: it plays by itself soon".to_owned(),
-        (false, Some(wait)) => {
-            format!("This downloads slower than it plays. Wait {wait} to watch without stops?")
-        }
+        (false, Some(wait)) => tf(format!(
+            "This downloads slower than it plays. Wait {wait} to watch without stops?"
+        )),
         (false, None) => "This downloads slower than it plays.".to_owned(),
     }
 }

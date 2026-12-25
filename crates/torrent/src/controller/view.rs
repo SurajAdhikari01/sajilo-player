@@ -1,6 +1,6 @@
 //! The commands the window sends and the snapshot it reads, and building that snapshot.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::engine::Engine;
@@ -461,6 +461,8 @@ pub enum Command {
     DownloadSubtitle(SubtitleHit),
     /// Delete all unpinned cached downloads from disk while keeping watch progress.
     ClearWatchCache,
+    /// Sum up a year of watching (the newest when `None`).
+    ReviewYear(Option<i64>),
     /// Load or refresh the Live TV catalog.
     LoadIptv {
         /// Ignore the 24h disk cache and fetch fresh playlists.
@@ -559,6 +561,23 @@ pub enum Command {
     DeleteWhisperModel(crate::transcribe::WhisperModel),
     /// Make subtitles for the playing video from its speech.
     MakeSubtitles(crate::transcribe::Output),
+    /// Turn learning from subtitles on or off, and pausing after each line.
+    SetLearning(crate::library::Learning),
+    /// Look up a word the viewer clicked in the subtitles.
+    LookUpWord {
+        /// The word.
+        word: String,
+        /// The line it is in.
+        line: String,
+        /// The subtitles' language, as the track gives it.
+        language: String,
+    },
+    /// Hide the word looked up.
+    CloseLookup,
+    /// Keep the word looked up.
+    KeepWord,
+    /// Drop a kept word.
+    ForgetWord(String),
     /// Set the active MIT shader preset live (`E1`).
     SetShaderPreset(crate::player::ShaderPreset),
     /// Toggle Smooth Motion (`video-sync=display-resample` + optional interpolation) live (`E3`).
@@ -1388,6 +1407,8 @@ pub struct TitleView {
     pub anime_audio: Option<crate::anime::AnimeAudio>,
     /// Genres, by the names in [`crate::genres`].
     pub genres: Vec<&'static str>,
+    /// What the files here offer: `4K`, `HDR`, `Atmos`.
+    pub quality: Vec<&'static str>,
 }
 
 /// A folder of the viewer's own videos, for Settings.
@@ -1484,6 +1505,82 @@ pub struct StremioImportView {
     pub error: Option<String>,
 }
 
+/// A part of the [`Snapshot`] kept from one to the next while nothing in it
+/// changes, so a large library or channel list is neither copied nor compared.
+#[derive(Debug, Default)]
+pub struct Shared<T>(std::sync::Arc<T>);
+
+impl<T> Shared<T> {
+    /// Whether both are the very same copy: a quick way to see that nothing
+    /// changed since what was worked out from `other`.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.same(other) || *self.0 == *other.0
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(std::sync::Arc::new(value))
+    }
+}
+
+/// `new`, or `old` when nothing changed.
+fn kept<T: PartialEq>(old: &Shared<T>, new: T) -> Shared<T> {
+    if **old == new {
+        old.clone()
+    } else {
+        new.into()
+    }
+}
+
+/// What the parts of a [`Snapshot`] that are slow to build were built from.
+#[derive(Debug, Default)]
+pub(super) struct Built {
+    /// The library was saved, so `dirty` no longer says that it changed.
+    pub(super) library_saved: bool,
+    library_at: Option<Instant>,
+    tv: Option<TvFrom>,
+}
+
+/// Everything [`TvView`] depends on besides the library.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TvFrom {
+    pub(super) fetched_at: u64,
+    pub(super) channels: usize,
+    pub(super) loading: bool,
+    pub(super) probing: bool,
+    pub(super) errors: usize,
+    pub(super) offline: usize,
+    pub(super) live: usize,
+    /// Marks run out by themselves.
+    pub(super) minute: u64,
+}
+
+/// How often the library's part is built again though nothing said it changed:
+/// for places in videos, sizes on disk and the clock.
+const LIBRARY_AGAIN: std::time::Duration = std::time::Duration::from_secs(4);
+const LIBRARY_AGAIN_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Everything the window draws.
 #[expect(
     clippy::struct_excessive_bools,
@@ -1492,9 +1589,9 @@ pub struct StremioImportView {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// Titles in the library.
-    pub titles: Vec<TitleView>,
+    pub titles: Shared<Vec<TitleView>>,
     /// Episodes of followed series airing soon or lately, by day.
-    pub upcoming: Vec<UpcomingView>,
+    pub upcoming: Shared<Vec<UpcomingView>>,
     /// Shows in the library.
     pub shows: Vec<ShowView>,
     /// Links still being resolved into torrents.
@@ -1530,7 +1627,11 @@ pub struct Snapshot {
     /// Subtitle search results.
     pub subtitle_search: SubtitleSearchView,
     /// Live TV catalog and liveness state.
-    pub tv: std::sync::Arc<TvView>,
+    pub tv: Shared<TvView>,
+    /// The year in review last asked for.
+    pub review: Shared<crate::review::Review>,
+    /// What is on the Live TV channels.
+    pub guide: Shared<crate::iptv::epg::Guide>,
     /// Currently playing Live TV channel, if any.
     pub now_playing_live: Option<TvChannelView>,
     /// LAN casting state (DLNA devices, active TV remote, and web player URL).
@@ -1595,6 +1696,10 @@ pub struct Snapshot {
     pub anime: AnimeView,
     /// Speech-to-text models and progress (`E5`).
     pub whisper: WhisperView,
+    /// The word looked up in the subtitles.
+    pub lookup: Option<crate::words::Lookup>,
+    /// Words kept, oldest first.
+    pub words: Shared<Vec<crate::words::SavedWord>>,
     /// Status message from the last backup / cloud sync / LAN sync operation.
     pub sync_status: Option<String>,
     /// Goes up when settings change other than on the Settings page, whose
@@ -1756,6 +1861,26 @@ pub struct Notice {
     pub undo_block: Option<(String, String)>,
 }
 
+struct LargeParts {
+    titles: Shared<Vec<TitleView>>,
+    upcoming: Shared<Vec<UpcomingView>>,
+    tv: Shared<TvView>,
+    words: Shared<Vec<crate::words::SavedWord>>,
+}
+
+impl Snapshot {
+    /// Nothing plays, here or on another device, and nothing is starting to.
+    #[must_use]
+    pub const fn quiet(&self) -> bool {
+        self.now_playing.is_none()
+            && self.now_playing_direct.is_none()
+            && self.now_playing_live.is_none()
+            && self.loading_state.is_none()
+            && self.cast.active_device.is_none()
+            && self.cast.phone_playing_at.is_none()
+    }
+}
+
 impl Controller {
     /// The viewer's folders with what was found in each.
     fn folder_views(&self) -> Vec<FolderView> {
@@ -1836,10 +1961,8 @@ impl Controller {
         std::sync::Arc<Settings>,
         std::sync::Arc<DiscoverView>,
         std::sync::Arc<AddonsView>,
-        std::sync::Arc<TvView>,
     ) {
         let addons = self.addons_view();
-        let tv = self.tv_view();
         let prev = self.snapshot.borrow();
         let settings_arc = if *prev.settings == self.library.settings {
             std::sync::Arc::clone(&prev.settings)
@@ -1856,12 +1979,88 @@ impl Controller {
         } else {
             std::sync::Arc::new(addons)
         };
-        let tv_arc = if *prev.tv == tv {
-            std::sync::Arc::clone(&prev.tv)
-        } else {
-            std::sync::Arc::new(tv)
+        (settings_arc, discover_arc, addons_arc)
+    }
+
+    /// The parts that grow with the library and the channel list, built again
+    /// only when something they show may have changed.
+    fn large_parts(&mut self) -> LargeParts {
+        let (titles, upcoming, tv, words) = {
+            let prev = self.snapshot.borrow();
+            (
+                prev.titles.clone(),
+                prev.upcoming.clone(),
+                prev.tv.clone(),
+                prev.words.clone(),
+            )
         };
-        (settings_arc, discover_arc, addons_arc, tv_arc)
+        let again = if self.busy() {
+            LIBRARY_AGAIN
+        } else {
+            LIBRARY_AGAIN_IDLE
+        };
+        let changed = self.dirty || std::mem::take(&mut self.built.library_saved);
+        let (titles, upcoming) =
+            if changed || self.built.library_at.is_none_or(|at| at.elapsed() >= again) {
+                self.built.library_at = Some(Instant::now());
+                (
+                    kept(
+                        &titles,
+                        visible_titles(self.title_views(), self.library.is_kids_profile()),
+                    ),
+                    kept(&upcoming, self.upcoming()),
+                )
+            } else {
+                (titles, upcoming)
+            };
+        let from = Some(self.tv_from());
+        let tv = if changed || self.built.tv != from {
+            self.built.tv = from;
+            kept(&tv, self.tv_view())
+        } else {
+            tv
+        };
+        let words = if *words == self.library.words {
+            words
+        } else {
+            self.library.words.clone().into()
+        };
+        LargeParts {
+            titles,
+            upcoming,
+            tv,
+            words,
+        }
+    }
+
+    /// Something plays or downloads, so numbers move by themselves.
+    pub(super) fn busy(&self) -> bool {
+        self.playing.is_some()
+            || self.playing_direct.is_some()
+            || self.cast_active.is_some()
+            || !self.loading.is_empty()
+            || self.loaded.values().any(|l| !Engine::finished(&l.handle))
+    }
+
+    fn lab_view(&self) -> LabView {
+        LabView {
+            summary: lab::summarize(&self.lab_records),
+            recent: self.lab_records.iter().rev().take(50).cloned().collect(),
+            current_strategy: self.strategy(),
+            log_path: self.lab_path.display().to_string(),
+        }
+    }
+
+    /// Hands the window `next`, unless nothing changed: then there is nothing
+    /// to redraw.
+    fn show_snapshot(&self, next: Snapshot) {
+        self.snapshot.send_if_modified(|shown| {
+            let changed = **shown != next;
+            if changed {
+                *shown = std::sync::Arc::new(next);
+            }
+            changed
+        });
     }
 
     pub(super) fn publish(&mut self) {
@@ -1873,20 +2072,14 @@ impl Controller {
             .map(|show| self.show_view(show))
             .collect();
         let adding = self.adding.iter().map(|s| shorten(s)).collect();
-        let lab = LabView {
-            summary: lab::summarize(&self.lab_records),
-            recent: self.lab_records.iter().rev().take(50).cloned().collect(),
-            current_strategy: self.strategy(),
-            log_path: self.lab_path.display().to_string(),
-        };
-        let titles = visible_titles(self.title_views(), self.library.is_kids_profile());
+        let large = self.large_parts();
         let playing_title = self.playing_title_id();
         let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
-        let (settings_arc, discover_arc, addons_arc, tv_arc) = self.shared_snapshot_arcs();
+        let (settings_arc, discover_arc, addons_arc) = self.shared_snapshot_arcs();
         let (active_profile, household_profiles) = self.profile_views();
-        self.snapshot.send_replace(std::sync::Arc::new(Snapshot {
-            titles,
-            upcoming: self.upcoming(),
+        let next = Snapshot {
+            titles: large.titles,
+            upcoming: large.upcoming,
             shows,
             adding,
             settings: settings_arc,
@@ -1915,9 +2108,11 @@ impl Controller {
             debrid_status: self.debrid_status.clone(),
             folders: self.folder_views(),
             scanning: self.scanning,
-            lab,
+            lab: self.lab_view(),
+            review: self.review.clone(),
             subtitle_search: self.subtitle_search.clone(),
-            tv: tv_arc,
+            tv: large.tv,
+            guide: self.iptv_guide.clone(),
             now_playing_live: self.now_playing_live_view(),
             cast: CastView {
                 covers_player: self.cast_covers_player(),
@@ -1955,6 +2150,8 @@ impl Controller {
             trackers: self.trackers_view(),
             anime: self.anime_view(),
             whisper: self.whisper_view(),
+            lookup: self.lookup.clone(),
+            words: large.words,
             sync_status: self.sync_status.clone(),
             settings_rev: self.settings_rev,
             lan_sync: self.lan_sync.clone(),
@@ -1964,7 +2161,8 @@ impl Controller {
             subsync_busy: self.subsync_busy,
             subsync_status: self.subsync_status.clone(),
             pace: self.pace_view(),
-        }));
+        };
+        self.show_snapshot(next);
     }
 
     #[expect(
@@ -2147,11 +2345,24 @@ pub fn library_title_views(
     library: &crate::library::Library,
     bytes_on_disk: impl Fn(&str) -> u64,
 ) -> Vec<TitleView> {
+    // By title once, not a search through all of them for each title.
+    let mut downloads_of: HashMap<&str, Vec<&Download>> = HashMap::new();
+    for download in &library.downloads {
+        downloads_of
+            .entry(&download.title_id)
+            .or_default()
+            .push(download);
+    }
+    let mut files_of: HashMap<&str, Vec<&crate::library::LocalFile>> = HashMap::new();
+    for file in &library.files {
+        files_of.entry(&file.title_id).or_default().push(file);
+    }
     library
         .titles
         .iter()
         .map(|title| {
-            let downloads: Vec<&Download> = library.downloads_of(&title.id).collect();
+            let downloads = downloads_of.remove(title.id.as_str()).unwrap_or_default();
+            let files = files_of.remove(title.id.as_str()).unwrap_or_default();
             let order = titles::watch_order(title, downloads.iter().copied());
             let meta = title.metadata.clone().unwrap_or_default();
             let up_next = titles::up_next(title, &order).map(|next| {
@@ -2203,33 +2414,27 @@ pub fn library_title_views(
                     .map(|d| d.id.clone()),
                 downloads: downloads.len(),
                 bytes_on_disk: downloads.iter().map(|d| bytes_on_disk(&d.id)).sum::<u64>()
-                    + library
-                        .files
-                        .iter()
-                        .filter(|f| f.title_id == title.id)
-                        .map(|f| f.size)
-                        .sum::<u64>(),
+                    + files.iter().map(|f| f.size).sum::<u64>(),
                 up_next,
                 watched: titles::watched_count(title, &order),
                 total: order.len(),
                 hidden_from_continue: title.hidden_from_continue(),
                 kids_ok: crate::metadata::kids_allowed(meta.certification.as_deref(), &meta.genres),
                 genres: crate::genres::from_names(&meta.genres),
-                file_keys: library
-                    .files
-                    .iter()
-                    .filter(|f| f.title_id == title.id)
-                    .map(|f| f.key.clone())
-                    .collect(),
+                quality: crate::streams::quality_badges(
+                    downloads
+                        .iter()
+                        .map(|d| std::borrow::Cow::from(d.name.as_str()))
+                        .chain(files.iter().map(|f| f.path.to_string_lossy())),
+                ),
+                file_keys: files.iter().map(|f| f.key.clone()).collect(),
                 needs_match: title.needs_match,
-                has_local_file: library.files.iter().any(|f| {
-                    f.title_id == title.id
-                        && matches!(f.location(), crate::library::Location::Path(_))
-                }),
-                has_server: library.files.iter().any(|f| {
-                    f.title_id == title.id
-                        && matches!(f.location(), crate::library::Location::Url(_))
-                }),
+                has_local_file: files
+                    .iter()
+                    .any(|f| matches!(f.location(), crate::library::Location::Path(_))),
+                has_server: files
+                    .iter()
+                    .any(|f| matches!(f.location(), crate::library::Location::Url(_))),
                 is_anime: crate::anime::is_anime(
                     &title.id,
                     meta.original_language.as_deref(),

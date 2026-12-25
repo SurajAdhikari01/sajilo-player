@@ -2,6 +2,7 @@
 //! picture with progress and marks, then the number and name, details, and two
 //! lines of synopsis. Shared by the title page and the library page.
 
+use crate::ui::i18n::tf;
 use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::icons::{self, Icon};
@@ -326,7 +327,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
 fn tile_name(tile: &Tile<'_>) -> String {
     let mut parts = Vec::new();
     if let Some(n) = tile.number {
-        parts.push(format!("Episode {n}"));
+        parts.push(tf(format!("Episode {n}")));
     }
     parts.push(tile.name.clone());
     parts.extend(tile.details.iter().cloned());
@@ -638,9 +639,9 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
 pub fn runtime(minutes: u32) -> Option<String> {
     (minutes > 0).then(|| {
         if minutes >= 60 {
-            format!("{} h {} min", minutes / 60, minutes % 60)
+            tf(format!("{} h {} min", minutes / 60, minutes % 60))
         } else {
-            format!("{minutes} min")
+            tf(format!("{minutes} min"))
         }
     })
 }

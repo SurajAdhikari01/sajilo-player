@@ -858,16 +858,20 @@ impl Controller {
         }
     }
 
-    /// Saves a place for a profile that isn't the one using the app.
-    fn record_for(&mut self, profile: &str, source: &Source, secs: f64, duration_secs: f64) {
-        let video = match source {
+    /// The title and video `source` is.
+    fn video_of(&self, source: &Source) -> Option<(String, String)> {
+        match source {
             Source::Direct { title, key, .. } => Some((title.clone(), key.clone())),
             Source::Download(show, file) => self
                 .library
                 .download(show)
                 .map(|d| (d.title_id.clone(), d.video_key(*file))),
-        };
-        if let Some((title, key)) = video
+        }
+    }
+
+    /// Saves a place for a profile that isn't the one using the app.
+    fn record_for(&mut self, profile: &str, source: &Source, secs: f64, duration_secs: f64) {
+        if let Some((title, key)) = self.video_of(source)
             && self.library.record_progress_as(
                 profile,
                 &title,
@@ -877,6 +881,7 @@ impl Controller {
                 now_secs(),
             )
         {
+            self.watching(profile, &title, &key, secs);
             self.journal.moved(crate::library::journal::Video {
                 profile: profile.to_owned(),
                 title,
@@ -889,6 +894,9 @@ impl Controller {
         if let Some(profile) = self.cast_by_someone_else() {
             let end = self.cast.duration_secs;
             self.record_for(&profile, source, end, end);
+            if let Some((title, key)) = self.video_of(source) {
+                self.sitting_over(&profile, &title, &key, true);
+            }
             return;
         }
         let progress = match source {
@@ -904,12 +912,9 @@ impl Controller {
             progress.last_watched_at = now_secs();
             self.dirty = true;
         }
-        if let Source::Direct { title, key, .. } = source {
-            self.anime_record_finished(title, key);
-        } else if let Source::Download(show, file) = source
-            && let Some(title) = self.library.title_of(show).map(|t| t.id.clone())
-            && let Some(key) = self.library.download(show).map(|d| d.video_key(*file))
-        {
+        if let Some((title, key)) = self.video_of(source) {
+            let profile = self.library.active_profile.clone();
+            self.sitting_over(&profile, &title, &key, true);
             self.anime_record_finished(&title, &key);
         }
     }
@@ -1306,8 +1311,10 @@ impl Controller {
             }
             progress.record_position(secs, now);
             match source {
-                Source::Download(show, file) => self.note_download_place(show, *file),
-                Source::Direct { title, key, .. } => self.note_place(title.clone(), key.clone()),
+                Source::Download(show, file) => self.note_download_place(show, *file, secs),
+                Source::Direct { title, key, .. } => {
+                    self.note_place(title.clone(), key.clone(), secs);
+                }
             }
         }
     }

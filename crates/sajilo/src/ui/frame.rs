@@ -9,8 +9,31 @@ use super::{
     player_view, posters, search, settings, stats, theme, title_page, together, tv, vec2,
     watch_view, welcome,
 };
+use torrent::library::TitleKind;
 
 impl SajiloApp {
+    /// Something in the window is waiting for time to pass.
+    fn waiting(&self) -> bool {
+        let within = |at: Option<Instant>, secs: u64| {
+            at.is_some_and(|at| at.elapsed() < Duration::from_secs(secs))
+        };
+        within(self.awaiting_play, 121)
+            || self.launching.is_some()
+            || self.resume_pending.is_some()
+            || self.quick_play.is_some()
+            || within(self.toast.as_ref().map(|t| t.1), 9)
+            || within(self.notice_seen.map(|n| n.1), 21)
+            || self.popped.is_some()
+            || self.pop_out_pending.is_some()
+            || self.link_watch.is_some()
+            || self.handoff_offer.is_some()
+            || self.closing.is_some()
+            || self.splash.is_some()
+            || self.title_search.waiting()
+            || self.volume.pending.is_some()
+            || self.sleep != super::sleep::SleepTimer::default()
+    }
+
     pub(super) fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // On macOS, closing an NSWindow while in native full screen can glitch the
@@ -33,10 +56,15 @@ impl SajiloApp {
                 ctx.request_repaint();
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(500));
         // Shared, not copied: the controller already left out what this profile
         // may not see.
         let snap = std::sync::Arc::clone(&self.snapshot.borrow());
+        // Whatever changes asks for a frame itself; the slow one is for clocks.
+        ctx.request_repaint_after(if snap.quiet() && !self.waiting() {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(500)
+        });
         self.quit_while_casting(&ctx, &snap);
         // The window comes back as it was left, but never in full screen: that is
         // tied to a video, and the app starts on Home.
@@ -111,8 +139,9 @@ impl SajiloApp {
         }
 
         // Appearance from Settings: density, and UI scale through egui's zoom.
+        let width = ctx.content_rect().width() * ctx.zoom_factor();
         let look = (
-            snap.settings.ui_scale.clamp(0.75, 1.75),
+            super::big_screen::zoom(snap.settings.ui_scale, snap.settings.big_screen, width),
             snap.settings.compact,
             snap.settings.light_theme,
             snap.settings.reduce_motion,
@@ -128,6 +157,10 @@ impl SajiloApp {
             theme::apply(&ctx, look.1, look.2);
             theme::set_reduce_motion(&ctx, look.3);
             ctx.set_zoom_factor(look.0);
+        }
+        if loaded {
+            super::i18n::choose(&snap.settings.language);
+            self.apply_big_screen(&ctx, snap.settings.big_screen);
         }
         self.add_dropped_files(&ctx);
         if let Screen::Title(id) = &self.screen
@@ -259,6 +292,11 @@ impl SajiloApp {
             .as_ref()
             .map(|rx| rx.borrow().clone())
             .unwrap_or_default();
+        let ambient = self
+            .video
+            .as_mut()
+            .filter(|_| texture.is_some() && snap.settings.ambient_light)
+            .and_then(|video| video.ambient(frame, player_state.aspect));
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
             player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
             let keys = if snap.cast.covers_player {
@@ -348,6 +386,9 @@ impl SajiloApp {
         let mut mini_dock: Option<Rect> = None;
         let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some(), &player_state);
         access::paint_focus_ring(&ctx);
+        if !matches!(mode, Some(VideoMode::Full | VideoMode::Page)) {
+            access::start_somewhere(&ctx);
+        }
         actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some(), &player_state));
         if mode == Some(VideoMode::Full) && !moving {
             CentralPanel::no_frame()
@@ -411,6 +452,7 @@ impl SajiloApp {
                 .frame(Frame::new().fill(theme::bg()))
                 .show(ui, |ui| {
                     ui.set_clip_rect(ui.max_rect());
+                    access::content_area(&ctx, ui.max_rect());
                     let startup_fade = ctx.animate_bool_with_time(
                         egui::Id::NULL.with("app-startup-fade"),
                         true,
@@ -497,6 +539,7 @@ impl SajiloApp {
                                 mpv,
                                 state: &player_state,
                                 texture,
+                                ambient,
                                 render_px: &mut *render_px,
                                 thumbnails,
                                 pieces: &playing_pieces,
@@ -533,6 +576,7 @@ impl SajiloApp {
                                 subsync_status: snap.subsync_status.as_deref(),
                                 whisper: &snap.whisper,
                                 heading: &heading,
+                                learn: player_view::Learn::of(&snap),
                             });
                             watch_view::show(
                                 ui,
@@ -555,6 +599,7 @@ impl SajiloApp {
                             mpv,
                             state: &player_state,
                             texture,
+                            ambient,
                             render_px: &mut *render_px,
                             thumbnails,
                             pieces: &playing_pieces,
@@ -591,6 +636,7 @@ impl SajiloApp {
                             subsync_status: snap.subsync_status.as_deref(),
                             whisper: &snap.whisper,
                             heading: &heading,
+                            learn: player_view::Learn::of(&snap),
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -600,122 +646,128 @@ impl SajiloApp {
                     ScrollArea::vertical()
                         .id_salt(self.screen.scroll_key())
                         .auto_shrink([false, false])
-                        .show(ui, |ui| match &self.screen {
-                            Screen::Home => home::show(ui, &snap, &mut actions),
-                            Screen::Series => home::show_kind(
-                                ui,
-                                &snap,
-                                torrent::library::TitleKind::Series,
-                                &mut actions,
-                            ),
-                            Screen::Movies => home::show_kind(
-                                ui,
-                                &snap,
-                                torrent::library::TitleKind::Movie,
-                                &mut actions,
-                            ),
-                            Screen::Downloads => downloads::show(ui, &snap, &mut actions),
-                            Screen::Watchlist => {
-                                library::show_shelf(
+                        .show(ui, |ui| {
+                            match &self.screen {
+                                Screen::Home => home::show(ui, &snap, &mut actions),
+                                Screen::Series => home::show_kind(
                                     ui,
                                     &snap,
-                                    library::Shelf::Watchlist,
+                                    torrent::library::TitleKind::Series,
                                     &mut actions,
-                                );
-                            }
-                            Screen::Favorites => {
-                                library::show_shelf(
+                                ),
+                                Screen::Movies => home::show_kind(
                                     ui,
                                     &snap,
-                                    library::Shelf::Favorites,
+                                    torrent::library::TitleKind::Movie,
                                     &mut actions,
-                                );
-                            }
-                            Screen::Following => {
-                                following::show(ui, &snap, &mut actions);
-                            }
-                            Screen::Calendar => {
-                                calendar::show(ui, &snap, &mut actions);
-                            }
-                            Screen::Search => {
-                                search::show(ui, &snap, title_search, &mut actions);
-                            }
-                            Screen::Detail(id) => {
-                                detail::show(ui, &snap, id, detail_focus, &mut actions);
-                            }
-                            Screen::Library => library::show(ui, &snap, &mut actions),
-                            Screen::Together => together::show(ui, &snap, &mut actions),
-                            Screen::Genre(name) => genre::show(ui, &snap, name, &mut actions),
-                            Screen::Tv => {}
-                            Screen::Settings => {
-                                if let Some(draft) = settings_draft.as_mut() {
-                                    let before = draft.clone();
-                                    settings::show(ui, draft, &snap, updater, &mut actions);
-                                    if *draft != before {
-                                        actions.push(Action::UpdateSettings(draft.clone()));
-                                    }
-                                }
-                            }
-                            Screen::Title(id) => {
-                                if let Some(show) = snap.shows.iter().find(|s| &s.id == id) {
-                                    let mut video =
-                                        mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
-                                            mpv,
-                                            state: &player_state,
-                                            texture,
-                                            render_px: &mut *render_px,
-                                            thumbnails,
-                                            pieces: &playing_pieces,
-                                            has_next,
-                                            episodes: &drawer,
-                                            slot: &slot,
-                                            floating,
-                                            moving,
-                                            marks,
-                                            subtitles: (
-                                                snap.subtitle_style,
-                                                snap.subtitle_style_own,
-                                            ),
-                                            live: snap
-                                                .now_playing_live
-                                                .as_ref()
-                                                .map(|ch| (ch, snap.tv.channels.as_slice())),
-                                            cast: &snap.cast,
-                                            phone_link: phone_link(&snap),
-                                            loading_state: snap.loading_state.as_ref(),
-                                            stats_for_nerds,
-                                            wheel_volume: snap.settings.wheel_volume,
-                                            picture: (snap.look, snap.look_own),
-                                            episode_panel: false,
-                                            sleep: self.sleep,
-                                            intro_marker: snap.intro_marker,
-                                            intro_source: snap.intro_source,
-                                            skip: torrent::library::choices::IntroSkip::of(
-                                                &snap.settings,
-                                            ),
-                                            next_countdown: if snap.settings.autoplay_next {
-                                                snap.settings.next_countdown
-                                            } else {
-                                                0
-                                            },
-                                            transfer: playing_transfer,
-                                            subsync_busy: snap.subsync_busy,
-                                            pace: snap.pace.as_ref(),
-                                            subsync_status: snap.subsync_status.as_deref(),
-                                            whisper: &snap.whisper,
-                                            heading: &heading,
-                                        });
-                                    title_page::show(
+                                ),
+                                Screen::Downloads => downloads::show(ui, &snap, &mut actions),
+                                Screen::Watchlist => {
+                                    library::show_shelf(
                                         ui,
                                         &snap,
-                                        show,
-                                        season,
-                                        video.as_mut(),
-                                        thumbnails,
+                                        library::Shelf::Watchlist,
                                         &mut actions,
                                     );
                                 }
+                                Screen::Favorites => {
+                                    library::show_shelf(
+                                        ui,
+                                        &snap,
+                                        library::Shelf::Favorites,
+                                        &mut actions,
+                                    );
+                                }
+                                Screen::Following => {
+                                    following::show(ui, &snap, &mut actions);
+                                }
+                                Screen::Calendar => {
+                                    calendar::show(ui, &snap, &mut actions);
+                                }
+                                Screen::Search => {
+                                    search::show(ui, &snap, title_search, &mut actions);
+                                }
+                                Screen::Detail(id) => {
+                                    detail::show(ui, &snap, id, detail_focus, &mut actions);
+                                }
+                                Screen::Library => library::show(ui, &snap, &mut actions),
+                                Screen::Together => together::show(ui, &snap, &mut actions),
+                                Screen::Review => super::review::show(ui, &snap, &mut actions),
+                                Screen::Genre(name) => genre::show(ui, &snap, name, &mut actions),
+                                Screen::Tv => {}
+                                Screen::Settings => {
+                                    if let Some(draft) = settings_draft.as_mut() {
+                                        let before = draft.clone();
+                                        settings::show(ui, draft, &snap, updater, &mut actions);
+                                        if *draft != before {
+                                            actions.push(Action::UpdateSettings(draft.clone()));
+                                        }
+                                    }
+                                }
+                                Screen::Title(id) => {
+                                    if let Some(show) = snap.shows.iter().find(|s| &s.id == id) {
+                                        let mut video =
+                                            mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
+                                                mpv,
+                                                state: &player_state,
+                                                texture,
+                                                ambient,
+                                                render_px: &mut *render_px,
+                                                thumbnails,
+                                                pieces: &playing_pieces,
+                                                has_next,
+                                                episodes: &drawer,
+                                                slot: &slot,
+                                                floating,
+                                                moving,
+                                                marks,
+                                                subtitles: (
+                                                    snap.subtitle_style,
+                                                    snap.subtitle_style_own,
+                                                ),
+                                                live: snap
+                                                    .now_playing_live
+                                                    .as_ref()
+                                                    .map(|ch| (ch, snap.tv.channels.as_slice())),
+                                                cast: &snap.cast,
+                                                phone_link: phone_link(&snap),
+                                                loading_state: snap.loading_state.as_ref(),
+                                                stats_for_nerds,
+                                                wheel_volume: snap.settings.wheel_volume,
+                                                picture: (snap.look, snap.look_own),
+                                                episode_panel: false,
+                                                sleep: self.sleep,
+                                                intro_marker: snap.intro_marker,
+                                                intro_source: snap.intro_source,
+                                                skip: torrent::library::choices::IntroSkip::of(
+                                                    &snap.settings,
+                                                ),
+                                                next_countdown: if snap.settings.autoplay_next {
+                                                    snap.settings.next_countdown
+                                                } else {
+                                                    0
+                                                },
+                                                transfer: playing_transfer,
+                                                subsync_busy: snap.subsync_busy,
+                                                pace: snap.pace.as_ref(),
+                                                subsync_status: snap.subsync_status.as_deref(),
+                                                whisper: &snap.whisper,
+                                                heading: &heading,
+                                                learn: player_view::Learn::of(&snap),
+                                            });
+                                        title_page::show(
+                                            ui,
+                                            &snap,
+                                            show,
+                                            season,
+                                            video.as_mut(),
+                                            thumbnails,
+                                            &mut actions,
+                                        );
+                                    }
+                                }
                             }
+                            access::keep_in_sight(ui);
                         });
                 });
         }
@@ -745,6 +797,7 @@ impl SajiloApp {
                 mpv,
                 state: &player_state,
                 texture,
+                ambient,
                 render_px: &mut self.render_px,
                 thumbnails: &self.thumbnails,
                 pieces: &playing_pieces,
@@ -781,6 +834,7 @@ impl SajiloApp {
                 subsync_status: snap.subsync_status.as_deref(),
                 whisper: &snap.whisper,
                 heading: &heading,
+                learn: player_view::Learn::of(&snap),
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,
@@ -1166,13 +1220,30 @@ pub(super) fn next_episode(snap: &Snapshot) -> Option<(String, usize)> {
         .map(|e| (show_id.clone(), e.file_id))
 }
 
-/// Starting query for what is playing: the show's title, its season and episode, and
-/// the preferred two-letter subtitle languages.
+/// Starting query for what is playing: its title, the season and episode of a
+/// series, and the preferred two-letter subtitle languages.
 pub(super) fn subtitle_query_for(snap: &Snapshot) -> SubtitleQuery {
     let playing = snap.now_playing.as_ref().and_then(|(show_id, file_id)| {
         let show = snap.shows.iter().find(|s| &s.id == show_id)?;
         Some((show, show.episodes.iter().find(|e| e.file_id == *file_id)?))
     });
+    let title = playing_title_id(snap).and_then(|id| snap.titles.iter().find(|t| t.id == id));
+    let kind = title.map(|t| t.kind).or_else(|| {
+        playing.map(|(show, _)| {
+            if show.is_series {
+                TitleKind::Series
+            } else {
+                TitleKind::Movie
+            }
+        })
+    });
+    let episode = playing
+        .and_then(|(_, episode)| episode.season.zip(episode.episode))
+        .or_else(|| {
+            let (_, key) = snap.now_playing_direct.as_ref()?;
+            torrent::library::parse_episode_key(key)
+        })
+        .filter(|_| kind != Some(TitleKind::Movie));
     let languages: Vec<&str> = snap
         .settings
         .subtitle_languages
@@ -1181,17 +1252,20 @@ pub(super) fn subtitle_query_for(snap: &Snapshot) -> SubtitleQuery {
         .filter(|l| l.len() == 2)
         .collect();
     SubtitleQuery {
-        text: playing
-            .map(|(show, _)| show.title.clone())
+        text: title
+            .map(|t| t.name.clone())
+            .or_else(|| playing.map(|(show, _)| show.title.clone()))
             .unwrap_or_default(),
         languages: if languages.is_empty() {
             "en".to_owned()
         } else {
             languages.join(",")
         },
-        season: playing.and_then(|(show, ep)| ep.season.filter(|_| show.is_series)),
-        episode: playing.and_then(|(show, ep)| ep.episode.filter(|_| show.is_series)),
+        season: episode.map(|(season, _)| season),
+        episode: episode.map(|(_, episode)| episode),
+        // Added by the controller, which knows it.
         imdb_id: None,
+        kind,
     }
 }
 

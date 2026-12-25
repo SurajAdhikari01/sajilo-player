@@ -122,7 +122,8 @@ or Linux laptop, close the lid; the TV keeps playing.
 ### Live TV
 Add an M3U playlist, or the public [iptv-org](https://github.com/iptv-org/iptv)
 directory of free-to-air channels. Filter by country or category, keep
-favorites, and hide channels that are offline.
+favorites, hide channels that are offline, and see what is on now and next in
+the guide.
 
 ![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
 
@@ -194,6 +195,11 @@ showing an endless spinner.
   on top, choice of screen for full screen.
 - Picture presets (sharpening, Anime4K for anime), HDR tone-mapping and smooth
   motion.
+- **Clips**: the last 10, 30 or 60 seconds as a video, or 6 as a GIF, with subtitles.
+- **Learn a language**: click a word in the subtitles for its meaning, keep it,
+  pause after each line, and export the words to Anki.
+- Ambient light around the video; trailers and extras; open in IINA, VLC,
+  PotPlayer or mpv.
 - Subtitle auto-sync to speech, SubDL, and optional on-device Whisper
   subtitles with translation through your own key.
 
@@ -227,7 +233,10 @@ showing an endless spinner.
   watch something else here, and keeps playing with the laptop's lid shut
   (macOS and Linux).
 - **Live TV** from M3U playlists or the public iptv-org directory of
-  free-to-air channels, with dead-stream detection.
+  free-to-air channels, with dead-stream detection and a **TV guide** (from the
+  playlist or an XMLTV address).
+- **Big-screen mode**: larger, full screen, and moved with the arrow keys or a
+  game controller.
 
 **Household**
 - Local profiles with separate history and lists, Kids profiles filtered by age
@@ -239,9 +248,12 @@ showing an endless spinner.
 - Storage meter, "keep X GB free", download schedule, seeding limits and a
   VPN guard.
 - Spoiler shield and a "Previously on" recap.
+- **Your year in review**, made on your computer from your own history.
+- Show on Discord what you're watching, if you turn it on.
 
-**Accessibility**: screen-reader names for every icon control and a visible
-focus ring for keyboard navigation.
+**Accessibility and language**: screen-reader names for every icon control,
+arrow keys and a visible focus ring on every page, and the interface in English
+or Nepali.
 
 ## Roadmap
 
@@ -255,7 +267,7 @@ Requires Rust (see `rust-toolchain.toml`) and mpv development files.
 # macOS
 brew install mpv
 # Debian/Ubuntu
-sudo apt install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
+sudo apt install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev libudev-dev pkg-config
 
 cargo run --release -p sajilo
 ```
@@ -266,7 +278,11 @@ Windows: download a libmpv dev build (see `MPV_WINDOWS_DEV` in
 
 Optional: set `SAJILO_TMDB_KEY` at build time for posters and metadata out of
 the box; without it Sajilo falls back to TVmaze and Wikipedia, or you can enter a
-TMDB key in Settings.
+TMDB key in Settings. `SAJILO_DISCORD_CLIENT_ID`, `SAJILO_TRAKT_CLIENT_ID`,
+`SAJILO_TRAKT_CLIENT_SECRET`, `SAJILO_SIMKL_CLIENT_ID`, `SAJILO_ANILIST_CLIENT_ID`
+and `SAJILO_MAL_CLIENT_ID` do the same for those services: each is the id of an
+app you register with them. Without its id, Discord is off, and the others ask
+for one in Settings.
 
 ## Architecture
 

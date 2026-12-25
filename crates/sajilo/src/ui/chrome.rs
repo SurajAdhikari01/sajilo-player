@@ -1,6 +1,7 @@
 //! The sidebar, top bar and status bar around every page.
 
 use super::*;
+use crate::ui::i18n::{t, tf};
 
 impl SajiloApp {
     pub(super) fn sidebar(
@@ -30,7 +31,7 @@ impl SajiloApp {
                 ui.add_space(6.0);
                 let word = ui.add(
                     egui::Label::new(
-                        RichText::new("Sajilo")
+                        RichText::new(t("Sajilo"))
                             .size(20.0)
                             .strong()
                             .color(theme::text()),
@@ -82,7 +83,9 @@ impl SajiloApp {
                                 .id(search_id)
                                 .frame(Frame::NONE)
                                 .align(Align2::LEFT_CENTER)
-                                .hint_text(RichText::new("Search").size(13.0).color(theme::muted()))
+                                .hint_text(
+                                    RichText::new(t("Search")).size(13.0).color(theme::muted()),
+                                )
                                 .font(egui::FontId::proportional(13.0))
                                 .desired_width((ui.available_width() - 26.0).max(60.0)),
                         );
@@ -109,7 +112,7 @@ impl SajiloApp {
                                     )
                                     .frame(false),
                                 )
-                                .on_hover_text("Clear search (Esc)")
+                                .on_hover_text(t("Clear search (Esc)"))
                                 .pipe_name("Clear search (Esc)")
                                 .clicked()
                             {
@@ -163,7 +166,7 @@ impl SajiloApp {
             ui.add_space(10.0);
 
             ui.label(
-                RichText::new("COLLECTIONS")
+                RichText::new(t("COLLECTIONS"))
                     .size(11.0)
                     .strong()
                     .color(theme::muted()),
@@ -184,6 +187,7 @@ impl SajiloApp {
                     snap.home.connected(),
                     Screen::Together,
                 ),
+                (Icon::ChartColumn, "Year in review", 0, Screen::Review),
             ] {
                 let active = self.screen == screen;
                 if sidebar_nav_item(ui, icon, label, Some(count), active).clicked() {
@@ -251,6 +255,13 @@ impl SajiloApp {
         }
     }
 
+    /// Turns big-screen mode on or off; the size follows on the next frame.
+    pub(super) fn toggle_big_screen(&mut self, snap: &Snapshot) {
+        let mut settings = Settings::clone(&snap.settings);
+        settings.big_screen = !settings.big_screen;
+        self.send(Command::UpdateSettings(settings));
+    }
+
     /// Saves the other look; the theme follows on the next frame.
     pub(super) fn toggle_appearance(&mut self, snap: &Snapshot) {
         let mut settings = Settings::clone(&snap.settings);
@@ -314,7 +325,7 @@ impl SajiloApp {
                         );
                     } else {
                         ui.label(
-                            RichText::new("Title")
+                            RichText::new(t("Title"))
                                 .size(18.0)
                                 .strong()
                                 .color(theme::text()),
@@ -381,7 +392,7 @@ impl SajiloApp {
                         }
                     } else {
                         ui.label(
-                            RichText::new("Playing")
+                            RichText::new(t("Playing"))
                                 .size(18.0)
                                 .strong()
                                 .color(theme::text()),
@@ -404,6 +415,7 @@ impl SajiloApp {
                         Screen::Settings => "Settings",
                         Screen::Genre(_) => "Genre",
                         Screen::Together => "Watch together",
+                        Screen::Review => "Year in review",
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
                     if !own_heading {
@@ -425,9 +437,9 @@ impl SajiloApp {
                     .data_mut(|d| d.get_temp(egui::Id::NULL.with("tv-filtered-count")))
                     .unwrap_or(total);
                 let count_text = if shown == total {
-                    format!("{total} channels")
+                    tf(format!("{total} channels"))
                 } else {
-                    format!("{shown} of {total} channels")
+                    tf(format!("{shown} of {total} channels"))
                 };
                 ui.label(RichText::new(count_text).size(13.0).color(theme::muted()));
             }
@@ -485,7 +497,7 @@ impl SajiloApp {
                             top_bar_btn(icons::with_label(Icon::PanelRight, "Episodes"), ep_active);
                         if ui
                             .add(btn)
-                            .on_hover_text("Toggle episode drawer")
+                            .on_hover_text(t("Toggle episode drawer"))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
@@ -505,7 +517,7 @@ impl SajiloApp {
                         let q_btn = top_bar_btn(q.to_owned(), streams_active);
                         let resp = ui
                             .add(q_btn)
-                            .on_hover_text("Click to switch stream or quality")
+                            .on_hover_text(t("Click to switch stream or quality"))
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() && show.title_id.is_some() {
                             ui.data_mut(|d| {
@@ -530,7 +542,7 @@ impl SajiloApp {
                 )
                 .size(theme::Size::Small)
                 .show(ui)
-                .on_hover_text("Add a magnet link, torrent URL or .torrent file")
+                .on_hover_text(t("Add a magnet link, torrent URL or .torrent file"))
                 .clicked()
                 {
                     self.add_open = true;
@@ -542,7 +554,9 @@ impl SajiloApp {
                     &icons::with_label(Icon::HardDrive, "Offline"),
                     offline_on,
                 )
-                .on_hover_text("Travel / Offline Mode: show only titles ready on this device.")
+                .on_hover_text(t(
+                    "Travel / Offline Mode: show only titles ready on this device.",
+                ))
                 .clicked()
                 {
                     self.send(Command::SetOfflineMode(!offline_on));
@@ -587,15 +601,18 @@ impl SajiloApp {
                 !matches!(s.phase, torrent::controller::LoadingPhase::Ready)
                     || player_show.is_none()
             }) {
-                let left = format!(
+                let left = tf(format!(
                     "Streaming · {} peers · {:.1} MiB/s",
                     ls.peers, ls.speed_mibps
-                );
+                ));
                 ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(20.0);
-                    let right = format!("Buffer: {:.0}% · {:.0}s", ls.buffer_pct, ls.elapsed_secs);
+                    let right = tf(format!(
+                        "Buffer: {:.0}% · {:.0}s",
+                        ls.buffer_pct, ls.elapsed_secs
+                    ));
                     ui.label(RichText::new(right).size(12.0).color(theme::muted()));
                 });
                 return;
@@ -606,10 +623,10 @@ impl SajiloApp {
                 let left = if ready {
                     "Direct Play · Local Cache".to_owned()
                 } else {
-                    format!(
+                    tf(format!(
                         "Streaming · {} peers · {:.1} MiB/s",
                         show.peers, show.down_mibps
-                    )
+                    ))
                 };
                 ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
@@ -624,17 +641,17 @@ impl SajiloApp {
                             p
                         }
                     });
-                    let right = format!("Buffer: {pct:.0}% · {} seeders", show.seeders);
+                    let right = tf(format!("Buffer: {pct:.0}% · {} seeders", show.seeders));
                     ui.label(RichText::new(right).size(12.0).color(theme::muted()));
                 });
                 return;
             }
             let total_bytes: u64 = snap.titles.iter().map(|t| t.bytes_on_disk).sum();
-            let left = format!(
+            let left = tf(format!(
                 "Library: {} titles · {} cached locally",
                 snap.titles.len(),
                 theme::format_bytes(total_bytes)
-            );
+            ));
             ui.label(RichText::new(left).size(12.0).color(theme::muted()));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -643,7 +660,7 @@ impl SajiloApp {
                 if snap.settings.offline_mode || snap.auto_offline {
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Offline · playing what is on this computer")
+                        RichText::new(t("Offline · playing what is on this computer"))
                             .size(12.0)
                             .color(theme::muted()),
                     );
@@ -696,8 +713,8 @@ impl SajiloApp {
             _ if knocking > 0 => "A device is asking to join".to_owned(),
             _ if !home.enabled => "Watch on phones and TVs (off)".to_owned(),
             (0, 0) => "Watch on phones and TVs".to_owned(),
-            (0, n) => format!("{n} on now"),
-            (w, n) => format!("{w} watching · {n} on now"),
+            (0, n) => tf(format!("{n} on now")),
+            (w, n) => tf(format!("{w} watching · {n} on now")),
         };
         let response = response
             .on_hover_text(hover_text)
@@ -745,7 +762,7 @@ impl SajiloApp {
             if active { ACCENT } else { theme::text() },
         );
         response
-            .on_hover_text("Settings")
+            .on_hover_text(t("Settings"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -754,16 +771,20 @@ impl SajiloApp {
         ui.vertical_centered(|ui| {
             if !snap.ready {
                 ui.spinner();
-                ui.label(RichText::new("Starting…").color(theme::muted()));
+                ui.label(RichText::new(t("Starting…")).color(theme::muted()));
                 return;
             }
             ui.label(icons::sized(Icon::Clapperboard, 64.0).color(ACCENT));
             ui.add_space(8.0);
-            ui.label(RichText::new("Your library is empty").size(28.0).strong());
             ui.label(
-                RichText::new(
+                RichText::new(t("Your library is empty"))
+                    .size(28.0)
+                    .strong(),
+            );
+            ui.label(
+                RichText::new(t(
                     "Add a magnet link or a .torrent file, or drop one onto this window.",
-                )
+                ))
                 .size(15.0)
                 .color(theme::muted()),
             );
@@ -771,7 +792,7 @@ impl SajiloApp {
             for name in &snap.adding {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("Adding {name}…"));
+                    ui.label(tf(format!("Adding {name}…")));
                 });
             }
             ui.horizontal(|ui| {
@@ -810,8 +831,10 @@ pub(super) fn sidebar_nav_item(
     count: Option<usize>,
     active: bool,
 ) -> egui::Response {
+    let label = crate::ui::i18n::t(label);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), egui::Sense::click());
+    let response = crate::ui::access::button(response, label);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
@@ -1006,9 +1029,10 @@ fn credit(ui: &mut egui::Ui) {
         egui::Color32::PLACEHOLDER,
     );
     let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
+    let response = crate::ui::access::button(response, &text);
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Open Sajilo on GitHub");
+        .on_hover_text(t("Open Sajilo on GitHub"));
     let color = if response.hovered() {
         theme::text()
     } else {

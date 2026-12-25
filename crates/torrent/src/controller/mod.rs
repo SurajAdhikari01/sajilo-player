@@ -26,6 +26,7 @@ mod prewarm;
 mod race;
 mod servers;
 mod shuffle;
+mod sitting;
 mod skip;
 mod streams;
 mod subsync;
@@ -34,6 +35,7 @@ mod trackers;
 mod view;
 mod vpn;
 mod whisper;
+mod words;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -58,9 +60,9 @@ pub use view::{
     Command, DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView,
     HISTORY_SECS, HomeView, KnockView, KnownDeviceView, LabView, LoadingPhase, LoadingSnapshot,
     LocalVideo, Notice, PaceChoice, PaceView, PartyMemberView, PartyPickView, PartyView, PlayHere,
-    ProfileView, ServerStatus, ShowView, Snapshot, StreamRequest, StreamsView, StremioImportView,
-    SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView, TrackersView,
-    TvChannelView, TvView, UpcomingView, VideoRef, WhisperModelView, WhisperView,
+    ProfileView, ServerStatus, Shared, ShowView, Snapshot, StreamRequest, StreamsView,
+    StremioImportView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView,
+    TrackersView, TvChannelView, TvView, UpcomingView, VideoRef, WhisperModelView, WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -126,6 +128,8 @@ enum CatalogReply {
     Tracker(trackers::TrackerReply),
     Anime(anime::AnimeReply),
     Whisper(whisper::WhisperReply),
+    /// A word of a line, and what was found for it.
+    Word(String, String, anyhow::Result<crate::words::Found>),
     MdblistRatings(String, Vec<crate::mdblist::MdblistRating>),
     MdblistLists(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// One half of a stream search (add-ons, or indexers): title id, video key,
@@ -159,6 +163,8 @@ enum CatalogReply {
     /// Intro, recap and credits times for a title's video key.
     SkipSegments(String, String, anyhow::Result<crate::skipdb::Segments>),
     IptvLoaded(crate::iptv::Catalog, Vec<(String, String)>),
+    /// The TV guide, and what failed by address.
+    IptvGuide(crate::iptv::epg::Guide, Vec<(String, String)>),
     IptvProbed(Vec<(String, bool)>),
     Cast(cast::CastReply),
     RaceHandle {
@@ -254,7 +260,8 @@ pub async fn run(
         s.titles = view::visible_titles(
             view::library_title_views(&library, |_| 0),
             library.is_kids_profile(),
-        );
+        )
+        .into();
         s.settings = std::sync::Arc::new(library.settings.clone());
     });
     let deleted = deleted_files(&library);
@@ -318,6 +325,7 @@ pub async fn run(
     });
 
     let iptv_cache_path = data_dir.join("iptv_cache.json");
+    let iptv_guide_path = data_dir.join("iptv_guide.json");
     let iptv_liveness_path = data_dir.join("iptv_liveness.json");
     let iptv_liveness = crate::iptv::liveness::LivenessStore::load(&iptv_liveness_path);
     let (cast_progress_tx, cast_progress_rx) = mpsc::unbounded_channel();
@@ -329,6 +337,8 @@ pub async fn run(
         library_path,
         journal,
         journal_written: Instant::now(),
+        built: view::Built::default(),
+        planned_at: None,
         torrents_dir: data_dir.join("torrents"),
         loaded: HashMap::new(),
         loading: HashSet::new(),
@@ -341,7 +351,8 @@ pub async fn run(
         player: player.ok(),
         playing: None,
         pending_play: None,
-        play_started_at: None,
+        sittings: Vec::new(),
+        review: view::Shared::default(),
         private: None,
         shuffling: None,
         debrid_status: None,
@@ -372,6 +383,7 @@ pub async fn run(
         whisper_download: None,
         whisper_busy: false,
         whisper_status: None,
+        lookup: None,
         shaders_dir: data_dir.join("shaders"),
         subtitle_search: SubtitleSearchView::default(),
         position_trusted: false,
@@ -418,6 +430,10 @@ pub async fn run(
         playing_direct: None,
         playing_live: None,
         iptv_cache_path,
+        iptv_guide_path,
+        iptv_guide: view::Shared::default(),
+        iptv_guide_asked: None,
+        iptv_guide_errors: Vec::new(),
         iptv_liveness_path,
         iptv_liveness,
         iptv_catalog: crate::iptv::Catalog::default(),
@@ -498,6 +514,7 @@ pub async fn run(
     controller.scan_folders();
     Box::pin(controller.event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)).await;
     controller.finish_measurement();
+    controller.end_sittings(true);
     controller.close_trackers();
     controller.close_servers().await;
     controller.shutdown_speculative().await;
@@ -610,6 +627,11 @@ struct Controller {
     playing_direct: Option<(String, String)>,
     playing_live: Option<iptv::LiveSession>,
     iptv_cache_path: PathBuf,
+    iptv_guide_path: PathBuf,
+    iptv_guide: view::Shared<crate::iptv::epg::Guide>,
+    /// When the guide was last asked for, and from where.
+    iptv_guide_asked: Option<(Vec<String>, Instant)>,
+    iptv_guide_errors: Vec<(String, String)>,
     iptv_liveness_path: PathBuf,
     iptv_liveness: crate::iptv::liveness::LivenessStore,
     iptv_catalog: crate::iptv::Catalog,
@@ -694,6 +716,10 @@ struct Controller {
     /// Where videos are, between saves of the whole library.
     journal: crate::library::journal::Journal,
     journal_written: Instant,
+    /// What the slow parts of the last snapshot were built from.
+    built: view::Built,
+    /// When every download was last planned.
+    planned_at: Option<Instant>,
     torrents_dir: PathBuf,
     loaded: HashMap<String, Loaded>,
     /// Shows already in the library that are being (re)loaded.
@@ -704,7 +730,10 @@ struct Controller {
     adding: Vec<String>,
     player: Option<Player>,
     playing: Option<(String, usize)>,
-    play_started_at: Option<Instant>,
+    /// What is being watched, here and on a TV.
+    sittings: Vec<sitting::Sitting>,
+    /// The year in review last asked for.
+    review: view::Shared<crate::review::Review>,
     /// A private session's starting watch history, put back when it ends and
     /// in every save meanwhile.
     private: Option<crate::library::WatchHistory>,
@@ -747,6 +776,8 @@ struct Controller {
     /// Subtitles are being made from speech.
     whisper_busy: bool,
     whisper_status: Option<String>,
+    /// The word being looked up, or shown.
+    lookup: Option<crate::words::Lookup>,
     shaders_dir: PathBuf,
     subtitle_search: SubtitleSearchView,
     last_publish: Instant,
@@ -1258,6 +1289,7 @@ impl Controller {
             Command::SetPrivateSession(on) => match (on, self.private.take()) {
                 (true, None) => {
                     // What moved so far belongs to the viewer, not the session.
+                    self.end_sittings(true);
                     self.write_journal();
                     self.private = Some(self.library.watch_history());
                 }
@@ -1341,6 +1373,11 @@ impl Controller {
                     self.save_addons();
                 }
             }
+            Command::ReviewYear(year) => {
+                self.review =
+                    crate::review::of(&self.library, year, crate::calendar::local_day_and_hour)
+                        .into();
+            }
             Command::LoadIptv { refresh } => self.load_iptv(refresh),
             Command::ProbeIptv(ids) => self.probe_iptv(&ids),
             Command::PlayChannel(id) => self.play_channel(&id)?,
@@ -1386,6 +1423,18 @@ impl Controller {
             Command::DownloadWhisperModel(model) => self.download_whisper_model(model),
             Command::DeleteWhisperModel(model) => self.delete_whisper_model(model),
             Command::MakeSubtitles(output) => self.make_subtitles(output),
+            Command::SetLearning(learning) => {
+                self.library.settings.learning = learning;
+                self.dirty = true;
+            }
+            Command::LookUpWord {
+                word,
+                line,
+                language,
+            } => self.look_up_word(word, line, language),
+            Command::CloseLookup => self.close_lookup(),
+            Command::KeepWord => self.keep_word(),
+            Command::ForgetWord(word) => self.forget_word(&word),
             Command::SetShaderPreset(preset) => {
                 self.library.settings.shader_preset = preset;
                 self.dirty = true;
@@ -1418,7 +1467,8 @@ impl Controller {
                     });
                 }
             }
-            Command::SearchSubtitles(query) => {
+            Command::SearchSubtitles(mut query) => {
+                self.know_what_plays(&mut query);
                 let key = self
                     .library
                     .settings
@@ -1455,7 +1505,7 @@ impl Controller {
                         if key.is_empty() {
                             Ok(Vec::new())
                         } else {
-                            subtitles::search(&key, &query).await
+                            auto_subtitles::search_by_id_then_words(&key, &query).await
                         }
                     };
                     let subdl = async {
@@ -1642,6 +1692,7 @@ impl Controller {
             self.poll_vpn_now(iface);
         }
         self.dirty = true;
+        self.load_guide();
         self.sync_server().await;
         self.apply_all_plans().await
     }
@@ -1655,7 +1706,6 @@ impl Controller {
                 result,
             } => {
                 self.addon_finished_manifest(url, allow_local, updating, result);
-                return Ok(());
             }
             CatalogReply::Streams(title_id, video_key, search, found) => {
                 return self
@@ -1664,24 +1714,19 @@ impl Controller {
             }
             CatalogReply::Titles(query, found) => {
                 self.handle_title_search_reply(&query, found);
-                return Ok(());
             }
             CatalogReply::TitleDetails(id, found) => {
                 self.title_details(&id, found);
-                return Ok(());
             }
             CatalogReply::Genre(name, found) => {
                 self.genre_found(&name, found);
-                return Ok(());
             }
             CatalogReply::FollowRefresh(id, found) => {
                 self.follow_refreshed(&id, found);
-                return Ok(());
             }
             CatalogReply::AddonShelves(rows) => {
                 self.addon_shelves_loading = false;
                 self.addon_shelves = rows;
-                return Ok(());
             }
             CatalogReply::StreamLink(target, resolved) => {
                 return self.stream_link(*target, resolved).await;
@@ -1692,35 +1737,30 @@ impl Controller {
             CatalogReply::AddonTested(id, result) => {
                 self.addon_busy.retain(|b| *b != id);
                 self.addon_tests.insert(id, result);
-                return Ok(());
             }
             CatalogReply::StremioImport(result) => {
                 self.finish_stremio_import(result);
-                return Ok(());
             }
             CatalogReply::MediaServerSync(result) => {
                 self.finish_media_server_sync(result);
-                return Ok(());
             }
             CatalogReply::PlexPin(result) => {
                 self.finish_plex_pin(result);
-                return Ok(());
             }
             CatalogReply::PlexAuthed(result) => {
                 self.finish_plex_authed(result);
-                return Ok(());
             }
             CatalogReply::Tracker(reply) => {
                 self.handle_tracker_reply(reply);
-                return Ok(());
             }
             CatalogReply::Anime(reply) => {
                 self.handle_anime_reply(reply);
-                return Ok(());
             }
             CatalogReply::Whisper(reply) => {
                 self.handle_whisper_reply(reply);
-                return Ok(());
+            }
+            CatalogReply::Word(word, line, found) => {
+                self.on_word(&word, &line, found);
             }
             CatalogReply::MdblistRatings(id, ratings) => {
                 self.mdblist_cache.insert(
@@ -1730,18 +1770,16 @@ impl Controller {
                         fetched_at: now_secs(),
                     },
                 );
-                return Ok(());
             }
             CatalogReply::MdblistLists(rows) => {
                 self.addon_shelves.extend(rows);
-                return Ok(());
             }
             CatalogReply::BackupSync(reply) => {
                 return self.handle_backup_reply(*reply).await;
             }
-            _ => {}
+            rest => return self.handle_catalog_rest(rest).await,
         }
-        self.handle_catalog_rest(reply).await
+        Ok(())
     }
 
     async fn handle_catalog_rest(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
@@ -1773,6 +1811,7 @@ impl Controller {
                 self.on_skip_segments(&title, key, found);
             }
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
+            CatalogReply::IptvGuide(guide, errors) => self.on_iptv_guide(guide, errors),
             reply @ (CatalogReply::RaceHandle { .. }
             | CatalogReply::Debrid { .. }
             | CatalogReply::DebridAccount { .. }) => self.on_race_reply(reply).await?,
@@ -1803,6 +1842,7 @@ impl Controller {
             | CatalogReply::Tracker(..)
             | CatalogReply::Anime(..)
             | CatalogReply::Whisper(..)
+            | CatalogReply::Word(..)
             | CatalogReply::MdblistRatings(..)
             | CatalogReply::MdblistLists(..)
             | CatalogReply::BackupSync(..)
@@ -1838,12 +1878,22 @@ impl Controller {
         self.update_prefetch_yield();
         // One torrent that can't be planned mustn't hold up the rest of the tick.
         self.revive_failed(false).await;
-        if let Err(e) = self.apply_all_plans().await {
+        // A finished torrent has nothing to choose until something is watched or
+        // changed, and that plans it at once.
+        if !self.busy()
+            && self
+                .planned_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+        {
+            // Nothing to do yet.
+        } else if let Err(e) = self.apply_all_plans().await {
             tracing::warn!(error = %e, "planning downloads");
         }
         self.check_free_space();
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {
             self.last_cleanup = Instant::now();
+            self.load_guide();
+            self.end_sittings(false);
             self.check_offline_expiry();
             if self.library.drop_expired_blocks(now_secs()) {
                 self.dirty = true;
@@ -1924,10 +1974,12 @@ impl Controller {
     }
 
     /// The active profile's place in a video moved.
-    fn note_place(&mut self, title: String, key: String) {
+    fn note_place(&mut self, title: String, key: String, secs: f64) {
         if self.private.is_none() {
+            let profile = self.library.active_profile.clone();
+            self.watching(&profile, &title, &key, secs);
             self.journal.moved(crate::library::journal::Video {
-                profile: self.library.active_profile.clone(),
+                profile,
                 title,
                 key,
             });
@@ -1935,13 +1987,13 @@ impl Controller {
     }
 
     /// As [`Self::note_place`], for a file of a download.
-    fn note_download_place(&mut self, show: &str, file: usize) {
+    fn note_download_place(&mut self, show: &str, file: usize, secs: f64) {
         let video = self
             .library
             .download(show)
             .map(|d| (d.title_id.clone(), d.video_key(file)));
         if let Some((title, key)) = video {
-            self.note_place(title, key);
+            self.note_place(title, key, secs);
         }
     }
 
@@ -1961,6 +2013,7 @@ impl Controller {
         let library = self.library_to_save();
         let path = self.library_path.clone();
         self.dirty = false;
+        self.built.library_saved = true;
         self.journal.saving();
         self.last_save = Instant::now();
         self.save_task = Some(tokio::task::spawn_blocking(move || library.save(&path)));
@@ -1986,7 +2039,7 @@ impl Controller {
     clippy::cast_possible_truncation,
     reason = "a 0–1 fraction for display"
 )]
-fn ratio(part: u64, whole: u64) -> f32 {
+pub(crate) fn ratio(part: u64, whole: u64) -> f32 {
     if whole == 0 {
         0.0
     } else {

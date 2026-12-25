@@ -46,6 +46,7 @@ pub enum Id {
     JumpLength,
     StillWatching,
     WheelVolume,
+    AmbientLight,
     FullscreenScreen,
     SubtitleLook,
     LevelLoudness,
@@ -63,6 +64,7 @@ pub enum Id {
     LiveTv,
     Debrid,
     Trackers,
+    Discord,
     Anime,
     Indexers,
     TorznabServer,
@@ -83,7 +85,9 @@ pub enum Id {
     Household,
     QualityProfiles,
     Blocklist,
+    Language,
     InterfaceSize,
+    BigScreen,
     ReduceMotion,
     Notifications,
     Updates,
@@ -263,6 +267,13 @@ pub const ENTRIES: &[Entry] = &[
         &["mouse wheel", "trackpad", "volume"],
     ),
     advanced(
+        Id::AmbientLight,
+        Tab::Playback,
+        "Ambient light",
+        "The black bars around a video glow softly with its colours.",
+        &["ambient", "ambilight", "glow", "black bars", "letterbox"],
+    ),
+    advanced(
         Id::FullscreenScreen,
         Tab::Playback,
         "Full screen on",
@@ -397,7 +408,9 @@ pub const ENTRIES: &[Entry] = &[
         Tab::Sources,
         "Live TV",
         "The free public channel directory, or your own M3U playlists.",
-        &["iptv", "m3u", "m3u8", "channels", "tv", "nsfw"],
+        &[
+            "iptv", "m3u", "m3u8", "channels", "tv", "nsfw", "guide", "epg", "xmltv",
+        ],
     ),
     basic(
         Id::Debrid,
@@ -419,6 +432,13 @@ pub const ENTRIES: &[Entry] = &[
         "Watch history sync",
         "Trakt and Simkl: send what you watch and bring your history in.",
         &["trakt", "simkl", "scrobble", "history", "trackers"],
+    ),
+    advanced(
+        Id::Discord,
+        Tab::Sources,
+        "Show on Discord",
+        "Friends see what you're watching on your profile. Never in a private session or a Kids profile.",
+        &["discord", "presence", "status", "friends", "watching"],
     ),
     advanced(
         Id::Anime,
@@ -586,6 +606,20 @@ pub const ENTRIES: &[Entry] = &[
         &["blocklist", "ban", "hidden", "never"],
     ),
     basic(
+        Id::Language,
+        Tab::General,
+        "Language",
+        "The language of Sajilo's own texts. What isn't translated yet stays in English.",
+        &[
+            "language",
+            "nepali",
+            "नेपाली",
+            "english",
+            "translation",
+            "भाषा",
+        ],
+    ),
+    basic(
         Id::InterfaceSize,
         Tab::General,
         "Interface size",
@@ -600,6 +634,22 @@ pub const ENTRIES: &[Entry] = &[
             "compact",
             "density",
             "spacing",
+        ],
+    ),
+    basic(
+        Id::BigScreen,
+        Tab::General,
+        "Big-screen mode",
+        "For a TV across the room: full screen, larger, and moved with the arrow keys or a game controller.",
+        &[
+            "tv mode",
+            "ten foot",
+            "10-foot",
+            "gamepad",
+            "controller",
+            "couch",
+            "sofa",
+            "living room",
         ],
     ),
     basic(
@@ -705,6 +755,7 @@ pub fn copy_tab(tab: Tab, from: &Settings, to: &mut Settings) -> bool {
             to.jump_secs = from.jump_secs;
             to.still_there_after = from.still_there_after;
             to.wheel_volume = from.wheel_volume;
+            to.ambient_light = from.ambient_light;
             to.fullscreen_screen = from.fullscreen_screen;
             to.subtitle_style.clone_from(&from.subtitle_style);
             to.anime_upscale = from.anime_upscale;
@@ -726,6 +777,8 @@ pub fn copy_tab(tab: Tab, from: &Settings, to: &mut Settings) -> bool {
             to.ui_scale = from.ui_scale;
             to.compact = from.compact;
             to.reduce_motion = from.reduce_motion;
+            to.big_screen = from.big_screen;
+            to.language.clone_from(&from.language);
             to.notify_new_episode = from.notify_new_episode;
             to.notify_ready_download = from.notify_ready_download;
             to.notify_reminders = from.notify_reminders;
@@ -927,7 +980,8 @@ mod tests {
     }
 
     /// Words that stay capitalised inside a title.
-    const PROPER: [&str; 12] = [
+    const PROPER: [&str; 13] = [
+        "Discord",
         "TV",
         "Live",
         "Stremio",

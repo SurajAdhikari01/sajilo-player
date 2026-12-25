@@ -1,6 +1,7 @@
 //! Small hand-drawn charts: line charts for swarm history and the piece map.
 
 use super::theme;
+use crate::ui::i18n::tf;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::theme::ACCENT;
@@ -95,7 +96,7 @@ pub fn line_chart(
     painter.text(
         pos2(plot.left(), footer_y),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} min ago", capacity / 60),
+        tf(format!("{} min ago", capacity / 60)),
         FontId::proportional(10.0),
         theme::muted(),
     );
@@ -225,11 +226,11 @@ pub fn piece_grid(ui: &mut Ui, cells: &[u8], read_head: Option<f32>, width: f32)
             && let Some(&fill) = cells.get(row * columns_n + col)
         {
             let pct = f32::from(fill) / 255.0 * 100.0;
-            response.on_hover_text(format!(
+            response.on_hover_text(tf(format!(
                 "Part {} of {} · {pct:.0}% downloaded",
                 row * columns_n + col + 1,
                 cells.len()
-            ));
+            )));
         }
     }
 }

@@ -149,6 +149,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
 
 /// A section heading with an optional pill button on the right ("View all").
 pub fn section_header(ui: &mut Ui, title: &str, button: Option<&str>) -> bool {
+    let title = crate::ui::i18n::t(title);
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.add_space(theme::MARGIN);

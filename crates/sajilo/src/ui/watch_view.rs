@@ -1,6 +1,7 @@
 //! Theater video stage, compact episode details bar, and collapsible right-hand
 //! episode queue drawer.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
@@ -260,7 +261,7 @@ pub(super) fn details_bar(
                         let left =
                             theme::format_time((ep.duration_secs - ep.position_secs).max(0.0));
                         ui.label(
-                            RichText::new(format!("{left} left"))
+                            RichText::new(tf(format!("{left} left")))
                                 .font(FontId::monospace(11.5))
                                 .color(ACCENT),
                         );
@@ -377,7 +378,8 @@ fn episode_drawer(
     );
     // Title and how much of the season is watched, the season arrows on the right.
     let (head, _) = child.allocate_exact_size(vec2(inner.width(), 44.0), Sense::hover());
-    let heading = current_season.map_or_else(|| "Episodes".to_owned(), |s| format!("Season {s}"));
+    let heading =
+        current_season.map_or_else(|| "Episodes".to_owned(), |s| tf(format!("Season {s}")));
     child.painter().text(
         pos2(head.left() + 2.0, head.top() + 13.0),
         egui::Align2::LEFT_CENTER,
@@ -402,7 +404,7 @@ fn episode_drawer(
     child.painter().text(
         pos2(track.right() + 10.0, track.center().y),
         egui::Align2::LEFT_CENTER,
-        format!("{watched} of {} watched", visible.len()),
+        tf(format!("{watched} of {} watched", visible.len())),
         FontId::proportional(12.0),
         theme::muted(),
     );
@@ -512,7 +514,7 @@ fn streams_drawer(
             child.spinner();
         } else {
             child.label(
-                RichText::new("No alternative streams found for this file.")
+                RichText::new(t("No alternative streams found for this file."))
                     .size(13.0)
                     .color(theme::muted()),
             );
@@ -559,6 +561,7 @@ fn drawer_row(
     const THUMB_H: f32 = 63.0;
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    let response = crate::ui::access::button(response, &ep.label);
     let response = if ep.playing {
         response
     } else {
@@ -708,15 +711,15 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
         ep.runtime_mins.map(|m| f64::from(m) * 60.0)
     };
     let left = (!ep.watched && ep.position_secs > 0.0 && ep.duration_secs > 0.0).then(|| {
-        format!(
+        tf(format!(
             "{} left",
             player_view::format_minutes(ep.duration_secs - ep.position_secs)
-        )
+        ))
     });
     let time = left.or_else(|| length.map(player_view::format_minutes));
     let number = ep
         .episode
-        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
+        .map_or_else(|| ep.label.clone(), |n| tf(format!("Episode {n}")));
     let font = FontId::proportional(12.0);
     let muted = egui::TextFormat::simple(
         font.clone(),

@@ -66,6 +66,10 @@ pub struct PlayerState {
     pub video_gamma: String,
     /// Raw `video-params/colormatrix` string.
     pub video_colormatrix: String,
+    /// Width over height of the picture; 0 until it is known.
+    pub aspect: f64,
+    /// The subtitle line showing now, without its styling.
+    pub sub_text: String,
 }
 
 /// Bundled MIT-licensed shader preset (`E1`).
@@ -222,6 +226,8 @@ impl Default for PlayerState {
             video_primaries: String::new(),
             video_gamma: String::new(),
             video_colormatrix: String::new(),
+            aspect: 0.0,
+            sub_text: String::new(),
         }
     }
 }
@@ -426,6 +432,19 @@ pub struct Track {
     pub selected: bool,
     /// Showing now as the second subtitle track, at the top of the picture.
     pub secondary: bool,
+}
+
+impl Track {
+    /// Whether these subtitles are text. The others are pictures of text, which
+    /// only the player can show.
+    #[must_use]
+    pub fn is_text(&self) -> bool {
+        self.kind == TrackKind::Subtitle
+            && !matches!(
+                self.codec.as_str(),
+                "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub"
+            )
+    }
 }
 
 /// What a chosen track looks like, so the same track can be found in the next
@@ -986,6 +1005,8 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("video-params/primaries", Format::String, 21),
     ("video-params/gamma", Format::String, 22),
     ("video-params/colormatrix", Format::String, 23),
+    ("video-params/aspect", Format::Double, 24),
+    ("sub-text", Format::String, 25),
 ];
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
@@ -1401,6 +1422,8 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
             ("time-pos", PropertyData::None) => state.position_known = false,
             ("duration", PropertyData::Double(secs)) => state.duration = *secs,
             ("duration", PropertyData::None) => state.duration = 0.0,
+            ("video-params/aspect", PropertyData::Double(aspect)) => state.aspect = *aspect,
+            ("video-params/aspect", PropertyData::None) => state.aspect = 0.0,
             ("demuxer-cache-duration", PropertyData::Double(secs)) => state.cached_secs = *secs,
             ("demuxer-cache-duration", PropertyData::None) => state.cached_secs = 0.0,
             ("pause", PropertyData::Flag(paused)) => state.paused = *paused,
@@ -1428,6 +1451,8 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
                 state.path = (!path.is_empty()).then(|| (*path).to_owned());
             }
             ("path", PropertyData::None) => state.path = None,
+            ("sub-text", PropertyData::Str(text)) => (*text).clone_into(&mut state.sub_text),
+            ("sub-text", PropertyData::None) => state.sub_text.clear(),
             ("video-params/primaries", PropertyData::Str(v)) => {
                 (*v).clone_into(&mut state.video_primaries);
                 state.hdr = detect_hdr(

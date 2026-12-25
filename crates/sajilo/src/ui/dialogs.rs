@@ -2,7 +2,9 @@
 //! remove a title.
 
 use super::*;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::pos2;
+use torrent::library::TitleKind;
 
 impl SajiloApp {
     pub(super) fn add_dialog(&mut self, ctx: &egui::Context) {
@@ -42,11 +44,13 @@ impl SajiloApp {
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new("Add a title").size(19.0).strong());
+                        ui.label(RichText::new(t("Add a title")).size(19.0).strong());
                         ui.label(
-                            RichText::new("From a magnet link, a torrent URL or a .torrent file")
-                                .size(13.0)
-                                .color(theme::muted()),
+                            RichText::new(t(
+                                "From a magnet link, a torrent URL or a .torrent file",
+                            ))
+                            .size(13.0)
+                            .color(theme::muted()),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -57,7 +61,7 @@ impl SajiloApp {
                                 )
                                 .frame(false),
                             )
-                            .on_hover_text("Close (Esc)")
+                            .on_hover_text(t("Close (Esc)"))
                             .pipe_name("Close")
                             .clicked()
                         {
@@ -98,7 +102,7 @@ impl SajiloApp {
                                 let field = ui.add(
                                     TextEdit::singleline(&mut self.link)
                                         .id(field_id)
-                                        .hint_text("magnet:?xt=urn:btih:…")
+                                        .hint_text(t("magnet:?xt=urn:btih:…"))
                                         .frame(Frame::NONE)
                                         .font(egui::FontId::proportional(15.0))
                                         .desired_width(f32::INFINITY)
@@ -120,7 +124,7 @@ impl SajiloApp {
                         .size(12.0)
                         .color(theme::muted())
                 } else {
-                    RichText::new("That doesn't look like a magnet link or a torrent URL.")
+                    RichText::new(t("That doesn't look like a magnet link or a torrent URL."))
                         .size(12.0)
                         .color(theme::error())
                 };
@@ -141,7 +145,7 @@ impl SajiloApp {
                         );
                     };
                     rule(ui);
-                    ui.label(RichText::new("or").size(12.0).color(theme::muted()));
+                    ui.label(RichText::new(t("or")).size(12.0).color(theme::muted()));
                     rule(ui);
                 });
                 ui.add_space(14.0);
@@ -202,7 +206,7 @@ impl SajiloApp {
                 ui.horizontal(|ui| {
                     ui.label(icons::sized(Icon::Info, 13.0).color(theme::muted()));
                     ui.label(
-                        RichText::new("Season packs work best (S01E02 names)")
+                        RichText::new(t("Season packs work best (S01E02 names)"))
                             .size(12.0)
                             .color(theme::muted()),
                     );
@@ -254,7 +258,7 @@ impl SajiloApp {
         };
         let mut open = true;
         let mut decision = None;
-        Window::new("Choose videos")
+        Window::new(t("Choose videos"))
             .id(egui::Id::NULL.with("sajilo-file-picker"))
             .open(&mut open)
             .collapsible(false)
@@ -265,18 +269,18 @@ impl SajiloApp {
                 ui.label(RichText::new(&choice.name).size(16.0).strong());
                 let total: u64 = choice.files.iter().map(|f| f.len).sum();
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(tf(format!(
                         "{} videos · {}. Only the ones you tick are added and downloaded.",
                         choice.files.len(),
                         theme::format_bytes(total)
-                    ))
+                    )))
                     .color(theme::muted()),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(filter)
-                            .hint_text("Filter by name or episode…")
+                            .hint_text(t("Filter by name or episode…"))
                             .align(Align2::LEFT_CENTER)
                             .desired_width(300.0)
                             .margin(vec2(8.0, 6.0)),
@@ -367,8 +371,8 @@ impl SajiloApp {
                         .sum();
                     let label = match picked.len() {
                         0 => "Pick at least one".to_owned(),
-                        1 => format!("Add 1 video · {}", theme::format_bytes(size)),
-                        n => format!("Add {n} videos · {}", theme::format_bytes(size)),
+                        1 => tf(format!("Add 1 video · {}", theme::format_bytes(size))),
+                        n => tf(format!("Add {n} videos · {}", theme::format_bytes(size))),
                     };
                     if ui
                         .add_enabled_ui(!picked.is_empty(), |ui| theme::primary_button(ui, &label))
@@ -445,12 +449,12 @@ impl SajiloApp {
             .find(|s| s.id == id)
             .map_or("this title", |s| s.title.as_str());
         let mut choice = None;
-        Window::new("Remove from library?")
+        Window::new(t("Remove from library?"))
             .resizable(false)
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Remove “{title}”?"));
+                ui.label(tf(format!("Remove “{title}”?")));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if theme::Btn::new("Remove and delete files", theme::Kind::Danger)
@@ -536,27 +540,16 @@ pub(super) fn subtitle_panel(
                     response
                 };
                 field(ui, &mut query.languages, "en, es", 84.0)
-                    .on_hover_text("Languages, as codes: en, es");
+                    .on_hover_text(t("Languages, as codes: en, es"));
                 let rest = ui.available_width();
                 field(ui, &mut query.text, "Title or release name", rest);
             },
         );
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let mut has_episode = query.season.is_some();
-            if ui.checkbox(&mut has_episode, "One episode").changed() {
-                query.season = has_episode.then_some(1);
-                query.episode = has_episode.then_some(1);
-            }
-            if let (Some(season), Some(episode)) = (query.season.as_mut(), query.episode.as_mut()) {
-                ui.add(egui::DragValue::new(season).range(1..=99).prefix("Season "));
-                ui.add(
-                    egui::DragValue::new(episode)
-                        .range(1..=999)
-                        .prefix("Episode "),
-                );
-            }
-        });
+        // A movie has no seasons to ask about.
+        if query.kind != Some(TitleKind::Movie) {
+            episode_choice(ui, query);
+        }
         if entered && !search.loading {
             asked = SubtitleAsk::Send(Box::new(Command::SearchSubtitles(query.clone())));
         }
@@ -600,13 +593,32 @@ pub(super) fn subtitle_panel(
             }
             ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("The video keeps playing meanwhile.")
+                egui::RichText::new(t("The video keeps playing meanwhile."))
                     .size(12.0)
                     .color(theme::muted()),
             );
         });
     });
     asked
+}
+
+/// Whether to look for one episode, and which.
+fn episode_choice(ui: &mut egui::Ui, query: &mut torrent::subtitles::SubtitleQuery) {
+    ui.horizontal(|ui| {
+        let mut has_episode = query.season.is_some();
+        if ui.checkbox(&mut has_episode, "One episode").changed() {
+            query.season = has_episode.then_some(1);
+            query.episode = has_episode.then_some(1);
+        }
+        if let (Some(season), Some(episode)) = (query.season.as_mut(), query.episode.as_mut()) {
+            ui.add(egui::DragValue::new(season).range(1..=99).prefix("Season "));
+            ui.add(
+                egui::DragValue::new(episode)
+                    .range(1..=999)
+                    .prefix("Episode "),
+            );
+        }
+    });
 }
 
 /// One subtitle found: its language, release and source, and "Use" at the right
@@ -671,9 +683,9 @@ fn subtitle_hit(
         &hit.release
     };
     let mut details = if hit.url.is_some() {
-        format!("from {}", hit.source)
+        tf(format!("from {}", hit.source))
     } else {
-        format!("{} downloads · OpenSubtitles", hit.downloads)
+        tf(format!("{} downloads · OpenSubtitles", hit.downloads))
     };
     if hit.hearing_impaired {
         details.push_str(" · hearing impaired");

@@ -1,6 +1,7 @@
 //! The Library page: every saved title as a poster grid, sortable, with a Random
 //! Pick for when nothing comes to mind.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
@@ -314,7 +315,9 @@ fn show_with_default(
                             }
                         });
                     egui::ComboBox::from_id_salt(id.with("combo"))
-                        .selected_text(RichText::new(format!("Sort: {}", sort.label())).size(14.0))
+                        .selected_text(
+                            RichText::new(tf(format!("Sort: {}", sort.label()))).size(14.0),
+                        )
                         .show_ui(ui, |ui| {
                             for (option, name) in Sort::ALL {
                                 ui.selectable_value(sort, option, name);
@@ -335,7 +338,7 @@ fn show_with_default(
                             .corner_radius(theme::CONTROL_RADIUS)
                             .min_size(vec2(0.0, theme::CONTROL_H)),
                         )
-                        .on_hover_text("Pick something you haven't finished")
+                        .on_hover_text(t("Pick something you haven't finished"))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                 {
@@ -408,7 +411,7 @@ fn show_with_default(
 
     if titles.is_empty() && (what != What::All || genre.is_some()) {
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Nothing fits these filters").size(18.0));
+            ui.label(RichText::new(t("Nothing fits these filters")).size(18.0));
             ui.add_space(12.0);
             if theme::secondary_button(ui, "Clear filters").clicked() {
                 ui.data_mut(|d| d.remove::<(What, Option<&'static str>)>(kind_id));
@@ -478,6 +481,18 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
     } else {
         None
     };
+    // The best there is, in the other corner; plain 1080p is no news.
+    if let Some(best) = title.quality.first().filter(|q| **q != "1080p") {
+        let galley = painter.layout_no_wrap(
+            (*best).to_owned(),
+            FontId::proportional(11.5),
+            theme::text(),
+        );
+        let size = galley.size() + vec2(14.0, 8.0);
+        let rect = Rect::from_min_size(pos2(image.right() - 8.0 - size.x, image.top() + 8.0), size);
+        painter.rect_filled(rect, 8, Color32::from_black_alpha(190));
+        painter.galley(rect.min + vec2(7.0, 4.0), galley, theme::text());
+    }
     if let Some((text, color)) = chip {
         let galley = painter.layout_no_wrap(text, FontId::proportional(11.5), color);
         let rect = Rect::from_min_size(image.min + vec2(8.0, 8.0), galley.size() + vec2(14.0, 8.0));
@@ -519,7 +534,9 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     ui.separator();
     if ui
         .button(icons::with_label(Icon::X, "Remove from library"))
-        .on_hover_text("Forget the title and its progress; downloaded files stay on disk")
+        .on_hover_text(t(
+            "Forget the title and its progress; downloaded files stay on disk",
+        ))
         .clicked()
     {
         actions.push(Action::Send(Command::RemoveTitle {
@@ -550,22 +567,22 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
         (true, _, _) => (
             Icon::Download,
             "No downloads yet",
-            "Seems empty here. Download a movie or episode to watch it offline.",
+            "Download a movie or episode to watch it offline.",
         ),
         (_, _, Shelf::Watchlist) => (
             Icon::Star,
             "Your Watchlist is empty",
-            "Seems empty here. Add a movie or series from Home or Search to save it for later.",
+            "Add a movie or series from Home or Search to save it for later.",
         ),
         (_, _, Shelf::Favorites) => (
             Icon::Heart,
             "No favorites yet",
-            "Seems empty here. Use the heart on a movie or series page to add it to Favorites.",
+            "Use the heart on a movie or series page to add it to Favorites.",
         ),
         (_, _, Shelf::Following) => (
             Icon::Bell,
             "Not following any series",
-            "Seems empty here. Open a series page and click Follow to track new episodes.",
+            "Open a series page and click Follow to track new episodes.",
         ),
         (_, _, Shelf::NeedsMatch) => (
             Icon::Check,
@@ -575,7 +592,7 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
         (_, true, Shelf::All) => (
             Icon::Film,
             "Your library is empty",
-            "Seems empty here. Add a movie or series from Home or Search to get started.",
+            "Add a movie or series from Home or Search to get started.",
         ),
         (_, false, Shelf::All) => (
             Icon::Download,
@@ -666,7 +683,7 @@ fn pick_banner(
                             .corner_radius(12)
                             .min_size(vec2(48.0, 48.0)),
                         )
-                        .on_hover_text("Close")
+                        .on_hover_text(t("Close"))
                         .clicked()
                     {
                         open = false;
@@ -684,7 +701,7 @@ fn pick_banner(
                                 .corner_radius(12)
                                 .min_size(vec2(48.0, 48.0)),
                             )
-                            .on_hover_text("Pick another")
+                            .on_hover_text(t("Pick another"))
                             .clicked()
                     {
                         let others: Vec<&TitleView> = unfinished

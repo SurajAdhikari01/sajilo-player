@@ -108,6 +108,12 @@ pub fn merge_bundle(
         }
     }
     library.history.sort_by_key(|e| e.at);
+    for word in theirs.words {
+        if !library.words.iter().any(|w| w.word == word.word) {
+            library.words.push(word);
+        }
+    }
+    library.words.sort_by_key(|w| w.at);
     for channel in theirs.iptv_favorites {
         if !library.iptv_favorites.contains(&channel) {
             library.iptv_favorites.push(channel);

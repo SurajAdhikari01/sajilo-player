@@ -10,6 +10,7 @@ use super::{
     phone_handoff_url, player_heading, player_menu, popup, pos2, round_button, seek_bar,
     seek_relative, theme, toggle_pause, up_next, vec2, volume_slider,
 };
+use crate::ui::i18n::tf;
 
 pub(super) fn full_controls(
     ui: &Ui,
@@ -123,13 +124,13 @@ pub(super) fn full_controls(
         (
             back,
             Icon::RotateCcw,
-            format!("Back {jump} seconds (J)"),
+            tf(format!("Back {jump} seconds (J)")),
             -jump,
         ),
         (
             forward,
             Icon::RotateCw,
-            format!("Forward {jump} seconds (L)"),
+            tf(format!("Forward {jump} seconds (L)")),
             jump,
         ),
     ] {
@@ -582,7 +583,7 @@ pub(super) fn fit_bar(free: f32, full_slots: f32, folded_slots: f32, times: &[f3
 pub(super) fn time_texts(video: &VideoFrame<'_>, status: &Status) -> Vec<String> {
     if let Some((channel, _)) = video.live {
         return vec![
-            format!("●  LIVE  ·  {}", channel.name),
+            tf(format!("●  LIVE  ·  {}", channel.name)),
             "●  LIVE".to_owned(),
         ];
     }
@@ -590,7 +591,7 @@ pub(super) fn time_texts(video: &VideoFrame<'_>, status: &Status) -> Vec<String>
     let both = format!("{position} / {}", theme::format_time(status.duration));
     let mut texts = Vec::with_capacity(3);
     if let Some(ends) = ends_at(status.duration - status.position, status.speed) {
-        texts.push(format!("{both}   ·   Ends at {ends}"));
+        texts.push(tf(format!("{both}   ·   Ends at {ends}")));
     }
     texts.push(both);
     texts.push(position);
@@ -685,13 +686,13 @@ pub(super) fn float_controls(
         (
             -64.0,
             Icon::RotateCcw,
-            format!("Back {jump} seconds (J)"),
+            tf(format!("Back {jump} seconds (J)")),
             -jump,
         ),
         (
             64.0,
             Icon::RotateCw,
-            format!("Forward {jump} seconds (L)"),
+            tf(format!("Forward {jump} seconds (L)")),
             jump,
         ),
     ] {

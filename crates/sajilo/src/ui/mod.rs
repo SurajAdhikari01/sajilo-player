@@ -2,6 +2,7 @@
 
 mod access;
 mod addon_link;
+mod big_screen;
 mod calendar;
 mod carousel;
 mod charts;
@@ -11,6 +12,7 @@ mod downloads;
 mod episode_tile;
 mod error_fix;
 mod filters;
+mod flight;
 mod following;
 #[cfg(test)]
 mod frame_bench;
@@ -18,6 +20,7 @@ mod free_films;
 mod genre;
 mod history;
 mod home;
+mod i18n;
 pub mod icons;
 mod launch;
 mod library;
@@ -25,6 +28,7 @@ mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
+mod review;
 mod scroll_lock;
 mod search;
 mod settings;
@@ -37,6 +41,7 @@ pub mod theme;
 mod title_page;
 mod together;
 mod tv;
+mod tv_guide;
 mod watch_view;
 mod welcome;
 mod widgets;
@@ -308,6 +313,8 @@ pub enum Screen {
     Genre(String),
     /// Watch parties and the phones that are on.
     Together,
+    /// Year in review.
+    Review,
 }
 
 impl Screen {
@@ -330,6 +337,7 @@ impl Screen {
             Self::Settings => "settings".to_owned(),
             Self::Genre(name) => format!("genre:{name}"),
             Self::Together => "together".to_owned(),
+            Self::Review => "review".to_owned(),
         }
     }
 }
@@ -341,6 +349,10 @@ impl Screen {
 pub struct SajiloApp {
     /// One direction per scroll gesture (see `scroll_lock`).
     scroll_lock: scroll_lock::ScrollLock,
+    /// Game controllers, listened to from the first frame on.
+    gamepads: Option<crate::gamepad::Gamepads>,
+    /// Big-screen mode as last applied to the window.
+    big_screen: Option<bool>,
     /// When loaded images were last measured against their memory budget.
     images_checked: Instant,
     /// The screen loaded images were last dropped on. They aren't dropped
@@ -470,6 +482,8 @@ impl SajiloApp {
         let _full_queue_is_retried_on_next_visit = commands.try_send(Command::LoadDiscover);
         Self {
             scroll_lock: scroll_lock::ScrollLock::default(),
+            gamepads: None,
+            big_screen: None,
             updater: crate::updater::Updater::new(),
             commands,
             snapshot,
@@ -694,8 +708,10 @@ impl eframe::App for SajiloApp {
     }
 
     /// Locks each scroll gesture to one direction before egui sees it.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    /// Game controllers speak through the keys.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.scroll_lock.apply(raw_input);
+        self.take_presses(ctx, raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -718,13 +734,18 @@ impl eframe::App for SajiloApp {
             if held > crate::artwork::LOADED_BUDGET
                 && self.images_dropped_on.as_ref() != Some(&self.screen)
             {
-                self.images_dropped_on = Some(self.screen.clone());
                 tracing::info!(mib = held / (1024 * 1024), "dropping loaded images");
-                ui.ctx().forget_all_images();
+                if !crate::artwork::drop_unused(ui.ctx()) {
+                    // Everything held is on this page: once is enough for it.
+                    self.images_dropped_on = Some(self.screen.clone());
+                    ui.ctx().forget_all_images();
+                }
             }
         }
         let took = started.elapsed();
         stats::record_frame(ui.ctx(), took);
+        // Taken every frame, so it is this frame's.
+        let video_ms = self.video.as_mut().map(|v| v.take_last_draw().as_millis());
         if cfg!(debug_assertions) {
             let ctx = ui.ctx();
             let readout = egui::Id::NULL.with("frame-readout-on");
@@ -745,6 +766,7 @@ impl eframe::App for SajiloApp {
             tracing::warn!(
                 ms = took.as_millis(),
                 ?cpu_ms,
+                ?video_ms,
                 screen = ?self.screen,
                 frame = ui.ctx().cumulative_frame_nr(),
                 "slow frame"

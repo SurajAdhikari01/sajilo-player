@@ -6,6 +6,7 @@ use super::{
     chip, divider, egui, field, hint, icons, pos2, row, sized_field, stacked_row, step_button,
     theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 pub(super) fn live_tv(
     ui: &mut Ui,
@@ -54,7 +55,7 @@ pub(super) fn live_tv(
         |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut loc)
-                    .hint_text("https://... or /path/to/list.m3u")
+                    .hint_text(t("https://... or /path/to/list.m3u"))
                     .desired_width(240.0),
             );
             if theme::Btn::new("Browse…", theme::Kind::Secondary)
@@ -105,6 +106,32 @@ pub(super) fn live_tv(
     divider(ui);
     row(
         ui,
+        "TV guide",
+        "What is on, and what follows. Playlists often bring their own; an XMLTV address or file here is used first.",
+        |ui| {
+            // Sent when it is left, not at every letter: each change is fetched.
+            let id = egui::Id::NULL.with("iptv-guide-address");
+            let mut address = ui
+                .data(|d| d.get_temp::<String>(id))
+                .unwrap_or_else(|| draft.iptv_guide.clone());
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut address)
+                    .hint_text(t("https://example.com/guide.xml.gz"))
+                    .desired_width(300.0),
+            );
+            if field.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, address));
+            } else {
+                ui.data_mut(|d| d.remove::<String>(id));
+                if field.lost_focus() {
+                    address.trim().clone_into(&mut draft.iptv_guide);
+                }
+            }
+        },
+    );
+    divider(ui);
+    row(
+        ui,
         "Include NSFW channels",
         "Show adult channels from iptv-org (off by default).",
         |ui| {
@@ -116,8 +143,9 @@ pub(super) fn live_tv(
         ui,
         "Catalog",
         &format!(
-            "{} channels loaded{}",
+            "{} channels loaded, {} with a guide{}",
             snap.tv.channels.len(),
+            snap.guide.channels.len(),
             if snap.tv.loading {
                 " (refreshing…)"
             } else {
@@ -389,7 +417,7 @@ pub(super) fn vpn_guard(
                 ui.add_sized(
                     [260.0, 28.0],
                     egui::TextEdit::singleline(&mut draft.socks5_proxy)
-                        .hint_text("socks5h://127.0.0.1:1080")
+                        .hint_text(t("socks5h://127.0.0.1:1080"))
                         .password(has_auth),
                 );
                 if let Err(err) = torrent::vpn::validate_socks5_url(&draft.socks5_proxy) {
@@ -489,7 +517,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
 
     // Trakt
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Trakt:").size(13.0).strong());
+        ui.label(RichText::new(t("Trakt:")).size(13.0).strong());
         if snap.trackers.trakt_connected {
             chip(ui, "Connected", theme::good());
             if theme::Btn::new("Disconnect", theme::Kind::Secondary)
@@ -501,7 +529,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
             }
         } else if let Some((code, url)) = &snap.trackers.trakt_code {
             ui.label(
-                RichText::new(format!("Code: {code}"))
+                RichText::new(tf(format!("Code: {code}")))
                     .size(13.5)
                     .strong()
                     .color(ACCENT),
@@ -544,7 +572,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
     ui.add_space(6.0);
     // Simkl
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Simkl:").size(13.0).strong());
+        ui.label(RichText::new(t("Simkl:")).size(13.0).strong());
         if snap.trackers.simkl_connected {
             chip(ui, "Connected", theme::good());
             if theme::Btn::new("Disconnect", theme::Kind::Secondary)
@@ -659,7 +687,7 @@ pub(super) fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) 
                     }));
                 }
             } else if let Some(url) = url {
-                ui.hyperlink_to(format!("Open {name}"), url);
+                ui.hyperlink_to(tf(format!("Open {name}")), url);
                 sized_field(ui, paste, paste_hint, true, 220.0);
                 if theme::Btn::new("Finish", theme::Kind::Primary)
                     .size(theme::Size::Small)
@@ -676,7 +704,7 @@ pub(super) fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) 
                 }
             } else {
                 sized_field(ui, cid, "Client ID (optional)", false, 170.0);
-                if theme::Btn::new(&format!("Connect {name}"), theme::Kind::Secondary)
+                if theme::Btn::new(&tf(format!("Connect {name}")), theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .enabled(!anime.busy)
                     .show(ui)
@@ -734,7 +762,7 @@ pub(super) fn speech_ui(
             match whisper.downloading {
                 Some((m, done)) if m == model.model => {
                     ui.label(
-                        RichText::new(format!("Downloading {:.0}% of {size}", done * 100.0))
+                        RichText::new(tf(format!("Downloading {:.0}% of {size}", done * 100.0)))
                             .size(12.0)
                             .color(theme::muted()),
                     );
@@ -750,7 +778,7 @@ pub(super) fn speech_ui(
                     }
                 }
                 _ => {
-                    if theme::Btn::new(&format!("Download ({size})"), theme::Kind::Secondary)
+                    if theme::Btn::new(&tf(format!("Download ({size})")), theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .enabled(whisper.downloading.is_none())
                         .show(ui)
@@ -899,7 +927,7 @@ pub(super) fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
                 .color(theme::muted()),
         );
         ui.hyperlink_to(
-            RichText::new(format!("Open {}", service.name())).size(12.0),
+            RichText::new(tf(format!("Open {}", service.name()))).size(12.0),
             service.token_page(),
         );
     });

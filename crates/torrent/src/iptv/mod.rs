@@ -1,5 +1,6 @@
 //! Live TV (IPTV) catalogs: `iptv-org` directory, M3U/M3U8 playlists, and disk cache.
 
+pub mod epg;
 pub mod iptv_org;
 pub mod liveness;
 pub mod m3u;
@@ -117,6 +118,8 @@ pub struct Catalog {
     pub include_nsfw: bool,
     /// All channels with at least one stream URL.
     pub channels: Vec<Channel>,
+    /// The TV guides the playlists name.
+    pub guides: Vec<String>,
 }
 
 /// Returns whether `catalog` is still within [`CACHE_TTL_SECS`] and matches `include_nsfw`.
@@ -155,6 +158,17 @@ pub async fn fetch_text_guarded(
     max_bytes: usize,
     allow_local: bool,
 ) -> anyhow::Result<String> {
+    let bytes = fetch_bytes_guarded(url, max_bytes, allow_local).await?;
+    // Some playlists are in an older encoding; a few odd letters beat no channels.
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// As [`fetch_text_guarded`], for what may not be text.
+async fn fetch_bytes_guarded(
+    url: &str,
+    max_bytes: usize,
+    allow_local: bool,
+) -> anyhow::Result<Vec<u8>> {
     let mut parsed = reqwest::Url::parse(url).with_context(|| format!("invalid URL: {url}"))?;
     let mut redirects = 0;
     let mut response = loop {
@@ -197,8 +211,7 @@ pub async fn fetch_text_guarded(
         }
         buf.extend_from_slice(&chunk);
     }
-    // Some playlists are in an older encoding; a few odd letters beat no channels.
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(buf)
 }
 
 /// Fetches and merges all configured `sources` into a [`Catalog`], returning
@@ -208,10 +221,14 @@ pub async fn fetch_catalog(
     include_nsfw: bool,
 ) -> (Catalog, Vec<(String, String)>) {
     let mut channels = Vec::new();
+    let mut guides = Vec::new();
     let mut failures = Vec::new();
     for source in sources {
         match fetch_one(source, include_nsfw).await {
-            Ok(list) => channels.extend(list),
+            Ok((list, named)) => {
+                channels.extend(list);
+                guides.extend(named);
+            }
             Err(e) => failures.push((source.label().to_owned(), format!("{e:#}"))),
         }
     }
@@ -225,13 +242,18 @@ pub async fn fetch_catalog(
         fetched_at: now_secs(),
         include_nsfw,
         channels,
+        guides,
     };
     (catalog, failures)
 }
 
-async fn fetch_one(source: &IptvSource, include_nsfw: bool) -> anyhow::Result<Vec<Channel>> {
+/// A source's channels, and the TV guides it names.
+async fn fetch_one(
+    source: &IptvSource,
+    include_nsfw: bool,
+) -> anyhow::Result<(Vec<Channel>, Vec<String>)> {
     match source {
-        IptvSource::IptvOrg => fetch_iptv_org(include_nsfw).await,
+        IptvSource::IptvOrg => Ok((fetch_iptv_org(include_nsfw).await?, Vec::new())),
         IptvSource::M3u { name, location } => fetch_m3u(name, location).await,
     }
 }
@@ -282,7 +304,7 @@ async fn fetch_iptv_org(include_nsfw: bool) -> anyhow::Result<Vec<Channel>> {
         .collect())
 }
 
-async fn fetch_m3u(name: &str, location: &str) -> anyhow::Result<Vec<Channel>> {
+async fn fetch_m3u(name: &str, location: &str) -> anyhow::Result<(Vec<Channel>, Vec<String>)> {
     let loc = location.trim();
     let text = if loc.starts_with("http://") || loc.starts_with("https://") {
         fetch_text_guarded(loc, MAX_CATALOG_BYTES, true).await?
@@ -297,7 +319,10 @@ async fn fetch_m3u(name: &str, location: &str) -> anyhow::Result<Vec<Channel>> {
     } else {
         name.trim().to_owned()
     };
-    Ok(channels_from_m3u(&m3u::parse(&text), &source_label))
+    Ok((
+        channels_from_m3u(&m3u::parse(&text), &source_label),
+        m3u::guides(&text),
+    ))
 }
 
 /// Groups parsed M3U entries into [`Channel`]s, keeping multiple URLs for the same
@@ -352,7 +377,7 @@ mod tests {
     async fn a_playlist_at_home_loads_through_a_redirect() -> anyhow::Result<()> {
         use axum::http::StatusCode;
         use axum::routing::get;
-        let list = b"#EXTM3U\n#EXTINF:-1,Caf\xe9 TV\nhttp://192.168.1.9/1.ts\n".to_vec();
+        let list = b"#EXTM3U url-tvg=\"http://192.168.1.9/guide.xml\"\n#EXTINF:-1,Caf\xe9 TV\nhttp://192.168.1.9/1.ts\n".to_vec();
         let app = axum::Router::new()
             .route(
                 "/short",
@@ -367,7 +392,8 @@ mod tests {
         let base = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let channels = fetch_m3u("Home", &format!("{base}/short")).await?;
+        let (channels, guides) = fetch_m3u("Home", &format!("{base}/short")).await?;
+        assert_eq!(guides, ["http://192.168.1.9/guide.xml"]);
         assert_eq!(channels.len(), 1);
         assert!(channels[0].name.ends_with("TV"));
         assert!(!channels[0].may_probe(), "a playlist of their own");
@@ -425,6 +451,7 @@ mod tests {
                 }],
                 ..Channel::default()
             }],
+            guides: Vec::new(),
         };
         save_cache(&path, &catalog)?;
         let loaded = load_cache(&path).context("missing cache")?;

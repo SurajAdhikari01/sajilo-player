@@ -5,6 +5,7 @@ use super::{
     ACCENT, Action, Command, Icon, RichText, Settings, Snapshot, Ui, divider, egui, icons, row,
     sized_field, stacked_row, theme,
 };
+use crate::ui::i18n::{t, tf};
 
 #[expect(
     clippy::cast_precision_loss,
@@ -22,21 +23,21 @@ pub(super) fn storage_usage_bar(
     let limit_bytes = u64::from(draft.cache_limit_gb) * 1_000_000_000;
     let mut parts = Vec::new();
     if limit_bytes > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "{used_text} used of {} GB limit",
             draft.cache_limit_gb
-        ));
+        )));
     } else {
-        parts.push(format!("{used_text} used (no limit)"));
+        parts.push(tf(format!("{used_text} used (no limit)")));
     }
     if snap.bytes_freed > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "saved {} total",
             theme::format_bytes(snap.bytes_freed)
-        ));
+        )));
     }
     if let Some(free) = snap.free_space {
-        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+        parts.push(tf(format!("{} free on disk", theme::format_bytes(free))));
     }
     let subtitle = parts.join(" · ");
     row(ui, "Space used", &subtitle, |ui| {
@@ -119,9 +120,9 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
                 });
             }
             if let Some(sched) = &mut draft.download_schedule {
-                ui.label(RichText::new("From").size(13.0).color(theme::muted()));
+                ui.label(RichText::new(t("From")).size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-start", &mut sched.start_hour);
-                ui.label(RichText::new("to").size(13.0).color(theme::muted()));
+                ui.label(RichText::new(t("to")).size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-end", &mut sched.end_hour);
             }
         },
@@ -239,24 +240,26 @@ pub(super) fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             |n| n.to_string_lossy().into_owned(),
         );
         let detail = if folder.connected {
-            format!(
+            tf(format!(
                 "{} · {} videos in {} titles · {}",
                 folder.kind.name(),
                 folder.videos,
                 folder.titles,
                 folder.path.display()
-            )
+            ))
         } else {
-            format!(
+            tf(format!(
                 "Not connected: its titles stay until it is back · {}",
                 folder.path.display()
-            )
+            ))
         };
         row(ui, &name, &detail, |ui| {
             let remove = theme::Btn::new("Remove", theme::Kind::Quiet)
                 .size(theme::Size::Small)
                 .show(ui)
-                .on_hover_text("Its videos leave the library; the files stay where they are");
+                .on_hover_text(t(
+                    "Its videos leave the library; the files stay where they are",
+                ));
             if remove.clicked() {
                 actions.push(Action::Send(Command::RemoveFolder(folder.path.clone())));
             }
@@ -265,7 +268,7 @@ pub(super) fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let kind_id = egui::Id::NULL.with("new-folder-kind");
     let mut kind: FolderKind = ui.data(|d| d.get_temp(kind_id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Holds").size(12.5).color(theme::muted()));
+        ui.label(RichText::new(t("Holds")).size(12.5).color(theme::muted()));
         egui::ComboBox::from_id_salt("new-folder-kind")
             .selected_text(kind.name())
             .show_ui(ui, |ui| {

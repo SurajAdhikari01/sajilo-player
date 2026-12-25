@@ -15,7 +15,7 @@ const TITLES: usize = 500;
 const FRAMES: usize = 120;
 
 fn big_library() -> Snapshot {
-    let titles = (0..TITLES)
+    let titles: Vec<TitleView> = (0..TITLES)
         .map(|i| TitleView {
             id: format!("tt{i:07}"),
             kind: if i % 3 == 0 {
@@ -39,7 +39,7 @@ fn big_library() -> Snapshot {
         })
         .collect();
     Snapshot {
-        titles,
+        titles: titles.into(),
         ready: true,
         ..Snapshot::default()
     }

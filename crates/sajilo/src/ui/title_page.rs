@@ -1,6 +1,7 @@
 //! Title page: a backdrop banner (or the playing video) with what is playing,
 //! the episodes as a grid of stills, and the stream's details folded away.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
 };
@@ -54,7 +55,7 @@ pub fn show(
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new("This torrent has no playable video files.").color(theme::muted()),
+                RichText::new(t("This torrent has no playable video files.")).color(theme::muted()),
             );
         });
         return;
@@ -143,14 +144,14 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
         .or_else(|| show.episodes.first());
     let mut summary = Vec::new();
     if let Some(ep) = focus.filter(|e| e.size > 0) {
-        summary.push(format!(
+        summary.push(tf(format!(
             "{:.0}% downloaded",
             theme::ratio(ep.downloaded, ep.size) * 100.0
-        ));
+        )));
     }
     summary.push(match show.peers {
         1 => "1 peer".to_owned(),
-        n => format!("{n} peers"),
+        n => tf(format!("{n} peers")),
     });
     summary.push(format!(
         "↓ {:.1}  ↑ {:.1} MiB/s",
@@ -160,6 +161,7 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
         .horizontal(|ui| {
             ui.add_space(MARGIN);
             let (rect, response) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+            let response = crate::ui::access::button(response, "Activity");
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let hover =
                 ui.ctx()
@@ -233,7 +235,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
             let tile_width = 3.0f32.mul_add(-gap, width) / 4.0;
             let downloaded = focus.map_or_else(|| (String::from("—"), String::new()), |ep| {
                 let pct = if ep.size == 0 { 0.0 } else { ep.downloaded as f64 / ep.size as f64 * 100.0 };
-                (format!("{pct:.0}%"), format!("{} of {}", theme::format_bytes(ep.downloaded), theme::format_bytes(ep.size)))
+                (format!("{pct:.0}%"), tf(format!("{} of {}", theme::format_bytes(ep.downloaded), theme::format_bytes(ep.size))))
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -248,7 +250,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
             if let Some(ep) = focus {
                 panel(ui, width, |ui, inner| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Pieces").size(14.0).strong());
+                        ui.label(RichText::new(t("Pieces")).size(14.0).strong());
                         ui.label(RichText::new(&ep.label).size(13.0).color(theme::muted()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ep.piece_count > 0 {
@@ -384,7 +386,7 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
         ui.add_space(MARGIN);
         let text = show.check_progress.map_or_else(
             || "Loading…".to_owned(),
-            |p| format!("Checking files on disk…  {:.0}%", p * 100.0),
+            |p| tf(format!("Checking files on disk…  {:.0}%", p * 100.0)),
         );
         ui.label(RichText::new(text).color(theme::muted()));
     });
@@ -403,7 +405,7 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new("What is on disk plays once the check finishes.")
+                RichText::new(t("What is on disk plays once the check finishes."))
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -494,13 +496,13 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
             reason = "minutes left of a video"
         )]
         let left = ((ep.duration_secs - ep.position_secs) / 60.0).ceil() as u32;
-        notes.push(format!("{left} min left"));
+        notes.push(tf(format!("{left} min left")));
     }
     if show.down_mibps >= 0.05 {
-        notes.push(format!(
+        notes.push(tf(format!(
             "Downloading  ↓ {:.1} MiB/s from {} peers",
             show.down_mibps, show.peers
-        ));
+        )));
     }
     if let Some(error) = &show.error {
         notes.push(error.clone());
@@ -571,7 +573,7 @@ pub fn season_header(
             .iter()
             .map(|s| {
                 if *s == current {
-                    format!("Season {s}")
+                    tf(format!("Season {s}"))
                 } else {
                     format!("S{s}")
                 }
@@ -607,12 +609,12 @@ pub fn season_header(
         } else {
             // Too many seasons for pills: one picker, as Netflix and Plex do.
             egui::ComboBox::from_id_salt(child.scope_id().with("season-pick"))
-                .selected_text(RichText::new(format!("Season {current}")).size(13.0))
+                .selected_text(RichText::new(tf(format!("Season {current}"))).size(13.0))
                 .height(420.0)
                 .show_ui(&mut child, |ui| {
                     for &number in seasons {
                         if ui
-                            .selectable_label(number == current, format!("Season {number}"))
+                            .selectable_label(number == current, tf(format!("Season {number}")))
                             .clicked()
                         {
                             picked = Some(number);
@@ -641,7 +643,7 @@ pub fn season_header(
         }
         if total > 0 {
             ui.label(
-                RichText::new(format!("{watched} of {total} watched"))
+                RichText::new(tf(format!("{watched} of {total} watched")))
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -684,10 +686,10 @@ fn tile_for<'a>(
         Some(("Downloaded".to_owned(), theme::good()))
     } else if ep.wanted {
         Some((
-            format!(
+            tf(format!(
                 "Downloading {:.0}%",
                 theme::ratio(ep.downloaded, ep.size) * 100.0
-            ),
+            )),
             ACCENT,
         ))
     } else {
@@ -698,7 +700,7 @@ fn tile_for<'a>(
     let named = ep.title.is_some() && !(spoiler_hidden && snap.settings.spoiler_hide_titles);
     let fallback_name = ep
         .episode
-        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
+        .map_or_else(|| ep.label.clone(), |n| tf(format!("Episode {n}")));
     episode_tile::Tile {
         still,
         artwork: show.backdrop_url.as_deref().or(show.poster_url.as_deref()),

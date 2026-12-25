@@ -1,6 +1,6 @@
 # Privacy Policy
 
-_Last updated: 13 December 2026_
+_Last updated: 25 December 2026_
 
 Sajilo is a desktop app. It has no accounts of its own, no servers of its
 own, no analytics, no telemetry and no advertising. The people who make
@@ -28,8 +28,13 @@ request does. Their own privacy policies apply.
   add-ons and library), Trakt, Simkl, AniList, MyAnimeList, Real-Debrid,
   AllDebrid, Premiumize, TorBox, OpenSubtitles, SubDL, Plex, Jellyfin, Emby.
 - **Optional features, only when you use them:** speech-to-text models from
-  Hugging Face, a translation server you choose, and an IP check (ipify) for
-  the VPN guard.
+  Hugging Face, a translation server you choose, an IP check (ipify) for
+  the VPN guard, and, when you learn a language from subtitles, Wiktionary (the
+  word you click) and your translation server (the line it is in).
+- **Discord, only if you turn on "Show on Discord":** the title and episode you
+  are watching go to the Discord app on your computer, which shows them on your
+  profile. Private sessions and Kids profiles are never shown.
+- **Trailers and extras** open on YouTube in your browser.
 - **Updates:** Sajilo asks GitHub for the latest release.
 
 ## Reporting a problem

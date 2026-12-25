@@ -1,0 +1,579 @@
+Home	गृह
+Series	शृङ्खला
+Movies	चलचित्र
+Movie	चलचित्र
+Live TV	प्रत्यक्ष टिभी
+Library	पुस्तकालय
+Downloads	डाउनलोडहरू
+Watchlist	हेर्ने सूची
+Favorites	मनपर्ने
+Following	पछ्याइएका
+Calendar	पात्रो
+Watch together	सँगै हेर्नुहोस्
+Year in review	वर्षको समीक्षा
+Settings	सेटिङ
+Search	खोज
+COLLECTIONS	सङ्ग्रह
+Search titles	शीर्षक खोज्नुहोस्
+Clear search (Esc)	खोज मेट्नुहोस् (Esc)
+Clear search	खोज मेट्नुहोस्
+Play	चलाउनुहोस्
+Back	पछाडि
+Close	बन्द गर्नुहोस्
+Close (Esc)	बन्द गर्नुहोस् (Esc)
+Cancel	रद्द गर्नुहोस्
+Done	भयो
+Save	सुरक्षित गर्नुहोस्
+Remove	हटाउनुहोस्
+Update	अद्यावधिक गर्नुहोस्
+Install	स्थापना गर्नुहोस्
+Uninstall	हटाउनुहोस्
+Configure	मिलाउनुहोस्
+Import	आयात गर्नुहोस्
+Copy	प्रतिलिपि गर्नुहोस्
+Copied	प्रतिलिपि भयो
+Undo	पूर्ववत् गर्नुहोस्
+Retry	फेरि प्रयास गर्नुहोस्
+Try again	फेरि प्रयास गर्नुहोस्
+Refresh	ताजा गर्नुहोस्
+Refresh now	अहिले ताजा गर्नुहोस्
+Reset	पुनः मिलाउनुहोस्
+Clear	मेट्नुहोस्
+Test	जाँच्नुहोस्
+Testing…	जाँच्दै…
+Working…	काम हुँदै…
+Starting…	सुरु हुँदै…
+Loading…	लोड हुँदै…
+Later	पछि
+Allow	अनुमति दिनुहोस्
+Block	रोक्नुहोस्
+Forget	बिर्सनुहोस्
+Download	डाउनलोड
+Details	विवरण
+More details	थप विवरण
+View details	विवरण हेर्नुहोस्
+Episodes	एपिसोडहरू
+Streams	स्ट्रिमहरू
+Today	आज
+Title	शीर्षक
+Playing	चल्दै
+Connected	जोडियो
+Added	थपियो
+Off	बन्द
+or	वा
+From	देखि
+to	सम्म
+Clear filters	फिल्टर हटाउनुहोस्
+Nothing fits these filters	यी फिल्टरसँग मिल्ने केही छैन
+No titles found	कुनै शीर्षक भेटिएन
+Try fewer words, or another spelling.	थोरै शब्द वा अर्को हिज्जे प्रयास गर्नुहोस्।
+Add a title	शीर्षक थप्नुहोस्
+Add Media	मिडिया थप्नुहोस्
+Add a magnet link, torrent URL or .torrent file	म्याग्नेट लिङ्क, टोरेन्ट ठेगाना वा .torrent फाइल थप्नुहोस्
+From a magnet link, a torrent URL or a .torrent file	म्याग्नेट लिङ्क, टोरेन्ट ठेगाना वा .torrent फाइलबाट
+Add a magnet link or a .torrent file, or drop one onto this window.	म्याग्नेट लिङ्क वा .torrent फाइल थप्नुहोस्, वा यो विन्डोमा तानेर छोड्नुहोस्।
+That doesn't look like a magnet link or a torrent URL.	यो म्याग्नेट लिङ्क वा टोरेन्ट ठेगाना जस्तो देखिँदैन।
+Season packs work best (S01E02 names)	पूरै सिजनको प्याक सबैभन्दा राम्रो (S01E02 जस्ता नाम)
+Choose videos	भिडियो छान्नुहोस्
+Filter by name or episode…	नाम वा एपिसोडले छान्नुहोस्…
+Your library is empty	तपाईंको पुस्तकालय खाली छ
+The library is empty.	पुस्तकालय खाली छ।
+In your library	तपाईंको पुस्तकालयमा
+In my library	मेरो पुस्तकालयमा
+Remove from library	पुस्तकालयबाट हटाउनुहोस्
+Remove from library?	पुस्तकालयबाट हटाउने?
+Remove and delete files	हटाउनुहोस् र फाइल मेट्नुहोस्
+Forget the title and its progress; downloaded files stay on disk	शीर्षक र हेरेको ठाउँ बिर्सिन्छ; डाउनलोड गरिएका फाइल रहन्छन्
+Offline	अफलाइन
+Travel / Offline Mode: show only titles ready on this device.	यात्रा / अफलाइन मोड: यस यन्त्रमा तयार शीर्षक मात्र देखाउनुहोस्।
+Offline · playing what is on this computer	अफलाइन · यस कम्प्युटरमा भएको चलाउँदै
+Fix match	मिलान सच्याउनुहोस्
+Search TMDB by title…	TMDB मा शीर्षकले खोज्नुहोस्…
+Searching TMDB…	TMDB मा खोज्दै…
+Loading TMDB…	TMDB लोड हुँदै…
+No TMDB matches yet. Try another search.	TMDB मा अहिलेसम्म मिलेन। अर्को खोज प्रयास गर्नुहोस्।
+Match this title to the right movie or series on TMDB	यो शीर्षकलाई TMDB को सही चलचित्र वा शृङ्खलासँग मिलाउनुहोस्
+Play the best stream	सबैभन्दा राम्रो स्ट्रिम चलाउनुहोस्
+Play best stream	सबैभन्दा राम्रो स्ट्रिम चलाउनुहोस्
+Play the best stream using your quality profile and settings	तपाईंको गुणस्तर र सेटिङअनुसार सबैभन्दा राम्रो स्ट्रिम चलाउनुहोस्
+Play from the beginning	सुरुदेखि चलाउनुहोस्
+Play the next episode now	अर्को एपिसोड अहिले चलाउनुहोस्
+Play this one	यही चलाउनुहोस्
+Play next episode	अर्को एपिसोड चलाउनुहोस्
+More streams	थप स्ट्रिम
+Every way to watch it, to pick one yourself.	हेर्ने सबै तरिका, आफैं छान्नका लागि।
+Pick an episode to see where to watch it.	कहाँ हेर्ने भनेर हेर्न एपिसोड छान्नुहोस्।
+This title isn't rated for kids, so it can't be played on a Kids profile.	यो शीर्षक बालबालिकाका लागि होइन, त्यसैले बाल प्रोफाइलमा चल्दैन।
+Link copied	लिङ्क प्रतिलिपि भयो
+Cast & Crew	कलाकार र टोली
+More Like This	यस्तै अरू
+Get a notice in Sajilo the day this episode comes out.	यो एपिसोड आउने दिन सजिलोमा सूचना पाउनुहोस्।
+How long its files stay on this device	यसका फाइल यस यन्त्रमा कति समय रहने
+Watch on phones and TVs	फोन र टिभीमा हेर्नुहोस्
+Couldn't start sharing	साझा गर्न सकिएन
+Or open this on any device on your Wi-Fi	वा तपाईंको Wi-Fi मा भएको जुनसुकै यन्त्रमा यो खोल्नुहोस्
+Open this on any phone on your Wi-Fi. Click to copy.	तपाईंको Wi-Fi मा भएको जुनसुकै फोनमा यो खोल्नुहोस्। प्रतिलिपि गर्न थिच्नुहोस्।
+Manage	व्यवस्थापन
+Sharing settings	साझा सेटिङ
+Watch together on your Wi-Fi	तपाईंको Wi-Fi मा सँगै हेर्नुहोस्
+Not enough space?	ठाउँ पुगेन?
+Nothing downloaded yet	अहिलेसम्म केही डाउनलोड भएको छैन
+Open a movie and save it for offline, or a series and choose Download season or Download next.	चलचित्र खोलेर अफलाइनका लागि राख्नुहोस्, वा शृङ्खला खोलेर सिजन वा अर्को एपिसोड डाउनलोड गर्नुहोस्।
+Browse movies	चलचित्र हेर्नुहोस्
+Browse series	शृङ्खला हेर्नुहोस्
+Downloading	डाउनलोड हुँदै
+On this device	यस यन्त्रमा
+Downloaded	डाउनलोड भयो
+Delete from this device	यस यन्त्रबाट मेट्नुहोस्
+Downloaded, ready to watch	डाउनलोड भयो, हेर्न तयार
+Find a series to follow	पछ्याउन शृङ्खला खोज्नुहोस्
+No shows here right now.	अहिले यहाँ कुनै शृङ्खला छैन।
+Unfollow	पछ्याउन छोड्नुहोस्
+Or watch a free film right now	वा अहिले नै निःशुल्क चलचित्र हेर्नुहोस्
+Nothing found in this genre. Your connection or TMDB may be down.	यो विधामा केही भेटिएन। इन्टरनेट वा TMDB बन्द हुन सक्छ।
+Popular movies and series in this genre	यो विधाका लोकप्रिय चलचित्र र शृङ्खला
+Remove from Continue watching	हेर्दै गरेकोबाट हटाउनुहोस्
+Remove from Continue watching (comes back when you play it)	हेर्दै गरेकोबाट हटाउनुहोस् (चलाएपछि फर्किन्छ)
+Open this episode	यो एपिसोड खोल्नुहोस्
+Open the calendar	पात्रो खोल्नुहोस्
+Try another version	अर्को संस्करण प्रयास गर्नुहोस्
+Try Another Stream	अर्को स्ट्रिम प्रयास गर्नुहोस्
+Switch Source	स्रोत बदल्नुहोस्
+Surprise me	चकित पार्नुहोस्
+Pick something you haven't finished	तपाईंले नसकेको केही छान्नुहोस्
+Pick another	अर्को छान्नुहोस्
+Kept	राखिएको
+File	फाइल
+Server	सर्भर
+What's new	नयाँ के छ
+Sajilo will restart when it's ready.	तयार भएपछि सजिलो फेरि खुल्नेछ।
+Update failed	अद्यावधिक भएन
+Update & Restart	अद्यावधिक गरेर फेरि खोल्नुहोस्
+VPN is off: downloads paused	VPN बन्द छ: डाउनलोड रोकियो
+Go to a title, page or setting	शीर्षक, पृष्ठ वा सेटिङमा जानुहोस्
+Playback speed	चल्ने गति
+Speed	गति
+Picture	चित्र
+Enhance	सुधार
+Motion	चाल
+Sound	ध्वनि
+Audio	अडियो
+Subtitles	उपशीर्षक
+Audio & subtitles	अडियो र उपशीर्षक
+Audio sync	ध्वनि मिलान
+Sleep timer	निद्रा टाइमर
+Intro	परिचय
+Make a clip	क्लिप बनाउनुहोस्
+Open in another player	अर्को प्लेयरमा खोल्नुहोस्
+Mini-player	सानो प्लेयर
+Float on top	माथि तैरिने
+Screenshot	स्क्रिनसट
+Keyboard shortcuts	किबोर्ड सर्टकट
+Subtitle timing	उपशीर्षकको समय
+Subtitle style	उपशीर्षकको शैली
+Second subtitle	दोस्रो उपशीर्षक
+Learn a language	भाषा सिक्नुहोस्
+Timing	समय
+Style	शैली
+Search online	अनलाइन खोज्नुहोस्
+Load from file	फाइलबाट ल्याउनुहोस्
+Find subtitles	उपशीर्षक खोज्नुहोस्
+No subtitles	उपशीर्षक छैन
+Use my own file…	मेरै फाइल प्रयोग गर्नुहोस्…
+The video keeps playing meanwhile.	यसबीच भिडियो चलिरहन्छ।
+Looking it up…	खोज्दै…
+Hear it again	फेरि सुन्नुहोस्
+Save as Anki cards	Anki कार्डका रूपमा राख्नुहोस्
+Move the sound if voices and lips don't match. Kept for this video and the rest of its release.	आवाज र ओठ नमिले ध्वनि सार्नुहोस्। यो भिडियो र यसको बाँकी संस्करणका लागि राखिन्छ।
+Mark where the opening starts and ends; Skip intro then shows in every episode.	परिचय कहाँ सुरु र अन्त्य हुन्छ चिनो लगाउनुहोस्; त्यसपछि हरेक एपिसोडमा परिचय नाघ्ने बटन देखिन्छ।
+Ends where you are now, with the sound and subtitles you have on. Saved in Sajilo's folder with your videos.	तपाईं अहिले भएको ठाउँमा सकिन्छ, चालु ध्वनि र उपशीर्षकसहित। तपाईंका भिडियोसँगै सजिलोको फोल्डरमा राखिन्छ।
+Phone or tablet	फोन वा ट्याब्लेट
+Channels	च्यानलहरू
+Wait	पर्खनुहोस्
+Lighter version	हल्का संस्करण
+Profile name	प्रोफाइलको नाम
+Enter name	नाम लेख्नुहोस्
+Manage profiles	प्रोफाइल व्यवस्थापन
+Private session	निजी सत्र
+Nothing you watch is remembered until you turn it off.	तपाईंले यसलाई बन्द नगरेसम्म हेरेको केही सम्झिइँदैन।
+Find something to watch	हेर्ने केही खोज्नुहोस्
+Save as picture	तस्बिरका रूपमा राख्नुहोस्
+Hours by month	महिनाअनुसार घण्टा
+Watched most	सबैभन्दा धेरै हेरिएको
+Genres	विधाहरू
+Worth a mention	उल्लेखनीय
+Watch this channel	यो च्यानल हेर्नुहोस्
+Filter channels	च्यानल छान्नुहोस्
+Add a guide	कार्यक्रम तालिका थप्नुहोस्
+LIVE	प्रत्यक्ष
+OFFLINE	बन्द
+No Live TV sources yet	अहिलेसम्म प्रत्यक्ष टिभीको स्रोत छैन
+Add iptv-org public directory	iptv-org को सार्वजनिक सूची थप्नुहोस्
+Or add a custom M3U playlist	वा आफ्नै M3U सूची थप्नुहोस्
+Add M3U	M3U थप्नुहोस्
+Check playable	चल्ने जाँच्नुहोस्
+Welcome to Sajilo	सजिलोमा स्वागत छ
+Two quick questions, then you're watching.	दुई छोटा प्रश्न, त्यसपछि हेर्न सुरु।
+Start watching	हेर्न सुरु गर्नुहोस्
+Pick any. You can add more later in Settings → Sources.	जुनसुकै छान्नुहोस्। पछि सेटिङ → स्रोतमा थप्न सकिन्छ।
+Downloads are saved to	डाउनलोड यहाँ राखिन्छन्
+Choose a folder…	फोल्डर छान्नुहोस्…
+Change…	बदल्नुहोस्…
+Add a folder…	फोल्डर थप्नुहोस्…
+Search settings	सेटिङ खोज्नुहोस्
+Saved automatically	आफैं सुरक्षित हुन्छ
+Back to defaults	सुरुको अवस्थामा फर्काउनुहोस्
+Advanced	थप विकल्प
+Add a source	स्रोत थप्नुहोस्
+Where Sajilo finds things to watch	सजिलोले हेर्ने कुरा कहाँ खोज्छ
+Not in this build	यो संस्करणमा छैन
+Check for Updates	अद्यावधिक जाँच्नुहोस्
+Send a test notification	परीक्षण सूचना पठाउनुहोस्
+Open log folder	लग फोल्डर खोल्नुहोस्
+Report crash on GitHub	GitHub मा समस्या पठाउनुहोस्
+Free up space now	अहिले ठाउँ खाली गर्नुहोस्
+Sync now	अहिले मिलाउनुहोस्
+Household profiles	घरका प्रोफाइलहरू
+Add profile	प्रोफाइल थप्नुहोस्
+Delete profile	प्रोफाइल मेट्नुहोस्
+New profile	नयाँ प्रोफाइल
+New profile name (e.g. Kids)	नयाँ प्रोफाइलको नाम (जस्तै बालबालिका)
+Sign out	साइन आउट
+Preferred quality	रोजाइको गुणस्तर
+Let me choose	मलाई छान्न दिनुहोस्
+Keep this list open instead of playing the best stream.	सबैभन्दा राम्रो स्ट्रिम चलाउनुको साटो यो सूची खुला राख्नुहोस्।
+Asking add-ons and indexers…	एड-अन र इन्डेक्सरलाई सोध्दै…
+File names	फाइलका नाम
+Show each release's full file name	हरेक संस्करणको पूरा फाइल नाम देखाउनुहोस्
+Open sources	स्रोत खोल्नुहोस्
+This torrent has no playable video files.	यो टोरेन्टमा चल्ने भिडियो फाइल छैन।
+Other versions	अरू संस्करण
+Couldn't load this torrent	यो टोरेन्ट लोड गर्न सकिएन
+No alternative streams found for this file.	यो फाइलका लागि अर्को स्ट्रिम भेटिएन।
+Languages	भाषाहरू
+Subtitles and audio in these languages are chosen first, as codes such as en, es, ne.	यी भाषाका उपशीर्षक र अडियो पहिले छानिन्छन्, en, es, ne जस्ता सङ्केतमा।
+When an episode ends, or counting down from the credits. Click the video to stay.	एपिसोड सकिएपछि, वा अन्त्यका नामबाट गन्दै। रोकिन भिडियोमा थिच्नुहोस्।
+Skip intros	परिचय नाघ्नुहोस्
+Over intros and recaps: play them, show a Skip button, or jump past them on their own.	परिचय र पुनरावलोकनमा: चलाउने, नाघ्ने बटन देखाउने, वा आफैं नाघ्ने।
+Hide spoilers	कथा नखोल्नुहोस्
+For episodes you haven't watched: dim their pictures and hide their synopses, and optionally their titles.	नहेरेका एपिसोडका तस्बिर धमिलो पार्छ र सारांश लुकाउँछ, चाहेमा शीर्षक पनि।
+Find missing subtitles	नभएका उपशीर्षक खोज्नुहोस्
+When a video has none in your languages, load the best match from OpenSubtitles (with a key) or a subtitles add-on.	भिडियोमा तपाईंको भाषाको उपशीर्षक नभए OpenSubtitles (कीसहित) वा उपशीर्षक एड-अनबाट सबैभन्दा मिल्ने ल्याउँछ।
+Look up intros online	परिचयको समय अनलाइन खोज्नुहोस्
+Jump length	फड्कोको लम्बाइ
+How far J, L and the round arrow buttons move. The arrow keys always move 5 seconds.	J, L र गोलो बाण बटनले कति सार्ने। बाण कीले सधैं ५ सेकेन्ड सार्छ।
+Ask "Still watching?"	"अझै हेर्दै हुनुहुन्छ?" सोध्नुहोस्
+After this many episodes play on their own with nobody touching anything. 0 never asks.	कसैले नछोई यति एपिसोड आफैं चलेपछि। ० मा कहिल्यै सोध्दैन।
+Scroll for volume	स्क्रोलले आवाज
+Scroll over the video to turn the volume up or down.	आवाज घटाउन बढाउन भिडियोमाथि स्क्रोल गर्नुहोस्।
+Ambient light	परिवेश प्रकाश
+The black bars around a video glow softly with its colours.	भिडियो वरिपरिका काला पट्टी त्यसकै रङले मन्द चम्किन्छन्।
+Full screen on	पूरा स्क्रिन
+With more than one screen: the one the window is on, or the main one.	एकभन्दा बढी स्क्रिन भए: विन्डो भएको, वा मुख्य।
+Subtitle look	उपशीर्षकको रूप
+Size, position, backdrop, colour and outline for every title. A title can have its own from the player's subtitle menu.	सबै शीर्षकका लागि आकार, स्थान, पृष्ठभूमि, रङ र किनार। प्लेयरको उपशीर्षक मेनुबाट कुनै शीर्षकको छुट्टै राख्न सकिन्छ।
+Anime4K for anime	एनिमेका लागि Anime4K
+Your folders	तपाईंका फोल्डर
+Folders on this computer or a drive that Sajilo watches for videos.	भिडियोका लागि सजिलोले हेर्ने यस कम्प्युटर वा ड्राइभका फोल्डर।
+Media servers and shares	मिडिया सर्भर र साझा फोल्डर
+Jellyfin, Emby and WebDAV or network shares.	Jellyfin, Emby र WebDAV वा नेटवर्कका साझा फोल्डर।
+Add-ons	एड-अनहरू
+Stremio add-ons for catalogs, streams and subtitles. Import them from your Stremio account.	सूची, स्ट्रिम र उपशीर्षकका लागि Stremio एड-अन। आफ्नो Stremio खाताबाट ल्याउनुहोस्।
+The free public channel directory, or your own M3U playlists.	निःशुल्क सार्वजनिक च्यानल सूची, वा तपाईंका आफ्नै M3U सूची।
+Real-Debrid, AllDebrid, Premiumize or TorBox accounts, raced against torrents.	Real-Debrid, AllDebrid, Premiumize वा TorBox खाता, टोरेन्टसँगै प्रयास गरिन्छ।
+Watch history sync	हेरेको इतिहास मिलान
+Trakt and Simkl: send what you watch and bring your history in.	Trakt र Simkl: हेरेको पठाउनुहोस् र आफ्नो इतिहास ल्याउनुहोस्।
+Show on Discord	Discord मा देखाउनुहोस्
+Friends see what you're watching on your profile. Never in a private session or a Kids profile.	साथीहरूले तपाईंको प्रोफाइलमा के हेर्दै हुनुहुन्छ देख्छन्। निजी सत्र वा बाल प्रोफाइलमा कहिल्यै होइन।
+Anime lists	एनिमे सूची
+Search and download subtitles while watching.	हेर्दाहेर्दै उपशीर्षक खोजेर डाउनलोड गर्नुहोस्।
+Space limit	ठाउँको सीमा
+What Sajilo keeps on disk, how much is free, and the most it may use.	सजिलोले डिस्कमा के राख्छ, कति खाली छ, र बढीमा कति प्रयोग गर्न सक्छ।
+Download ahead	अगाडिको डाउनलोड
+Episodes to fetch after the one you're on, or the whole show. Each show can override this from its ⋯ menu.	तपाईं हेर्दै गरेकोपछि ल्याउने एपिसोड, वा पूरै शृङ्खला। हरेक शृङ्खलाले आफ्नो ⋯ मेनुबाट यो बदल्न सक्छ।
+Clean up watched episodes	हेरिसकेका एपिसोड हटाउनुहोस्
+Delete an episode's file once you have watched it.	एपिसोड हेरिसकेपछि त्यसको फाइल मेट्नुहोस्।
+Download folder	डाउनलोड फोल्डर
+Where downloads are saved. Takes effect after Sajilo restarts.	डाउनलोड कहाँ राखिन्छन्। सजिलो फेरि खोलेपछि लागू हुन्छ।
+Downloads at once	एकैपटक डाउनलोड
+How many downloads run together, first on the Downloads page first. 0 runs them all.	कति डाउनलोड सँगै चल्ने, डाउनलोड पृष्ठमा पहिलो भएको पहिले। ० मा सबै चल्छन्।
+Keep free on disk	डिस्कमा खाली राख्नुहोस्
+Pause background downloads if free disk space would drop below this.	खाली ठाउँ यसभन्दा कम हुने भए पृष्ठभूमिका डाउनलोड रोक्नुहोस्।
+Schedule and seeding	समय र साझेदारी
+When background downloads run, metered connections, and how long to share finished files.	पृष्ठभूमिका डाउनलोड कहिले चल्ने, सीमित इन्टरनेट, र सकिएका फाइल कति समय साझा गर्ने।
+VPN guard	VPN सुरक्षा
+Separate history, Continue watching and kids' profiles for everyone at home.	घरका सबैका लागि छुट्टै इतिहास, हेर्दै गरेको र बाल प्रोफाइल।
+Quality profiles	गुणस्तर प्रोफाइल
+Which streams win: resolution, file size, seeders, and words to prefer or reject.	कुन स्ट्रिम छानिने: रिजोलुसन, फाइलको आकार, सिडर, र रोज्ने वा नरोज्ने शब्द।
+Blocked releases	रोकिएका संस्करण
+Releases you chose never to play again.	तपाईंले फेरि कहिल्यै नचलाउने छानेका संस्करण।
+Interface size	देखिने आकार
+Scales text, posters and controls together. Compact keeps 100% with tighter spacing.	अक्षर, पोस्टर र बटन सँगै ठूलो सानो हुन्छन्। सघनमा आकार १००% नै रहन्छ, दूरी मात्र घट्छ।
+Big-screen mode	ठूलो स्क्रिन मोड
+For a TV across the room: full screen, larger, and moved with the arrow keys or a game controller.	कोठापारिको टिभीका लागि: पूरा स्क्रिन, ठूलो, र बाण की वा गेम कन्ट्रोलरले चलाइने।
+Reduce motion	कम चाल
+Pages, posters and the player switch at once instead of sliding and fading.	पृष्ठ, पोस्टर र प्लेयर सर्ने र धमिलो हुने साटो एकैपटक बदलिन्छन्।
+Notifications	सूचनाहरू
+System notifications for new episodes, finished downloads and reminders.	नयाँ एपिसोड, सकिएका डाउनलोड र सम्झनाका लागि प्रणालीका सूचना।
+Updates	अद्यावधिकहरू
+Look for a new version when Sajilo starts and offer to install it.	सजिलो खुल्दा नयाँ संस्करण खोज्छ र स्थापना गर्न सोध्छ।
+Backup and sync	जगेडा र मिलान
+Save or restore your library, sync it through a private GitHub Gist, or with devices on your Wi-Fi.	पुस्तकालय सुरक्षित वा पुनःस्थापना गर्नुहोस्, निजी GitHub Gist वा तपाईंको Wi-Fi का यन्त्रसँग मिलाउनुहोस्।
+About	बारेमा
+Logs, crash reports and credits.	लग, समस्या प्रतिवेदन र श्रेय।
+Home sharing	घरमा साझा
+Watch your library on phones, tablets and TVs in the house, in their browser. Choose who can sign in and what each person sees.	घरका फोन, ट्याब्लेट र टिभीको ब्राउजरमा आफ्नो पुस्तकालय हेर्नुहोस्। को साइन इन गर्न सक्छ र कसले के देख्छ छान्नुहोस्।
+LAN streaming	घरको नेटवर्कमा स्ट्रिम
+Subtitles from speech	बोलीबाट उपशीर्षक
+Make subtitles from a video's audio with Whisper, and translate them.	Whisper ले भिडियोको आवाजबाट उपशीर्षक बनाउनुहोस्, र अनुवाद गर्नुहोस्।
+Language	भाषा
+The language of Sajilo's own texts. What isn't translated yet stays in English.	सजिलोका आफ्नै पाठको भाषा। अनुवाद नभएका अझै अङ्ग्रेजीमा देखिन्छन्।
+General	सामान्य
+Playback	चलाइ
+Sources	स्रोतहरू
+Storage	भण्डारण
+Continue watching	हेर्दै गरेको
+Up next	अब आउने
+All	सबै
+Any genre	जुनसुकै विधा
+Now playing	अहिले चल्दै
+Next episode	अर्को एपिसोड
+Add indexers from a Sajilo template file. Their keys are left for you to fill in.	Sajilo टेम्प्लेट फाइलबाट इन्डेक्सर थप्नुहोस्। तिनका कुञ्जी तपाईंले भर्नुपर्छ।
+Add the iptv-org public directory or paste an M3U playlist URL or local .m3u path to start watching live channels.	लाइभ च्यानल हेर्न iptv-org को सार्वजनिक सूची थप्नुहोस्, वा M3U प्लेलिस्टको ठेगाना वा .m3u फाइलको स्थान टाँस्नुहोस्।
+Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust, or open a link a friend shared.	Stremio एड-अनले सूची, विवरण, स्ट्रिम र उपशीर्षक थप्छन्। Sajilo मा कुनै पनि समावेश छैन; तपाईंले विश्वास गर्ने एड-अनको manifest ठेगाना टाँस्नुहोस्, वा साथीले पठाएको लिङ्क खोल्नुहोस्।
+Adds every torrent indexer set up in Prowlarr, each with its own switch below. The API key is in Prowlarr under Settings → General.	Prowlarr मा राखिएका सबै टोरेन्ट इन्डेक्सर थप्छ, प्रत्येकको तल आफ्नै स्विच हुन्छ। API कुञ्जी Prowlarr को Settings → General मा छ।
+Allow it to pick a profile and watch from this computer. Block keeps it out for good; you can unblock it in Settings, Home sharing.	यसलाई प्रोफाइल छानेर यो कम्प्युटरबाट हेर्न दिनुहोस्। रोकेमा यो सधैंका लागि बाहिर रहन्छ; सेटिङको “घरमा साझा” बाट फेरि खोल्न सकिन्छ।
+API settings	API सेटिङ
+Asking Prowlarr…	Prowlarr लाई सोध्दै…
+Can search for movies and series on their device, and this computer gets them	आफ्नो यन्त्रमा फिल्म र सिरिज खोज्न सक्छन्, र यो कम्प्युटरले ल्याइदिन्छ
+Categories	वर्गहरू
+Channels from	च्यानलको स्रोत
+Clear offline marks so previously failed channels can be retried	पहिले नचलेका च्यानल फेरि प्रयास गर्न अफलाइन चिन्ह हटाउनुहोस्
+Click to switch stream or quality	स्ट्रिम वा गुणस्तर बदल्न क्लिक गर्नुहोस्
+Coming from Stremio? Bring your addons and library.	Stremio बाट आउनुभयो? आफ्ना एड-अन र लाइब्रेरी ल्याउनुहोस्।
+Every allowed device must ask again	अनुमति पाएका सबै यन्त्रले फेरि सोध्नुपर्छ
+Fields in each result	प्रत्येक नतिजाका फिल्ड
+Holds	भित्र
+How many downloads run together, first in the list first. 0 runs them all.	एकैपटक कति डाउनलोड चल्ने, सूचीमा पहिलो पहिले। 0 राखे सबै चल्छन्।
+Import from Prowlarr	Prowlarr बाट ल्याउनुहोस्
+It must ask again next time	अर्को पटक यसले फेरि सोध्नुपर्छ
+It waits in Settings, Home sharing	यो सेटिङको “घरमा साझा” मा पर्खिरहेको छ
+Its videos leave the library; the files stay where they are	यसका भिडियो लाइब्रेरीबाट हट्छन्; फाइल जहाँको त्यहीँ रहन्छन्
+Languages, as codes: en, es	भाषाहरू, कोडमा: en, es
+Loading the manifest…	manifest लोड हुँदै…
+Lower	घटाउनुहोस्
+No episode list yet. Install a metadata add-on or add a TMDB key in Settings.	एपिसोड सूची अझै छैन। सेटिङमा विवरण दिने एड-अन वा TMDB कुञ्जी थप्नुहोस्।
+Not seeing them? Allow Sajilo in System Settings → Notifications.	देखिएन? System Settings → Notifications मा Sajilo लाई अनुमति दिनुहोस्।
+Off by default so a typed URL can't reach private services. Turn on only for an API you run yourself.	टाइप गरिएको ठेगानाले निजी सेवा नछोओस् भनेर सुरुमा बन्द छ। आफैंले चलाएको API का लागि मात्र खोल्नुहोस्।
+Off by default, so a pasted URL can't reach private services.	टाँसिएको ठेगानाले निजी सेवा नछोओस् भनेर सुरुमा बन्द छ।
+Open Sajilo on GitHub	GitHub मा Sajilo खोल्नुहोस्
+Opens the add-on's settings page in your browser. After saving there, install the new URL it gives you.	एड-अनको सेटिङ पृष्ठ ब्राउजरमा खोल्छ। त्यहाँ सेभ गरेपछि पाइने नयाँ ठेगाना थप्नुहोस्।
+Pieces	टुक्राहरू
+Prefer it	यसलाई प्राथमिकता दिनुहोस्
+Probe up to 48 visible channels to see which streams are live	देखिएका ४८ सम्म च्यानल जाँचेर कुन चलिरहेका छन् हेर्नुहोस्
+Release builds search TMDB out of the box. Otherwise add a TMDB key or a catalog add-on in Settings.	जारी गरिएको संस्करणले TMDB मा आफैं खोज्छ। नत्र सेटिङमा TMDB कुञ्जी वा सूची दिने एड-अन थप्नुहोस्।
+Reload channels from configured IPTV sources	राखिएका IPTV स्रोतबाट च्यानल फेरि लोड गर्नुहोस्
+Remove this indexer	यो इन्डेक्सर हटाउनुहोस्
+Save these indexers to share. API keys, credential headers and key parameters are left out.	साझा गर्न यी इन्डेक्सर सेभ गर्नुहोस्। API कुञ्जी र लगइन विवरण समावेश हुँदैनन्।
+Save this indexer as a template to share, without its key	यो इन्डेक्सरलाई कुञ्जी बिना, साझा गर्न मिल्ने टेम्प्लेटमा सेभ गर्नुहोस्
+Search uses the indexers you add here: Torznab APIs (Jackett, Prowlarr or a tracker's own) and torrent RSS feeds that projects publish. Sajilo doesn't include any.	खोजले तपाईंले यहाँ थपेका इन्डेक्सर प्रयोग गर्छ: Torznab API (Jackett, Prowlarr वा ट्र्याकरको आफ्नै) र टोरेन्ट RSS फिड। Sajilo मा कुनै पनि समावेश छैन।
+Separate Continue Watching, Watchlist, and watched history while sharing downloads and sources.	डाउनलोड र स्रोत साझा, तर हेर्दै गरेका, हेर्ने सूची र हेरेको इतिहास छुट्टाछुट्टै।
+The full URL is kept private: it can hold the add-on's settings.	पूरा ठेगाना गोप्य राखिन्छ: त्यसमा एड-अनको सेटिङ हुन सक्छ।
+The quality profile this title's streams are ranked by.	यो शीर्षकका स्ट्रिम क्रमबद्ध गर्ने गुणस्तर प्रोफाइल।
+The URL should start with http:// or https://	ठेगाना http:// वा https:// बाट सुरु हुनुपर्छ
+To give one title its own look, open the subtitle menu while it plays and tick “Only for this title”.	एउटा शीर्षकलाई मात्र फरक रूप दिन, चलिरहेको बेला उपशीर्षक मेनु खोलेर “यो शीर्षकका लागि मात्र” छान्नुहोस्।
+Toggle episode drawer	एपिसोड सूची खोल्नुहोस् वा बन्द गर्नुहोस्
+Turn on to watch this library in any browser on your Wi-Fi: phones, tablets, TVs and other computers. Each person signs in with their profile, or as a guest.	आफ्नो Wi-Fi मा भएको जुनसुकै ब्राउजरमा यो लाइब्रेरी हेर्न खोल्नुहोस्: फोन, ट्याब्लेट, टिभी र अरू कम्प्युटर। प्रत्येकले आफ्नो प्रोफाइल वा पाहुनाका रूपमा प्रवेश गर्छन्।
+Unblock the stalled release.	अड्किएको रिलिज फेरि खोल्नुहोस्।
+Use in search	खोजमा प्रयोग गर्नुहोस्
+What is on disk plays once the check finishes.	जाँच सकिएपछि डिस्कमा भएको चल्छ।
+Link copied ({} add-ons)	लिङ्क कपी भयो ({} एड-अन)
+episodes {}	एपिसोड {}
+{} · downloads when it airs	{} · प्रसारण हुनासाथ डाउनलोड हुन्छ
++{} more	+{} थप
+{} min ago	{} मिनेट अघि
+Part {} of {} · {}% downloaded	भाग {1}/{2} · {3}% डाउनलोड भयो
+{} channels	{} च्यानल
+{} of {} channels	{2} मध्ये {1} च्यानल
+Streaming · {} peers · {} MiB/s	चलिरहेको · {} जना · {} MiB/s
+Buffer: {}% · {}s	जम्मा: {}% · {} सेकेन्ड
+Buffer: {}% · {} seeders	जम्मा: {}% · {} जनाले बाँड्दै
+Library: {} titles · {} cached locally	लाइब्रेरी: {} शीर्षक · यहाँ {}
+{} on now	{} अहिले चल्दै
+{} watching · {} on now	{} जना हेर्दै · {} अहिले चल्दै
+Adding {}…	{} थप्दै…
+{} left	{} बाँकी
+Downloading {}%	डाउनलोड हुँदै {}%
+Episode {}	एपिसोड {}
+Season {}	सिजन {}
+Fetch the {} aired episodes you haven't got or watched.	तपाईंसँग नभएका वा नहेरिएका, प्रसारण भइसकेका {} एपिसोड ल्याउनुहोस्।
+Next {}	अर्को {}
+Download the next {} episodes after the last one you watched.	पछिल्लो हेरेकोपछिका {} एपिसोड डाउनलोड गर्नुहोस्।
+This needs about {}, and the drive has {} free. Downloads stop when it fills up.	यसलाई करिब {} चाहिन्छ, र डिस्कमा {} खाली छ। भरिएपछि डाउनलोड रोकिन्छ।
+Choose the TMDB entry for "{}".	"{}" का लागि TMDB को सही शीर्षक छान्नुहोस्।
+Couldn't load all details: {}	सबै विवरण लोड भएन: {}
+Where to watch S{} · E{}	S{} · E{} कहाँ हेर्ने
+Your copy is in {}	तपाईंको प्रति {} मा छ
+Browse {}	{} हेर्नुहोस्
+Offline · {}	अफलाइन · {}
+Reminding you · {} {}	सम्झाइनेछ · {} {}
+Remind me · {} {}	सम्झाउनुहोस् · {} {}
+Scan with a phone's camera to watch as {}.	{} का रूपमा हेर्न फोनको क्यामेराले स्क्यान गर्नुहोस्।
+On now · {}	अहिले चल्दै · {}
+Watching together · {}	सँगै हेर्दै · {}
+{} more signed in	थप {} प्रवेश गरेका
+{} wants to join	{} सामेल हुन चाहन्छ
+{} · asked {}	{} · {} सोधेको
+{} more waiting	थप {} पर्खिरहेका
+Watching {}	{} हेर्दै
+Last seen {}	पछिल्लो पटक {}
+{} h ago	{} घण्टा अघि
+{} days ago	{} दिन अघि
+{} videos · {}. Only the ones you tick are added and downloaded.	{} भिडियो · {}। चिन्ह लगाएका मात्र थपिन्छन् र डाउनलोड हुन्छन्।
+Add 1 video · {}	१ भिडियो थप्नुहोस् · {}
+Add {} videos · {}	{} भिडियो थप्नुहोस् · {}
+Remove “{}”?	“{}” हटाउने?
+from {}	{} बाट
+{} downloads · OpenSubtitles	{} डाउनलोड · OpenSubtitles
+{} rows hidden.	{} पङ्क्ति लुकाइएको।
+{} – {} ({} episodes)	{} – {} ({} एपिसोड)
+{} of {}	{2} मध्ये {1}
+Checking files · {}%	फाइल जाँच्दै · {}%
+Paused · {}	रोकिएको · {}
+Waiting its turn · {}	पालो पर्खिंदै · {}
+{} · {} MB/s · {} peers	{} · {} MB/s · {} जना
+Movie · {}	फिल्म · {}
+{} is deleted from this device. What you watched is kept.	{} यो यन्त्रबाट मेटिन्छ। हेरेको इतिहास रहन्छ।
+{} h {} min	{} घण्टा {} मिनेट
+{} min	{} मिनेट
+Before {}	{} अघि
+All  {}	सबै  {}
+Movies  {}	फिल्म  {}
+Series  {}	सिरिज  {}
+Live TV  {}	लाइभ टिभी  {}
+Sort: {}	क्रम: {}
+{} of {} watched	{2} मध्ये {1} हेरियो
+{} new episodes	{} नयाँ एपिसोड
+{} left to watch	हेर्न {} बाँकी
+Sajilo is using {} of your {} GB limit	Sajilo ले {2} GB सीमामध्ये {1} प्रयोग गर्दैछ
+Sajilo is using {}	Sajilo ले {} प्रयोग गर्दैछ
+saved {} by deleting watched episodes	हेरिसकेका एपिसोड मेटाएर {} जोगियो
+{} free on disk	डिस्कमा {} खाली
+TRENDING NOW · {}	अहिले चर्चित · {}
+{} · ready	{} · तयार
+then {} more	त्यसपछि थप {}
+Resuming at {}	{} बाट सुरु हुँदै
+Previously on S{}E{}	यसअघि S{}E{} मा
+Previously on S{}E{} · {}	यसअघि S{}E{} मा · {}
+{} people sharing	{} जनाले बाँड्दै
+{}  ·  waiting for them to send	{}  ·  पठाउने प्रतीक्षामा
+about {} seconds	करिब {} सेकेन्ड
+about {} minutes	करिब {} मिनेट
+Sajilo {} is available	Sajilo {} उपलब्ध छ
+You have {}. Updating takes a minute and restarts the app.	तपाईंसँग {} छ। अपडेटलाई एक मिनेट लाग्छ र एप फेरि खुल्छ।
+Installing Sajilo {}…	Sajilo {} राख्दै…
+Settings · {}	सेटिङ · {}
+Search everywhere for “{}”	“{}” सबैतिर खोज्नुहोस्
+Switch to {}	{} मा जानुहोस्
+Back from {}	{} बाट फर्कनुहोस्
+{} s earlier	{} सेकेन्ड अगाडि
+{} s later	{} सेकेन्ड पछाडि
+in {} min	{} मिनेटमा
+{} minutes	{} मिनेट
+Make subtitles in {}	{} मा उपशीर्षक बनाउनुहोस्
+Getting subtitles ready: {}	उपशीर्षक तयार हुँदै: {}
+Subtitles: {}	उपशीर्षक: {}
+{} is inside the video, so the TV gets it once the download is done. A file from Find subtitles works now.	{} भिडियोभित्रै छ, त्यसैले डाउनलोड सकिएपछि टिभीले पाउँछ। “उपशीर्षक खोज्नुहोस्” बाट ल्याएको फाइल अहिले नै चल्छ।
+Starting on {}…	{} मा सुरु हुँदै…
+Paused on {}	{} मा रोकिएको
+Playing on {}	{} मा चल्दै
+Clip saved: {}	क्लिप सेभ भयो: {}
+Couldn't make the clip: {}	क्लिप बनाउन सकिएन: {}
+Back {} seconds (J)	{} सेकेन्ड पछाडि (J)
+Forward {} seconds (L)	{} सेकेन्ड अगाडि (L)
+●  LIVE  ·  {}	●  लाइभ  ·  {}
+{}   ·   Ends at {}	{}   ·   {} मा सकिन्छ
+Season {}  ·  {} of {} watched	सिजन {1}  ·  {3} मध्ये {2} हेरियो
+Up next  ·  {}% downloaded	अब आउने  ·  {}% डाउनलोड भयो
+Downloading  {}%	डाउनलोड हुँदै  {}%
+Back to {}  ·  U	{} मा फर्कनुहोस्  ·  U
+Words kept: {}	राखिएका शब्द: {}
+Couldn't save the words: {}	शब्द सेभ गर्न सकिएन: {}
+{} earlier by 0.1 s	{} ०.१ सेकेन्ड अगाडि
+{} later by 0.1 s	{} ०.१ सेकेन्ड पछाडि
+Track {}	ट्र्याक {}
+Buffering {}%	लोड हुँदै {}%
+Volume {}%	आवाज {}%
+Getting ahead: it plays by itself in {}	अलि जम्मा गर्दै: {} मा आफैं चल्छ
+This downloads slower than it plays. Wait {} to watch without stops?	यो चल्नेभन्दा ढिलो डाउनलोड हुँदैछ। नरोकिई हेर्न {} पर्खने?
+Next episode in {}	अर्को एपिसोड {} मा
+{} · not downloaded yet	{} · अझै डाउनलोड भएको छैन
+{} seconds	{} सेकेन्ड
+Enter PIN to edit {}	{} सम्पादन गर्न PIN राख्नुहोस्
+Enter PIN for {}	{} को PIN राख्नुहोस्
+in films and series, for {}	{} का लागि, फिल्म र सिरिजमा
+Your {}	तपाईंको {}
+{} days in a row, your longest run	लगातार {} दिन, सबैभन्दा लामो
+{} episodes of {} in one day	एकै दिनमा {2} का {1} एपिसोड
+Mostly around {}	प्रायः {} तिर
+Couldn't save the picture: {}	तस्बिर सेभ गर्न सकिएन: {}
+for “{}”	“{}” का लागि
+{} more	थप {}
+{} failed	{} असफल
+Could not read file: {}	फाइल पढ्न सकिएन: {}
+{} (Kids)	{} (बालबालिका)
+{} devices signed in	{} यन्त्र प्रवेश गरेका
+Sees {} titles	{} शीर्षक देख्छ
+Added {} of {} indexers.	{2} मध्ये {1} इन्डेक्सर थपियो।
+Couldn't import it: {}	ल्याउन सकिएन: {}
+Saved {} without keys.	{} कुञ्जी बिना सेभ भयो।
+Couldn't save it: {}	सेभ गर्न सकिएन: {}
+Add {}	{} थप्नुहोस्
+Connected: {}	जोडियो: {}
+Couldn't start: {}	सुरु गर्न सकिएन: {}
+All {} Prowlarr indexers are already here.	Prowlarr का सबै {} इन्डेक्सर यहाँ छन्।
+Added {} of {} indexers from Prowlarr.	Prowlarr बाट {2} मध्ये {1} इन्डेक्सर थपियो।
+Puts the {} choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.	{} का विकल्प Sajilo राख्दा जस्ता थिए त्यस्तै बनाउँछ। स्रोत, खाता र डाउनलोड फोल्डर जस्ताको तस्तै रहन्छन्।
+No setting matches “{}”.	“{}” सँग मिल्ने सेटिङ छैन।
+Did you mean {}?	{} भन्न खोज्नुभएको हो?
+In the player: {}	प्लेयरमा: {}
+v{} available.	v{} उपलब्ध छ।
+Downloading & installing v{}…	v{} डाउनलोड गरी राख्दै…
+{} episodes	{} एपिसोड
+Code: {}	कोड: {}
+Open {}	{} खोल्नुहोस्
+Connect {}	{} जोड्नुहोस्
+Downloading {}% of {}	{2} को {1}% डाउनलोड भयो
+Download ({})	डाउनलोड ({})
+{} used of {} GB limit	{2} GB सीमामध्ये {1} प्रयोग भयो
+{} used (no limit)	{} प्रयोग भयो (सीमा छैन)
+saved {} total	जम्मा {} जोगियो
+{} · {} videos in {} titles · {}	{1} · {3} शीर्षकका {2} भिडियो · {4}
+Not connected: its titles stay until it is back · {}	नजोडिएको: फेरि नजोडिएसम्म शीर्षक रहन्छन् · {}
+Developed by {}	निर्माता {}
+Finding the best stream for your “{}” profile…	“{}” प्रोफाइलका लागि उत्तम स्ट्रिम खोज्दै…
+{} found	{} भेटियो
+{} found · {} fit the “{}” profile	{1} भेटियो · {2} “{3}” प्रोफाइलसँग मिल्छन्
+{} didn't answer	{} ले जवाफ दिएन
+Blocked: {} (right-click to unblock)	रोकिएको: {} (खोल्न दायाँ क्लिक)
+Not in profile: {}	प्रोफाइलमा पर्दैन: {}
+{} {} seeders	{} {} जनाले बाँड्दै
+{} seasons	{} सिजन
+{}% downloaded	{}% डाउनलोड भयो
+{} peers	{} जना
+Checking files on disk…  {}%	डिस्कका फाइल जाँच्दै…  {}%
+{} min left	{} मिनेट बाँकी
+Downloading  ↓ {} MiB/s from {} peers	डाउनलोड हुँदै  ↓ {} MiB/s, {} जनाबाट
+{} phones connected	{} फोन जोडिएका
+Paused at {}	{} मा रोकिएको
+Playing · {}	चल्दै · {}
+Code {}	कोड {}
+{} now	अहिले {}
+Signed in before · {}	पहिले प्रवेश गरेको · {}
+{} until {}. Then {}.	{2} सम्म {1}। त्यसपछि {3}।
+Watch {}	{} हेर्नुहोस्
+{}, {} on {}	{1}, {3} मा {2}
+{} is still playing	{} चलिरहेको छ
+Pausing in {}	{} मा रोकिने
+Still watching {}?	अझै {} हेर्दै हुनुहुन्छ?
+Your phone got to {}	तपाईंको फोन {} सम्म पुग्यो

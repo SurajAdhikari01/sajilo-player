@@ -5,6 +5,7 @@ use super::{
     Align2, Color32, FontId, Icon, Rect, Remote, SKIP_SECS, Status, Ui, alpha, egui, format_speed,
     icons, pos2, theme, vec2,
 };
+use crate::ui::i18n::tf;
 use torrent::player::PlayerState;
 
 /// How long a note stays after the last key.
@@ -46,12 +47,12 @@ fn note_text(note: Note, state: &PlayerState, back: Option<f64>) -> Option<(Icon
             Icon::Captions,
             super::menus::showing_track(state, "sub", "sid").map_or_else(
                 || "Subtitles off".to_owned(),
-                |name| format!("Subtitles: {name}"),
+                |name| tf(format!("Subtitles: {name}")),
             ),
         ),
         Note::Back => (
             Icon::Undo2,
-            format!("Back to {}  ·  U", theme::format_time(back?)),
+            tf(format!("Back to {}  ·  U", theme::format_time(back?))),
         ),
     })
 }

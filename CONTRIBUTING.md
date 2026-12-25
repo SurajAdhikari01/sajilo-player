@@ -14,7 +14,7 @@ Thanks for your interest in contributing to Sajilo!
 Sajilo is written in Rust (`edition = "2024"`, MSRV `1.88`) and links `libmpv`:
 
 - **macOS (Apple silicon):** `brew install mpv`
-- **Linux (Debian/Ubuntu):** `sudo apt-get install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config`
+- **Linux (Debian/Ubuntu):** `sudo apt-get install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev libudev-dev pkg-config`
 - **Windows (x64):** download `libmpv` dev files (see `.github/workflows/ci.yml` for the exact URL) and set `RUSTFLAGS=-L <path-to-mpv>`.
 
 Then build and run:

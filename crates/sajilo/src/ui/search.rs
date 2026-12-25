@@ -4,6 +4,8 @@
 //! pauses, or on Enter. Opening a title shows its episodes, and for each one
 //! every way to watch it: copies on disk, add-on streams and torrents.
 
+use crate::ui::access::Named as _;
+use crate::ui::i18n::{t, tf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -81,7 +83,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
                     ui.spacing_mut().item_spacing = eframe::egui::vec2(8.0, 8.0);
                     for genre in torrent::genres::ALL {
                         if theme::pill(ui, genre.name, false)
-                            .on_hover_text("Popular movies and series in this genre")
+                            .on_hover_text(t("Popular movies and series in this genre"))
                             .clicked()
                         {
                             actions.push(Action::OpenGenre(genre.name.to_owned()));
@@ -89,7 +91,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
                     }
                 });
             } else {
-                theme::two_tone(ui, "Results", &format!("for \u{201C}{query}\u{201D}"), 40.0);
+                theme::two_tone(ui, "Results", &tf(format!("for \u{201C}{query}\u{201D}")), 40.0);
                 ui.add_space(20.0);
                 settings_found(ui, query, actions);
                 titles(ui, snap, state, width, actions);
@@ -122,7 +124,7 @@ fn settings_found(ui: &mut Ui, query: &str, actions: &mut Vec<Action>) {
             }
         }
         if found.len() > SHOWN
-            && theme::pill(ui, &format!("{} more", found.len() - SHOWN), false).clicked()
+            && theme::pill(ui, &tf(format!("{} more", found.len() - SHOWN)), false).clicked()
         {
             actions.push(Action::OpenSettings(query.to_owned()));
         }
@@ -241,7 +243,7 @@ fn channel_row(ui: &mut Ui, channels: &[(String, String)], all: bool, actions: &
         let shown = if all { channels.len() } else { SHOWN };
         for (id, name) in channels.iter().take(shown) {
             if theme::pill(ui, name, false)
-                .on_hover_text("Watch this channel")
+                .on_hover_text(t("Watch this channel"))
                 .clicked()
             {
                 actions.push(Action::Send(torrent::controller::Command::PlayChannel(
@@ -276,7 +278,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             ui.label(
                 RichText::new(icons::with_label(
                     Icon::TriangleAlert,
-                    &format!("{name} failed"),
+                    &tf(format!("{name} failed")),
                 ))
                 .size(13.0)
                 .color(theme::error()),
@@ -326,7 +328,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     {
         ui.add_space(8.0);
         ui.label(
-            RichText::new("Release builds search TMDB out of the box. Otherwise add a TMDB key or a catalog add-on in Settings.")
+            RichText::new(t("Release builds search TMDB out of the box. Otherwise add a TMDB key or a catalog add-on in Settings."))
                 .size(12.5)
                 .color(theme::muted()),
         );
@@ -335,10 +337,10 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         ui.add_space(10.0);
         if theme::pill(
             ui,
-            &icons::with_label(Icon::Tags, &format!("Browse {genre}")),
+            &icons::with_label(Icon::Tags, &tf(format!("Browse {genre}"))),
             false,
         )
-        .on_hover_text("Popular movies and series in this genre")
+        .on_hover_text(t("Popular movies and series in this genre"))
         .clicked()
         {
             actions.push(Action::OpenGenre(genre.clone()));
@@ -457,7 +459,8 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                             eframe::egui::Sense::click(),
                         )
                         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-                        .on_hover_text("View details");
+                        .on_hover_text(t("View details"))
+                        .pipe_name("View details");
                     let play_resp = ui
                         .interact(
                             play_rect,
@@ -465,7 +468,8 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                             eframe::egui::Sense::click(),
                         )
                         .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-                        .on_hover_text("Play best stream");
+                        .on_hover_text(t("Play best stream"))
+                        .pipe_name("Play best stream");
 
                     let info_hover = ui.ctx().animate_bool_with_time(
                         ui.scope_id().with(("poster-info-h", &card.id)),
@@ -559,8 +563,10 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
             ui.label(icons::sized(Icon::SearchX, 40.0).color(theme::muted()));
-            ui.label(RichText::new("No titles found").size(18.0));
-            ui.label(RichText::new("Try fewer words, or another spelling.").color(theme::muted()));
+            ui.label(RichText::new(t("No titles found")).size(18.0));
+            ui.label(
+                RichText::new(t("Try fewer words, or another spelling.")).color(theme::muted()),
+            );
         });
     }
     ui.data_mut(|d| d.insert_temp(filter_id, filter));

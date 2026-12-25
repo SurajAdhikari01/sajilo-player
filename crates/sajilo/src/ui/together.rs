@@ -3,6 +3,7 @@
 //! on and what they watch. Few choices on purpose; the details live in
 //! Settings, Home sharing.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Frame, Layout, Rect, RichText, Sense, Stroke, TextEdit,
     Ui, pos2, vec2,
@@ -110,7 +111,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         match home.connected() {
             0 => "On your Wi-Fi".to_owned(),
             1 => "1 phone connected".to_owned(),
-            n => format!("{n} phones connected"),
+            n => tf(format!("{n} phones connected")),
         }
     };
     let heading = |ui: &mut Ui| theme::two_tone(ui, "Watch together", &detail, 40.0);
@@ -129,7 +130,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             };
             if theme::Btn::new(&label, theme::Kind::Quiet)
                 .show(ui)
-                .on_hover_text("Open this on any phone on your Wi-Fi. Click to copy.")
+                .on_hover_text(t("Open this on any phone on your Wi-Fi. Click to copy."))
                 .clicked()
             {
                 ui.ctx().copy_text(url.clone());
@@ -163,7 +164,7 @@ fn sharing_off(ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.label(icons::sized(Icon::Users, 40.0).color(theme::muted()));
         ui.add_space(10.0);
         ui.label(
-            RichText::new("Watch together on your Wi-Fi")
+            RichText::new(t("Watch together on your Wi-Fi"))
                 .size(18.0)
                 .strong()
                 .color(theme::text()),
@@ -238,10 +239,10 @@ fn state_line(party: &PartyView, now: u64) -> String {
         if party.position_secs < 1.0 {
             "Waiting to start".to_owned()
         } else {
-            format!("Paused at {at}")
+            tf(format!("Paused at {at}"))
         }
     } else {
-        format!("Playing · {at}")
+        tf(format!("Playing · {at}"))
     }
 }
 
@@ -259,7 +260,7 @@ fn tag(ui: &Ui, at: egui::Pos2, text: &str, fill: Color32, ink: Color32) -> Rect
 /// The party this computer is in: its picture and state, the big code,
 /// who joined, and the buttons that matter.
 fn hosted_party(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>) {
-    section(ui, "Your watch party", &format!("Code {}", party.id));
+    section(ui, "Your watch party", &tf(format!("Code {}", party.id)));
     Frame::new()
         .fill(theme::surface())
         .corner_radius(CARD_RADIUS)
@@ -392,7 +393,7 @@ fn members(ui: &mut Ui, party: &PartyView) {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (dot, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    let colors = super::profiles::COLORS;
+                    let colors = super::theme::PROFILE_COLORS;
                     ui.painter()
                         .rect_filled(dot, 11.0, colors[i % colors.len()]);
                     ui.painter().text(
@@ -713,6 +714,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::button(response, &pick.title);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -783,7 +785,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
 fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
     let connected: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
-    section(ui, "Connected", &format!("{} now", connected.len()));
+    section(ui, "Connected", &tf(format!("{} now", connected.len())));
     Frame::new()
         .fill(theme::surface())
         .corner_radius(CARD_RADIUS)
@@ -830,7 +832,7 @@ fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 ui.separator();
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new(
-                    RichText::new(format!("Signed in before · {}", earlier.len()))
+                    RichText::new(tf(format!("Signed in before · {}", earlier.len())))
                         .size(13.0)
                         .color(theme::muted()),
                 )

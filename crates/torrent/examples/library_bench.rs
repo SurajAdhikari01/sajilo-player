@@ -77,6 +77,7 @@ fn made_up(titles: usize, history: usize) -> Library {
     }
     for (n, at) in (0..history).zip(1_700_000_000..) {
         library.history.push(WatchEvent {
+            profile: String::new(),
             title: format!("tmdb:movie:{}", n % titles.max(1)),
             key: MOVIE_KEY.to_owned(),
             at,

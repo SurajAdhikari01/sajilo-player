@@ -88,6 +88,12 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     if response.hovered() {
         note_hover(ui, card);
     }
+    if response.clicked()
+        && let Some(url) = &card.poster
+    {
+        let poster = Rect::from_min_size(response.rect.min, vec2(width, height));
+        super::flight::leaving(ui.ctx(), url, poster);
+    }
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, &card.id)),
         response.hovered(),

@@ -1,5 +1,6 @@
 //! Live TV page: browse, filter, probe, favorite, and play IPTV channels.
 
+use crate::ui::i18n::{t, tf};
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
@@ -27,13 +28,16 @@ enum Tab {
     All,
     Favorites,
     Recent,
+    /// What is on, by the hour.
+    Guide,
 }
 
 impl Tab {
-    const ALL: [(Self, &'static str); 3] = [
+    const ALL: [(Self, &'static str); 4] = [
         (Self::All, "All"),
         (Self::Favorites, "Favorites"),
         (Self::Recent, "Recent"),
+        (Self::Guide, "Guide"),
     ];
 }
 
@@ -50,8 +54,8 @@ struct FilterState {
 
 #[derive(Clone, Default)]
 struct TvCache {
-    channel_count: usize,
-    recent_len: usize,
+    /// The channel list the rest was worked out from.
+    from: Option<torrent::controller::Shared<torrent::controller::TvView>>,
     countries: Vec<(String, String)>,
     categories: Vec<String>,
     filter: FilterState,
@@ -113,11 +117,9 @@ pub fn show(
     }
 
     let mut cache: TvCache = ui.data_mut(|d| d.get_temp(cache_id)).unwrap_or_default();
-    let channels_changed =
-        cache.channel_count != snap.tv.channels.len() || cache.recent_len != snap.tv.recent.len();
+    let channels_changed = !cache.from.as_ref().is_some_and(|from| from.same(&snap.tv));
     if channels_changed {
-        cache.channel_count = snap.tv.channels.len();
-        cache.recent_len = snap.tv.recent.len();
+        cache.from = Some(snap.tv.clone());
         cache.countries = distinct_countries(&snap.tv.channels)
             .into_iter()
             .map(|(c, n)| (c.to_owned(), n.to_owned()))
@@ -165,6 +167,10 @@ pub fn show(
 
     ui.add_space(18.0);
     let cache: TvCache = ui.data_mut(|d| d.get_temp(cache_id)).unwrap_or_default();
+    if cache.filter.tab == Tab::Guide {
+        super::tv_guide::show(ui, snap, &cache.filtered_indices, actions);
+        return;
+    }
     channel_grid(ui, snap, &cache.filtered_indices, actions);
     ui.add_space(40.0);
 }
@@ -187,11 +193,11 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.set_max_width(520.0);
         ui.label(icons::sized(Icon::Tv, 48.0).color(theme::muted()));
         ui.add_space(14.0);
-        ui.label(RichText::new("No Live TV sources yet").size(24.0).strong());
+        ui.label(RichText::new(t("No Live TV sources yet")).size(24.0).strong());
         ui.add_space(8.0);
         ui.label(
             RichText::new(
-                "Add the iptv-org public directory or paste an M3U playlist URL or local .m3u path to start watching live channels.",
+                t("Add the iptv-org public directory or paste an M3U playlist URL or local .m3u path to start watching live channels."),
             )
             .size(14.0)
             .color(theme::muted()),
@@ -209,7 +215,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
         ui.add_space(22.0);
         ui.label(
-            RichText::new("Or add a custom M3U playlist")
+            RichText::new(t("Or add a custom M3U playlist"))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -224,7 +230,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
             let edit = ui.add(
                 TextEdit::singleline(&mut m3u_input)
-                    .hint_text("https://example.com/playlist.m3u or /path/to/list.m3u")
+                    .hint_text(t("https://example.com/playlist.m3u or /path/to/list.m3u"))
                     .desired_width(input_width),
             );
             if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -304,8 +310,9 @@ fn filter_bar(
     actions: &mut Vec<Action>,
 ) {
     ui.add_space(18.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(MARGIN);
+    let line = ui.available_rect_before_wrap().shrink2(vec2(MARGIN, 0.0));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(line));
+    inner.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 
         // Search input, the same height as the tabs beside it.
@@ -342,7 +349,7 @@ fn filter_bar(
                             .align(egui::Align2::LEFT_CENTER)
                             .font(egui::FontId::proportional(13.5))
                             .hint_text(
-                                RichText::new("Filter channels")
+                                RichText::new(t("Filter channels"))
                                     .size(13.5)
                                     .color(theme::muted()),
                             )
@@ -359,7 +366,7 @@ fn filter_bar(
                                 .frame(false),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Clear search")
+                            .on_hover_text(t("Clear search"))
                             .clicked()
                     {
                         filter.query.clear();
@@ -451,7 +458,9 @@ fn filter_bar(
         .size(theme::Size::Small)
         .enabled(!snap.tv.probing && !filtered.is_empty())
         .show(ui)
-        .on_hover_text("Probe up to 48 visible channels to see which streams are live")
+        .on_hover_text(t(
+            "Probe up to 48 visible channels to see which streams are live",
+        ))
         .clicked()
         {
             let visible_ids: Vec<String> = filtered
@@ -469,7 +478,9 @@ fn filter_bar(
             )
             .size(theme::Size::Small)
             .show(ui)
-            .on_hover_text("Clear offline marks so previously failed channels can be retried")
+            .on_hover_text(t(
+                "Clear offline marks so previously failed channels can be retried",
+            ))
             .clicked()
         {
             actions.push(Action::Send(Command::ClearIptvOffline));
@@ -480,7 +491,7 @@ fn filter_bar(
             .enabled(!snap.tv.loading)
             .min_width(32.0)
             .show(ui)
-            .on_hover_text("Reload channels from configured IPTV sources")
+            .on_hover_text(t("Reload channels from configured IPTV sources"))
             .pipe_name("Reload channels")
             .clicked()
         {
@@ -491,6 +502,7 @@ fn filter_bar(
             ui.add(egui::Spinner::new().size(15.0));
         }
     });
+    ui.advance_cursor_after_rect(inner.min_rect());
 }
 
 fn country_label(code: &str, name: &str) -> String {
@@ -541,7 +553,7 @@ fn filter_channel_indices(snap: &Snapshot, filter: &FilterState) -> Vec<usize> {
                 return false;
             }
             match filter.tab {
-                Tab::All => {}
+                Tab::All | Tab::Guide => {}
                 Tab::Favorites => {
                     if !ch.favorite {
                         return false;
@@ -628,7 +640,7 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
                     ui.spacing_mut().item_spacing.x = GAP;
                     for &ch_idx in &channels[start..end] {
                         if let Some(ch) = snap.tv.channels.get(ch_idx) {
-                            channel_card(ui, ch, card_width, actions);
+                            channel_card(ui, ch, snap, card_width, actions);
                         }
                     }
                 });
@@ -637,7 +649,51 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
         });
 }
 
-fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<Action>) {
+/// What is on now in place of the channel's details, with how far it is.
+/// False when the guide doesn't say.
+fn on_now(ui: &mut Ui, ch: &TvChannelView, snap: &Snapshot, card: Rect) -> bool {
+    let now = torrent::library::now_secs();
+    let (Some(on), next) = snap.guide.now_next(&ch.id, now) else {
+        return false;
+    };
+    ui.add(
+        egui::Label::new(RichText::new(&on.title).size(12.5).color(theme::muted()))
+            .truncate()
+            .selectable(false),
+    );
+    let line = Rect::from_min_size(
+        egui::pos2(card.left() + 72.0, card.bottom() - 10.0),
+        vec2(card.width() - 84.0, 2.0),
+    );
+    theme::progress_line(ui, line, super::tv_guide::passed(on, now), ACCENT);
+    if let Some(next) = next
+        && ui.rect_contains_pointer(card)
+    {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            ui.scope_id().with("tv-next"),
+            egui::PopupAnchor::Pointer,
+        )
+        .show(|ui| {
+            ui.label(tf(format!(
+                "{} until {}. Then {}.",
+                on.title,
+                super::tv_guide::clock(on.stop),
+                next.title
+            )));
+        });
+    }
+    true
+}
+
+fn channel_card(
+    ui: &mut Ui,
+    ch: &TvChannelView,
+    snap: &Snapshot,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
     let (rect, card_resp) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
     let card_resp =
         super::access::button(card_resp, &ch.name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -727,9 +783,11 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
     if let Some(quality) = ch.quality.as_deref().filter(|q| !q.is_empty()) {
         parts.push(quality.to_owned());
     }
-    if ch.live_verified {
+    if on_now(&mut meta_ui, ch, snap, rect) {
+        // Said by the guide.
+    } else if ch.live_verified {
         meta_ui.label(
-            RichText::new("LIVE")
+            RichText::new(t("LIVE"))
                 .font(FontId::monospace(11.0))
                 .strong()
                 .color(ACCENT),
@@ -743,7 +801,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         }
     } else if ch.offline {
         meta_ui.label(
-            RichText::new("OFFLINE")
+            RichText::new(t("OFFLINE"))
                 .font(FontId::monospace(11.0))
                 .color(theme::error()),
         );
@@ -852,11 +910,8 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
     // Subtle pulsing/moving thin crimson progress bar.
     let bar_w = (rect.width() * 0.30).clamp(140.0, 280.0);
     let bar_rect = Rect::from_center_size(egui::pos2(center.x, center.y + 44.0), vec2(bar_w, 3.5));
-    ui.painter().rect_filled(
-        bar_rect,
-        2,
-        Color32::from_rgb(0x25, 0x2B, 0x37).gamma_multiply(alpha),
-    );
+    ui.painter()
+        .rect_filled(bar_rect, 2, theme::border().gamma_multiply(alpha));
     let t = (theme::anim_time(ui) * 0.9).fract();
     let seg_w = bar_w * 0.35;
     let start_x = (bar_w - seg_w).mul_add((t * std::f32::consts::PI).sin(), bar_rect.left());

@@ -127,6 +127,21 @@ impl SajiloApp {
             Action::Video(PlayerAction::MakeSubtitles(output)) => {
                 self.send(Command::MakeSubtitles(output));
             }
+            Action::Video(PlayerAction::SetLearning(learning)) => {
+                self.send(Command::SetLearning(learning));
+            }
+            Action::Video(PlayerAction::LookUpWord(word, line, language)) => {
+                self.send(Command::LookUpWord {
+                    word,
+                    line,
+                    language,
+                });
+            }
+            Action::Video(PlayerAction::CloseLookup) => self.send(Command::CloseLookup),
+            Action::Video(PlayerAction::KeepWord) => self.send(Command::KeepWord),
+            Action::Video(PlayerAction::ForgetWord(word)) => {
+                self.send(Command::ForgetWord(word));
+            }
             Action::Video(PlayerAction::FindEpisode { season, episode }) => {
                 let title = snap.detail.title.as_ref().filter(|t| {
                     snap.now_playing.as_ref().is_some_and(|(show, _)| {
@@ -661,6 +676,8 @@ impl SajiloApp {
             self.send(Command::LoadDiscover);
         } else if screen == Screen::Tv {
             self.send(Command::LoadIptv { refresh: false });
+        } else if screen == Screen::Review {
+            self.send(Command::ReviewYear(None));
         }
         // Settings edits a copy that is sent on every change, and dropped on leaving.
         self.settings_draft =

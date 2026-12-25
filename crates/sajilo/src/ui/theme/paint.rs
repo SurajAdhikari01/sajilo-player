@@ -14,6 +14,21 @@ pub fn title_colors(title: &str) -> (Color32, Color32) {
     (top.into(), bottom.into())
 }
 
+/// The artwork's own colours once they are known, else [`title_colors`]: dark
+/// enough to read white on.
+pub fn art_colors(url: Option<&str>, title: &str) -> (Color32, Color32) {
+    url.and_then(crate::artwork::tone)
+        .map_or_else(|| title_colors(title), shades)
+}
+
+fn shades([r, g, b]: [u8; 3]) -> (Color32, Color32) {
+    let tone = egui::ecolor::Hsva::from(Color32::from_rgb(r, g, b));
+    let saturation = tone.s.min(0.75);
+    let top = egui::ecolor::Hsva::new(tone.h, saturation, tone.v.clamp(0.25, 0.45), 1.0);
+    let bottom = egui::ecolor::Hsva::new(tone.h, saturation, 0.16, 1.0);
+    (top.into(), bottom.into())
+}
+
 /// Fills `rect` with a gradient from `top` to `bottom`.
 pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     gradient(ui, rect, [top, top, bottom, bottom]);
@@ -179,6 +194,9 @@ pub fn cover_or_colors(
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let (top, bottom) = url
+        .and_then(crate::artwork::tone)
+        .map_or((top, bottom), shades);
     let Some(url) = url.filter(|url| cover_ready(ui, url, rect)) else {
         rounded_gradient(ui, rect, radius, top, bottom);
         return;
@@ -224,7 +242,7 @@ fn cover_fade(ctx: &egui::Context, url: &str) -> f32 {
 
 /// `elapsed` over `secs`, eased and held in 0..=1.
 #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
-pub(super) fn fade_fraction(elapsed: f64, secs: f64) -> f32 {
+pub fn fade_fraction(elapsed: f64, secs: f64) -> f32 {
     let t = (elapsed / secs).clamp(0.0, 1.0) as f32;
     t * t * 2.0f32.mul_add(-t, 3.0)
 }

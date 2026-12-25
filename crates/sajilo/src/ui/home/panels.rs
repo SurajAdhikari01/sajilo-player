@@ -7,6 +7,7 @@ use super::{
     fade, fit, hide_from_continue, icons, indented, paint_two_tone, per_show, pos2,
     resume_fraction, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 /// The rest of Continue watching as a soft panel of rows, up to six.
 /// Up next, then what airs soon. When both are short they share a row:
@@ -218,7 +219,7 @@ pub(super) fn coming_row(
             .text(
                 pos2(cell.right(), y),
                 egui::Align2::RIGHT_TOP,
-                format!("+{more} more"),
+                tf(format!("+{more} more")),
                 FontId::proportional(13.0),
                 theme::muted(),
             )
@@ -276,7 +277,7 @@ pub(super) fn status_chip(
             ui.scope_id().with(("saved", &episode.title_id)),
             Sense::hover(),
         )
-        .on_hover_text("Downloaded, ready to watch");
+        .on_hover_text(t("Downloaded, ready to watch"));
         return mark;
     }
     let (text, color) = badge(episode);
@@ -520,6 +521,7 @@ pub(super) fn show_card(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::button(response, &episode.title);
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         response.hovered(),
@@ -589,7 +591,7 @@ pub(super) fn show_card(
         pos2(inner.left() + 12.0, foot_y),
         egui::Align2::LEFT_TOP,
         if episode.have {
-            format!("{when} · ready")
+            tf(format!("{when} · ready"))
         } else {
             when
         },
@@ -600,7 +602,7 @@ pub(super) fn show_card(
         painter.text(
             pos2(inner.right(), foot_y),
             egui::Align2::RIGHT_TOP,
-            format!("then {more} more"),
+            tf(format!("then {more} more")),
             FontId::proportional(12.5),
             theme::muted(),
         );

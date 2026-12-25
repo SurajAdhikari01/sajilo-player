@@ -3,6 +3,7 @@
 //! line saying what the wait is about. A long wait adds something to read. The
 //! player takes its place once it starts.
 
+use crate::ui::i18n::tf;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
@@ -87,7 +88,10 @@ impl About {
             .and_then(|t| t.up_next.as_ref())
             .filter(|n| n.key == video_key && n.resume && n.position_secs >= 15.0);
         let resume = resume.map_or_else(String::new, |next| {
-            format!("Resuming at {}", theme::format_time(next.position_secs))
+            tf(format!(
+                "Resuming at {}",
+                theme::format_time(next.position_secs)
+            ))
         });
         let overview = episode
             .map(|e| e.overview.trim())
@@ -110,12 +114,15 @@ impl About {
                     return None;
                 }
                 let label = if prev.name.is_empty() {
-                    format!("Previously on S{:02}E{:02}", prev.season, prev.episode)
+                    tf(format!(
+                        "Previously on S{:02}E{:02}",
+                        prev.season, prev.episode
+                    ))
                 } else {
-                    format!(
+                    tf(format!(
                         "Previously on S{:02}E{:02} · {}",
                         prev.season, prev.episode, prev.name
-                    )
+                    ))
                 };
                 Some((label, ov.to_owned()))
             })
@@ -302,7 +309,7 @@ pub fn show_in_video_rect(
 
     // Backdrop: never stretch a 2:3 portrait poster to 16:9.
     let elapsed_all = launch.since.elapsed().as_secs_f32();
-    let (ambient_top, ambient_bottom) = theme::title_colors(&launch.name);
+    let (ambient_top, ambient_bottom) = theme::art_colors(launch.backdrop.as_deref(), &launch.name);
     theme::vertical_gradient(
         &ui,
         rect,
@@ -658,11 +665,11 @@ pub(super) fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<Strin
     let sharing = match peers {
         0 => None,
         1 => Some("1 person sharing".to_owned()),
-        n => Some(format!("{n} people sharing")),
+        n => Some(tf(format!("{n} people sharing"))),
     };
     match (sharing, rate) {
         (Some(sharing), Some(rate)) => Some(format!("{sharing}  ·  {rate}")),
-        (Some(sharing), None) => Some(format!("{sharing}  ·  waiting for them to send")),
+        (Some(sharing), None) => Some(tf(format!("{sharing}  ·  waiting for them to send"))),
         (None, Some(rate)) => Some(rate),
         (None, None) => (elapsed >= QUIET_AFTER_SECS)
             .then(|| "Looking for people sharing it. This can take a minute.".to_owned()),
@@ -674,9 +681,9 @@ pub(super) fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<Strin
 pub(super) fn wait_words(secs: u32) -> Option<String> {
     match secs {
         0..=4 => None,
-        5..=55 => Some(format!("about {} seconds", secs.div_ceil(5) * 5)),
+        5..=55 => Some(tf(format!("about {} seconds", secs.div_ceil(5) * 5))),
         56..=90 => Some("about a minute".to_owned()),
-        _ => Some(format!("about {} minutes", secs.div_ceil(60))),
+        _ => Some(tf(format!("about {} minutes", secs.div_ceil(60)))),
     }
 }
 

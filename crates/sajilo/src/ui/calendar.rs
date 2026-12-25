@@ -1,6 +1,7 @@
 //! Calendar page (`B5`): Agenda, Week and Month views of followed series' air
 //! dates, beside a red card for the next episode to air.
 
+use crate::ui::i18n::{t, tf};
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -168,7 +169,7 @@ fn header(
 
     let mut numbers = vec![(
         episodes.to_string(),
-        format!("episodes {}", span.to_lowercase()),
+        tf(format!("episodes {}", span.to_lowercase())),
     )];
     if premieres > 0 {
         numbers.push((premieres.to_string(), "new seasons".to_owned()));
@@ -218,7 +219,7 @@ fn header(
         }
         let today_button = ui.add_enabled(
             *offset != 0,
-            egui::Button::new(RichText::new("Today").size(14.0).strong())
+            egui::Button::new(RichText::new(t("Today")).size(14.0).strong())
                 .fill(theme::surface())
                 .stroke(Stroke::NONE)
                 .corner_radius(theme::CONTROL_RADIUS)
@@ -228,7 +229,7 @@ fn header(
             *offset = 0;
         }
         if square(ui, Icon::ChevronRight, true)
-            .on_hover_text(format!("Next {unit}"))
+            .on_hover_text(tf(format!("Next {unit}")))
             .clicked()
         {
             *offset += 1;
@@ -341,7 +342,7 @@ fn next_aside(
                     .as_ref()
                     .map_or_else(|| next.when.clone(), |t| format!("{} {t}", next.when));
                 ui.label(
-                    RichText::new(format!("{when} · downloads when it airs"))
+                    RichText::new(tf(format!("{when} · downloads when it airs")))
                         .size(14.0)
                         .color(soft),
                 );
@@ -620,6 +621,7 @@ fn week_card(ui: &Ui, ep: &UpcomingView, rect: Rect, past: bool) -> egui::Respon
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hover_text(ep));
+    let response = crate::ui::access::button(response, &ep.title);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -734,7 +736,7 @@ fn pill(ui: &Ui, at: egui::Pos2, text: &str, red: bool) {
     let (fill, ink) = if red {
         (ACCENT, Color32::WHITE)
     } else {
-        (Color32::WHITE, Color32::from_rgb(23, 23, 28))
+        (Color32::WHITE, theme::INK)
     };
     let galley =
         ui.painter()
@@ -798,6 +800,7 @@ fn agenda_row(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hover_text(ep));
+    let response = crate::ui::access::button(response, &ep.title);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -1015,6 +1018,7 @@ fn day_cell(
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(hover_text(ep));
+        let response = crate::ui::access::button(response, &ep.title);
         let painter = ui.painter();
         let news = matches!(tag_for(ep), Some((_, true)));
         let fill = if response.hovered() {
@@ -1078,7 +1082,7 @@ fn day_cell(
         let more = ui.painter().text(
             at.left_center(),
             egui::Align2::LEFT_CENTER,
-            format!("+{} more", hidden.len()),
+            tf(format!("+{} more", hidden.len())),
             FontId::proportional(11.5),
             theme::muted(),
         );

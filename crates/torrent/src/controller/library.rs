@@ -277,6 +277,7 @@ impl Controller {
         if self.vpn_state == crate::planner::VpnState::PausedByVpn {
             return Ok(());
         }
+        self.planned_at = Some(std::time::Instant::now());
         let ids: Vec<String> = self.loaded.keys().cloned().collect();
         let mut first_error = None;
         for id in ids {

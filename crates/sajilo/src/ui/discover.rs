@@ -3,6 +3,7 @@
 //! Titles already in the library are marked wherever they appear. Searching is
 //! on the Search page.
 
+use crate::ui::i18n::{t, tf};
 use std::collections::HashSet;
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, vec2};
@@ -102,7 +103,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 RichText::new(if count == 1 {
                     "1 row hidden.".to_owned()
                 } else {
-                    format!("{count} rows hidden.")
+                    tf(format!("{count} rows hidden."))
                 })
                 .color(theme::muted()),
             );
@@ -125,7 +126,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spinner();
-            ui.label(RichText::new("Loading TMDB…").color(theme::muted()));
+            ui.label(RichText::new(t("Loading TMDB…")).color(theme::muted()));
         });
     }
     let no_tmdb = snap.settings.tmdb_api_key.trim().is_empty()

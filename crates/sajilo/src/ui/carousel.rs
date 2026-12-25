@@ -65,6 +65,7 @@ pub fn show_from(
                     ui.spacing_mut().item_spacing.x = gap;
                     ui.add_space(lead);
                     add(ui);
+                    super::access::keep_in_sight(ui);
                     ui.add_space((lead - gap).max(0.0));
                 });
             })

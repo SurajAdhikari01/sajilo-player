@@ -2,7 +2,7 @@
 //! (through accesskit) say "Next episode" rather than nothing or an icon
 //! glyph, and a focus ring that shows where Tab has moved to.
 
-use eframe::egui::{self, Id, Key, LayerId, Order, Response, Role, Stroke, StrokeKind};
+use eframe::egui::{self, Id, Key, LayerId, Order, Rect, Response, Role, Stroke, StrokeKind, Ui};
 
 use super::theme::ACCENT;
 
@@ -19,6 +19,7 @@ pub fn spoken(text: &str) -> String {
 
 /// Names a control for screen readers.
 pub fn name(response: Response, role: Role, label: &str) -> Response {
+    let label = crate::ui::i18n::t(label);
     let enabled = response.enabled();
     let label = spoken(label);
     response.widget_info(|| egui::WidgetInfo::labeled(role, enabled, &label));
@@ -28,6 +29,38 @@ pub fn name(response: Response, role: Role, label: &str) -> Response {
 /// Names a button for screen readers.
 pub fn button(response: Response, label: &str) -> Response {
     name(response, Role::Button, label)
+}
+
+/// Names a bar that is dragged, such as the volume.
+pub fn slider(response: Response, label: &str) -> Response {
+    name(response, Role::Slider, label)
+}
+
+fn row_id() -> Id {
+    Id::NULL.with("access::row")
+}
+
+/// Draws a row's `controls` with `title` as the name of the switch in it, which
+/// has no words of its own.
+pub fn in_row<R>(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui) -> R) -> R {
+    let title = title.to_owned();
+    ui.data_mut(|d| d.insert_temp(row_id(), title));
+    let out = controls(ui);
+    ui.data_mut(|d| d.remove::<String>(row_id()));
+    out
+}
+
+/// The title of the row being drawn, if any.
+pub fn row_title(ui: &Ui) -> String {
+    ui.data(|d| d.get_temp(row_id())).unwrap_or_default()
+}
+
+/// Names a switch for screen readers, and says whether it is on.
+pub fn switch(response: Response, label: &str, on: bool) -> Response {
+    let enabled = response.enabled();
+    let label = spoken(crate::ui::i18n::t(label));
+    response.widget_info(|| egui::WidgetInfo::selected(Role::Switch, enabled, on, &label));
+    response
 }
 
 /// Names a button in a builder chain: `.on_hover_text(tip).pipe_name(tip)`.
@@ -68,11 +101,10 @@ pub fn paint_focus_ring(ctx: &egui::Context) {
             i.pointer.any_pressed(),
         )
     });
-    let mode = Id::NULL.with("access::keyboard_focus");
-    let was = ctx.data(|d| d.get_temp::<bool>(mode).unwrap_or(false));
+    let was = by_keys(ctx);
     let on = ring_wanted(was, keyboard, pointer);
     if on != was {
-        ctx.data_mut(|d| d.insert_temp(mode, on));
+        ctx.data_mut(|d| d.insert_temp(by_keys_id(), on));
     }
     if !on {
         return;
@@ -94,9 +126,122 @@ pub fn paint_focus_ring(ctx: &egui::Context) {
     .rect_stroke(
         rect.expand(2.0),
         8,
-        Stroke::new(2.0, ACCENT),
+        Stroke::new(if is_big(ctx) { 4.0 } else { 2.0 }, ACCENT),
         StrokeKind::Outside,
     );
+}
+
+fn by_keys_id() -> Id {
+    Id::NULL.with("access::keyboard_focus")
+}
+
+/// Whether the viewer moves with the keys rather than the pointer.
+fn by_keys(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(by_keys_id())).unwrap_or(false)
+}
+
+/// A game controller was used, which counts as keys.
+pub fn moved_by_keys(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(by_keys_id(), true));
+}
+
+fn big_id() -> Id {
+    Id::NULL.with("access::big_screen")
+}
+
+/// Big-screen mode is on or off: the ring is bolder there.
+pub fn set_big(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(big_id(), on));
+    if on {
+        moved_by_keys(ctx);
+    }
+}
+
+fn is_big(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(big_id())).unwrap_or(false)
+}
+
+fn content_id() -> Id {
+    Id::NULL.with("access::content")
+}
+
+/// Remembers where the page is, so moving starts there and not in the sidebar.
+pub fn content_area(ctx: &egui::Context, rect: Rect) {
+    ctx.data_mut(|d| d.insert_temp(content_id(), rect));
+}
+
+/// The first control to land on: the topmost, then the leftmost, of those a
+/// page shows. Controls in one row differ a little in height.
+fn first_of(rects: impl Iterator<Item = (Id, Rect)>, page: Rect) -> Option<Id> {
+    const ROW: f32 = 24.0;
+    rects
+        .filter(|(_, r)| r.is_positive() && page.contains(r.center()))
+        .min_by(|(_, a), (_, b)| {
+            let row = |r: &Rect| (r.top() / ROW).floor();
+            row(a)
+                .total_cmp(&row(b))
+                .then(a.left().total_cmp(&b.left()))
+        })
+        .map(|(id, _)| id)
+}
+
+/// Gives the arrow keys somewhere to start from when nothing is chosen: egui
+/// only moves on from a control that is. Call once a frame, before the UI,
+/// and not while the arrows belong to the player.
+pub fn start_somewhere(ctx: &egui::Context) {
+    if ctx.memory(|m| m.focused().is_some()) {
+        return;
+    }
+    let arrow = ctx.input(|i| {
+        [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+        ]
+        .iter()
+        .any(|k| i.key_pressed(*k))
+    });
+    // On a TV something is always chosen.
+    if !(arrow || (is_big(ctx) && by_keys(ctx))) {
+        return;
+    }
+    let Some(page) = ctx.data(|d| d.get_temp::<Rect>(content_id())) else {
+        return;
+    };
+    let first = ctx.viewport(|v| {
+        let controls = v
+            .prev_pass
+            .widgets
+            .layers()
+            .filter(|(layer, _)| layer.order == Order::Background)
+            .flat_map(|(_, widgets)| widgets)
+            .filter(|w| w.enabled && w.visible && w.sense.senses_click())
+            .map(|w| (w.id, w.interact_rect));
+        first_of(controls, page)
+    });
+    if let Some(first) = first {
+        ctx.memory_mut(|m| m.request_focus(first));
+    }
+}
+
+/// Scrolls to the control the keys moved to. Call last inside a scroll area.
+pub fn keep_in_sight(ui: &Ui) {
+    let ctx = ui.ctx();
+    let Some(focused) = ctx.memory(egui::Memory::focused).filter(|_| by_keys(ctx)) else {
+        return;
+    };
+    let seen = ui.scope_id().with("access::seen");
+    if ctx.data(|d| d.get_temp::<Id>(seen)) == Some(focused) {
+        return;
+    }
+    let Some(response) = ctx.read_response(focused) else {
+        return;
+    };
+    ctx.data_mut(|d| d.insert_temp(seen, focused));
+    if response.layer_id == ui.layer_id() && ui.min_rect().intersects(response.rect) {
+        ui.scroll_to_rect(response.rect.expand2(egui::vec2(48.0, 72.0)), None);
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +253,20 @@ mod tests {
         let icon = char::from(super::super::icons::Icon::Play);
         assert_eq!(spoken(&format!("{icon}  Play S1E2")), "Play S1E2");
         assert_eq!(spoken(&icon.to_string()), "");
+    }
+
+    #[test]
+    fn moving_starts_at_the_top_left_of_the_page() {
+        let at = |x: f32, y: f32| Rect::from_min_size(egui::pos2(x, y), egui::vec2(40.0, 40.0));
+        let (a, b, c) = (Id::unique("a"), Id::unique("b"), Id::unique("c"));
+        let page = Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(800.0, 600.0));
+        let controls = [
+            (a, at(10.0, 5.0)),
+            (b, at(600.0, 100.0)),
+            (c, at(300.0, 104.0)),
+        ];
+        assert_eq!(first_of(controls.into_iter(), page), Some(c));
+        assert_eq!(first_of(std::iter::empty(), page), None);
     }
 
     #[test]

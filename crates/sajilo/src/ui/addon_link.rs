@@ -2,6 +2,7 @@
 //! add-ons' manifest URLs (never history, library or keys), and the dialog that
 //! asks before installing what such a link offers.
 
+use crate::ui::i18n::tf;
 use eframe::egui::{self, Align2, RichText, Ui};
 use torrent::controller::{AddonsView, Command};
 
@@ -67,7 +68,7 @@ pub fn share_block(ui: &mut Ui, view: &AddonsView) {
         let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
         if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {
             ui.label(
-                RichText::new(format!("Link copied ({} add-ons)", urls.len()))
+                RichText::new(tf(format!("Link copied ({} add-ons)", urls.len())))
                     .size(12.5)
                     .color(theme::good()),
             );

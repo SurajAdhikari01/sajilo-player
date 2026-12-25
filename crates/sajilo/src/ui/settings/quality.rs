@@ -4,6 +4,7 @@ use super::{
     Color32, Icon, QualityProfile, RichText, Ui, divider, egui, field, hint, icons, row,
     sized_field, stacked_row, step_button, theme,
 };
+use crate::ui::i18n::t;
 
 /// A titled card holding rows.
 /// Resolutions a profile can list.
@@ -169,7 +170,7 @@ pub(super) fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
                                     .min_size(egui::vec2(32.0, 32.0))
                                     .corner_radius(8),
                             );
-                            if down.on_hover_text("Lower").clicked() {
+                            if down.on_hover_text(t("Lower")).clicked() {
                                 edit = Some(ResolutionEdit::Down(index));
                             }
                             let up = ui.add_enabled(
@@ -178,7 +179,7 @@ pub(super) fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
                                     .min_size(egui::vec2(32.0, 32.0))
                                     .corner_radius(8),
                             );
-                            if up.on_hover_text("Prefer it").clicked() {
+                            if up.on_hover_text(t("Prefer it")).clicked() {
                                 edit = Some(ResolutionEdit::Up(index));
                             }
                         }
@@ -199,7 +200,7 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     });
     divider(ui);
     ui.add_space(14.0);
-    ui.label(RichText::new("Preferred quality").size(15.0));
+    ui.label(RichText::new(t("Preferred quality")).size(15.0));
     ui.label(
         RichText::new(
             "Sajilo plays the first one on this list it can find. Move them with the arrows; \

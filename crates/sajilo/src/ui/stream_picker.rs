@@ -1,6 +1,7 @@
 //! The stream picker: every way to watch one film or episode, from add-ons and
 //! indexers in one list, with copies already downloaded pinned first.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Snapshot, StreamRequest};
 use torrent::streams::{Candidate, Source};
@@ -59,15 +60,15 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         if streams.loading && streams.auto_play {
             ui.spinner();
             ui.label(
-                RichText::new(format!(
+                RichText::new(tf(format!(
                     "Finding the best stream for your “{}” profile…",
                     streams.profile
-                ))
+                )))
                 .size(12.5)
                 .color(theme::muted()),
             );
             if theme::pill(ui, "Let me choose", false)
-                .on_hover_text("Keep this list open instead of playing the best stream.")
+                .on_hover_text(t("Keep this list open instead of playing the best stream."))
                 .clicked()
             {
                 actions.push(Action::Send(torrent::controller::Command::ChooseStream));
@@ -75,7 +76,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         } else if streams.loading {
             ui.spinner();
             ui.label(
-                RichText::new("Asking add-ons and indexers…")
+                RichText::new(t("Asking add-ons and indexers…"))
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -86,13 +87,13 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                 .filter(|c| c.rejected.is_none() && c.blocked.is_none())
                 .count();
             let text = if fits == streams.candidates.len() {
-                format!("{fits} found")
+                tf(format!("{fits} found"))
             } else {
-                format!(
+                tf(format!(
                     "{} found · {fits} fit the “{}” profile",
                     streams.candidates.len(),
                     streams.profile
-                )
+                ))
             };
             ui.label(RichText::new(text).size(12.5).color(theme::muted()));
         }
@@ -106,7 +107,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             ui.label(
                 RichText::new(icons::with_label(
                     Icon::TriangleAlert,
-                    &format!("{} didn't answer", names.join(", ")),
+                    &tf(format!("{} didn't answer", names.join(", "))),
                 ))
                 .size(12.5)
                 .color(theme::error()),
@@ -162,7 +163,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             &icons::with_label(Icon::FileText, "File names"),
             show_raw,
         )
-        .on_hover_text("Show each release's full file name")
+        .on_hover_text(t("Show each release's full file name"))
         .clicked()
         {
             show_raw = !show_raw;
@@ -240,7 +241,7 @@ fn row(
         .as_ref()
         .map(|why| {
             (
-                format!("Blocked: {why} (right-click to unblock)"),
+                tf(format!("Blocked: {why} (right-click to unblock)")),
                 theme::error(),
             )
         })
@@ -248,7 +249,7 @@ fn row(
             candidate
                 .rejected
                 .as_ref()
-                .map(|why| (format!("Not in profile: {why}"), theme::warn()))
+                .map(|why| (tf(format!("Not in profile: {why}")), theme::warn()))
         });
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
@@ -311,7 +312,8 @@ fn row(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Play this one");
+        .on_hover_text(t("Play this one"));
+    let button = crate::ui::access::button(button, "Play this one");
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with(("stream", index)),
         response.hovered() || button.hovered(),
@@ -446,7 +448,7 @@ fn row(
             meta.push((icons::with_label(Icon::Zap, "Usenet"), theme::text_soft()));
         }
         (_, Some(n)) => meta.push((
-            format!("{} {n} seeders", icons::icon(Icon::ArrowUp)),
+            tf(format!("{} {n} seeders", icons::icon(Icon::ArrowUp))),
             match n {
                 0 => theme::error(),
                 1..10 => theme::text_soft(),

@@ -29,6 +29,22 @@ pub fn local_time(stamp: i64) -> Option<(i64, String)> {
     ))
 }
 
+/// The viewer's day and hour of the day at `stamp`, seconds since 1970.
+#[must_use]
+pub fn local_day_and_hour(stamp: u64) -> (i64, usize) {
+    i64::try_from(stamp)
+        .ok()
+        .and_then(|stamp| jiff::Timestamp::from_second(stamp).ok())
+        .map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()))
+        .and_then(|at| {
+            Some((
+                day_of(&at.date().to_string())?,
+                usize::try_from(at.hour()).ok()?,
+            ))
+        })
+        .unwrap_or_default()
+}
+
 /// The day `date` falls on: `2024-03-01`, or an ISO 8601 time that starts with
 /// one (`2024-03-01T07:00:00.000Z`).
 #[must_use]

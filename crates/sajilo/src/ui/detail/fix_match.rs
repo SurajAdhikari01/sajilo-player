@@ -4,6 +4,7 @@ use super::{
     Action, Command, FontId, Icon, Rect, RichText, Sense, Snapshot, Title, TitleKind, Ui, egui,
     icons, pos2, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 pub(super) fn fix_match_open_id(id: &str) -> egui::Id {
     egui::Id::NULL.with(("fix-match-open", id))
@@ -61,7 +62,7 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
         ui.set_max_width(520.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Fix match")
+                RichText::new(t("Fix match"))
                     .size(18.0)
                     .strong()
                     .color(theme::text()),
@@ -84,7 +85,7 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
         });
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!("Choose the TMDB entry for \"{}\".", title.name))
+            RichText::new(tf(format!("Choose the TMDB entry for \"{}\".", title.name)))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -92,7 +93,7 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
 
         let field = ui.add(
             egui::TextEdit::singleline(&mut state.query)
-                .hint_text("Search TMDB by title…")
+                .hint_text(t("Search TMDB by title…"))
                 .desired_width(f32::INFINITY),
         );
         if field.changed() {
@@ -117,14 +118,14 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(
-                    RichText::new("Searching TMDB…")
+                    RichText::new(t("Searching TMDB…"))
                         .size(13.0)
                         .color(theme::muted()),
                 );
             });
         } else if matches.is_empty() {
             ui.label(
-                RichText::new("No TMDB matches yet. Try another search.")
+                RichText::new(t("No TMDB matches yet. Try another search."))
                     .size(13.0)
                     .color(theme::muted()),
             );
@@ -164,6 +165,7 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
 pub(super) fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+    let response = crate::ui::access::button(response, &card.name);
     if response.hovered() {
         ui.painter().rect_filled(rect, 8, theme::surface_highest());
     }

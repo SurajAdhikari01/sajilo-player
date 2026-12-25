@@ -1,5 +1,6 @@
 //! A genre's page: its popular films and series, from TMDB.
 
+use crate::ui::i18n::t;
 use eframe::egui::{RichText, Ui};
 use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
@@ -67,8 +68,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new("Nothing found in this genre. Your connection or TMDB may be down.")
-                    .color(theme::muted()),
+                RichText::new(t(
+                    "Nothing found in this genre. Your connection or TMDB may be down.",
+                ))
+                .color(theme::muted()),
             );
         });
         ui.add_space(10.0);

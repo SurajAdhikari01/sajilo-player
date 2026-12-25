@@ -1,6 +1,7 @@
 //! Blender's open movies: free and legal, so a new viewer can watch something
 //! before setting anything up.
 
+use crate::ui::i18n::t;
 use eframe::egui::{RichText, Ui};
 use torrent::controller::StreamRequest;
 use torrent::discovery::TitleCard;
@@ -99,7 +100,7 @@ pub fn buttons(ui: &mut Ui) -> Option<Action> {
 /// The line that introduces the buttons.
 pub fn heading(ui: &mut Ui) {
     ui.label(
-        RichText::new("Or watch a free film right now")
+        RichText::new(t("Or watch a free film right now"))
             .size(13.0)
             .color(theme::muted()),
     );

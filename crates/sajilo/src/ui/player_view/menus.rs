@@ -5,6 +5,7 @@ use super::{
     ACCENT, Align2, Color32, FontId, Icon, PlayerAction, Rect, Remote, Sense, Stroke, Ui, Vec2,
     access, alpha, egui, icons, player_menu, pos2, theme, vec2,
 };
+use crate::ui::i18n::tf;
 
 /// A menu's scrolling body, up to `height` tall.
 ///
@@ -41,6 +42,10 @@ pub(super) fn popup(button: &egui::Response, width: f32) -> egui::Popup<'static>
         .gap(10.0)
         .width(width)
         .frame(player_menu::panel_frame())
+        .style(|style: &mut egui::Style| {
+            egui::containers::menu::menu_style(style);
+            theme::darken(style);
+        })
 }
 
 /// `42 min`, or `1 h 5 min`.
@@ -52,9 +57,9 @@ pub(in crate::ui) fn format_minutes(secs: f64) -> String {
     )]
     let minutes = (secs / 60.0).round().max(1.0) as u32;
     if minutes < 60 {
-        format!("{minutes} min")
+        tf(format!("{minutes} min"))
     } else {
-        format!("{} h {} min", minutes / 60, minutes % 60)
+        tf(format!("{} h {} min", minutes / 60, minutes % 60))
     }
 }
 
@@ -83,6 +88,7 @@ pub(in crate::ui) fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 /// A small uppercase section title.
 pub(in crate::ui) fn menu_heading(ui: &mut Ui, text: &str) {
+    let text = crate::ui::i18n::t(text);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
@@ -118,9 +124,12 @@ pub(in crate::ui) fn menu_row(
     title: &str,
     detail: &str,
 ) -> egui::Response {
+    let title = crate::ui::i18n::t(title);
+    let detail = crate::ui::i18n::t(detail);
     let height = if detail.is_empty() { 36.0 } else { 46.0 };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let response = crate::ui::access::button(response, title);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
@@ -206,8 +215,11 @@ pub(in crate::ui) fn menu_row(
 /// A setting with a switch on the right; the whole row flips it. Returns whether
 /// it was flipped.
 pub(in crate::ui) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
+    let title = crate::ui::i18n::t(title);
+    let detail = crate::ui::i18n::t(detail);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response =
+        access::switch(response, title, on).on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -223,7 +235,7 @@ pub(in crate::ui) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str
     let left = rect.left() + 12.0;
     let max_width = knob.left() - left - 10.0;
     for (text, size, color, top) in [
-        (title, 14.0, Color32::from_white_alpha(230), true),
+        (title, 14.0, theme::text(), true),
         (detail, 11.5, theme::muted(), false),
     ] {
         let mut job = egui::text::LayoutJob::simple_singleline(
@@ -297,7 +309,7 @@ pub(in crate::ui) fn adjust_delay(
         ui.set_min_height(44.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(8.0);
-        if mini_button(ui, Icon::Minus, &format!("{what} earlier by 0.1 s")).clicked() {
+        if mini_button(ui, Icon::Minus, &tf(format!("{what} earlier by 0.1 s"))).clicked() {
             mpv.set_property(property, delay - 0.1);
         }
         let (value, _) = ui.allocate_exact_size(vec2(110.0, 30.0), Sense::hover());
@@ -313,7 +325,7 @@ pub(in crate::ui) fn adjust_delay(
             FontId::proportional(13.5),
             color,
         );
-        if mini_button(ui, Icon::Plus, &format!("{what} later by 0.1 s")).clicked() {
+        if mini_button(ui, Icon::Plus, &tf(format!("{what} later by 0.1 s"))).clicked() {
             mpv.set_property(property, delay + 0.1);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -554,7 +566,7 @@ pub(super) fn track_text(track: &Track) -> (String, String) {
         (None, Some(title)) => title.to_owned(),
         (None, None) if !track.lang.is_empty() => track.lang.clone(),
         (None, None) if track.external => "Loaded subtitles".to_owned(),
-        (None, None) => format!("Track {}", track.id),
+        (None, None) => tf(format!("Track {}", track.id)),
     };
     if let Some(kind) = codec_name(&track.codec) {
         detail.push(kind);

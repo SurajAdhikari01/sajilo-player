@@ -103,6 +103,9 @@ pub fn export_bundle(
             IptvSource::IptvOrg => true,
             IptvSource::M3u { location, .. } => !location.contains(['?', '@']),
         });
+        if s.iptv_guide.contains(['?', '@']) {
+            s.iptv_guide.clear();
+        }
         for idx in &mut s.indexers {
             idx.api_key.clear();
         }

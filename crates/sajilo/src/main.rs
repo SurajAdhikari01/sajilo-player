@@ -13,6 +13,7 @@
 
 mod app_icon;
 mod artwork;
+mod gamepad;
 mod lid_hold;
 mod logging;
 mod media_controls;
@@ -131,45 +132,17 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    let (player_tx, player_rx) = mpsc::channel(256);
-    let player = Player::new(player_tx).map_err(|e| format!("{e:#}"));
-    if let Err(e) = &player {
-        tracing::error!(error = e, "video player unavailable");
-    }
-    let mpv = player.as_ref().ok().map(Player::mpv);
-    let player_state = player.as_ref().ok().map(Player::state);
-    if let Some(mpv) = mpv {
-        sleep_guard::start(mpv, snapshot_rx.clone());
-    }
-    // One player for the whole run, so its remote can live as long.
-    let remote = mpv
-        .map(remote::Remote::new)
-        .transpose()
-        .context("starting the player's order thread")?
-        .map(|remote| &*Box::leak(Box::new(remote)));
-
-    let controller = runtime.spawn({
-        let snapshot_tx = snapshot_tx;
-        let data_dir = data_dir.clone();
-        async move {
-            if let Err(e) = Box::pin(controller::run(
-                data_dir,
-                command_rx,
-                snapshot_tx.clone(),
-                player,
-                player_rx,
-            ))
-            .await
-            {
-                tracing::error!(error = format!("{e:#}"), "controller stopped");
-                snapshot_tx.send_modify(|s| {
-                    let s = std::sync::Arc::make_mut(s);
-                    s.ready = true;
-                    s.last_error = Some(format!("Sajilo couldn't start: {e:#}"));
-                });
-            }
-        }
-    });
+    // The player and the library load while the window opens.
+    let (playback_tx, playback_rx) = std::sync::mpsc::channel();
+    let core = std::thread::Builder::new()
+        .name("start".into())
+        .spawn({
+            let runtime = runtime.handle().clone();
+            let data_dir = data_dir.clone();
+            let snapshots = (snapshot_tx, snapshot_rx.clone());
+            move || start_core(&runtime, data_dir, command_rx, snapshots, &playback_tx)
+        })
+        .context("starting the core")?;
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -186,6 +159,7 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            redraw_on_change(&runtime_handle, snapshot_rx.clone(), cc.egui_ctx.clone());
             artwork::install(&cc.egui_ctx, artwork_dir, runtime_handle);
             ui::icons::install(&cc.egui_ctx);
             ui::theme::apply(&cc.egui_ctx, false, false);
@@ -194,16 +168,17 @@ fn main() -> anyhow::Result<()> {
             url_scheme::listen(&mailbox);
             let media = media_controls::MediaKeys::new(cc);
             menubar::install(&cc.egui_ctx);
-            let video = mpv.and_then(|mpv| {
-                video::VideoSurface::new(cc, mpv)
+            let playback = playback_rx.recv().ok().flatten();
+            let video = playback.as_ref().and_then(|playback| {
+                video::VideoSurface::new(cc, playback.mpv)
                     .inspect_err(|e| tracing::error!(error = format!("{e:#}"), "video surface"))
                     .ok()
             });
             Ok(Box::new(ui::SajiloApp::new(
                 commands,
                 snapshot_rx,
-                remote,
-                player_state,
+                playback.as_ref().map(|p| p.remote),
+                playback.map(|p| p.state),
                 video,
                 Some(inbox),
                 media,
@@ -214,9 +189,11 @@ fn main() -> anyhow::Result<()> {
 
     // Closing the window drops the command sender, which ends the controller loop and
     // saves the library. Give it a moment to finish.
-    runtime.block_on(async {
-        let _timed_out_is_fine = tokio::time::timeout(Duration::from_secs(5), controller).await;
-    });
+    if let Ok(controller) = core.join() {
+        runtime.block_on(async {
+            let _timed_out_is_fine = tokio::time::timeout(Duration::from_secs(5), controller).await;
+        });
+    }
     // An update was installed: start the new version now that the library is saved.
     // Give up the single-instance lock first, or the new version would hand
     // itself to this closing copy and quit.
@@ -226,6 +203,63 @@ fn main() -> anyhow::Result<()> {
     }
     runtime.shutdown_timeout(Duration::from_millis(500));
     Ok(())
+}
+
+/// What the window needs of the video player.
+struct Playback {
+    mpv: &'static libmpv2::Mpv,
+    remote: &'static remote::Remote,
+    state: watch::Receiver<torrent::player::PlayerState>,
+}
+
+/// Starts the video player, tells the window about it, and runs the controller.
+fn start_core(
+    runtime: &tokio::runtime::Handle,
+    data_dir: PathBuf,
+    commands: mpsc::Receiver<Command>,
+    (snapshot_tx, snapshot_rx): (
+        watch::Sender<std::sync::Arc<Snapshot>>,
+        watch::Receiver<std::sync::Arc<Snapshot>>,
+    ),
+    window: &std::sync::mpsc::Sender<Option<Playback>>,
+) -> tokio::task::JoinHandle<()> {
+    let (player_tx, player_rx) = mpsc::channel(256);
+    let player = Player::new(player_tx).map_err(|e| format!("{e:#}"));
+    if let Err(e) = &player {
+        tracing::error!(error = e, "video player unavailable");
+    }
+    let playback = player.as_ref().ok().and_then(|player| {
+        let mpv = player.mpv();
+        // One player for the whole run, so its remote can live as long.
+        let remote = remote::Remote::new(mpv)
+            .inspect_err(|e| tracing::error!(error = %e, "the player takes no orders"))
+            .ok()?;
+        sleep_guard::start(mpv, snapshot_rx);
+        Some(Playback {
+            mpv,
+            remote: Box::leak(Box::new(remote)),
+            state: player.state(),
+        })
+    });
+    let _window_failed_to_open = window.send(playback);
+    runtime.spawn(async move {
+        if let Err(e) = Box::pin(controller::run(
+            data_dir,
+            commands,
+            snapshot_tx.clone(),
+            player,
+            player_rx,
+        ))
+        .await
+        {
+            tracing::error!(error = format!("{e:#}"), "controller stopped");
+            snapshot_tx.send_modify(|s| {
+                let s = std::sync::Arc::make_mut(s);
+                s.ready = true;
+                s.last_error = Some(format!("Sajilo couldn't start: {e:#}"));
+            });
+        }
+    })
 }
 
 /// Verifies artwork URI formatting, local file reading, image decoding, and log
@@ -269,4 +303,18 @@ fn run_self_test() -> anyhow::Result<()> {
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+/// Draws a frame when the app has something new to show, so the window needn't
+/// keep looking.
+fn redraw_on_change(
+    runtime: &tokio::runtime::Handle,
+    mut snapshot: watch::Receiver<std::sync::Arc<Snapshot>>,
+    ctx: eframe::egui::Context,
+) {
+    runtime.spawn(async move {
+        while snapshot.changed().await.is_ok() {
+            ctx.request_repaint();
+        }
+    });
 }

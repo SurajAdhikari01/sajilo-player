@@ -4,6 +4,7 @@ use super::{
     ACCENT, Align2, Color32, FontId, Rect, Sense, Status, Stroke, Ui, Vec2, VideoFrame, alpha,
     chapters, egui, fraction, pos2, theme, vec2,
 };
+use crate::ui::i18n::tf;
 
 /// Whether the moment at `fraction` of the file is already on disk or in mpv's cache,
 /// so a preview can be grabbed without new downloading.
@@ -56,6 +57,7 @@ pub(super) fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &St
     let response = ui
         .interact(hit, ui.scope_id().with("seek"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::slider(response, "Seek");
     let active = ui.ctx().animate_bool_with_time(
         response.id,
         response.hovered() || response.dragged(),
@@ -266,7 +268,7 @@ pub(super) fn preview(
     let label = if loaded {
         theme::format_time(at)
     } else {
-        format!("{} · not downloaded yet", theme::format_time(at))
+        tf(format!("{} · not downloaded yet", theme::format_time(at)))
     };
     let galley = painter.layout_no_wrap(label, FontId::proportional(14.0), Color32::WHITE);
     let pill = Rect::from_center_size(
@@ -392,7 +394,7 @@ pub(super) fn seek_flash(ui: &Ui, rect: Rect) {
         mid + vec2(0.0, 16.0),
         Align2::CENTER_CENTER,
         if flash.total < 60.0 {
-            format!("{:.0} seconds", flash.total)
+            tf(format!("{:.0} seconds", flash.total))
         } else {
             theme::format_time(flash.total)
         },

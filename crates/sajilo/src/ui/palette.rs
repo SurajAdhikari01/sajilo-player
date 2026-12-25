@@ -1,5 +1,6 @@
 //! ⌘K (Ctrl K): one box that opens any title, page, setting or profile.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align2, FontId, Key, Modifiers, RichText, Sense, TextEdit, Ui, pos2, vec2,
 };
@@ -51,6 +52,12 @@ const PAGES: &[(Icon, &str, &str, Screen)] = &[
         Screen::Together,
     ),
     (
+        Icon::ChartColumn,
+        "Year in review",
+        "stats statistics hours watched wrapped",
+        Screen::Review,
+    ),
+    (
         Icon::Settings,
         "Settings",
         "preferences options",
@@ -72,6 +79,7 @@ pub enum Run {
     Profiles,
     Appearance,
     Private(bool),
+    BigScreen,
     /// Search everything, online too.
     Search(String),
 }
@@ -103,7 +111,7 @@ pub fn find(query: &str, snap: &Snapshot) -> Vec<Item> {
         return suggestions(snap);
     }
     let mut found: Vec<(u32, Item)> = Vec::new();
-    for title in &snap.titles {
+    for title in snap.titles.iter() {
         let score = name_score(query, &title.name);
         if score > 0 {
             found.push((score + 20, title_item(title, false)));
@@ -121,7 +129,7 @@ pub fn find(query: &str, snap: &Snapshot) -> Vec<Item> {
     }
     for (rank, entry) in (0u32..).zip(settings_index::search(query).into_iter().take(4)) {
         let score = name_score(query, entry.title).max(400) - rank;
-        let detail = format!("Settings · {}", entry.tab.label());
+        let detail = tf(format!("Settings · {}", entry.tab.label()));
         let item = Item::new(
             Icon::Settings,
             entry.title,
@@ -138,7 +146,7 @@ pub fn find(query: &str, snap: &Snapshot) -> Vec<Item> {
         .map(|(_, item)| item)
         .take(ROWS - 1)
         .collect();
-    let everywhere = format!("Search everywhere for “{query}”");
+    let everywhere = tf(format!("Search everywhere for “{query}”"));
     items.push(Item::new(
         Icon::Search,
         &everywhere,
@@ -208,6 +216,19 @@ fn switches(snap: &Snapshot) -> Vec<(&'static str, Item)> {
                 Run::Private(!snap.private_session),
             ),
         ),
+        (
+            "big screen mode tv couch sofa game controller gamepad 10-foot",
+            Item::new(
+                Icon::Tv,
+                if snap.settings.big_screen {
+                    "Leave big-screen mode"
+                } else {
+                    "Big-screen mode"
+                },
+                "Larger, for the sofa and a game controller",
+                Run::BigScreen,
+            ),
+        ),
     ];
     for profile in &snap.household_profiles {
         if profile.id == snap.active_profile.id {
@@ -218,7 +239,7 @@ fn switches(snap: &Snapshot) -> Vec<(&'static str, Item)> {
         } else {
             Run::Profile(profile.id.clone())
         };
-        let name = format!("Switch to {}", profile.name);
+        let name = tf(format!("Switch to {}", profile.name));
         items.push((
             "switch profile user account",
             Item::new(Icon::User, &name, "Profile", run),
@@ -301,7 +322,7 @@ impl Palette {
                     .frame(egui::Frame::NONE)
                     .align(Align2::LEFT_CENTER)
                     .hint_text(
-                        RichText::new("Go to a title, page or setting").color(theme::muted()),
+                        RichText::new(t("Go to a title, page or setting")).color(theme::muted()),
                     )
                     .font(FontId::proportional(16.0))
                     .desired_width(f32::INFINITY),
@@ -362,13 +383,13 @@ fn row(ui: &mut Ui, item: &Item, picked: bool) -> egui::Response {
         theme::muted(),
     );
     let detail = painter.layout_no_wrap(
-        item.detail.clone(),
+        t(&item.detail).to_owned(),
         FontId::proportional(12.5),
         theme::muted(),
     );
     let room = rect.width() - 44.0 - 28.0 - detail.size().x;
     let mut job = egui::text::LayoutJob::single_section(
-        item.name.clone(),
+        t(&item.name).to_owned(),
         egui::TextFormat::simple(FontId::proportional(14.5), theme::text()),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
@@ -413,6 +434,7 @@ impl super::SajiloApp {
             Run::Search(query) => Action::SearchTitles(query),
             Run::Profiles => return self.profiles.open(),
             Run::Appearance => return self.toggle_appearance(snap),
+            Run::BigScreen => return self.toggle_big_screen(snap),
         };
         self.apply(ctx, snap, action);
     }
@@ -439,7 +461,8 @@ mod tests {
                 title("a", "Big Buck Bunny", TitleKind::Movie, 5),
                 title("b", "Tears of Steel", TitleKind::Movie, 9),
                 title("c", "Caminandes", TitleKind::Series, 0),
-            ],
+            ]
+            .into(),
             ..Snapshot::default()
         }
     }

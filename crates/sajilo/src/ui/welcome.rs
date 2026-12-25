@@ -2,6 +2,7 @@
 //! from). Quality and disk space start on sensible defaults and live in
 //! Settings.
 
+use crate::ui::i18n::t;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use torrent::controller::{Command, Snapshot};
 use torrent::iptv::IptvSource;
@@ -81,14 +82,14 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
         ui.vertical(|ui| {
             ui.set_width(width);
             ui.label(
-                RichText::new("Welcome to Sajilo")
+                RichText::new(t("Welcome to Sajilo"))
                     .size(30.0)
                     .strong()
                     .color(theme::text()),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Two quick questions, then you're watching.")
+                RichText::new(t("Two quick questions, then you're watching."))
                     .size(15.0)
                     .color(theme::muted()),
             );
@@ -110,7 +111,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             question(ui, "2", "Where do your movies and series come from?");
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Pick any. You can add more later in Settings → Sources.")
+                RichText::new(t("Pick any. You can add more later in Settings → Sources."))
                     .size(13.0)
                     .color(theme::muted()),
             );
@@ -161,7 +162,7 @@ fn save_to(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot) {
                 );
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Downloads are saved to")
+                        RichText::new(t("Downloads are saved to"))
                             .size(12.5)
                             .color(theme::muted()),
                     );
@@ -289,6 +290,7 @@ fn sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut
 fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, open: bool) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 62.0), Sense::click());
+    let response = crate::ui::access::button(response, title);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
     let stroke = if open || response.hovered() {
@@ -348,7 +350,7 @@ fn addon_link(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &
     ui.horizontal(|ui| {
         ui.add(
             TextEdit::singleline(&mut state.addon_url)
-                .hint_text("https://…/manifest.json")
+                .hint_text(t("https://…/manifest.json"))
                 .desired_width((ui.available_width() - 80.0).max(160.0)),
         );
         let busy = !snap.addons.busy.is_empty();
@@ -400,7 +402,7 @@ fn live_tv(ui: &mut Ui, state: &mut WelcomeState) {
     if state.iptv_enabled {
         ui.add_space(8.0);
         ui.label(
-            RichText::new("Channels from")
+            RichText::new(t("Channels from"))
                 .size(12.5)
                 .color(theme::muted()),
         );

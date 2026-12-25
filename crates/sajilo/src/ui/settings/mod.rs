@@ -1,6 +1,7 @@
 //! The Settings page: grouped cards of rows, each a title and a short explanation
 //! on the left with its control on the right. Changes apply as soon as they are made.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, RichText, Sense, TextEdit, Ui, pos2, vec2,
 };
@@ -127,7 +128,7 @@ fn search_field(ui: &mut Ui, query: &mut String) {
                         .id(id)
                         .frame(egui::Frame::NONE)
                         .align(egui::Align2::LEFT_CENTER)
-                        .hint_text("Search settings")
+                        .hint_text(t("Search settings"))
                         .font(FontId::proportional(14.5))
                         .desired_width(ui.available_width() - clear_w),
                 );
@@ -140,7 +141,7 @@ fn search_field(ui: &mut Ui, query: &mut String) {
                             egui::Button::new(icons::sized(Icon::X, 14.0).color(theme::muted()))
                                 .frame(false),
                         )
-                        .on_hover_text("Clear")
+                        .on_hover_text(t("Clear"))
                         .clicked()
                 {
                     query.clear();
@@ -245,6 +246,7 @@ fn advanced_header(ui: &mut Ui, advanced: &[&index::Entry], open: bool) -> bool 
     // One row that takes the click, painted rather than built from labels
     // (selectable labels would catch the click first).
     let (row, header) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+    let header = crate::ui::access::button(header, "Advanced");
     let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
     let names: Vec<&str> = advanced.iter().map(|e| e.title).collect();
@@ -328,10 +330,10 @@ fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
     )
     .size(theme::Size::Small)
     .show(ui)
-    .on_hover_text(format!(
+    .on_hover_text(tf(format!(
         "Puts the {} choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.",
         tab.label()
-    ))
+    )))
     .clicked()
     {
         let before = draft.clone();
@@ -416,7 +418,7 @@ fn sources_overview(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
     let mut open: Option<Id> = ui.data(|d| d.get_temp::<Option<Id>>(open_id)).flatten();
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Where Sajilo finds things to watch")
+            RichText::new(t("Where Sajilo finds things to watch"))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -490,6 +492,7 @@ fn source_card(
     open: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 76.0), Sense::click());
+    let response = crate::ui::access::button(response, source.name);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
@@ -560,13 +563,13 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
     let found = index::search(query);
     if found.is_empty() {
         ui.label(
-            RichText::new(format!("No setting matches “{}”.", query.trim()))
+            RichText::new(tf(format!("No setting matches “{}”.", query.trim())))
                 .size(14.0)
                 .color(theme::text()),
         );
         if let Some(title) = index::did_you_mean(query) {
             ui.add_space(6.0);
-            if theme::pill(ui, &format!("Did you mean {title}?"), false).clicked() {
+            if theme::pill(ui, &tf(format!("Did you mean {title}?")), false).clicked() {
                 search_for(ui.ctx(), title);
             }
         }
@@ -590,7 +593,7 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
                     Place::Settings => draw(ui, entry.id, page),
                     Place::Player(path) => row(ui, entry.title, entry.description, |ui| {
                         ui.label(
-                            RichText::new(format!("In the player: {path}"))
+                            RichText::new(tf(format!("In the player: {path}")))
                                 .size(12.5)
                                 .color(theme::muted()),
                         );
@@ -696,6 +699,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         Id::WheelVolume => entry_row(ui, id, |ui| {
             theme::switch(ui, &mut draft.wheel_volume);
         }),
+        Id::AmbientLight => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.ambient_light);
+        }),
         Id::FullscreenScreen => entry_row(ui, id, |ui| {
             use torrent::library::FullscreenScreen;
             for (choice, label) in [
@@ -728,6 +734,17 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         Id::LiveTv => live_tv(ui, draft, snap, actions),
         Id::Debrid => debrid(ui, draft, snap),
         Id::Trackers => trackers_ui(ui, snap, actions),
+        Id::Discord => entry_row(ui, id, |ui| {
+            if torrent::discord::app_id().is_some() {
+                theme::switch(ui, &mut draft.discord);
+            } else {
+                ui.label(
+                    RichText::new(t("Not in this build"))
+                        .size(13.0)
+                        .color(theme::muted()),
+                );
+            }
+        }),
         Id::Anime => anime_ui(ui, snap, actions),
         Id::Indexers => indexers(ui, &mut draft.indexers),
         Id::TorznabServer => server(ui, &mut draft.torznab_server, &snap.server),
@@ -836,6 +853,22 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                 }
             });
         }
+        Id::Language => entry_row(ui, id, |ui| {
+            let chosen = if draft.language.is_empty() {
+                "en"
+            } else {
+                draft.language.as_str()
+            };
+            let picked = crate::ui::i18n::languages()
+                .filter(|(code, name)| theme::pill(ui, name, *code == chosen).clicked())
+                .last();
+            if let Some((code, _)) = picked {
+                code.clone_into(&mut draft.language);
+            }
+        }),
+        Id::BigScreen => entry_row(ui, id, |ui| {
+            theme::switch(ui, &mut draft.big_screen);
+        }),
         Id::ReduceMotion => entry_row(ui, id, |ui| {
             theme::switch(ui, &mut draft.reduce_motion);
         }),
@@ -859,9 +892,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                         actions.push(Action::Send(Command::TestNotification));
                     }
                     ui.label(
-                        RichText::new(
+                        RichText::new(t(
                             "Not seeing them? Allow Sajilo in System Settings → Notifications.",
-                        )
+                        ))
                         .size(12.0)
                         .color(theme::muted()),
                     );
@@ -1006,7 +1039,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     );
     ui.add_space(4.0);
     ui.label(
-        RichText::new("To give one title its own look, open the subtitle menu while it plays and tick “Only for this title”.")
+        RichText::new(t("To give one title its own look, open the subtitle menu while it plays and tick “Only for this title”."))
             .size(12.0)
             .color(theme::muted()),
     );
@@ -1020,8 +1053,8 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
         State::Idle => String::new(),
         State::Checking => "Checking…".to_owned(),
         State::UpToDate => "You're up to date.".to_owned(),
-        State::Available(r) => format!("v{} available.", r.version),
-        State::Installing(r) => format!("Downloading & installing v{}…", r.version),
+        State::Available(r) => tf(format!("v{} available.", r.version)),
+        State::Installing(r) => tf(format!("Downloading & installing v{}…", r.version)),
         State::Ready => "Restart to apply.".to_owned(),
         State::Failed { message, .. } => message.clone(),
     };
@@ -1095,6 +1128,8 @@ fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&m
 
 /// Title and explanation on the left, the control right-aligned.
 fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui)) {
+    let title = crate::ui::i18n::t(title);
+    let description = crate::ui::i18n::t(description);
     let width = ui.available_width();
     let text_width = (width * 0.55).max(220.0);
     ui.allocate_ui_with_layout(
@@ -1115,7 +1150,9 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
                 );
                 ui.add_space(12.0);
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), control);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                crate::ui::access::in_row(ui, title, control);
+            });
         },
     );
 }
@@ -1123,6 +1160,8 @@ fn row(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(&mut Ui
 /// Title and explanation, then the controls on their own full-width line: for
 /// rows with more controls than fit beside the text.
 fn stacked_row(ui: &mut Ui, title: &str, description: &str, controls: impl FnOnce(&mut Ui)) {
+    let title = crate::ui::i18n::t(title);
+    let description = crate::ui::i18n::t(description);
     ui.add_space(12.0);
     ui.label(
         RichText::new(title)
@@ -1132,7 +1171,7 @@ fn stacked_row(ui: &mut Ui, title: &str, description: &str, controls: impl FnOnc
     );
     ui.add(egui::Label::new(RichText::new(description).size(12.5).color(theme::muted())).wrap());
     ui.add_space(10.0);
-    ui.horizontal_wrapped(controls);
+    ui.horizontal_wrapped(|ui| crate::ui::access::in_row(ui, title, controls));
     ui.add_space(12.0);
 }
 
@@ -1159,7 +1198,7 @@ pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
                 let (rect, _) = ui.allocate_exact_size(vec2(84.0, 34.0), Sense::hover());
                 let text = match *value {
                     1 => "1 episode".to_owned(),
-                    n => format!("{n} episodes"),
+                    n => tf(format!("{n} episodes")),
                 };
                 let color = if enabled {
                     theme::text()
@@ -1187,6 +1226,14 @@ fn step_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
             Sense::click()
         } else {
             Sense::hover()
+        },
+    );
+    let response = crate::ui::access::button(
+        response,
+        if matches!(icon, Icon::Minus) {
+            "Less"
+        } else {
+            "More"
         },
     );
     let active = enabled && ui.is_enabled();

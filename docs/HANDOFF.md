@@ -47,7 +47,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | B5 | Calendar page + OS notifications | 0.5 | done |
 | B6 | Spoiler shield | 0.5 | done |
 | B7 | "Previously on" card | 0.5 | done |
-| B8 | Discord presence | 0.5 | todo |
+| B8 | Discord presence | 0.8 | done; the row says "Not in this build" until the owner makes a Discord application (`SAJILO_DISCORD_CLIENT_ID`) |
 | C1 | Stream rules engine | 0.6 | done |
 | C2 | VPN guard | 0.6 | done |
 | C3 | Download scheduler + seeding policy | 0.6 | done |
@@ -58,15 +58,16 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | E1–E3 | Shader presets, HDR tone-mapping + badge, smooth motion | 0.8 | done |
 | E4 | Subtitle auto-sync (own MIT aligner) + SubDL | 0.8 | done |
 | E5 | Whisper subtitles + translation | 0.8 | done (see agent log) |
-| E6 | Language-learner mode, badges, external player, extras | 0.8 | todo |
-| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.8 | todo (F3 done in 0.7.1) |
+| E6 | Language-learner mode, badges, external player, extras | 0.8 | done |
+| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.8 | done |
 | S | **0.8 comes first: smoothness, few-seeder torrents, polish** (`docs/v0.8-plan.md` Part S, with requirements) | 0.8 | doing (Claude) |
-| P1 | Lighter core: journal saves, sectioned snapshot, no idle work (`docs/v0.8-plan.md` B) | 0.8 | todo |
+| P1 | Lighter core: journal saves, sectioned snapshot, no idle work (`docs/v0.8-plan.md` B) | 0.8 | done except starting faster |
 | P2 | Platform boundary; core builds for Android in CI (`docs/v0.8-plan.md` C) | 0.8 | todo |
-| F7 | Android app: phone preview in 0.8 (`docs/v0.8-plan.md` D), then Android TV | 0.8 | todo (owner moved it to 0.8, 2026-12-25) |
+| F7 | Android app: phone preview in 0.8 (`docs/v0.8-plan.md` D), then Android TV | 0.8 | on hold until the rest of 0.8 is done (owner, 2026-12-25) |
 | G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
-| G3–G4 | Clips, 10-foot mode | 0.8 | todo |
+| G3–G4 | Clips, 10-foot mode | 0.8 | done |
+| L1 | Languages: Nepali first (`ui/i18n.rs`, `assets/lang/ne.tsv`) | 0.8 | done; sentences with numbers or names in them are still English |
 | S0 | Streaming: startup diagnostics + `stream_bench` (see `docs/streaming-plan.md`) | 0.4.3 | done |
 | S1 | Streaming: stop librqbit stream permits running out (8 permits) | 0.4.3 | done |
 | S2–S3 | Streaming: listen + UPnP + uTP; bundled trackers | 0.4.3 | done |
@@ -780,3 +781,4 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-25 | Claude | 0.8: slow torrents, player feel, casting on a real TV.<br>• `controller/pace.rs`: the wait worked out each second (`planner::wait_to_finish`), playback held and resumed, `streams::lighter`, and leaving a version before a piece nobody has (`Engine::missing_from_everyone`, vendored `first_unavailable`). `planner::falls_behind` pauses other downloads. Card in `player_view/pace.rs`.<br>• Vendored `reconnect_wait`: known peers retried within 30 s while a stream has few.<br>• `player_view/feel.rs`: notes for keys, hold for 2×, growing jumps, undo with U.<br>• Casting: the owner's Samsung TV refuses to seek until it plays, so `on_cast_position` asks again (`JUMP_TRIES`). TV volume over `RenderingControl` / `SET_VOLUME`, one order at a time (`VolumeLink`). Errors in plain words; the raw ones go to the log.<br>• `Progress::merge`: an undated place no longer loses to an empty one. |
 | 2026-12-25 | Claude | 0.8: casting on long films and busy TVs.<br>• `read_ahead.rs`: a task reads 1 MB blocks for TVs and phones and keeps up to 24 ready (3 while downloading); reads over 1 s are logged as "slow read of a video for a device". Reported as loading during a finished film; the shared USB drive is the likely cause, not proven.<br>• `cast/orders.rs`: DLNA starts and stops go one at a time, wait for the last video to stop, retry a refusal 6 times, and a newer order ends an older one. `CastJob::starting` ignores the TV's state meanwhile.<br>• Once the TV has reached the start point (`CastJob::there`), a jump from its own remote is left alone.<br>• `dlna::FEATURES` (`DLNA.ORG_OP=01`) goes in the metadata and headers: the owner's Samsung listed only Pause and Stop without it. Resuming and jumping confirmed on it by the owner.<br>• The cast bar shows on every page unless the player itself is the remote. |
 | 2026-12-25 | Claude | 0.8: ⌘K box, free films, player memory.<br>• `ui/palette.rs`: `find` ranks titles, pages, switches and settings; drawn before the player reads keys. On a Mac the menu item takes ⌘K and sets `OPEN_PALETTE`.<br>• `ui/free_films.rs`: Blender films as a hand-picked stream, on the welcome page and the empty Home.<br>• mpv `cache-secs` 90 (`player.rs`).<br>• `ui/history.rs`: every page change goes through `visit`, so Back can't miss one; `opened` keeps the cards to reload a title's details.<br>• `ui/detail/peek.rs`: a title's details over the page.<br>• `library/journal.rs`: while a video plays its place goes to `positions.jsonl`, a line every 4 s; the library file is written when something else changes, or every 5 minutes. Use `note_place`, not `dirty`, for a moving position. |
+| 2026-12-25 | Claude | 0.8: the features moved in from later versions.<br>• Core: `iptv/epg.rs` (XMLTV), `review.rs`, `clip.rs` (mpv's encoder; `start`/`length` must be text), `words.rs`, `discord.rs` (local socket), `streams::quality_badges`, `discovery::extras_of`. `Shared<T>` parts of the snapshot are rebuilt only when dirty.<br>• App: `gamepad.rs` (`gilrs`), `ui/big_screen.rs`, `ui/access.rs` (arrow keys on every page), `ui/flight.rs`, `ui/tv_guide.rs`, `ui/review.rs`, `player_view/{ambient,clip,learn,outside}.rs`.<br>• `ui/i18n.rs`: the English text is the key, `t("Play")`; shared helpers (`row`, `section_header`, `switch_row`, `Btn`…) translate by themselves, so pass them English. Add a language as `assets/lang/<code>.tsv`.<br>• `artwork::drop_unused`: over the image budget, the half unused for longest goes, not all. |

@@ -43,6 +43,7 @@ impl Controller {
             self.iptv_catalog = cached;
             self.iptv_errors.clear();
             self.iptv_loading = false;
+            self.load_guide();
             return;
         }
         self.iptv_loading = true;
@@ -66,6 +67,87 @@ impl Controller {
         if !catalog.channels.is_empty() || self.iptv_errors.is_empty() {
             self.iptv_catalog = catalog;
         }
+        // Channels may have changed, so what the guide says is read again.
+        self.iptv_guide_asked = None;
+        self.load_guide();
+    }
+
+    /// Reads the TV guide when there is one and it is old, from another
+    /// address, or missing. Tried again at most every half hour.
+    pub(super) fn load_guide(&mut self) {
+        const AGAIN: Duration = Duration::from_secs(1800);
+        if self.iptv_catalog.channels.is_empty() {
+            return;
+        }
+        let own = self.library.settings.iptv_guide.trim().to_owned();
+        let mut from: Vec<String> = Some(own.clone())
+            .filter(|own| !own.is_empty())
+            .into_iter()
+            .collect();
+        for named in &self.iptv_catalog.guides {
+            if !from.contains(named) {
+                from.push(named.clone());
+            }
+        }
+        if from.is_empty() {
+            self.iptv_guide = iptv::epg::Guide::default().into();
+            self.iptv_guide_errors.clear();
+            return;
+        }
+        let first = self.iptv_guide_asked.is_none();
+        if self
+            .iptv_guide_asked
+            .as_ref()
+            .is_some_and(|(asked, at)| *asked == from && at.elapsed() < AGAIN)
+            || (!first && self.iptv_guide.fresh(&from, now_secs()))
+        {
+            return;
+        }
+        self.iptv_guide_asked = Some((from.clone(), Instant::now()));
+        let mut typed = vec![own];
+        typed.extend(
+            self.library
+                .settings
+                .iptv_sources
+                .iter()
+                .filter_map(|source| match source {
+                    iptv::IptvSource::M3u { location, .. } => Some(location.trim().to_owned()),
+                    iptv::IptvSource::IptvOrg => None,
+                }),
+        );
+        let channels = self.iptv_catalog.channels.clone();
+        let newer_than = self.iptv_catalog.fetched_at;
+        let path = self.iptv_guide_path.clone();
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let now = now_secs();
+            let saved = {
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || iptv::epg::Guide::load(&path))
+                    .await
+                    .unwrap_or_default()
+            };
+            let (guide, errors) = if saved.fresh(&from, now) && saved.fetched_at >= newer_than {
+                (saved, Vec::new())
+            } else {
+                let (guide, errors) = iptv::epg::fetch(&from, &typed, &channels, now).await;
+                if !guide.channels.is_empty()
+                    && let Err(e) = guide.save(&path)
+                {
+                    tracing::warn!(error = format!("{e:#}"), "saving the TV guide");
+                }
+                (guide, errors)
+            };
+            let _closed = tx.send(CatalogReply::IptvGuide(guide, errors)).await;
+        });
+    }
+
+    pub(super) fn on_iptv_guide(&mut self, guide: iptv::epg::Guide, errors: Vec<(String, String)>) {
+        // A failed look keeps the guide there was.
+        if !guide.channels.is_empty() || errors.is_empty() {
+            self.iptv_guide = guide.into();
+        }
+        self.iptv_guide_errors = errors;
     }
 
     pub(super) fn probe_iptv(&mut self, channel_ids: &[String]) {
@@ -278,6 +360,20 @@ impl Controller {
         }
     }
 
+    /// What the channel list shows depends on, to tell when it changed.
+    pub(super) fn tv_from(&self) -> super::view::TvFrom {
+        super::view::TvFrom {
+            fetched_at: self.iptv_catalog.fetched_at,
+            channels: self.iptv_catalog.channels.len(),
+            loading: self.iptv_loading,
+            probing: self.iptv_probing,
+            errors: self.iptv_errors.len() + self.iptv_guide_errors.len(),
+            offline: self.iptv_liveness.offline_until.len(),
+            live: self.iptv_liveness.live_until.len(),
+            minute: now_secs() / 60,
+        }
+    }
+
     pub(super) fn tv_view(&self) -> TvView {
         let now = now_secs();
         let channels = self
@@ -291,7 +387,12 @@ impl Controller {
             probing: self.iptv_probing,
             channels,
             recent: self.library.iptv_recent.clone(),
-            errors: self.iptv_errors.clone(),
+            errors: self
+                .iptv_errors
+                .iter()
+                .chain(&self.iptv_guide_errors)
+                .cloned()
+                .collect(),
             last_updated: (self.iptv_catalog.fetched_at > 0)
                 .then_some(self.iptv_catalog.fetched_at),
         }

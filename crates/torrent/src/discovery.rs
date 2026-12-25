@@ -1030,6 +1030,8 @@ struct TmdbVideo {
     key: String,
     #[serde(default)]
     official: bool,
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -1167,12 +1169,9 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         .filter(|i| i.starts_with("tt"));
     title.name.clone_from(&name);
     title.imdb_id = title.imdb_id.or_else(|| imdb.clone());
-    let (cast, recommendations, trailer_key) = extract_extras(
-        details.credits,
-        details.recommendations,
-        details.videos,
-        title.kind.tmdb(),
-    );
+    let (cast, recommendations) =
+        extract_extras(details.credits, details.recommendations, title.kind.tmdb());
+    let extras = details.videos.map(extras_of).unwrap_or_default();
     title.metadata = Some(Metadata {
         title: name,
         overview: details.overview,
@@ -1190,7 +1189,11 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         episodes,
         cast,
         recommendations,
-        trailer_key,
+        trailer_key: extras
+            .iter()
+            .find(|e| matches!(e.kind.as_str(), "Trailer" | "Teaser"))
+            .map(|e| e.key.clone()),
+        extras,
         certification,
         genres,
         original_language: details.original_language.filter(|l| !l.is_empty()),
@@ -1201,12 +1204,10 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
 fn extract_extras(
     credits: Option<TmdbCredits>,
     recommendations: Option<MultiResponse>,
-    videos: Option<TmdbVideos>,
     default_media: &str,
 ) -> (
     Vec<crate::metadata::CastMember>,
     Vec<crate::metadata::RelatedTitle>,
-    Option<String>,
 ) {
     let cast = credits
         .map(|c| {
@@ -1243,19 +1244,40 @@ fn extract_extras(
                 .collect()
         })
         .unwrap_or_default();
-    let trailer_key = videos.and_then(|v| {
-        v.results
-            .into_iter()
-            .filter(|vid| {
-                vid.site.eq_ignore_ascii_case("YouTube")
-                    && !vid.key.is_empty()
-                    && (vid.kind.eq_ignore_ascii_case("Trailer")
-                        || vid.kind.eq_ignore_ascii_case("Teaser"))
-            })
-            .max_by_key(|vid| (vid.kind.eq_ignore_ascii_case("Trailer"), vid.official))
-            .map(|vid| vid.key)
+    (cast, recs)
+}
+
+/// Extras kept for a title; some series have hundreds.
+const EXTRAS: usize = 24;
+
+/// TMDB's videos on `YouTube`: trailers first, then teasers, then the rest,
+/// official ones before others.
+fn extras_of(videos: TmdbVideos) -> Vec<metadata::Extra> {
+    let mut found: Vec<TmdbVideo> = videos
+        .results
+        .into_iter()
+        .filter(|v| v.site.eq_ignore_ascii_case("YouTube") && !v.key.is_empty())
+        .collect();
+    found.sort_by_key(|v| {
+        let order = match v.kind.as_str() {
+            "Trailer" => 0,
+            "Teaser" => 1,
+            "Featurette" => 2,
+            "Behind the Scenes" => 3,
+            "Clip" => 4,
+            _ => 5,
+        };
+        (order, !v.official)
     });
-    (cast, recs, trailer_key)
+    found.truncate(EXTRAS);
+    found
+        .into_iter()
+        .map(|v| metadata::Extra {
+            name: v.name,
+            kind: v.kind,
+            key: v.key,
+        })
+        .collect()
 }
 
 /// A title from an add-on's meta; its `videos` become the episode list.
@@ -1325,6 +1347,21 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extras_start_with_the_official_trailer() -> anyhow::Result<()> {
+        let videos: TmdbVideos = serde_json::from_value(serde_json::json!({"results": [
+            {"site": "YouTube", "type": "Bloopers", "key": "e", "name": "Bloopers"},
+            {"site": "YouTube", "type": "Trailer", "key": "b", "name": "Fan cut"},
+            {"site": "Vimeo", "type": "Trailer", "key": "x", "name": "Elsewhere", "official": true},
+            {"site": "YouTube", "type": "Behind the Scenes", "key": "d", "official": true},
+            {"site": "YouTube", "type": "Trailer", "key": "a", "official": true},
+            {"site": "YouTube", "type": "Teaser", "key": "c", "official": true}
+        ]}))?;
+        let keys: Vec<String> = extras_of(videos).into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, ["a", "b", "c", "d", "e"]);
+        Ok(())
+    }
 
     #[test]
     fn people_search_keeps_matching_names_and_their_best_known_work() -> anyhow::Result<()> {

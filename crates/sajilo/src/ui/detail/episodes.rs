@@ -4,6 +4,7 @@ use super::{
     ACCENT, Action, Command, Icon, MARGIN, RichText, Snapshot, Title, Ui, downloaded, egui,
     episode_key, episode_tile, episodes_skeleton, find, icons, local, play_local, theme,
 };
+use crate::ui::i18n::{t, tf};
 
 pub(super) fn episodes(
     ui: &mut Ui,
@@ -26,7 +27,7 @@ pub(super) fn episodes(
                 ui.add_space(MARGIN);
                 ui.label(
                     RichText::new(
-                        "No episode list yet. Install a metadata add-on or add a TMDB key in Settings.",
+                        t("No episode list yet. Install a metadata add-on or add a TMDB key in Settings."),
                     )
                     .color(theme::muted()),
                 );
@@ -104,10 +105,10 @@ pub(super) fn episodes(
         let watched = progress.is_some_and(|p| p.watched);
         let mut details = Vec::new();
         match progress.filter(|p| p.in_progress() && p.duration_secs > 0.0) {
-            Some(p) => details.push(format!(
+            Some(p) => details.push(tf(format!(
                 "{} left",
                 theme::format_time((p.duration_secs - p.position_secs).max(0.0))
-            )),
+            ))),
             None => details.extend(
                 episode
                     .runtime
@@ -121,7 +122,7 @@ pub(super) fn episodes(
         let state = match on_disk {
             Some(v) if v.deleted => None,
             Some(v) => Some(match downloaded(snap, v) {
-                Some(f) if f < 0.999 => (format!("Downloading {:.0}%", f * 100.0), ACCENT),
+                Some(f) if f < 0.999 => (tf(format!("Downloading {:.0}%", f * 100.0)), ACCENT),
                 _ => ("Downloaded".to_owned(), theme::good()),
             }),
             None => None,
@@ -136,7 +137,7 @@ pub(super) fn episodes(
             name: if episode.name.is_empty()
                 || (spoiler_hidden && snap.settings.spoiler_hide_titles)
             {
-                format!("Episode {}", episode.episode)
+                tf(format!("Episode {}", episode.episode))
             } else {
                 episode.name.clone()
             },
@@ -252,7 +253,7 @@ pub(super) fn download_buttons(
         );
         ui.add_space(4.0);
         let season_count = planner::to_download(&airings, today, GrabScope::Season(season)).len();
-        let label = format!("Season {season}");
+        let label = tf(format!("Season {season}"));
         if theme::Btn::new(&label, theme::Kind::Secondary)
             .size(theme::Size::Small)
             .enabled(season_count > 0)
@@ -260,7 +261,9 @@ pub(super) fn download_buttons(
             .on_hover_text(if season_count == 0 {
                 "Every aired episode of this season is here, watched or on its way.".to_owned()
             } else {
-                format!("Fetch the {season_count} aired episodes you haven't got or watched.")
+                tf(format!(
+                    "Fetch the {season_count} aired episodes you haven't got or watched."
+                ))
             })
             .clicked()
         {
@@ -268,14 +271,14 @@ pub(super) fn download_buttons(
         }
         for n in DOWNLOAD_NEXT {
             let count = planner::to_download(&airings, today, GrabScope::Next(n)).len();
-            let label = format!("Next {n}");
+            let label = tf(format!("Next {n}"));
             if theme::Btn::new(&label, theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .enabled(count > 0)
                 .show(ui)
-                .on_hover_text(format!(
+                .on_hover_text(tf(format!(
                     "Download the next {n} episodes after the last one you watched."
-                ))
+                )))
                 .clicked()
             {
                 ask = Some((GrabScope::Next(n), count));
@@ -302,14 +305,14 @@ pub(super) fn download_buttons(
     let mut answer = None;
     egui::Modal::new(confirm_id.with("modal")).show(ui.ctx(), |ui| {
         ui.set_width(380.0);
-        ui.label(RichText::new("Not enough space?").size(17.0).strong());
+        ui.label(RichText::new(t("Not enough space?")).size(17.0).strong());
         ui.add_space(6.0);
         ui.label(
-            RichText::new(format!(
+            RichText::new(tf(format!(
                 "This needs about {}, and the drive has {} free. Downloads stop when it fills up.",
                 theme::format_bytes(needed),
                 theme::format_bytes(snap.free_space.unwrap_or(0)),
-            ))
+            )))
             .color(theme::muted()),
         );
         ui.add_space(14.0);

@@ -90,7 +90,6 @@ impl Controller {
         self.playing_live = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.playing_direct_url = Some(url.to_owned());
-        self.play_started_at = Some(Instant::now());
         self.refresh_lan_watch();
         self.apply_subtitle_style();
         self.apply_look();
@@ -119,7 +118,7 @@ impl Controller {
             return;
         }
         let trusted = self.position_trusted;
-        let is_private = self.private.is_some();
+        let profile = self.library.active_profile.clone();
         let Some(title) = self.library.title_mut(&title_id) else {
             return;
         };
@@ -127,7 +126,7 @@ impl Controller {
         match *event {
             PlayerEvent::Position { secs } if trusted => {
                 progress.record_position(secs, now_secs());
-                self.note_place(title_id, key);
+                self.note_place(title_id, key, secs);
             }
             PlayerEvent::Duration { secs } => {
                 progress.duration_secs = secs;
@@ -138,38 +137,13 @@ impl Controller {
                 progress.position_secs = 0.0;
                 progress.last_watched_at = now_secs();
                 self.playing_direct = None;
-                let secs_watched = self
-                    .play_started_at
-                    .take()
-                    .map_or(0, |s| s.elapsed().as_secs());
-                self.library.record_watch_event(
-                    crate::library::WatchEvent {
-                        title: title_id.clone(),
-                        key: key.clone(),
-                        at: now_secs(),
-                        secs_watched,
-                        finished: true,
-                    },
-                    is_private,
-                );
+                self.sitting_over(&profile, &title_id, &key, true);
                 self.anime_record_finished(&title_id, &key);
                 self.dirty = true;
             }
             PlayerEvent::Closed => {
                 self.playing_direct = None;
-                if let Some(started) = self.play_started_at.take() {
-                    self.library.record_watch_event(
-                        crate::library::WatchEvent {
-                            title: title_id,
-                            key,
-                            at: now_secs(),
-                            secs_watched: started.elapsed().as_secs(),
-                            finished: false,
-                        },
-                        is_private,
-                    );
-                    self.dirty = true;
-                }
+                self.sitting_over(&profile, &title_id, &key, false);
             }
             _ => {}
         }
@@ -244,7 +218,7 @@ impl Controller {
             PlayerEvent::Position { secs } => {
                 self.progress_mut(&show, file_id)?
                     .record_position(secs, now_secs());
-                self.note_download_place(&show, file_id);
+                self.note_download_place(&show, file_id, secs);
             }
             PlayerEvent::Duration { secs } => {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;
@@ -316,9 +290,6 @@ impl Controller {
     }
 
     fn record_torrent_history(&mut self, show: &str, file_id: usize, finished: bool) {
-        let Some(started) = self.play_started_at.take() else {
-            return;
-        };
         let Some((title, key)) = self
             .library
             .download(show)
@@ -326,17 +297,8 @@ impl Controller {
         else {
             return;
         };
-        let is_private = self.private.is_some();
-        self.library.record_watch_event(
-            crate::library::WatchEvent {
-                title: title.clone(),
-                key: key.clone(),
-                at: now_secs(),
-                secs_watched: started.elapsed().as_secs(),
-                finished,
-            },
-            is_private,
-        );
+        let profile = self.library.active_profile.clone();
+        self.sitting_over(&profile, &title, &key, finished);
         if finished {
             self.anime_record_finished(&title, &key);
         }
@@ -353,6 +315,7 @@ impl Controller {
         )
         .credits;
         let now = now_secs();
+        let profile = self.library.active_profile.clone();
         let progress = if let Some((show, file_id)) = self.playing.clone() {
             self.progress_mut(&show, file_id).ok()
         } else if let Some((title_id, key)) = self.playing_direct.clone() {
@@ -373,7 +336,10 @@ impl Controller {
             // Most episodes end here, in the credits: anime lists hear of it too.
             if let Some((title, key)) = self.playing_key() {
                 self.anime_record_finished(&title, &key);
+                self.sitting_over(&profile, &title, &key, true);
             }
+        } else if let Some((title, key)) = self.playing_key() {
+            self.sitting_over(&profile, &title, &key, false);
         }
     }
 
@@ -460,9 +426,6 @@ impl Controller {
     fn on_started(&mut self, show: &str) {
         self.position_trusted = true;
         self.mid_stall_since = None;
-        if self.play_started_at.is_none() {
-            self.play_started_at = Some(Instant::now());
-        }
         self.mark_loading_ready();
         // The player has what it opens with; reads still priming would
         // only take turns with the play head.

@@ -65,6 +65,10 @@ pub struct Metadata {
     /// Optional `YouTube` trailer video key, from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer_key: Option<String>,
+    /// Trailers, scenes and making-of videos on `YouTube`, from TMDB, the best
+    /// trailer first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extras: Vec<Extra>,
     /// Age rating (`PG-13`, `TV-Y7`), US first, from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certification: Option<String>,
@@ -74,6 +78,18 @@ pub struct Metadata {
     /// Original language code (`ja`, `en`), from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_language: Option<String>,
+}
+
+/// A short video about a title.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extra {
+    /// Its name.
+    pub name: String,
+    /// `Trailer`, `Clip`, `Featurette`, `Behind the Scenes`, `Bloopers`…
+    pub kind: String,
+    /// `YouTube` video key.
+    pub key: String,
 }
 
 /// Ratings that suit children, across the US and a few other systems.
@@ -348,6 +364,7 @@ pub async fn lookup(
         cast: Vec::new(),
         recommendations: Vec::new(),
         trailer_key: None,
+        extras: Vec::new(),
         certification: None,
         genres: Vec::new(),
         original_language: None,

@@ -2,6 +2,7 @@
 //! already in the library, and the order they show in. Shared by Search and
 //! the genre pages.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, RichText, Ui};
 use torrent::discovery::TitleCard;
 use torrent::library::TitleKind;
@@ -48,7 +49,7 @@ impl Years {
         match self {
             Self::Any => "Any year".to_owned(),
             Self::Decade(from) => format!("{from}s"),
-            Self::Older => format!("Before {FIRST_DECADE}"),
+            Self::Older => tf(format!("Before {FIRST_DECADE}")),
         }
     }
 
@@ -203,12 +204,12 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
     };
     let (movies, series) = (count(What::Movies), count(What::Series));
     let mut kinds = vec![
-        (What::All, format!("All  {}", movies + series)),
-        (What::Movies, format!("Movies  {movies}")),
-        (What::Series, format!("Series  {series}")),
+        (What::All, tf(format!("All  {}", movies + series))),
+        (What::Movies, tf(format!("Movies  {movies}"))),
+        (What::Series, tf(format!("Series  {series}"))),
     ];
     if channels > 0 || filter.what == What::Live {
-        kinds.push((What::Live, format!("Live TV  {channels}")));
+        kinds.push((What::Live, tf(format!("Live TV  {channels}"))));
     }
     let labels: Vec<String> = kinds.iter().map(|(_, label)| label.clone()).collect();
     let selected = kinds
@@ -262,7 +263,7 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
         combo(
             ui,
             id.with("order"),
-            &format!("Sort: {}", filter.order.label()),
+            &tf(format!("Sort: {}", filter.order.label())),
             |ui| {
                 for (option, name) in Order::ALL {
                     ui.selectable_value(&mut filter.order, option, name);
@@ -295,7 +296,7 @@ pub fn nothing_fits(ui: &mut Ui, filter: &mut Filter) {
     ui.vertical_centered(|ui| {
         ui.label(icons::sized(Icon::ListFilter, 40.0).color(theme::muted()));
         ui.add_space(6.0);
-        ui.label(RichText::new("Nothing fits these filters").size(18.0));
+        ui.label(RichText::new(t("Nothing fits these filters")).size(18.0));
         ui.add_space(12.0);
         if theme::secondary_button(ui, "Clear filters").clicked() {
             *filter = Filter {

@@ -2,6 +2,7 @@
 //! resume, reorder and cancel; then what is on this device, with how long
 //! offline titles stay; and the drive's free space.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align, Layout, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, ShowView, Snapshot, TitleView};
 
@@ -75,10 +76,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.vertical_centered(|ui| {
             ui.label(icons::sized(Icon::Download, 40.0).color(theme::muted()));
             ui.add_space(10.0);
-            ui.label(RichText::new("Nothing downloaded yet").size(18.0).strong());
+            ui.label(RichText::new(t("Nothing downloaded yet")).size(18.0).strong());
             ui.label(
                 RichText::new(
-                    "Open a movie and save it for offline, or a series and choose Download season or Download next.",
+                    t("Open a movie and save it for offline, or a series and choose Download season or Download next."),
                 )
                 .color(theme::muted()),
             );
@@ -155,9 +156,9 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .size(13.0)
                 .color(theme::muted()),
             )
-            .on_hover_text(
+            .on_hover_text(t(
                 "How many downloads run together, first in the list first. 0 runs them all.",
-            );
+            ));
             if at_once != snap.settings.downloads_at_once {
                 let mut settings = (*snap.settings).clone();
                 settings.downloads_at_once = at_once;
@@ -193,7 +194,7 @@ fn episodes_line(show: &ShowView, done: bool) -> String {
         [] => String::new(),
         [one] => (*one).to_owned(),
         [first, .., last] if labels.len() > 3 => {
-            format!("{first} – {last} ({} episodes)", labels.len())
+            tf(format!("{first} – {last} ({} episodes)", labels.len()))
         }
         many => many.join(", "),
     }
@@ -210,6 +211,7 @@ fn row_frame(
 ) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+    let response = crate::ui::access::button(response, &show.title);
     let inner = Rect::from_min_max(
         pos2(rect.left() + MARGIN, rect.top() + 6.0),
         pos2(rect.right() - MARGIN, rect.bottom() - 6.0),
@@ -313,28 +315,28 @@ fn download_row(
     let state = state(show);
     let (done, total) = show.planned;
     let fraction = theme::ratio(done, total);
-    let amount = format!(
+    let amount = tf(format!(
         "{} of {}",
         theme::format_bytes(done),
         theme::format_bytes(total)
-    );
+    ));
     let status = match state {
         State::Checking => RichText::new(show.check_progress.map_or_else(
             || "Loading…".to_owned(),
-            |p| format!("Checking files · {:.0}%", p * 100.0),
+            |p| tf(format!("Checking files · {:.0}%", p * 100.0)),
         ))
         .color(theme::muted()),
-        State::Paused => RichText::new(format!("Paused · {amount}")).color(theme::warn()),
+        State::Paused => RichText::new(tf(format!("Paused · {amount}"))).color(theme::warn()),
         State::Queued => {
-            RichText::new(format!("Waiting its turn · {amount}")).color(theme::muted())
+            RichText::new(tf(format!("Waiting its turn · {amount}"))).color(theme::muted())
         }
         State::Downloading | State::Done => show.error.as_ref().map_or_else(
             || {
-                RichText::new(format!(
+                RichText::new(tf(format!(
                     "{amount} · {:.1} MB/s · {} peers",
                     show.down_mibps * 1.048_576,
                     show.peers
-                ))
+                )))
                 .color(theme::good())
             },
             |error| RichText::new(error).color(theme::error()),
@@ -405,7 +407,10 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
                     | torrent::planner::OfflineState::Expired
             );
             (
-                format!("Offline · {}", torrent::planner::expires_label(until, now)),
+                tf(format!(
+                    "Offline · {}",
+                    torrent::planner::expires_label(until, now)
+                )),
                 soon,
             )
         },
@@ -430,6 +435,7 @@ fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut
             for show in row {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(card_w, STORED_CARD_H), Sense::click());
+                let response = crate::ui::access::button(response, &show.title);
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if stored_card(ui, snap, show, rect, &response) {
                     ui.data_mut(|d| d.insert_temp(confirm_id(&show.id), true));
@@ -482,7 +488,7 @@ fn stored_card(
     let bin_response = ui
         .interact(bin, response.id.with("delete"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Delete from this device");
+        .on_hover_text(t("Delete from this device"));
     let bin_response = super::access::button(bin_response, "Delete from this device");
     if bin_response.hovered() {
         painter.rect_filled(bin, 8, theme::error().gamma_multiply(0.15));
@@ -515,7 +521,7 @@ fn stored_card(
     } else if episodes.is_empty() {
         "Movie".to_owned()
     } else {
-        format!("Movie · {episodes}")
+        tf(format!("Movie · {episodes}"))
     };
     if let Some(line) = super::home::fit(
         ui,
@@ -572,10 +578,10 @@ fn confirm_delete(ui: &Ui, show: &ShowView, question: &str, actions: &mut Vec<Ac
         ui.label(RichText::new(question).size(17.0).strong());
         ui.add_space(6.0);
         ui.label(
-            RichText::new(format!(
+            RichText::new(tf(format!(
                 "{} is deleted from this device. What you watched is kept.",
                 show.title
-            ))
+            )))
             .color(theme::muted()),
         );
         ui.add_space(14.0);

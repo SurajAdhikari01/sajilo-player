@@ -2,6 +2,8 @@
 //! episode to air, Up next, one card per followed show, the watchlist, then
 //! rows to browse from TMDB and your add-ons.
 
+use crate::ui::access::Named as _;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
@@ -86,7 +88,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         indented(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(format!("Adding {name}…")).color(theme::muted()));
+                ui.label(RichText::new(tf(format!("Adding {name}…"))).color(theme::muted()));
             });
         });
     }
@@ -126,20 +128,20 @@ fn storage_strip_text(
     let mut parts = Vec::new();
     let used = theme::format_bytes(used_bytes);
     if limit_gb > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "Sajilo is using {used} of your {limit_gb} GB limit"
-        ));
+        )));
     } else {
-        parts.push(format!("Sajilo is using {used}"));
+        parts.push(tf(format!("Sajilo is using {used}")));
     }
     if bytes_freed > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "saved {} by deleting watched episodes",
             theme::format_bytes(bytes_freed)
-        ));
+        )));
     }
     if let Some(free) = free_space {
-        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+        parts.push(tf(format!("{} free on disk", theme::format_bytes(free))));
     }
     Some(format!("{}.", parts.join(" · ")))
 }
@@ -358,7 +360,7 @@ fn spotlight(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.label(
-            RichText::new(format!("TRENDING NOW · {}", index + 1))
+            RichText::new(tf(format!("TRENDING NOW · {}", index + 1)))
                 .size(12.0)
                 .family(theme::semibold())
                 .extra_letter_spacing(1.2)
@@ -428,7 +430,7 @@ fn spotlight(
         );
         row.spacing_mut().item_spacing.x = 10.0;
         if theme::primary_button(&mut row, &icons::with_label(Icon::Play, "Play"))
-            .on_hover_text("Play the best stream")
+            .on_hover_text(t("Play the best stream"))
             .clicked()
         {
             actions.push(Action::QuickPlay(Box::new(card.clone())));
@@ -438,10 +440,11 @@ fn spotlight(
         }
         if cards.len() > 1 {
             row.add_space(18.0);
-            for i in 0..cards.len() {
+            for (i, shown) in cards.iter().enumerate() {
                 let on = i == index;
                 let (dot, response) =
                     row.allocate_exact_size(vec2(if on { 22.0 } else { 8.0 }, 8.0), Sense::click());
+                let response = crate::ui::access::button(response, &shown.name);
                 row.painter().rect_filled(
                     dot,
                     4,
@@ -881,7 +884,10 @@ fn continue_card(
             .corner_radius(12)
             .min_size(vec2(52.0, 52.0)),
         )
-        .on_hover_text("Remove from Continue watching (comes back when you play it)")
+        .on_hover_text(t(
+            "Remove from Continue watching (comes back when you play it)",
+        ))
+        .pipe_name("Remove from Continue watching")
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -908,7 +914,8 @@ fn next_card(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Open this episode");
+        .on_hover_text(t("Open this episode"));
+    let response = crate::ui::access::button(response, "Open this episode");
     let lift = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
@@ -948,7 +955,7 @@ fn next_card(
             .stroke(egui::Stroke::NONE)
             .corner_radius(12),
         )
-        .on_hover_text("Open the calendar")
+        .on_hover_text(t("Open the calendar"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -1139,10 +1146,10 @@ fn continue_time(next: &torrent::controller::VideoRef) -> String {
         return String::new();
     }
     if next.resume && next.position_secs > 0.0 {
-        format!(
+        tf(format!(
             "{} left",
             super::player_view::format_minutes(next.duration_secs - next.position_secs)
-        )
+        ))
     } else {
         super::player_view::format_minutes(next.duration_secs)
     }

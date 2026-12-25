@@ -4,6 +4,18 @@ use super::{
     ACCENT, Action, Align2, Color32, Command, Duration, Frame, Icon, Instant, RichText, SajiloApp,
     Snapshot, ViewportCommand, ease, egui, error_fix, icons, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
+
+fn said() -> egui::Id {
+    egui::Id::NULL.with("notices::said")
+}
+
+/// Shows `message` for a few seconds, for a page that has no other way to say
+/// how something went.
+pub fn say(ctx: &egui::Context, message: &str) {
+    ctx.data_mut(|d| d.insert_temp(said(), message.to_owned()));
+    ctx.request_repaint();
+}
 
 impl SajiloApp {
     /// Checks for a new version once on start, offers it in a card at the bottom
@@ -53,12 +65,12 @@ impl SajiloApp {
                             ui.vertical(|ui| match &state {
                                 State::Available(release) => {
                                     ui.label(
-                                        RichText::new(format!("Sajilo {} is available", release.version))
+                                        RichText::new(tf(format!("Sajilo {} is available", release.version)))
                                             .size(15.5)
                                             .strong(),
                                     );
                                     let note = release.manual.map_or_else(
-                                        || format!("You have {VERSION}. Updating takes a minute and restarts the app."),
+                                        || tf(format!("You have {VERSION}. Updating takes a minute and restarts the app.")),
                                         |how| format!("You have {VERSION}. {how}"),
                                     );
                                     ui.add(egui::Label::new(RichText::new(note).size(12.5).color(theme::muted())).wrap());
@@ -85,26 +97,26 @@ impl SajiloApp {
                                         if later.clicked() {
                                             self.updater.dismissed = true;
                                         }
-                                        ui.hyperlink_to(RichText::new("What's new").size(13.0), &release.page_url);
+                                        ui.hyperlink_to(RichText::new(t("What's new")).size(13.0), &release.page_url);
                                     });
                                 }
                                 State::Installing(release) => {
                                     ui.horizontal(|ui| {
                                         ui.spinner();
                                         ui.label(
-                                            RichText::new(format!("Installing Sajilo {}…", release.version))
+                                            RichText::new(tf(format!("Installing Sajilo {}…", release.version)))
                                                 .size(15.0)
                                                 .strong(),
                                         );
                                     });
                                     ui.label(
-                                        RichText::new("Sajilo will restart when it's ready.")
+                                        RichText::new(t("Sajilo will restart when it's ready."))
                                             .size(12.5)
                                             .color(theme::muted()),
                                     );
                                 }
                                 State::Failed { message, page_url } => {
-                                    ui.label(RichText::new("Update failed").size(15.0).strong());
+                                    ui.label(RichText::new(t("Update failed")).size(15.0).strong());
                                     ui.add(
                                         egui::Label::new(RichText::new(message).size(12.5).color(theme::muted()))
                                             .wrap(),
@@ -150,7 +162,7 @@ impl SajiloApp {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(icons::sized(Icon::Shield, 15.0).color(theme::error()));
                             ui.label(
-                                RichText::new("VPN is off: downloads paused")
+                                RichText::new(t("VPN is off: downloads paused"))
                                     .size(13.0)
                                     .color(theme::text()),
                             );
@@ -222,7 +234,7 @@ impl SajiloApp {
                             );
                             if let Some((title, key)) = &notice.undo_block
                                 && theme::pill(ui, &icons::with_label(Icon::Undo2, "Undo"), false)
-                                    .on_hover_text("Unblock the stalled release.")
+                                    .on_hover_text(t("Unblock the stalled release."))
                                     .clicked()
                             {
                                 command = Some(Command::Unblock {
@@ -269,6 +281,9 @@ impl SajiloApp {
             if let Some(error) = &snap.last_error {
                 self.toast = Some((error.clone(), Instant::now()));
             }
+        }
+        if let Some(said) = ctx.data_mut(|d| d.remove_temp::<String>(said())) {
+            self.toast = Some((said, Instant::now()));
         }
         let mpv_warning = (snap.ready
             && !snap.player_ready

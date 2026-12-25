@@ -1239,6 +1239,12 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Whether everything wanted of a torrent is on disk.
+    #[must_use]
+    pub fn finished(handle: &TorrentHandle) -> bool {
+        handle.stats().finished
+    }
+
     /// Current transfer numbers for a torrent.
     #[must_use]
     pub fn stats(handle: &TorrentHandle) -> TransferStats {

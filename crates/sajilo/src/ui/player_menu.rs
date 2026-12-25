@@ -11,6 +11,7 @@
 //! same height, every group sits in the same card, every page has the same
 //! header, and both menus are the same width.
 
+use crate::ui::i18n::tf;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::access;
@@ -39,9 +40,12 @@ enum Page {
     Sound,
     Sleep,
     Intro,
+    Clip,
+    OpenIn,
     SubtitleTiming,
     SubtitleStyle,
     SecondSubtitle,
+    Learn,
 }
 
 fn page(ui: &Ui, id: egui::Id) -> Page {
@@ -237,7 +241,31 @@ pub fn settings_menu(
                 "Mark where the opening starts and ends; Skip intro then shows in every episode.",
             );
         }
-        Page::Main | Page::SubtitleTiming | Page::SubtitleStyle | Page::SecondSubtitle => {
+        Page::Clip => {
+            if header(ui, "Make a clip", true) {
+                go(ui, id, Page::Main);
+            }
+            super::player_view::clip::rows(ui, video);
+            hint(
+                ui,
+                "Ends where you are now, with the sound and subtitles you have on. Saved in Sajilo's folder with your videos.",
+            );
+        }
+        Page::OpenIn => {
+            if header(ui, "Open in another player", true) {
+                go(ui, id, Page::Main);
+            }
+            super::player_view::outside::rows(ui, video);
+            hint(
+                ui,
+                "It starts where you are now. Leave Sajilo open: it keeps fetching the video. Your place there isn't brought back here.",
+            );
+        }
+        Page::Main
+        | Page::SubtitleTiming
+        | Page::SubtitleStyle
+        | Page::SecondSubtitle
+        | Page::Learn => {
             header(ui, "Settings", false);
             menu_card(ui, |ui| {
                 // A live channel plays at the live edge: there is nothing to speed up into.
@@ -283,6 +311,17 @@ pub fn settings_menu(
                 if action_row(ui, Icon::Camera, "Screenshot", &[]).clicked() {
                     screenshot(mpv);
                     ui.close();
+                }
+                if video.live.is_none()
+                    && nav_row(ui, Icon::Clapperboard, "Make a clip", "").clicked()
+                {
+                    go(ui, id, Page::Clip);
+                }
+                if video.live.is_none()
+                    && super::player_view::outside::any(ui)
+                    && nav_row(ui, Icon::ExternalLink, "Open in another player", "").clicked()
+                {
+                    go(ui, id, Page::OpenIn);
                 }
                 if action_row(ui, Icon::Keyboard, "Keyboard shortcuts", &["?"]).clicked() {
                     toggle_shortcuts(ui.ctx());
@@ -350,6 +389,16 @@ pub fn subtitles_menu(
                 "Shows at the top of the picture, with the first one at the bottom. Each title remembers it.",
             );
         }
+        Page::Learn => {
+            if header(ui, "Learn a language", true) {
+                go(ui, id, Page::Main);
+            }
+            super::player_view::learn_menu(ui, video, actions);
+            hint(
+                ui,
+                "Click a word in the subtitles for what it means. It is looked up on Wiktionary, and by your own translation service if you set one up in Settings.",
+            );
+        }
         _ => {
             header(ui, "Audio & subtitles", false);
             menu_heading(ui, "Audio");
@@ -373,6 +422,10 @@ pub fn subtitles_menu(
                 let delay = video.state.sub_delay;
                 if nav_row(ui, Icon::Timer, "Timing", &delay_label(delay)).clicked() {
                     go(ui, id, Page::SubtitleTiming);
+                }
+                let learning = if video.learn.choice.on { "On" } else { "Off" };
+                if nav_row(ui, Icon::Languages, "Learn a language", learning).clicked() {
+                    go(ui, id, Page::Learn);
                 }
                 // A live channel has no file to sync against, no title to search
                 // subtitles for, and an outside file can't line up with it.
@@ -445,10 +498,11 @@ const ROW: f32 = 40.0;
 /// A page's title. Sub-pages get a back arrow, and the whole header goes back.
 /// Returns whether it was clicked.
 pub fn header(ui: &mut Ui, title: &str, back: bool) -> bool {
+    let title = crate::ui::i18n::t(title);
     let sense = if back { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
     let response = if back {
-        access::button(response, &format!("Back from {title}"))
+        access::button(response, &tf(format!("Back from {title}")))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         access::name(response, egui::Role::Label, title)
@@ -481,6 +535,7 @@ pub fn header(ui: &mut Ui, title: &str, back: bool) -> bool {
 
 /// A row that opens a page: icon, name, its current value and a chevron.
 fn nav_row(ui: &mut Ui, icon: Icon, title: &str, value: &str) -> egui::Response {
+    let title = crate::ui::i18n::t(title);
     let (rect, response) = row_frame(ui, icon, title, &format!("{title}: {value}"));
     let painter = ui.painter();
     let chevron = pos2(rect.right() - 16.0, rect.center().y);
@@ -502,7 +557,8 @@ fn nav_row(ui: &mut Ui, icon: Icon, title: &str, value: &str) -> egui::Response 
 }
 
 /// A row that does something at once, with its keys on the right.
-fn action_row(ui: &mut Ui, icon: Icon, title: &str, keys: &[&str]) -> egui::Response {
+pub fn action_row(ui: &mut Ui, icon: Icon, title: &str, keys: &[&str]) -> egui::Response {
+    let title = crate::ui::i18n::t(title);
     let (rect, response) = row_frame(ui, icon, title, title);
     keycaps(
         ui.painter(),
@@ -604,6 +660,7 @@ fn scope_switch(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAct
 
 /// A muted note under a page's controls.
 fn hint(ui: &mut Ui, text: &str) {
+    let text = crate::ui::i18n::t(text);
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
@@ -679,9 +736,9 @@ pub fn delay_label(delay: f64) -> String {
     if delay.abs() < 0.05 {
         "In sync".to_owned()
     } else if delay < 0.0 {
-        format!("{:.1} s earlier", -delay)
+        tf(format!("{:.1} s earlier", -delay))
     } else {
-        format!("{delay:.1} s later")
+        tf(format!("{delay:.1} s later"))
     }
 }
 
@@ -690,7 +747,7 @@ fn sleep_label(sleep: SleepTimer, now: std::time::Instant) -> Option<String> {
     match sleep {
         SleepTimer::Off => None,
         SleepTimer::EndOfVideo => Some("at the end of this video".to_owned()),
-        SleepTimer::At(_) => sleep.minutes_left(now).map(|m| format!("in {m} min")),
+        SleepTimer::At(_) => sleep.minutes_left(now).map(|m| tf(format!("in {m} min"))),
     }
 }
 
@@ -700,7 +757,7 @@ fn sleep_choices(live: bool) -> Vec<(SleepChoice, String)> {
     list.extend(
         CHOICES
             .iter()
-            .map(|&m| (SleepChoice::Minutes(m), format!("{m} minutes"))),
+            .map(|&m| (SleepChoice::Minutes(m), tf(format!("{m} minutes")))),
     );
     // A channel has no end.
     if !live {
@@ -764,7 +821,7 @@ fn speech_rows(
     if whisper.translator_ready {
         rows.push((
             Output::Translated,
-            format!("Make subtitles in {}", whisper.translate_target),
+            tf(format!("Make subtitles in {}", whisper.translate_target)),
         ));
     }
     for (output, label) in rows {

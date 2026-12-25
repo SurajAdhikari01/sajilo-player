@@ -1,6 +1,7 @@
 //! A title's details over the page being browsed: what it is, its trailer, Play
 //! and the lists, without leaving the row it was found in.
 
+use crate::ui::i18n::t;
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Ui, vec2};
 use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
@@ -83,7 +84,7 @@ fn contents(
                 .wrap(),
             );
             ui.add_space(8.0);
-            facts(ui, title, &meta, &snap.detail, actions);
+            facts(ui, title, &meta, (&snap.detail, &[]), actions);
             // A genre leads to its own page.
             done |= actions.len() > before;
             if !meta.overview.is_empty() {
@@ -154,7 +155,7 @@ pub fn peek_button(ui: &Ui, poster: &egui::Response) -> bool {
     let response = ui
         .interact(rect, poster.id.with("peek"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Details");
+        .on_hover_text(t("Details"));
     let response = crate::ui::access::button(response, "Details");
     let painter = ui.painter();
     let dark = if response.hovered() { 220 } else { 160 };

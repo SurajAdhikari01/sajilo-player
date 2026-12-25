@@ -1,6 +1,7 @@
 //! Following: every followed series as a card that says where it stands (new
 //! episode out, airing, or no date yet), how far you are, and what to press.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use torrent::controller::{Command, Snapshot, TitleList, TitleView, UpcomingView};
 
@@ -144,7 +145,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     }
                 }
                 if super::calendar::square(ui, Icon::Plus, true)
-                    .on_hover_text("Find a series to follow")
+                    .on_hover_text(t("Find a series to follow"))
                     .clicked()
                 {
                     actions.push(Action::Go(super::Screen::Series));
@@ -161,7 +162,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 shows.iter().filter(|(_, s)| filter.keeps(s)).collect();
             if visible.is_empty() {
                 ui.label(
-                    RichText::new("No shows here right now.")
+                    RichText::new(t("No shows here right now."))
                         .size(14.0)
                         .color(theme::muted()),
                 );
@@ -206,6 +207,7 @@ fn show_card(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::button(response, &title.name);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -284,7 +286,7 @@ fn show_card(
             egui::Align2::LEFT_TOP,
             super::icons::with_label(
                 super::icons::Icon::Play,
-                &format!("{} of {} watched", title.watched, title.total),
+                &tf(format!("{} of {} watched", title.watched, title.total)),
             ),
             small.clone(),
             theme::muted(),
@@ -378,7 +380,7 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
             };
             format!("{} {when}", episode_code(&e.label))
         }
-        Standing::New(n, _) => format!("{n} new episodes"),
+        Standing::New(n, _) => tf(format!("{n} new episodes")),
         Standing::Airing(e) => {
             let when = e
                 .time
@@ -390,7 +392,7 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
             "Up to date".to_owned()
         }
         Standing::NoDate if title.total > title.watched => {
-            format!("{} left to watch", title.total - title.watched)
+            tf(format!("{} left to watch", title.total - title.watched))
         }
         Standing::NoDate => "Waiting for news".to_owned(),
     }

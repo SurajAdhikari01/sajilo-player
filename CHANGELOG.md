@@ -12,6 +12,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   last. <kbd>/</kbd> still puts the cursor in the sidebar's search.
 - **Details without leaving the page.** Point at a poster and press the round
   button, or right-click it: what it is, the trailer, Play and your lists.
+- **A TV guide.** What is on now and next on each channel, and a grid of the day.
+  It comes from the playlist, or from an XMLTV address you add in Settings.
+- **Your year in review**: hours, films, episodes, favourite titles and genres,
+  the busiest day and the longest streak, to save as a picture. It is made on
+  this computer from your own history.
+- **Make a clip.** The last 10, 30 or 60 seconds as a video, or 6 as a GIF, with
+  the subtitles you were reading.
+- **Learn a language from subtitles.** Click a word for what it means, keep it,
+  pause after each line, and take the words to Anki.
+- **Big-screen mode** for a TV: full screen, larger, and moved with the arrow
+  keys or a game controller. A controller works without it too.
+- **Ambient light**: the black bars around a video glow softly with its colours.
+- **Open in another player**: IINA, VLC, PotPlayer or mpv, from where you are.
+- **Trailers and extras** of a title in one menu: teasers, scenes, making-of.
+- `4K`, `HDR`, `Dolby Vision` and `Atmos` badges on what you have.
+- **Show on Discord** what you're watching, only if you turn it on, and never
+  from a private session or a Kids profile.
+- **Sajilo in Nepali.** Choose the language in Settings, General.
 - First start: a free film (Big Buck Bunny or Sintel) in one click, before any
   set-up.
 - **An opening.** "Sajilo" writes itself and slides into the S while Home loads
@@ -49,9 +67,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Arrow keys work on every page**: they start on the page, the ring shows where
+  you are, and rows and pages scroll along.
+- A poster you click flies to its place on the title's page, and a poster still
+  loading shows in its own main colour.
+- **Nothing to do means doing nothing.** The window draws only when something
+  changed, and only the part of the library that changed is worked out again.
 - **Far less written to the disk while you watch.** Only your place is saved every
   few seconds, on one short line, instead of the whole library. A crash loses at
   most the last few seconds, and a private session still leaves nothing.
+- The window opens while the player and your library load, and a title's page
+  takes on a little of its poster's colour.
 - A film uses about 230 MB less memory: the player reads 90 seconds ahead
   instead of always filling its 256 MB buffer.
 - **A TV no longer stops to load when the drive is busy.** Sajilo read the video
@@ -78,10 +104,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Less memory.** Every poster was kept in memory twice; now once. On a Mac
   short of memory, those copies went to disk and helped freeze the app.
 
-### Fixed w- Posters without artwork: no thick frame, a readable name, and captions that
+### Fixed when moving around
+- In the light look, the player's menus were white on white. Everything over the
+  video is dark now, in either look.
+- Buttons in the Live TV toolbar keep their margin when they wrap to a second line.
+- Screen readers hear the name of every switch, card and slider.
+- Posters without artwork: no thick frame, a readable name, and captions that
   aren't squashed. The empty box before "min left" is a play sign again.
-hen moving around
-
 - Back returns to the page a title was opened from. It used to be greyed out or
   skip a page, because opening a title wasn't remembered.
 - Cancelling a video that is still loading returns to where it was started.
@@ -105,7 +134,6 @@ hen moving around
 - Moving from Stremio brings every watched episode, the place in the last one,
   posters and titles you only started. Titles already here are joined, not
   added twice.
-
 - **Trakt and Simkl work both ways, by themselves.** What you watch, your place
   and your Watchlist go out within a minute and come in every 15 minutes, and a
   sign-in renews itself. Before, nothing was ever sent. Simkl can't drop a
@@ -124,6 +152,10 @@ hen moving around
 - Subtitle languages match by the whole language, so Spanish, Portuguese and
   Chinese are found. A season pack gives the episode you are watching.
 - "Find subtitles" uses its whole width, with every button in line.
+- **"Find subtitles" finds the right film.** It searched by words and put the most
+  downloaded first, so "Dune: Part Two" listed subtitles for the first Dune. It
+  now asks for exactly the film, or the season and episode, you are watching.
+- A movie no longer offers "One episode" there.
 - Channel logos keep their shape and take a fraction of the memory.
 
 ### Fixed in casting
@@ -165,6 +197,8 @@ hen moving around
 - Sharing with another device stops after ten wrong PINs.
 
 ### Fixed in playing
+- **Hours watched are right.** Time on pause counted, and videos you stopped or
+  skipped out of didn't count at all.
 - A film could be deleted the moment it started, and then never play
   ("torrent is in empty state"). See 0.7.2.
 

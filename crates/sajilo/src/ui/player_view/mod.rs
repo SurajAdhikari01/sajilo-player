@@ -4,6 +4,7 @@
 //! affects downloading goes through the controller.
 
 use crate::remote::Remote;
+use crate::ui::i18n::tf;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use super::access;
@@ -13,7 +14,10 @@ use super::theme::{self, ACCENT};
 
 mod controls;
 use controls::{FLOAT_BAR, compact_controls, float_controls, full_controls};
+mod ambient;
 mod cast;
+pub(super) mod clip;
+pub(super) mod outside;
 pub(in crate::ui) use cast::*;
 mod episodes;
 pub(in crate::ui) use episodes::*;
@@ -29,7 +33,9 @@ use prompts::{
 mod seek;
 use seek::{SKIP_SECS, note_skip, seek_bar, seek_flash};
 mod keys;
+mod learn;
 pub use keys::*;
+pub(super) use learn::menu as learn_menu;
 mod feel;
 use feel::{Note, arrow_skip, hold_for_speed, show_note, tell, undo_jump, watch_jumps};
 
@@ -53,6 +59,16 @@ pub enum PlayerAction {
     SyncSubtitles,
     /// Make subtitles from the video's speech (`E5`).
     MakeSubtitles(torrent::transcribe::Output),
+    /// Learn a language from the subtitles, or stop.
+    SetLearning(torrent::library::Learning),
+    /// Look up a word: the word, its line and the subtitles' language.
+    LookUpWord(String, String, String),
+    /// Hide the word looked up.
+    CloseLookup,
+    /// Keep the word looked up.
+    KeepWord,
+    /// Drop a kept word.
+    ForgetWord(String),
     /// Play the next episode of the series.
     NextEpisode,
     /// Play another episode of the series, by file id.
@@ -122,6 +138,8 @@ pub struct VideoFrame<'a> {
     /// Live playback properties from `mpv-events` (never blocks on `mpv`).
     pub state: &'a torrent::player::PlayerState,
     pub texture: Option<egui::TextureId>,
+    /// The picture's colours, for the black bars around it.
+    pub ambient: Option<crate::video::Ambient>,
     pub render_px: &'a mut [i32; 2],
     /// Seek-bar preview frames.
     pub thumbnails: &'a crate::thumbnails::Thumbnailer,
@@ -185,6 +203,27 @@ pub struct VideoFrame<'a> {
     pub whisper: &'a torrent::controller::WhisperView,
     /// What is playing, shown beside Back while the controls are up.
     pub heading: &'a PlayerHeading,
+    /// Learning a language from the subtitles.
+    pub learn: Learn<'a>,
+}
+
+/// Learning a language from the subtitles: the choices, the word looked up and
+/// the words kept.
+#[derive(Clone, Copy)]
+pub struct Learn<'a> {
+    pub choice: torrent::library::Learning,
+    pub lookup: Option<&'a torrent::words::Lookup>,
+    pub words: &'a [torrent::words::SavedWord],
+}
+
+impl<'a> Learn<'a> {
+    pub fn of(snap: &'a torrent::controller::Snapshot) -> Self {
+        Self {
+            choice: snap.settings.learning,
+            lookup: snap.lookup.as_ref(),
+            words: &snap.words,
+        }
+    }
 }
 
 /// The name of what is playing, for the top of the player.
@@ -347,6 +386,10 @@ pub fn show(
     size: Vec2,
     place: Place,
 ) -> Vec<PlayerAction> {
+    theme::over_video(ui, |ui| draw(ui, video, size, place))
+}
+
+fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Vec<PlayerAction> {
     let compact = place == Place::Mini;
     let fullscreen = place == Place::Full;
     // The floating window is small: it gets its own controls and no prompts.
@@ -397,6 +440,12 @@ pub fn show(
         egui::Image::new((texture, rect.size()))
             .corner_radius(radius)
             .paint_at(ui, rect);
+    }
+    if let Some(ambient) = &video.ambient
+        && video.picture.0.fit == torrent::library::VideoFit::Fit
+        && !small
+    {
+        ambient::paint(ui, rect, ambient, video.state.aspect);
     }
 
     if !compact {
@@ -462,7 +511,7 @@ pub fn show(
             );
             pill_ui.add_space(14.0);
             let label = if status.buffering_pct > 0 {
-                format!("Buffering {}%", status.buffering_pct.clamp(0, 100))
+                tf(format!("Buffering {}%", status.buffering_pct.clamp(0, 100)))
             } else {
                 "Buffering…".to_owned()
             };
@@ -522,6 +571,7 @@ pub fn show(
         Place::Page | Place::Full => 110.0,
     };
     lift_subtitles(ui, mpv, rect, lift * opacity);
+    learn::show(ui, rect, video, lift * opacity, small, &mut actions);
     // What N and S may do this frame; the prompts below fill in the intro.
     ui.ctx().data_mut(|d| {
         d.insert_temp(next_available_id(), video.has_next && !compact);
@@ -838,6 +888,7 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Remote, status: &Status) {
     let response = ui
         .interact(rect, ui.scope_id().with("volume"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::slider(response, "Volume");
     let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 12.0, 4.0));
     let mut volume = status.volume.clamp(0.0, 100.0);
     if let Some(pointer) = response
@@ -878,7 +929,7 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Remote, status: &Status) {
     let knob = pos2(filled.right(), track.center().y);
     painter.circle_filled(knob, 2.5f32.mul_add(active, 4.5), Color32::WHITE);
     if response.hovered() || response.dragged() {
-        response.on_hover_text(format!("Volume {shown:.0}%"));
+        response.on_hover_text(tf(format!("Volume {shown:.0}%")));
     }
 }
 

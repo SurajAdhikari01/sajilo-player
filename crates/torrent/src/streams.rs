@@ -16,6 +16,7 @@
 //! torrent's file list is known. Duplicates are merged by info hash, keeping every source, and the
 //! list is ranked: already downloaded first, then quality, seeders and size.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -297,6 +298,41 @@ pub fn quality_of(name: &str) -> Option<String> {
             q.to_ascii_lowercase()
         }
     })
+}
+
+/// The best the releases called `names` offer, for small badges: `4K`,
+/// `Dolby Vision`, `Atmos`. Plain 720p and less isn't worth a badge.
+pub fn quality_badges<'a>(names: impl Iterator<Item = Cow<'a, str>>) -> Vec<&'static str> {
+    let (mut height, mut range, mut sound) = (0, 0, 0);
+    for name in names {
+        // A path's last part: folders are often called "HDR" or "4K" too.
+        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        height = height.max(match quality_of(name).as_deref() {
+            Some("2160p") => 2,
+            Some("1080p") => 1,
+            _ => 0,
+        });
+        let lower = name.to_ascii_lowercase();
+        let has = |tag: &str| {
+            lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == tag)
+        };
+        if has("dv") || has("dovi") || (has("dolby") && has("vision")) {
+            range = 2;
+        } else if has("hdr") || has("hdr10") || has("hdr10plus") {
+            range = range.max(1);
+        }
+        if has("atmos") {
+            sound = 1;
+        }
+    }
+    let best = [
+        ["", "1080p", "4K"][height],
+        ["", "HDR", "Dolby Vision"][range],
+        ["", "Atmos"][sound],
+    ];
+    best.into_iter().filter(|b| !b.is_empty()).collect()
 }
 
 /// An add-on's streams as candidates. Links that aren't http(s), magnets or info
@@ -1328,6 +1364,25 @@ mod tests {
                 ("Sousou no Frieren 2nd Season".to_owned(), 3),
             ]),
         }
+    }
+
+    #[test]
+    fn badges_name_the_best_of_what_is_there() {
+        let badges =
+            |names: &[&'static str]| quality_badges(names.iter().map(|n| Cow::Borrowed(*n)));
+        assert_eq!(
+            badges(&[
+                "Film.2024.1080p.WEB.x264",
+                "Film.2024.2160p.DV.HDR10.Atmos-X"
+            ]),
+            ["4K", "Dolby Vision", "Atmos"]
+        );
+        assert_eq!(badges(&["Film.2024.1080p.HDR.x265"]), ["1080p", "HDR"]);
+        // The folder isn't the film, and DVDRip isn't Dolby Vision.
+        assert_eq!(
+            badges(&["/Films 4K HDR/Old.Film.DVDRip.avi"]),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

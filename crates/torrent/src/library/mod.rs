@@ -40,6 +40,9 @@ pub const MAX_HISTORY_ENTRIES: usize = 50_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WatchEvent {
+    /// Profile id. Empty in entries from before profiles were kept apart here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub profile: String,
     /// Title id (`tmdb:movie:123`, `tmdb:tv:456`, etc.).
     pub title: String,
     /// Video key (`1:2`, `movie`).
@@ -134,6 +137,9 @@ pub struct Settings {
     /// Configured `WebDAV` network shares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webdav_shares: Vec<crate::webdav::WebDavShare>,
+    /// Show what is being watched on the viewer's Discord profile.
+    #[serde(default)]
+    pub discord: bool,
     /// Trakt OAuth and sync state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trakt: Option<crate::trackers::TraktAuth>,
@@ -225,6 +231,13 @@ pub struct Settings {
     /// Skip slides and fades: pages, posters and the player switch at once.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// For a TV across the room: full screen, larger, moved with the arrow
+    /// keys or a game controller.
+    #[serde(default)]
+    pub big_screen: bool,
+    /// Language of the interface, as a code (`ne`); empty for English.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
     /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
@@ -244,6 +257,9 @@ pub struct Settings {
     /// Whether to include NSFW channels from `iptv-org`.
     #[serde(default)]
     pub iptv_show_nsfw: bool,
+    /// A TV guide (XMLTV) of the viewer's own, besides those playlists name.
+    #[serde(default)]
+    pub iptv_guide: String,
     /// Whether the first-run welcome wizard has been completed or skipped.
     #[serde(default)]
     pub onboarding_done: bool,
@@ -255,6 +271,10 @@ pub struct Settings {
     pub tv_country: Option<String>,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// The black bars around a video glow softly with its colours.
+    pub ambient_light: bool,
+    /// Learning a language from subtitles.
+    pub learning: Learning,
     /// Player volume, 0–130, as left last time.
     pub volume: f64,
     /// The player was muted last time.
@@ -281,6 +301,16 @@ pub struct Settings {
     pub jump_secs: u32,
     /// Sharing the library with phones, tablets and TVs in the house.
     pub home_sharing: crate::home::HomeSharing,
+}
+
+/// Learning a language from subtitles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Learning {
+    /// Words in the subtitles can be clicked for what they mean.
+    pub on: bool,
+    /// Playback pauses after each line.
+    pub each_line: bool,
 }
 
 /// Which screen video full screen fills.
@@ -347,6 +377,7 @@ impl Default for Settings {
             debrid_accounts: Vec::new(),
             servers: Vec::new(),
             webdav_shares: Vec::new(),
+            discord: false,
             trakt: None,
             simkl: None,
             anilist: None,
@@ -379,6 +410,8 @@ impl Default for Settings {
             compact: false,
             light_theme: false,
             reduce_motion: false,
+            big_screen: false,
+            language: String::new(),
             video_fit: VideoFit::Fit,
             shader_preset: crate::player::ShaderPreset::Off,
             smooth_motion: false,
@@ -386,10 +419,13 @@ impl Default for Settings {
             hover_previews: false,
             iptv_sources: Vec::new(),
             iptv_show_nsfw: false,
+            iptv_guide: String::new(),
             onboarding_done: false,
             offline_mode: false,
             tv_country: None,
             wheel_volume: true,
+            ambient_light: true,
+            learning: Learning::default(),
             volume: 100.0,
             muted: false,
             fullscreen_screen: FullscreenScreen::Current,
@@ -1001,6 +1037,9 @@ pub struct Library {
     /// The viewer's own video files, from the folders in Settings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<LocalFile>,
+    /// Words kept while learning a language from subtitles, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<crate::words::SavedWord>,
 }
 
 /// Where a [`LocalFile`] lives: on disk or on a media server / `WebDAV` share.
@@ -1074,6 +1113,7 @@ impl Default for Library {
             active_profile: String::new(),
             debrid_added: Vec::new(),
             files: Vec::new(),
+            words: Vec::new(),
         }
     }
 }
@@ -1797,6 +1837,7 @@ mod tests {
         let mut lib = Library::default();
         lib.record_watch_event(
             WatchEvent {
+                profile: String::new(),
                 title: "tmdb:movie:1".to_owned(),
                 key: MOVIE_KEY.to_owned(),
                 at: 100,
@@ -1810,6 +1851,7 @@ mod tests {
         for idx in 0..=MAX_HISTORY_ENTRIES {
             lib.record_watch_event(
                 WatchEvent {
+                    profile: String::new(),
                     title: format!("tmdb:movie:{idx}"),
                     key: MOVIE_KEY.to_owned(),
                     at: idx as u64,

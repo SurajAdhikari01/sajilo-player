@@ -6,6 +6,7 @@ use super::{
     capsule, egui, icon_button, icons, menu_card, menu_heading, menu_row, menu_scroll,
     menu_settled, player_menu, popup, pos2, round_button, season_button, theme, vec2,
 };
+use crate::ui::i18n::tf;
 use torrent::controller::{CastControlAction, CastSubtitles, CastView};
 
 /// The link the phone card shows: the one it had when it came on screen, kept
@@ -290,12 +291,12 @@ pub(in crate::ui) fn cast_jump(cast: &CastView, secs: f64) -> CastControlAction 
 fn cast_subtitle_line(subtitles: &CastSubtitles) -> String {
     match subtitles {
         CastSubtitles::Off => "Subtitles off".to_owned(),
-        CastSubtitles::Preparing(label) => format!("Getting subtitles ready: {label}"),
-        CastSubtitles::On(label) => format!("Subtitles: {label}"),
-        CastSubtitles::Waiting(label) => format!(
+        CastSubtitles::Preparing(label) => tf(format!("Getting subtitles ready: {label}")),
+        CastSubtitles::On(label) => tf(format!("Subtitles: {label}")),
+        CastSubtitles::Waiting(label) => tf(format!(
             "{label} is inside the video, so the TV gets it once the download is done. \
              A file from Find subtitles works now."
-        ),
+        )),
         CastSubtitles::Failed(why) => format!("{why}. Try Find subtitles."),
     }
 }
@@ -376,11 +377,11 @@ fn cast_backdrop(ui: &Ui, rect: Rect, radius: u8, cast: &CastView) {
 /// What the TV is doing, in a few words.
 fn cast_state(cast: &CastView, device: &str) -> String {
     if cast.duration_secs <= 0.0 {
-        format!("Starting on {device}…")
+        tf(format!("Starting on {device}…"))
     } else if cast.paused {
-        format!("Paused on {device}")
+        tf(format!("Paused on {device}"))
     } else {
-        format!("Playing on {device}")
+        tf(format!("Playing on {device}"))
     }
 }
 
@@ -531,6 +532,7 @@ fn cast_volume(ui: &Ui, rect: Rect, y: f32, cast: &CastView, actions: &mut Vec<P
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::slider(response, "Volume");
     let track = Rect::from_center_size(area.center(), vec2(area.width() - 12.0, 4.0));
     if let Some(at) = response
         .interact_pointer_pos()
@@ -635,6 +637,7 @@ fn cast_seek(ui: &Ui, rect: Rect, y: f32, cast: &CastView, actions: &mut Vec<Pla
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::slider(response, "Seek");
     // While dragging, the bar follows the pointer; the TV jumps on release.
     let pointed = response
         .interact_pointer_pos()

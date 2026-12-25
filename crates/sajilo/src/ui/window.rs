@@ -6,6 +6,7 @@ use super::{
     Rect, SajiloApp, Screen, Snapshot, ViewportCommand, WINDOW_MIN, dim_picture, egui, knock_card,
     next_episode, now_playing_info, player_view, settings, sleep, theme, timer_card,
 };
+use crate::ui::i18n::tf;
 
 impl SajiloApp {
     /// Video full screen. The window itself only changes state when it was not
@@ -246,7 +247,7 @@ impl SajiloApp {
         if !self.quit_asked {
             return;
         }
-        let text = format!("{} is still playing", device.friendly_name);
+        let text = tf(format!("{} is still playing", device.friendly_name));
         match timer_card(
             ctx,
             "cast-quit",
@@ -417,10 +418,10 @@ impl SajiloApp {
             }
             sleep::SleepTick::Warn(left) => {
                 dim_picture(ctx, sleep::dim_amount(left));
-                let text = format!(
+                let text = tf(format!(
                     "Pausing in {}",
                     theme::format_time(left.as_secs_f64().ceil())
-                );
+                ));
                 match timer_card(ctx, "sleep-card", Icon::Moon, &text, "+10 min", "Turn off") {
                     Some(true) => self.sleep = self.sleep.snooze(now),
                     Some(false) => self.sleep = sleep::SleepTimer::Off,
@@ -440,7 +441,7 @@ impl SajiloApp {
             let show = now_playing_info(snap, 0.0)
                 .and_then(|p| p.show.or(Some(p.title)))
                 .unwrap_or_default();
-            let text = format!("Still watching {show}?");
+            let text = tf(format!("Still watching {show}?"));
             match timer_card(ctx, "still-card", Icon::Tv, &text, "Continue", "Stop") {
                 Some(true) => {
                     self.still_there.answered();
@@ -526,7 +527,10 @@ impl SajiloApp {
             self.handoff_offer = None;
             return;
         }
-        let text = format!("Your phone got to {}", theme::format_time(remote_secs));
+        let text = tf(format!(
+            "Your phone got to {}",
+            theme::format_time(remote_secs)
+        ));
         match timer_card(
             ctx,
             "handoff-card",

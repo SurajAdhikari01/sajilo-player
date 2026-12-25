@@ -2,6 +2,7 @@
 //! whole window. Pick one to switch, add one with the plus tile, or manage
 //! them (name, colour, Kids mode, an optional PIN) without going to Settings.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Id, Layout, Order, Rect, RichText, Sense, Stroke,
     TextEdit, Ui, UiBuilder, pos2, vec2,
@@ -12,17 +13,6 @@ use torrent::library::profiles::{DEFAULT_PROFILE_ID, pin_hash};
 use super::icons::{self, Icon};
 use super::theme;
 
-/// Avatar colours, picked per profile.
-pub const COLORS: [Color32; 8] = [
-    Color32::from_rgb(229, 72, 77),
-    Color32::from_rgb(59, 130, 246),
-    Color32::from_rgb(16, 185, 129),
-    Color32::from_rgb(245, 158, 11),
-    Color32::from_rgb(168, 85, 247),
-    Color32::from_rgb(236, 72, 153),
-    Color32::from_rgb(20, 184, 166),
-    Color32::from_rgb(100, 116, 139),
-];
 /// Most profiles a household can have.
 const MOST: usize = 8;
 /// Size of an avatar tile.
@@ -95,7 +85,7 @@ impl Draft {
             id: None,
             name: String::new(),
             kids: false,
-            avatar: u8::try_from(count % COLORS.len()).unwrap_or_default(),
+            avatar: u8::try_from(count % theme::PROFILE_COLORS.len()).unwrap_or_default(),
             lock: false,
             pin: String::new(),
             had_pin: false,
@@ -325,10 +315,12 @@ impl Picker {
                     let swatches_w = 8.0f32.mul_add(26.0, 7.0 * 10.0);
                     ui.add_space(((inner_w - swatches_w) / 2.0).max(0.0));
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    for (i, color) in COLORS.iter().enumerate() {
+                    for (i, color) in theme::PROFILE_COLORS.iter().enumerate() {
                         let index = u8::try_from(i).unwrap_or_default();
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        let response =
+                            crate::ui::access::button(response, &format!("Colour {}", i + 1));
                         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().circle_filled(rect.center(), 11.5, *color);
                         if draft.avatar == index {
@@ -347,7 +339,7 @@ impl Picker {
                 ui.add_space(20.0);
                 // Name input
                 ui.label(
-                    RichText::new("Profile name")
+                    RichText::new(t("Profile name"))
                         .size(12.5)
                         .color(theme::muted()),
                 );
@@ -361,7 +353,7 @@ impl Picker {
                         ui.add(
                             TextEdit::singleline(&mut draft.name)
                                 .frame(egui::Frame::NONE)
-                                .hint_text("Enter name")
+                                .hint_text(t("Enter name"))
                                 .font(FontId::proportional(14.5))
                                 .desired_width(inner_w - 24.0)
                                 .char_limit(24),
@@ -522,9 +514,9 @@ impl Picker {
                     paint_avatar(ui, rect, profile, 30.0);
                     ui.add_space(16.0);
                     let ask = if then == Then::Edit {
-                        format!("Enter PIN to edit {}", profile.name)
+                        tf(format!("Enter PIN to edit {}", profile.name))
                     } else {
-                        format!("Enter PIN for {}", profile.name)
+                        tf(format!("Enter PIN for {}", profile.name))
                     };
                     ui.label(RichText::new(ask).size(18.0).strong().color(theme::text()));
                     ui.add_space(18.0);
@@ -766,7 +758,7 @@ fn add_tile(ui: &mut Ui) -> egui::Response {
 
 /// A profile's avatar: its colour with its initial, and a Kids badge.
 pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
-    let color = COLORS[usize::from(profile.avatar) % COLORS.len()];
+    let color = theme::PROFILE_COLORS[usize::from(profile.avatar) % theme::PROFILE_COLORS.len()];
     let radius = (rect.width() * 0.11).round();
     let painter = ui.painter();
     painter.rect_filled(rect, radius, color);
@@ -830,15 +822,15 @@ fn private_session_row(ui: &mut Ui, on: bool, commands: &mut Vec<Command>) {
                         );
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new("Private session")
+                                RichText::new(t("Private session"))
                                     .size(14.5)
                                     .strong()
                                     .color(theme::text()),
                             );
                             ui.label(
-                                RichText::new(
+                                RichText::new(t(
                                     "Nothing you watch is remembered until you turn it off.",
-                                )
+                                ))
                                 .size(12.0)
                                 .color(theme::muted()),
                             );
@@ -863,6 +855,7 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
     );
     let width = (ui.available_width() - 40.0).max(galley.size().x + 68.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    let response = crate::ui::access::button(response, &profile.name);
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if private {

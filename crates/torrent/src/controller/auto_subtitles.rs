@@ -72,6 +72,24 @@ impl Controller {
         });
     }
 
+    /// Adds the `IMDb` id to a search for what plays now, so that it finds this
+    /// film or series and not one with a similar name. A search for other words
+    /// stays as typed.
+    pub(super) fn know_what_plays(&self, query: &mut SubtitleQuery) {
+        let playing = self
+            .playing_title_id()
+            .and_then(|id| self.library.title(&id));
+        let Some(title) = playing.filter(|t| t.name == query.text.trim()) else {
+            query.kind = None;
+            return;
+        };
+        query.kind = Some(title.kind);
+        query.imdb_id = title
+            .imdb_id
+            .clone()
+            .or_else(|| title.id.starts_with("tt").then(|| title.id.clone()));
+    }
+
     /// Where and what to search for the playing video; `None` when the title's
     /// subtitles are off or there is nowhere to search.
     fn subtitle_ask(&self, languages: &str) -> Option<Ask> {
@@ -126,6 +144,7 @@ impl Controller {
                     .imdb_id
                     .clone()
                     .or_else(|| title.id.starts_with("tt").then(|| title.id.clone())),
+                kind: Some(title.kind),
             },
             release,
             addons,
@@ -174,6 +193,23 @@ impl Controller {
             Err(e) => tracing::warn!(error = format!("{e:#}"), "loading fetched subtitles"),
         }
     }
+}
+
+/// Searches OpenSubtitles for exactly this title, or by its name when it has
+/// nothing under the title's id.
+pub(super) async fn search_by_id_then_words(
+    api_key: &str,
+    query: &SubtitleQuery,
+) -> anyhow::Result<Vec<SubtitleHit>> {
+    let hits = subtitles::search(api_key, query).await?;
+    if !hits.is_empty() || query.imdb_id.is_none() {
+        return Ok(hits);
+    }
+    let words = SubtitleQuery {
+        imdb_id: None,
+        ..query.clone()
+    };
+    subtitles::search(api_key, &words).await
 }
 
 /// Searches OpenSubtitles and add-ons, picks the best hit and fetches it: a saved

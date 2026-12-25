@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use serde_json::{Value, json};
 
+use crate::library::TitleKind;
 use crate::player::language_key;
 
 const API: &str = "https://api.opensubtitles.com/api/v1";
@@ -218,6 +219,8 @@ pub struct SubtitleQuery {
     pub episode: Option<u32>,
     /// The film's or series' IMDB id (`tt…`); searched instead of `text` when given.
     pub imdb_id: Option<String>,
+    /// Whether it is a film or a series, when known.
+    pub kind: Option<TitleKind>,
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
@@ -245,6 +248,12 @@ pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<
         Some(id) => params.push(("imdb_id", id)),
         None => params.push(("query", query.text.clone())),
     }
+    let by_text = params.iter().any(|(name, _)| *name == "query");
+    match query.kind {
+        Some(TitleKind::Movie) => params.push(("type", "movie".to_owned())),
+        Some(TitleKind::Series) => params.push(("type", "episode".to_owned())),
+        None => {}
+    }
     let languages = normalize_languages(&query.languages);
     if !languages.is_empty() {
         params.push(("languages", languages));
@@ -267,12 +276,59 @@ pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<
     {
         anyhow::bail!("OpenSubtitles rejected the API key; check it in Settings");
     }
-    let body: Value = response
+    let mut body: Value = response
         .error_for_status()?
         .json()
         .await
         .context("reading OpenSubtitles results")?;
+    if by_text {
+        closest_first(&mut body, &query.text);
+    }
     Ok(parse_results(&body))
+}
+
+/// Keeps the results that are for the title `text` names, when there are any:
+/// the most downloaded "Dune" is no help to someone watching "Dune: Part Two".
+fn closest_first(body: &mut Value, text: &str) {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let wanted = words(text);
+    let Some(items) = body.get_mut("data").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // 0: the same title. 1: a release with all its words. 2: something else.
+    let distance = |item: &Value| {
+        let feature = |name| {
+            item.pointer(&format!("/attributes/feature_details/{name}"))
+                .and_then(Value::as_str)
+        };
+        if ["title", "parent_title"]
+            .into_iter()
+            .filter_map(feature)
+            .any(|title| words(title) == wanted)
+        {
+            return 0;
+        }
+        let release = item
+            .pointer("/attributes/release")
+            .and_then(Value::as_str)
+            .map(words)
+            .unwrap_or_default();
+        if wanted.iter().all(|w| release.contains(w)) {
+            1
+        } else {
+            2
+        }
+    };
+    items.sort_by_cached_key(distance);
+    let close = items.iter().filter(|item| distance(item) < 2).count();
+    if close > 0 {
+        items.truncate(close);
+    }
 }
 
 /// Downloads one subtitle into `dir` and returns its path.
@@ -326,7 +382,10 @@ pub async fn search_subdl(
         ("api_key", api_key.trim().to_owned()),
         ("subs_per_page", "30".to_owned()),
     ];
-    let kind = if query.season.is_some() || query.episode.is_some() {
+    let kind = if query.season.is_some()
+        || query.episode.is_some()
+        || query.kind == Some(TitleKind::Series)
+    {
         "tv"
     } else {
         "movie"
@@ -779,6 +838,46 @@ mod tests {
         zip.extend(start);
         zip.extend([0; 2]);
         zip
+    }
+
+    #[tokio::test]
+    async fn part_two_does_not_get_the_subtitles_of_part_one() {
+        let found = |release: &str, title: &str, id: i64| {
+            json!({"attributes": {
+                "release": release, "language": "en", "download_count": 1000 - id,
+                "files": [{"file_id": id, "file_name": "a.srt"}],
+                "feature_details": {"title": title, "feature_type": "Movie"},
+            }})
+        };
+        let fake = crate::endpoint::fake::Fake::start("https://api.opensubtitles.com", move |_| {
+            (
+                200,
+                json!({"data": [
+                    found("Dune.2021.1080p.HDRip", "Dune", 1),
+                    found("Dune.Part.Two.2024.WEB", "Dune 2", 2),
+                    found("Dune.2.2024.BluRay", "Dune: Part Two", 3),
+                ]}),
+            )
+        })
+        .await;
+        let mut query = SubtitleQuery {
+            text: "Dune: Part Two".to_owned(),
+            languages: "en".to_owned(),
+            kind: Some(TitleKind::Movie),
+            ..SubtitleQuery::default()
+        };
+        let ids = |hits: Vec<SubtitleHit>| hits.iter().map(|h| h.file_id).collect::<Vec<_>>();
+        let hits = search("key", &query).await.expect("hits");
+        assert_eq!(ids(hits), [3, 2]);
+        assert!(fake.was_asked("type=movie"));
+        // Nothing close: better something than an empty list.
+        query.text = "Arrakis".to_owned();
+        let hits = search("key", &query).await.expect("hits");
+        assert_eq!(hits.len(), 3);
+        // A known film is asked for by its id, never by its words.
+        query.imdb_id = Some("tt15239678".to_owned());
+        search("key", &query).await.expect("hits");
+        assert!(fake.was_asked("imdb_id=15239678"));
     }
 
     #[tokio::test]

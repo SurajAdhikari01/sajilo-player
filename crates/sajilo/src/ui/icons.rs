@@ -95,6 +95,7 @@ pub fn icon(icon: Icon) -> String {
 /// Icon followed by a label, e.g. for buttons.
 #[must_use]
 pub fn with_label(icon: Icon, label: &str) -> String {
+    let label = crate::ui::i18n::t(label);
     format!("{}  {label}", char::from(icon))
 }
 

@@ -2,12 +2,13 @@
 //! blocked list.
 
 use super::*;
+use crate::ui::i18n::{t, tf};
 
 pub(super) fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.add_space(6.0);
-    ui.label(RichText::new("Household profiles").size(15.0).strong());
+    ui.label(RichText::new(t("Household profiles")).size(15.0).strong());
     ui.label(
-        RichText::new("Separate Continue Watching, Watchlist, and watched history while sharing downloads and sources.")
+        RichText::new(t("Separate Continue Watching, Watchlist, and watched history while sharing downloads and sources."))
             .size(12.5)
             .color(theme::muted()),
     );
@@ -16,7 +17,7 @@ pub(super) fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
         for p in &snap.household_profiles {
             let active = p.id == snap.active_profile.id;
             let label = if p.kids_safe {
-                format!("{} (Kids)", p.name)
+                tf(format!("{} (Kids)", p.name))
             } else {
                 p.name.clone()
             };
@@ -26,7 +27,7 @@ pub(super) fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
             if p.id != "default"
                 && ui
                     .small_button(icons::icon(Icon::Trash2))
-                    .on_hover_text("Delete profile")
+                    .on_hover_text(t("Delete profile"))
                     .pipe_name("Delete profile")
                     .clicked()
             {
@@ -43,7 +44,7 @@ pub(super) fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
     ui.horizontal(|ui| {
         ui.add(
             TextEdit::singleline(&mut name)
-                .hint_text("New profile name (e.g. Kids)")
+                .hint_text(t("New profile name (e.g. Kids)"))
                 .desired_width(200.0),
         );
         ui.checkbox(
@@ -107,7 +108,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
                     ui.horizontal(|ui| {
                         if ui
                             .small_button(icons::icon(Icon::Copy))
-                            .on_hover_text("Copy")
+                            .on_hover_text(t("Copy"))
                             .clicked()
                         {
                             ui.ctx().copy_text(url.to_owned());
@@ -145,7 +146,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
             });
             let field = ui.add(
                 TextEdit::singleline(&mut name)
-                    .hint_text("Sajilo")
+                    .hint_text(t("Sajilo"))
                     .desired_width(180.0),
             );
             if field.lost_focus() && name.trim() != home.name.trim() {
@@ -189,7 +190,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
             }
             if allowed > 0
                 && theme::secondary_button(ui, "Forget allowed")
-                    .on_hover_text("Every allowed device must ask again")
+                    .on_hover_text(t("Every allowed device must ask again"))
                     .clicked()
             {
                 actions.push(Action::Send(Command::ForgetDevices));
@@ -283,7 +284,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
                 let mut browse = sharing.browse;
                 if ui
                     .checkbox(&mut browse, "Finds new")
-                    .on_hover_text("Can search for movies and series on their device, and this computer gets them")
+                    .on_hover_text(t("Can search for movies and series on their device, and this computer gets them"))
                     .changed()
                 {
                     actions.push(Action::Send(Command::SetProfileSharing {
@@ -311,7 +312,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
         RichText::new(match home.devices.len() {
             0 => "No devices signed in yet".to_owned(),
             1 => "1 device signed in".to_owned(),
-            n => format!("{n} devices signed in"),
+            n => tf(format!("{n} devices signed in")),
         })
         .size(14.0)
         .strong(),
@@ -342,7 +343,7 @@ pub(super) fn access_picker(
     let label = match current {
         TitleAccess::Everything => "Sees everything".to_owned(),
         TitleAccess::Only(ids) if ids.len() == 1 => "Sees 1 title".to_owned(),
-        TitleAccess::Only(ids) => format!("Sees {} titles", ids.len()),
+        TitleAccess::Only(ids) => tf(format!("Sees {} titles", ids.len())),
     };
     let button = theme::secondary_button(ui, &label);
     let mut changed = None;
@@ -379,7 +380,9 @@ pub(super) fn access_picker(
                             }
                         }
                         if titles.is_empty() {
-                            ui.label(RichText::new("The library is empty.").color(theme::muted()));
+                            ui.label(
+                                RichText::new(t("The library is empty.")).color(theme::muted()),
+                            );
                         }
                     });
             }
