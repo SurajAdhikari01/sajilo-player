@@ -22,12 +22,12 @@ pub(super) fn live_tv(
         .any(|s| matches!(s, IptvSource::IptvOrg));
     row(
         ui,
-        "Public directory",
+        t("Public directory"),
         "Free, publicly listed IPTV channels from iptv-org (only channels with working feeds appear).",
         |ui| {
             if has_iptv_org {
                 if ui
-                    .button(icons::with_label(Icon::Trash2, "Remove iptv-org"))
+                    .button(icons::with_label(Icon::Trash2, t("Remove iptv-org")))
                     .clicked()
                 {
                     draft
@@ -36,7 +36,7 @@ pub(super) fn live_tv(
                 }
             } else if theme::primary_button(
                 ui,
-                &icons::with_label(Icon::Plus, "Add iptv-org public directory"),
+                &icons::with_label(Icon::Plus, t("Add iptv-org public directory")),
             )
             .clicked()
             {
@@ -50,8 +50,8 @@ pub(super) fn live_tv(
     let mut loc: String = ui.data_mut(|d| d.get_temp(m3u_id)).unwrap_or_default();
     row(
         ui,
-        "Custom M3U / M3U8",
-        "Add any M3U playlist URL or local .m3u file.",
+        t("Custom M3U / M3U8"),
+        t("Add any M3U playlist URL or local .m3u file."),
         |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut loc)
@@ -69,7 +69,7 @@ pub(super) fn live_tv(
                 loc = path.display().to_string();
             }
             let trimmed = loc.trim().to_owned();
-            if theme::Btn::new("Add", theme::Kind::Secondary)
+            if theme::Btn::new(t("Add"), theme::Kind::Secondary)
                 .enabled(!trimmed.is_empty())
                 .show(ui)
                 .clicked()
@@ -92,7 +92,7 @@ pub(super) fn live_tv(
         divider(ui);
         row(ui, source.label(), "M3U playlist", |ui| {
             if ui
-                .button(icons::with_label(Icon::Trash2, "Remove"))
+                .button(icons::with_label(Icon::Trash2, t("Remove")))
                 .clicked()
             {
                 remove_idx = Some(idx);
@@ -132,8 +132,8 @@ pub(super) fn live_tv(
     divider(ui);
     row(
         ui,
-        "Include NSFW channels",
-        "Show adult channels from iptv-org (off by default).",
+        t("Include NSFW channels"),
+        t("Show adult channels from iptv-org (off by default)."),
         |ui| {
             theme::switch(ui, &mut draft.iptv_show_nsfw);
         },
@@ -141,7 +141,7 @@ pub(super) fn live_tv(
     divider(ui);
     row(
         ui,
-        "Catalog",
+        t("Catalog"),
         &format!(
             "{} channels loaded, {} with a guide{}",
             snap.tv.channels.len(),
@@ -154,7 +154,7 @@ pub(super) fn live_tv(
         ),
         |ui| {
             if theme::Btn::new(
-                &icons::with_label(Icon::RefreshCw, "Refresh now"),
+                &icons::with_label(Icon::RefreshCw, t("Refresh now")),
                 theme::Kind::Secondary,
             )
             .enabled(!snap.tv.loading && !draft.iptv_sources.is_empty())
@@ -186,12 +186,14 @@ pub(super) fn media_servers(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Acti
 
     row(
         ui,
-        "Media servers",
-        "Connect a Jellyfin, Emby, or Plex server to browse and direct-play its library alongside your own files.",
+        t("Media servers"),
+        t(
+            "Connect a Jellyfin, Emby, or Plex server to browse and direct-play its library alongside your own files.",
+        ),
         |ui| {
             if !(snap.settings.servers.is_empty() && snap.settings.webdav_shares.is_empty())
                 && theme::Btn::new(
-                    &icons::with_label(Icon::RefreshCw, "Sync now"),
+                    &icons::with_label(Icon::RefreshCw, t("Sync now")),
                     theme::Kind::Secondary,
                 )
                 .size(theme::Size::Small)
@@ -234,7 +236,7 @@ pub(super) fn media_servers(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Acti
         let pass_hint = if kind == ServerKind::Plex {
             "X-Plex-Token"
         } else {
-            "Password"
+            t("Password")
         };
         sized_field(ui, &mut username, user_hint, false, 120.0);
         sized_field(ui, &mut password, pass_hint, true, 120.0);
@@ -330,9 +332,9 @@ pub(super) fn media_servers(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Acti
     }
     ui.horizontal_wrapped(|ui| {
         sized_field(ui, &mut wd_url, "https://nas.local/media", false, 220.0);
-        sized_field(ui, &mut wd_user, "Username (optional)", false, 130.0);
-        sized_field(ui, &mut wd_pass, "Password", true, 120.0);
-        if theme::Btn::new("Add WebDAV", theme::Kind::Secondary)
+        sized_field(ui, &mut wd_user, t("Username (optional)"), false, 130.0);
+        sized_field(ui, &mut wd_pass, t("Password"), true, 120.0);
+        if theme::Btn::new(t("Add WebDAV"), theme::Kind::Secondary)
             .size(theme::Size::Small)
             .enabled(!snap.servers_busy && !wd_url.trim().is_empty())
             .show(ui)
@@ -363,19 +365,19 @@ pub(super) fn vpn_guard(
 ) {
     row(
         ui,
-        "Only download over",
-        "Pause all torrent downloads automatically if this VPN interface goes down.",
+        t("Only download over"),
+        t("Pause all torrent downloads automatically if this VPN interface goes down."),
         |ui| {
             let selected_label = draft
                 .vpn_interface
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Any interface (off)");
+                .unwrap_or_else(|| t("Any interface (off)"));
             egui::ComboBox::from_id_salt("vpn-interface-select")
                 .selected_text(selected_label)
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(draft.vpn_interface.is_none(), "Any interface (off)")
+                        .selectable_label(draft.vpn_interface.is_none(), t("Any interface (off)"))
                         .clicked()
                     {
                         draft.vpn_interface = None;
@@ -395,7 +397,7 @@ pub(super) fn vpn_guard(
                     }
                 });
             if theme::Btn::new(
-                &icons::with_label(Icon::RefreshCw, "Refresh"),
+                &icons::with_label(Icon::RefreshCw, t("Refresh")),
                 theme::Kind::Secondary,
             )
             .size(theme::Size::Small)
@@ -429,8 +431,10 @@ pub(super) fn vpn_guard(
     divider(ui);
     row(
         ui,
-        "Public trackers",
-        "Also ask well-known public trackers for peers, so streams start sooner. Private torrents are left alone. Restart Sajilo after changing.",
+        t("Public trackers"),
+        t(
+            "Also ask well-known public trackers for peers, so streams start sooner. Private torrents are left alone. Restart Sajilo after changing.",
+        ),
         |ui| {
             theme::switch(ui, &mut draft.public_trackers);
         },
@@ -443,7 +447,7 @@ pub(super) fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Ac
     use torrent::vpn::IpCheckStatus;
     row(
         ui,
-        "Check for IP leak",
+        t("Check for IP leak"),
         "Opt-in check: asks api.ipify.org for your visible public IP (and your SOCKS5 proxy IP if set).",
         |ui| {
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
@@ -452,9 +456,9 @@ pub(super) fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Ac
                     &icons::with_label(
                         Icon::Shield,
                         if busy {
-                            "Checking..."
+                            t("Checking...")
                         } else {
-                            "Check for IP leak"
+                            t("Check for IP leak")
                         },
                     ),
                     theme::Kind::Secondary,
@@ -473,7 +477,7 @@ pub(super) fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Ac
                             (Some(d), Some(p)) => format!("Direct IP: {d}  |  SOCKS5 IP: {p}"),
                             (Some(d), None) => format!("Visible public IP: {d}"),
                             (None, Some(p)) => format!("SOCKS5 proxy IP: {p}"),
-                            (None, None) => "No IP returned".to_owned(),
+                            (None, None) => t("No IP returned").to_owned(),
                         };
                         ui.label(RichText::new(summary).size(12.0).color(theme::good()));
                     }
@@ -497,12 +501,14 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
 
     row(
         ui,
-        "Trackers (Trakt & Simkl)",
-        "What you watch, where you left off and your Watchlist, kept the same here and there. Syncs by itself, for the profile that connects it; never in private sessions or kids profiles.",
+        t("Trackers (Trakt & Simkl)"),
+        t(
+            "What you watch, where you left off and your Watchlist, kept the same here and there. Syncs by itself, for the profile that connects it; never in private sessions or kids profiles.",
+        ),
         |ui| {
             if (snap.trackers.trakt_connected || snap.trackers.simkl_connected)
                 && theme::Btn::new(
-                    &icons::with_label(Icon::RefreshCw, "Sync now"),
+                    &icons::with_label(Icon::RefreshCw, t("Sync now")),
                     theme::Kind::Secondary,
                 )
                 .size(theme::Size::Small)
@@ -519,8 +525,8 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(t("Trakt:")).size(13.0).strong());
         if snap.trackers.trakt_connected {
-            chip(ui, "Connected", theme::good());
-            if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+            chip(ui, t("Connected"), theme::good());
+            if theme::Btn::new(t("Disconnect"), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
                 .clicked()
@@ -534,8 +540,8 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
                     .strong()
                     .color(ACCENT),
             );
-            ui.hyperlink_to("Open Trakt", url);
-            if theme::Btn::new("Check now", theme::Kind::Primary)
+            ui.hyperlink_to(t("Open Trakt"), url);
+            if theme::Btn::new(t("Check now"), theme::Kind::Primary)
                 .size(theme::Size::Small)
                 .enabled(!snap.trackers.busy)
                 .show(ui)
@@ -552,7 +558,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
                 180.0,
             );
             sized_field(ui, &mut trakt_sec, "Client Secret (optional)", true, 160.0);
-            if theme::Btn::new("Connect Trakt", theme::Kind::Secondary)
+            if theme::Btn::new(t("Connect Trakt"), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .enabled(!snap.trackers.busy)
                 .show(ui)
@@ -574,8 +580,8 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(t("Simkl:")).size(13.0).strong());
         if snap.trackers.simkl_connected {
-            chip(ui, "Connected", theme::good());
-            if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+            chip(ui, t("Connected"), theme::good());
+            if theme::Btn::new(t("Disconnect"), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
                 .clicked()
@@ -589,8 +595,8 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
                     .strong()
                     .color(ACCENT),
             );
-            ui.hyperlink_to("Open Simkl", url);
-            if theme::Btn::new("Check now", theme::Kind::Primary)
+            ui.hyperlink_to(t("Open Simkl"), url);
+            if theme::Btn::new(t("Check now"), theme::Kind::Primary)
                 .size(theme::Size::Small)
                 .enabled(!snap.trackers.busy)
                 .show(ui)
@@ -606,7 +612,7 @@ pub(super) fn trackers_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action
                 false,
                 190.0,
             );
-            if theme::Btn::new("Connect Simkl", theme::Kind::Secondary)
+            if theme::Btn::new(t("Connect Simkl"), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .enabled(!snap.trackers.busy)
                 .show(ui)
@@ -648,8 +654,10 @@ pub(super) fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) 
         .collect();
     row(
         ui,
-        "Anime lists (AniList & MyAnimeList)",
-        "Finished anime episodes move your list forward. Never in private sessions or kids profiles.",
+        t("Anime lists (AniList & MyAnimeList)"),
+        t(
+            "Finished anime episodes move your list forward. Never in private sessions or kids profiles.",
+        ),
         |_| {},
     );
     let services = [
@@ -657,13 +665,13 @@ pub(super) fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) 
             "AniList",
             anime.anilist_connected,
             anime.anilist_url.as_deref(),
-            "Paste the token",
+            t("Paste the token"),
         ),
         (
             "MyAnimeList",
             anime.mal_connected,
             anime.mal_url.as_deref(),
-            "Paste the address you were sent to",
+            t("Paste the address you were sent to"),
         ),
     ];
     for (index, (name, connected, url, paste_hint)) in services.into_iter().enumerate() {
@@ -674,8 +682,8 @@ pub(super) fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{name}:")).size(13.0).strong());
             if connected {
-                chip(ui, "Connected", theme::good());
-                if theme::Btn::new("Disconnect", theme::Kind::Secondary)
+                chip(ui, t("Connected"), theme::good());
+                if theme::Btn::new(t("Disconnect"), theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .show(ui)
                     .clicked()
@@ -689,7 +697,7 @@ pub(super) fn anime_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) 
             } else if let Some(url) = url {
                 ui.hyperlink_to(tf(format!("Open {name}")), url);
                 sized_field(ui, paste, paste_hint, true, 220.0);
-                if theme::Btn::new("Finish", theme::Kind::Primary)
+                if theme::Btn::new(t("Finish"), theme::Kind::Primary)
                     .size(theme::Size::Small)
                     .enabled(!anime.busy && !paste.trim().is_empty())
                     .show(ui)
@@ -744,13 +752,15 @@ pub(super) fn speech_ui(
     let whisper = &snap.whisper;
     row(
         ui,
-        "Subtitles from speech",
-        "Make subtitles on this computer from what is said, or straight into English. \
+        t("Subtitles from speech"),
+        t(
+            "Make subtitles on this computer from what is said, or straight into English. \
          Needs a speech model, downloaded only when you click.",
+        ),
         |_| {},
     );
     if !whisper.available {
-        hint(ui, "This build doesn't include speech-to-text.");
+        hint(ui, t("This build doesn't include speech-to-text."));
         return;
     }
     for model in &whisper.models {
@@ -768,8 +778,8 @@ pub(super) fn speech_ui(
                     );
                 }
                 _ if model.downloaded => {
-                    chip(ui, "Downloaded", theme::good());
-                    if theme::Btn::new("Delete", theme::Kind::Secondary)
+                    chip(ui, t("Downloaded"), theme::good());
+                    if theme::Btn::new(t("Delete"), theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
@@ -798,12 +808,14 @@ pub(super) fn speech_ui(
     let t = &mut draft.translator;
     stacked_row(
         ui,
-        "Translate subtitles",
-        "Into other languages through a service you run or pay for: your own LibreTranslate \
+        crate::ui::i18n::t("Translate subtitles"),
+        crate::ui::i18n::t(
+            "Into other languages through a service you run or pay for: your own LibreTranslate \
          server (hosted ones need a paid key) or a local Ollama.",
+        ),
         |ui| {
             for (kind, label) in [
-                (TranslatorKind::Off, "Off"),
+                (TranslatorKind::Off, crate::ui::i18n::t("Off")),
                 (TranslatorKind::LibreTranslate, "LibreTranslate"),
                 (TranslatorKind::Ollama, "Ollama"),
             ] {
@@ -823,14 +835,26 @@ pub(super) fn speech_ui(
     );
     if t.kind != TranslatorKind::Off {
         ui.horizontal_wrapped(|ui| {
-            sized_field(ui, &mut t.url, "Address", false, 220.0);
-            sized_field(ui, &mut t.target, "Language (e.g. es)", false, 120.0);
+            sized_field(ui, &mut t.url, crate::ui::i18n::t("Address"), false, 220.0);
+            sized_field(
+                ui,
+                &mut t.target,
+                crate::ui::i18n::t("Language (e.g. es)"),
+                false,
+                120.0,
+            );
             match t.kind {
                 TranslatorKind::LibreTranslate => {
                     sized_field(ui, &mut t.api_key, "API key (if needed)", true, 180.0);
                 }
                 TranslatorKind::Ollama => {
-                    sized_field(ui, &mut t.model, "Model (e.g. llama3.1)", false, 160.0);
+                    sized_field(
+                        ui,
+                        &mut t.model,
+                        crate::ui::i18n::t("Model (e.g. llama3.1)"),
+                        false,
+                        160.0,
+                    );
                 }
                 TranslatorKind::Off => {}
             }
@@ -872,13 +896,15 @@ pub(super) fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
     row(
         ui,
         "Debrid",
-        "With a Real-Debrid, AllDebrid, Premiumize or TorBox account, releases the service already has start at once and seek instantly. Sajilo asks it alongside the torrent, and whichever is ready first plays.",
+        t(
+            "With a Real-Debrid, AllDebrid, Premiumize or TorBox account, releases the service already has start at once and seek instantly. Sajilo asks it alongside the torrent, and whichever is ready first plays.",
+        ),
         |ui| {
-            let name = draft.debrid_service.map_or("Off", Service::name);
+            let name = draft.debrid_service.map_or_else(|| t("Off"), Service::name);
             egui::ComboBox::from_id_salt("debrid-service")
                 .selected_text(name)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.debrid_service, None, "Off");
+                    ui.selectable_value(&mut draft.debrid_service, None, t("Off"));
                     for service in Service::ALL {
                         ui.selectable_value(
                             &mut draft.debrid_service,
@@ -896,18 +922,20 @@ pub(super) fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
     row(
         ui,
         &format!("{} token", service.name()),
-        "Kept on this computer. Releases Sajilo adds to your account are taken back out after half a day.",
+        t(
+            "Kept on this computer. Releases Sajilo adds to your account are taken back out after half a day.",
+        ),
         |ui| {
-            field(ui, &mut draft.debrid_token, "Paste your API token", true);
+            field(ui, &mut draft.debrid_token, t("Paste your API token"), true);
             ui.add_space(4.0);
             let (text, color) = match snap.debrid_status.as_deref() {
-                _ if draft.debrid_token.trim().is_empty() => ("Not set", theme::muted()),
+                _ if draft.debrid_token.trim().is_empty() => (t("Not set"), theme::muted()),
                 Some(status) if status.starts_with("Signed in as") || status == "Signed in" => {
                     (status, theme::good())
                 }
                 Some(status) if status.starts_with("Checking") => (status, theme::muted()),
-                Some(_) => ("Not working", theme::warn()),
-                None => ("Saved", theme::muted()),
+                Some(_) => (t("Not working"), theme::warn()),
+                None => (t("Saved"), theme::muted()),
             };
             chip(ui, text, color);
         },
@@ -922,7 +950,7 @@ pub(super) fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
     }
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Where is my token?")
+            RichText::new(t("Where is my token?"))
                 .size(12.0)
                 .color(theme::muted()),
         );
@@ -972,7 +1000,7 @@ pub(super) fn debrid(ui: &mut Ui, draft: &mut Settings, snap: &Snapshot) {
         }
         ui.add_space(6.0);
         if theme::Btn::new(
-            &icons::with_label(Icon::Plus, "Add backup debrid account"),
+            &icons::with_label(Icon::Plus, t("Add backup debrid account")),
             theme::Kind::Secondary,
         )
         .size(theme::Size::Small)
@@ -1012,8 +1040,8 @@ pub(super) fn mdblist_lists_ui(ui: &mut Ui, lists: &mut Vec<torrent::mdblist::Md
     }
     ui.horizontal_wrapped(|ui| {
         sized_field(ui, &mut new_id, "List ID (e.g. 12345)", false, 150.0);
-        sized_field(ui, &mut new_name, "Row title on Home", false, 180.0);
-        if theme::Btn::new("Add list", theme::Kind::Secondary)
+        sized_field(ui, &mut new_name, t("Row title on Home"), false, 180.0);
+        if theme::Btn::new(t("Add list"), theme::Kind::Secondary)
             .size(theme::Size::Small)
             .enabled(!new_id.trim().is_empty())
             .show(ui)
@@ -1048,15 +1076,15 @@ pub(super) fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut Str
             if built_in {
                 "Optional: your own key"
             } else {
-                "Paste your API key"
+                t("Paste your API key")
             },
             true,
         );
         ui.add_space(4.0);
         let (text, color) = match (empty, built_in) {
-            (true, true) => ("Built in", theme::good()),
-            (true, false) => ("Not set", theme::muted()),
-            (false, _) => ("Key added", theme::good()),
+            (true, true) => (t("Built in"), theme::good()),
+            (true, false) => (t("Not set"), theme::muted()),
+            (false, _) => (t("Key added"), theme::good()),
         };
         chip(ui, text, color);
     });
@@ -1066,11 +1094,11 @@ pub(super) fn key_row(ui: &mut Ui, title: &str, description: &str, key: &mut Str
     }
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("No key yet?")
+            RichText::new(t("No key yet?"))
                 .size(12.0)
                 .color(theme::muted()),
         );
-        ui.hyperlink_to(RichText::new("Get a free one").size(12.0), url);
+        ui.hyperlink_to(RichText::new(t("Get a free one")).size(12.0), url);
     });
     ui.add_space(12.0);
 }

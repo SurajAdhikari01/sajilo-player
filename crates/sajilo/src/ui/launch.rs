@@ -3,7 +3,7 @@
 //! line saying what the wait is about. A long wait adds something to read. The
 //! player takes its place once it starts.
 
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
@@ -423,8 +423,8 @@ pub fn show_in_video_rect(
             ui.add_space(14.0);
             ui.label(RichText::new(err).size(13.0).color(theme::error()));
             ui.add_space(12.0);
-            let retry = icons::with_label(Icon::RotateCw, "Retry");
-            let another = icons::with_label(Icon::ListVideo, "Try another version");
+            let retry = icons::with_label(Icon::RotateCw, t("Retry"));
+            let another = icons::with_label(Icon::ListVideo, t("Try another version"));
             // Wide enough for the longer label, so the pair stays centred.
             let each = 180.0f32;
             let width = each.mul_add(2.0, 10.0);
@@ -460,12 +460,12 @@ pub fn show_in_video_rect(
             };
             let text_alpha = ((elapsed - threshold) / 0.35).clamp(0.0, 1.0);
             let status_copy = match state.map(|s| (&s.phase, s.progress)) {
-                Some((LoadingPhase::SwitchingSource, _)) => "Trying another source…",
-                Some((LoadingPhase::StartingDecoder, _)) => "Starting…",
-                Some((LoadingPhase::Buffering, p)) if p >= 0.60 => "Almost ready…",
-                Some((LoadingPhase::RacingSources, _)) => "Finding the best version…",
-                Some(_) => "Getting it ready…",
-                None => "Opening…",
+                Some((LoadingPhase::SwitchingSource, _)) => t("Trying another source…"),
+                Some((LoadingPhase::StartingDecoder, _)) => t("Starting…"),
+                Some((LoadingPhase::Buffering, p)) if p >= 0.60 => t("Almost ready…"),
+                Some((LoadingPhase::RacingSources, _)) => t("Finding the best version…"),
+                Some(_) => t("Getting it ready…"),
+                None => t("Opening…"),
             };
             ui.add_space(10.0);
             let line = state
@@ -487,7 +487,7 @@ pub fn show_in_video_rect(
                 ui.add_space(12.0);
                 if theme::pill(
                     ui,
-                    &icons::with_label(Icon::ListVideo, "Try Another Stream"),
+                    &icons::with_label(Icon::ListVideo, t("Try Another Stream")),
                     false,
                 )
                 .clicked()
@@ -672,7 +672,7 @@ pub(super) fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<Strin
         (Some(sharing), None) => Some(tf(format!("{sharing}  ·  waiting for them to send"))),
         (None, Some(rate)) => Some(rate),
         (None, None) => (elapsed >= QUIET_AFTER_SECS)
-            .then(|| "Looking for people sharing it. This can take a minute.".to_owned()),
+            .then(|| t("Looking for people sharing it. This can take a minute.").to_owned()),
     }
 }
 

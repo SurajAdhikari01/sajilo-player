@@ -2,6 +2,7 @@
 
 use eframe::egui::{Color32, Mesh, Rect, Ui, epaint::Vertex, pos2};
 
+use super::glide::whole_in as picture;
 use crate::video::Ambient;
 
 /// Brightness beside the picture, of 255. It fades to none at the window's edge.
@@ -9,16 +10,6 @@ const GLOW: f32 = 105.0;
 
 /// Bars thinner than this, in points, stay as they are.
 const THINNEST: f32 = 6.0;
-
-/// Where a picture of `aspect` sits in `rect`, whole and centred.
-fn picture(rect: Rect, aspect: f32) -> Rect {
-    let size = if rect.width() / rect.height().max(1.0) > aspect {
-        eframe::egui::vec2(rect.height() * aspect, rect.height())
-    } else {
-        eframe::egui::vec2(rect.width(), rect.width() / aspect)
-    };
-    Rect::from_center_size(rect.center(), size)
-}
 
 /// Lights the bars between the picture and the edges of `rect`.
 pub fn paint(ui: &Ui, rect: Rect, ambient: &Ambient, aspect: f64) {

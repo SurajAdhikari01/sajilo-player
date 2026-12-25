@@ -91,7 +91,7 @@ pub(super) fn next_episode_prompt(
     let seconds_left =
         countdown_left(status.position, start, prompt.countdown).filter(|_| !stopped);
     let label = seconds_left.map_or_else(
-        || "Next episode".to_owned(),
+        || t("Next episode").to_owned(),
         |n| tf(format!("Next episode in {n}")),
     );
     let size = vec2(if seconds_left.is_some() { 236.0 } else { 196.0 }, 48.0);
@@ -105,7 +105,7 @@ pub(super) fn next_episode_prompt(
         .interact(button, ui.scope_id().with("next-episode"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(t("Play the next episode now"));
-    let response = access::button(response, "Play the next episode now");
+    let response = access::button(response, t("Play the next episode now"));
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);

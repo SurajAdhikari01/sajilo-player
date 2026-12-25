@@ -204,7 +204,7 @@ fn card(
                             .color(theme::text()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if cross(ui, "Close") {
+                        if cross(ui, t("Close")) {
                             actions.push(PlayerAction::CloseLookup);
                         }
                     });
@@ -232,7 +232,7 @@ fn card(
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let keep = if kept { "Kept" } else { "Keep word" };
+                    let keep = if kept { t("Kept") } else { t("Keep word") };
                     let icon = if kept {
                         Icon::BookmarkCheck
                     } else {
@@ -247,7 +247,7 @@ fn card(
                             PlayerAction::KeepWord
                         });
                     }
-                    let again = icons::with_label(Icon::RotateCcw, "Hear it again");
+                    let again = icons::with_label(Icon::RotateCcw, t("Hear it again"));
                     if theme::pill(ui, &again, false).clicked() {
                         mpv.command("sub-seek", &["0"]);
                         mpv.set_property("pause", false);
@@ -270,7 +270,12 @@ fn cross(ui: &mut Ui, says: &str) -> bool {
 pub fn menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>) {
     let Learn { choice, words, .. } = video.learn;
     menu_card(ui, |ui| {
-        if switch_row(ui, choice.on, "Words to click", "Shows what a word means") {
+        if switch_row(
+            ui,
+            choice.on,
+            t("Words to click"),
+            t("Shows what a word means"),
+        ) {
             actions.push(PlayerAction::SetLearning(Learning {
                 on: !choice.on,
                 ..choice
@@ -279,8 +284,8 @@ pub fn menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>
         if switch_row(
             ui,
             choice.each_line,
-            "Pause after each line",
-            "Space plays the next one",
+            t("Pause after each line"),
+            t("Space plays the next one"),
         ) {
             actions.push(PlayerAction::SetLearning(Learning {
                 on: true,
@@ -297,7 +302,7 @@ pub fn menu(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>
         for word in words.iter().rev().take(LISTED) {
             word_row(ui, word, actions);
         }
-        if action_row(ui, Icon::FileOutput, "Save as Anki cards", &[]).clicked() {
+        if action_row(ui, Icon::FileOutput, t("Save as Anki cards"), &[]).clicked() {
             ui.close();
             save_cards(ui.ctx(), words);
         }
@@ -314,7 +319,7 @@ fn word_row(ui: &mut Ui, word: &SavedWord, actions: &mut Vec<PlayerAction>) {
                 .color(theme::text()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if cross(ui, "Drop this word") {
+            if cross(ui, t("Drop this word")) {
                 actions.push(PlayerAction::ForgetWord(word.word.clone()));
             }
             ui.add(
@@ -338,7 +343,7 @@ fn save_cards(ctx: &egui::Context, words: &[SavedWord]) {
         return;
     };
     match std::fs::write(&path, torrent::words::cards(words)) {
-        Ok(()) => notices::say(ctx, "Saved. In Anki, choose Import and pick the file."),
+        Ok(()) => notices::say(ctx, t("Saved. In Anki, choose Import and pick the file.")),
         Err(e) => notices::say(ctx, &tf(format!("Couldn't save the words: {e}"))),
     }
 }

@@ -1,6 +1,7 @@
 //! The menu page that opens the video in IINA, VLC or another player here.
 
 use super::{Icon, Ui, VideoFrame, menu_card};
+use crate::ui::i18n::t;
 use crate::ui::notices;
 use crate::ui::player_menu::action_row;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ pub fn rows(ui: &mut Ui, video: &VideoFrame<'_>) {
 
 fn open(ui: &Ui, video: &VideoFrame<'_>, player: &Outside) {
     let Some(source) = video.state.path.as_deref() else {
-        notices::say(ui.ctx(), "The video isn't ready yet.");
+        notices::say(ui.ctx(), t("The video isn't ready yet."));
         return;
     };
     match player.open(source, video.state.position) {

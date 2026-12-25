@@ -47,7 +47,7 @@ const FIRST_DECADE: u16 = 1970;
 impl Years {
     fn label(self) -> String {
         match self {
-            Self::Any => "Any year".to_owned(),
+            Self::Any => t("Any year").to_owned(),
             Self::Decade(from) => format!("{from}s"),
             Self::Older => tf(format!("Before {FIRST_DECADE}")),
         }
@@ -235,9 +235,9 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
         }
         let (genres, years) = choices(hits, filter.what);
         if !genres.is_empty() || filter.genre.is_some() {
-            let shown = filter.genre.unwrap_or("Any genre");
+            let shown = filter.genre.unwrap_or_else(|| t("Any genre"));
             combo(ui, id.with("genre"), shown, |ui| {
-                ui.selectable_value(&mut filter.genre, None, "Any genre");
+                ui.selectable_value(&mut filter.genre, None, t("Any genre"));
                 for (name, n) in genres {
                     ui.selectable_value(&mut filter.genre, Some(name), format!("{name}  {n}"));
                 }
@@ -254,7 +254,7 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
         let rating = RATINGS
             .iter()
             .find(|(r, _)| *r == filter.rating)
-            .map_or("Any rating", |(_, name)| name);
+            .map_or_else(|| t("Any rating"), |(_, name)| name);
         combo(ui, id.with("rating"), rating, |ui| {
             for (option, name) in RATINGS {
                 ui.selectable_value(&mut filter.rating, option, name);
@@ -271,12 +271,12 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
             },
         );
         if (filter.mine || hits.iter().any(|h| h.mine))
-            && theme::pill(ui, "In my library", filter.mine).clicked()
+            && theme::pill(ui, t("In my library"), filter.mine).clicked()
         {
             filter.mine = !filter.mine;
         }
         if filter.narrowed()
-            && theme::pill(ui, &icons::with_label(Icon::X, "Clear filters"), false).clicked()
+            && theme::pill(ui, &icons::with_label(Icon::X, t("Clear filters")), false).clicked()
         {
             *filter = filter.cleared();
         }
@@ -298,7 +298,7 @@ pub fn nothing_fits(ui: &mut Ui, filter: &mut Filter) {
         ui.add_space(6.0);
         ui.label(RichText::new(t("Nothing fits these filters")).size(18.0));
         ui.add_space(12.0);
-        if theme::secondary_button(ui, "Clear filters").clicked() {
+        if theme::secondary_button(ui, t("Clear filters")).clicked() {
             *filter = Filter {
                 order: filter.order,
                 ..Filter::default()

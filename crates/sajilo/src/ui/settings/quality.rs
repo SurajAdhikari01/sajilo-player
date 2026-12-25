@@ -24,7 +24,9 @@ pub(super) fn profiles(ui: &mut Ui, list: &mut Vec<QualityProfile>) {
     ui.add_space(12.0);
     hint(
         ui,
-        "Which releases a title accepts and how they are ordered. Titles use the default profile unless you pick another on their page.",
+        t(
+            "Which releases a title accepts and how they are ordered. Titles use the default profile unless you pick another on their page.",
+        ),
     );
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
@@ -40,7 +42,7 @@ pub(super) fn profiles(ui: &mut Ui, list: &mut Vec<QualityProfile>) {
                 list.push(preset);
             }
         }
-        if theme::pill(ui, &icons::with_label(Icon::Plus, "New profile"), false).clicked() {
+        if theme::pill(ui, &icons::with_label(Icon::Plus, t("New profile")), false).clicked() {
             let millis = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis());
@@ -195,17 +197,17 @@ pub(super) fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
 /// The settings of one profile; true when the viewer asks to delete it.
 pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool {
     let built_in = profile.id == torrent::planner::DEFAULT_PROFILE;
-    row(ui, "Name", "Shown on title pages.", |ui| {
-        field(ui, &mut profile.name, "Profile name", false);
+    row(ui, t("Name"), t("Shown on title pages."), |ui| {
+        field(ui, &mut profile.name, t("Profile name"), false);
     });
     divider(ui);
     ui.add_space(14.0);
     ui.label(RichText::new(t("Preferred quality")).size(15.0));
     ui.label(
-        RichText::new(
+        RichText::new(t(
             "Sajilo plays the first one on this list it can find. Move them with the arrows; \
              switch off any you never want.",
-        )
+        ))
         .size(12.5)
         .color(theme::muted()),
     );
@@ -215,8 +217,10 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     divider(ui);
     row(
         ui,
-        "Accept other resolutions",
-        "Also accept releases whose resolution isn't listed or isn't known, after the listed ones.",
+        t("Accept other resolutions"),
+        t(
+            "Also accept releases whose resolution isn't listed or isn't known, after the listed ones.",
+        ),
         |ui| {
             theme::switch(ui, &mut profile.allow_other_resolutions);
         },
@@ -224,8 +228,8 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     divider(ui);
     row(
         ui,
-        "File size",
-        "Smallest and largest file to accept, in MB; 0 for no limit. Season packs are exempt.",
+        t("File size"),
+        t("Smallest and largest file to accept, in MB; 0 for no limit. Season packs are exempt."),
         |ui| {
             ui.add(
                 egui::DragValue::new(&mut profile.max_size_mb)
@@ -244,8 +248,8 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     divider(ui);
     row(
         ui,
-        "Minimum seeders",
-        "Torrents with fewer are passed over. Ones whose seeders aren't known still count.",
+        t("Minimum seeders"),
+        t("Torrents with fewer are passed over. Ones whose seeders aren't known still count."),
         |ui| {
             ui.add(egui::DragValue::new(&mut profile.min_seeders).range(0..=1000));
         },
@@ -253,8 +257,8 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     divider(ui);
     row(
         ui,
-        "Reject words",
-        "Releases whose name has any of these, comma separated, e.g. CAM, TS, HDCAM.",
+        t("Reject words"),
+        t("Releases whose name has any of these, comma separated, e.g. CAM, TS, HDCAM."),
         |ui| {
             field(ui, &mut profile.reject_words, "CAM, TS, HDCAM", false);
         },
@@ -262,7 +266,7 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     divider(ui);
     row(
         ui,
-        "Prefer words",
+        t("Prefer words"),
         "Codecs, HDR or release groups that go first among the same resolution, e.g. x265, HDR, NTb.",
         |ui| {
             field(ui, &mut profile.prefer_words, "x265, HDR", false);
@@ -277,12 +281,13 @@ pub(super) fn profile_editor(ui: &mut Ui, profile: &mut QualityProfile) -> bool 
     let mut delete = false;
     row(
         ui,
-        "Delete profile",
-        "Titles using it go back to the default profile.",
+        t("Delete profile"),
+        t("Titles using it go back to the default profile."),
         |ui| {
             delete = ui
                 .button(
-                    RichText::new(icons::with_label(Icon::Trash2, "Delete")).color(theme::error()),
+                    RichText::new(icons::with_label(Icon::Trash2, t("Delete")))
+                        .color(theme::error()),
                 )
                 .clicked();
         },
@@ -295,8 +300,8 @@ pub(super) fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
 
     row(
         ui,
-        "Deduplicate across add-ons",
-        "Merge identical torrents and streams found in multiple add-ons into one row.",
+        t("Deduplicate across add-ons"),
+        t("Merge identical torrents and streams found in multiple add-ons into one row."),
         |ui| {
             theme::switch(ui, &mut profile.rules.dedupe);
         },
@@ -304,8 +309,8 @@ pub(super) fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
     divider(ui);
     stacked_row(
         ui,
-        "Stream rules",
-        "Require or exclude streams matching these rules.",
+        t("Stream rules"),
+        t("Require or exclude streams matching these rules."),
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 let mut toggle_req = |label: &str, cond: Cond| {
@@ -342,7 +347,7 @@ pub(super) fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
             ui.horizontal(|ui| {
                 sized_field(ui, &mut pat, "Case-insensitive regex…", false, 240.0);
                 let has_pat = !pat.trim().is_empty();
-                if theme::Btn::new("Require", theme::Kind::Secondary)
+                if theme::Btn::new(t("Require"), theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .enabled(has_pat)
                     .show(ui)
@@ -354,7 +359,7 @@ pub(super) fn rules_editor(ui: &mut Ui, profile: &mut QualityProfile) {
                         .push(Cond::Regex(pat.trim().to_owned()));
                     pat.clear();
                 }
-                if theme::Btn::new("Exclude", theme::Kind::Secondary)
+                if theme::Btn::new(t("Exclude"), theme::Kind::Secondary)
                     .size(theme::Size::Small)
                     .enabled(has_pat)
                     .show(ui)

@@ -206,7 +206,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
         if theme::primary_button(
             ui,
-            &icons::with_label(Icon::Plus, "Add iptv-org public directory"),
+            &icons::with_label(Icon::Plus, t("Add iptv-org public directory")),
         )
         .clicked()
         {
@@ -237,7 +237,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 submit = true;
             }
             let can_add = !m3u_input.trim().is_empty();
-            if theme::Btn::new(&icons::with_label(Icon::Plus, "Add M3U"), theme::Kind::Secondary)
+            if theme::Btn::new(&icons::with_label(Icon::Plus, t("Add M3U")), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .enabled(can_add)
                 .min_width(96.0)
@@ -402,12 +402,12 @@ fn filter_bar(
                     .find(|(c, _)| c == code)
                     .map(|(c, name)| country_label(c, name))
             })
-            .unwrap_or_else(|| "All countries".to_owned());
+            .unwrap_or_else(|| t("All countries").to_owned());
 
         egui::ComboBox::from_id_salt("tv-country-filter")
             .selected_text(selected_country)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filter.country, None, "All countries");
+                ui.selectable_value(&mut filter.country, None, t("All countries"));
                 for (code, name) in countries {
                     ui.selectable_value(
                         &mut filter.country,
@@ -420,13 +420,13 @@ fn filter_bar(
         let selected_category = filter
             .category
             .as_deref()
-            .unwrap_or("All categories")
+            .unwrap_or_else(|| t("All categories"))
             .to_owned();
 
         egui::ComboBox::from_id_salt("tv-category-filter")
             .selected_text(selected_category)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filter.category, None, "All categories");
+                ui.selectable_value(&mut filter.category, None, t("All categories"));
                 for category in categories {
                     ui.selectable_value(
                         &mut filter.category,
@@ -439,9 +439,9 @@ fn filter_bar(
         // Stream health utilities
         let hide_offline = !filter.show_offline;
         let (offline_icon, offline_text, offline_kind) = if hide_offline {
-            (Icon::EyeOff, "Hide offline", theme::Kind::Chip)
+            (Icon::EyeOff, t("Hide offline"), theme::Kind::Chip)
         } else {
-            (Icon::Eye, "Showing offline", theme::Kind::Secondary)
+            (Icon::Eye, t("Showing offline"), theme::Kind::Secondary)
         };
         if theme::Btn::new(&icons::with_label(offline_icon, offline_text), offline_kind)
             .size(theme::Size::Small)
@@ -452,7 +452,7 @@ fn filter_bar(
         }
 
         if theme::Btn::new(
-            &icons::with_label(Icon::Zap, "Check playable"),
+            &icons::with_label(Icon::Zap, t("Check playable")),
             theme::Kind::Chip,
         )
         .size(theme::Size::Small)
@@ -599,11 +599,11 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             let msg = if snap.tv.loading {
-                "Loading Live TV channels…"
+                t("Loading Live TV channels…")
             } else if snap.tv.channels.is_empty() {
-                "No channels loaded yet. Click Refresh to fetch your sources."
+                t("No channels loaded yet. Click Refresh to fetch your sources.")
             } else {
-                "No channels match the current filters."
+                t("No channels match the current filters.")
             };
             ui.label(RichText::new(msg).size(14.0).color(theme::muted()));
         });

@@ -95,7 +95,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                                     main_w,
                                     today,
                                     &week,
-                                    "Nothing airs this week.",
+                                    t("Nothing airs this week."),
                                     actions,
                                 );
                             }
@@ -108,7 +108,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                                 main_w,
                                 today,
                                 &items,
-                                "Nothing scheduled from here on.",
+                                t("Nothing scheduled from here on."),
                                 actions,
                             );
                         }
@@ -144,7 +144,7 @@ fn header(
         (
             first,
             first + i64::from(days_in_month(year, month)),
-            "This month",
+            t("This month"),
         )
     } else {
         let start = week_start(focus);
@@ -152,9 +152,9 @@ fn header(
             start,
             start + 7,
             if *offset == 0 {
-                "This week"
+                t("This week")
             } else {
-                "That week"
+                t("That week")
             },
         )
     };
@@ -179,7 +179,11 @@ fn header(
         theme::two_tone(ui, month_name(month), &year.to_string(), 40.0);
     };
     let controls = |ui: &mut Ui, mode: &mut CalendarMode, offset: &mut i64| {
-        let views = ["Agenda".to_owned(), "Week".to_owned(), "Month".to_owned()];
+        let views = [
+            t("Agenda").to_owned(),
+            t("Week").to_owned(),
+            t("Month").to_owned(),
+        ];
         let selected = match *mode {
             CalendarMode::Agenda => 0,
             CalendarMode::Week => 1,
@@ -265,18 +269,18 @@ fn empty_state(ui: &mut Ui, actions: &mut Vec<Action>) {
         .inner_margin(28.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
-            theme::two_tone(ui, "Nothing on", "the calendar yet", 22.0);
+            theme::two_tone(ui, t("Nothing on"), t("the calendar yet"), 22.0);
             ui.add_space(10.0);
             ui.label(
-                RichText::new(
+                RichText::new(t(
                     "Follow a series and its new episodes show up here on the day they air. \
                      Sajilo fetches each one as it comes out.",
-                )
+                ))
                 .size(14.0)
                 .color(theme::text_soft()),
             );
             ui.add_space(16.0);
-            if theme::Btn::new("Find a series", theme::Kind::Primary)
+            if theme::Btn::new(t("Find a series"), theme::Kind::Primary)
                 .size(theme::Size::Medium)
                 .show(ui)
                 .clicked()
@@ -318,7 +322,7 @@ fn next_aside(
             ui.set_width(ASIDE_W - 56.0);
             ui.set_min_height(484.0);
             ui.spacing_mut().item_spacing.y = 4.0;
-            theme::two_tone_in(ui, "Next", "to air", 22.0, white, soft);
+            theme::two_tone_in(ui, t("Next"), "to air", 22.0, white, soft);
             ui.add_space(14.0);
             if let Some(next) = next_to_air(upcoming, now) {
                 let big = next
@@ -350,7 +354,7 @@ fn next_aside(
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("View episode")
+                            RichText::new(t("View episode"))
                                 .size(15.0)
                                 .strong()
                                 .color(ACCENT),
@@ -370,13 +374,13 @@ fn next_aside(
                 }
             } else {
                 ui.label(
-                    RichText::new("Nothing announced yet")
+                    RichText::new(t("Nothing announced yet"))
                         .size(18.0)
                         .strong()
                         .color(white),
                 );
                 ui.label(
-                    RichText::new("New dates appear here as networks announce them.")
+                    RichText::new(t("New dates appear here as networks announce them."))
                         .size(14.0)
                         .color(soft),
                 );
@@ -715,7 +719,7 @@ fn ready_mark(ui: &Ui, center: egui::Pos2, on_art: bool) {
             .with(("ready", center.x.to_bits(), center.y.to_bits())),
         Sense::hover(),
     )
-    .on_hover_text("Downloaded, ready to watch");
+    .on_hover_text(t("Downloaded, ready to watch"));
 }
 
 /// The show's poster, cropped to `rect`, or its colours when there is none.
@@ -821,9 +825,9 @@ fn agenda_row(
             inner.left_top() + vec2(0.0, 8.0),
             egui::Align2::LEFT_TOP,
             if is_today {
-                "Today"
+                t("Today")
             } else if ep.day == today + 1 {
-                "Tomorrow"
+                t("Tomorrow")
             } else {
                 weekday_short(ep.day)
             },
@@ -909,7 +913,15 @@ fn month_grid(
         col.mul_add(col_w, frame.left())
     };
     let short = col_w < 70.0;
-    for (col, name) in (0_i64..).zip(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
+    for (col, name) in (0_i64..).zip([
+        t("Mon"),
+        t("Tue"),
+        t("Wed"),
+        t("Thu"),
+        t("Fri"),
+        t("Sat"),
+        t("Sun"),
+    ]) {
         painter.text(
             pos2(column_x(col) + 12.0, frame.top() + head_h / 2.0),
             egui::Align2::LEFT_CENTER,
@@ -1102,11 +1114,11 @@ const READY: &str = "Ready";
 
 fn tag_for(ep: &UpcomingView) -> Option<(&'static str, bool)> {
     if ep.aired && !ep.have && !ep.watched {
-        Some(("Out now", true))
+        Some((t("Out now"), true))
     } else if ep.have && !ep.watched {
         Some((READY, false))
     } else if is_premiere(&ep.label) {
-        Some(("Premiere", true))
+        Some((t("Premiere"), true))
     } else {
         None
     }
@@ -1147,8 +1159,15 @@ fn agenda_items(upcoming: &[UpcomingView], from: i64) -> Vec<&UpcomingView> {
 }
 
 fn weekday_short(day: i64) -> &'static str {
-    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        [usize::try_from((day + 3).rem_euclid(7)).unwrap_or(0)]
+    [
+        t("Mon"),
+        t("Tue"),
+        t("Wed"),
+        t("Thu"),
+        t("Fri"),
+        t("Sat"),
+        t("Sun"),
+    ][usize::try_from((day + 3).rem_euclid(7)).unwrap_or(0)]
 }
 
 fn month_start(year: i64, month: u32, fallback: i64) -> i64 {

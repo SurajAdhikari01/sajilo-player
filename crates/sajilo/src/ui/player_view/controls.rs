@@ -10,7 +10,7 @@ use super::{
     phone_handoff_url, player_heading, player_menu, popup, pos2, round_button, seek_bar,
     seek_relative, theme, toggle_pause, up_next, vec2, volume_slider,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 
 pub(super) fn full_controls(
     ui: &Ui,
@@ -57,7 +57,7 @@ pub(super) fn full_controls(
         rect.top() + 33.0,
         video.heading,
     );
-    if round_button(ui, close, Icon::X, "Close video").clicked() {
+    if round_button(ui, close, Icon::X, t("Close video")).clicked() {
         actions.push(PlayerAction::Close);
     }
     if let Some(badge) = status.hdr.badge() {
@@ -144,7 +144,7 @@ pub(super) fn full_controls(
     } else {
         Icon::Pause
     };
-    if icon_button(ui, play, play_icon, "Play / pause (Space or K)").clicked() {
+    if icon_button(ui, play, play_icon, t("Play / pause (Space or K)")).clicked() {
         toggle_pause(mpv, status.paused);
     }
     x += PLAY_GROUP + 8.0;
@@ -152,7 +152,7 @@ pub(super) fn full_controls(
     if video.has_next {
         let next = Rect::from_min_size(pos2(x, row_top), vec2(row, row));
         capsule(ui, next);
-        if icon_button(ui, next, Icon::SkipForward, "Next episode").clicked() {
+        if icon_button(ui, next, Icon::SkipForward, t("Next episode")).clicked() {
             actions.push(PlayerAction::NextEpisode);
         }
         x += row + 8.0;
@@ -171,7 +171,7 @@ pub(super) fn full_controls(
         ui,
         Rect::from_min_size(volume.min, vec2(row, row)),
         volume_icon,
-        "Mute (M)",
+        t("Mute (M)"),
     )
     .clicked()
     {
@@ -258,14 +258,14 @@ pub(super) fn full_controls(
     } else {
         Icon::Maximize
     };
-    if icon_button(ui, next_slot(), fullscreen_icon, "Full screen (F)").clicked() {
+    if icon_button(ui, next_slot(), fullscreen_icon, t("Full screen (F)")).clicked() {
         actions.push(PlayerAction::ToggleFullscreen);
     }
 
     let menu_height = (rect.height() - 160.0).max(160.0);
     // Settings: speed, picture, audio sync, sleep timer, intro, and the window
     // actions (with the mini-player too when the bar is narrow).
-    let settings = icon_button(ui, next_slot(), Icon::Settings, "Settings");
+    let settings = icon_button(ui, next_slot(), Icon::Settings, t("Settings"));
     let settings_page = settings.id.with("page");
     let shown = popup(&settings, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -296,7 +296,7 @@ pub(super) fn full_controls(
     }
 
     // Audio & subtitles: tracks, then timing and style pages.
-    let subs = icon_button(ui, next_slot(), Icon::Captions, "Audio & subtitles");
+    let subs = icon_button(ui, next_slot(), Icon::Captions, t("Audio & subtitles"));
     let subs_page = subs.id.with("page");
     let shown = popup(&subs, player_menu::PANEL_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -312,9 +312,9 @@ pub(super) fn full_controls(
 
     if can_cast {
         let cast_label = if fit.fold {
-            "Cast to TV or phone"
+            t("Cast to TV or phone")
         } else {
-            "Cast to TV"
+            t("Cast to TV")
         };
         let cast_btn = icon_button(ui, next_slot(), Icon::Cast, cast_label);
         let cast_open_id = cast_btn.id.with("cast-open");
@@ -342,7 +342,7 @@ pub(super) fn full_controls(
         }
 
         if !fit.fold {
-            let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, "Continue on phone");
+            let phone_btn = icon_button(ui, next_slot(), Icon::Smartphone, t("Continue on phone"));
             let phone_open_id = phone_btn.id.with("phone-open");
             let phone_shown = popup(&phone_btn, player_menu::PANEL_WIDTH)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -364,8 +364,8 @@ pub(super) fn full_controls(
                             cast_status_row(
                                 ui,
                                 true,
-                                "Preparing phone handoff…",
-                                "Starting local stream on this Wi-Fi",
+                                t("Preparing phone handoff…"),
+                                t("Starting local stream on this Wi-Fi"),
                             );
                         });
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -375,10 +375,10 @@ pub(super) fn full_controls(
                             cast_status_row(
                                 ui,
                                 false,
-                                "Couldn't start phone sharing",
-                                "Another app may be using the network port, or the firewall blocked it. Try again, or restart Sajilo.",
+                                t("Couldn't start phone sharing"),
+                                t("Another app may be using the network port, or the firewall blocked it. Try again, or restart Sajilo."),
                             );
-                            if theme::primary_button(ui, "Try again").clicked() {
+                            if theme::primary_button(ui, t("Try again")).clicked() {
                                 ui.data_mut(|d| d.insert_temp(phone_open_id, now));
                                 actions.push(PlayerAction::OpenPhone);
                             }
@@ -394,7 +394,7 @@ pub(super) fn full_controls(
 
     if has_episodes {
         let list_rect = next_slot();
-        let list = icon_button(ui, list_rect, Icon::ListVideo, "Episodes");
+        let list = icon_button(ui, list_rect, Icon::ListVideo, t("Episodes"));
         next_download_ring(ui, list_rect, up_next(video.episodes));
         if video.episode_panel {
             if list.clicked() {
@@ -445,9 +445,9 @@ pub(super) fn full_controls(
     } else if let Some((current_ch, channels)) = video.live
         && !channels.is_empty()
     {
-        let ch_btn = icon_button(ui, next_slot(), Icon::Tv, "Switch channel");
+        let ch_btn = icon_button(ui, next_slot(), Icon::Tv, t("Switch channel"));
         popup(&ch_btn, player_menu::PANEL_WIDTH).show(|ui| {
-            player_menu::header(ui, "Channels", false);
+            player_menu::header(ui, t("Channels"), false);
             menu_scroll(ui, menu_height).show(ui, |ui| {
                 menu_card(ui, |ui| {
                     for ch in channels.iter().filter(|c| !c.offline).take(100) {
@@ -613,19 +613,19 @@ pub(super) fn compact_controls(
     } else {
         Icon::Pause
     };
-    if round_button(ui, center, play_icon, "Play / pause").clicked() {
+    if round_button(ui, center, play_icon, t("Play / pause")).clicked() {
         toggle_pause(mpv, status.paused);
     }
     let close = Rect::from_min_size(rect.right_top() + vec2(-40.0, 8.0), vec2(32.0, 32.0));
-    if round_button(ui, close, Icon::X, "Close video").clicked() {
+    if round_button(ui, close, Icon::X, t("Close video")).clicked() {
         actions.push(PlayerAction::Close);
     }
     let expand = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), vec2(32.0, 32.0));
-    if round_button(ui, expand, Icon::Maximize2, "Back to the title page").clicked() {
+    if round_button(ui, expand, Icon::Maximize2, t("Back to the title page")).clicked() {
         actions.push(PlayerAction::Expand);
     }
     let full = Rect::from_min_size(rect.left_top() + vec2(46.0, 8.0), vec2(32.0, 32.0));
-    if round_button(ui, full, Icon::Maximize, "Full screen (F)").clicked() {
+    if round_button(ui, full, Icon::Maximize, t("Full screen (F)")).clicked() {
         actions.push(PlayerAction::ToggleFullscreen);
     }
     let line = Rect::from_min_max(
@@ -670,11 +670,11 @@ pub(super) fn float_controls(
     );
 
     let back = Rect::from_min_size(rect.left_top() + vec2(10.0, 10.0), vec2(32.0, 32.0));
-    if round_button(ui, back, Icon::Maximize2, "Back to the window (Shift P)").clicked() {
+    if round_button(ui, back, Icon::Maximize2, t("Back to the window (Shift P)")).clicked() {
         actions.push(PlayerAction::TogglePopOut);
     }
     let close = Rect::from_min_size(rect.right_top() + vec2(-42.0, 10.0), vec2(32.0, 32.0));
-    if round_button(ui, close, Icon::X, "Close video").clicked() {
+    if round_button(ui, close, Icon::X, t("Close video")).clicked() {
         actions.push(PlayerAction::Close);
     }
 
@@ -708,7 +708,7 @@ pub(super) fn float_controls(
         Icon::Pause
     };
     let play = Rect::from_center_size(middle, vec2(52.0, 52.0));
-    if round_button(ui, play, play_icon, "Play / pause (Space)").clicked() {
+    if round_button(ui, play, play_icon, t("Play / pause (Space)")).clicked() {
         toggle_pause(mpv, status.paused);
     }
 

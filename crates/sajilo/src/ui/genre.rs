@@ -56,8 +56,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
             .iter()
             .map(|h| &h.card)
             .partition(|c| c.kind == TitleKind::Movie);
-        row(ui, "Movies", &movies, actions);
-        row(ui, "Series", &series, actions);
+        row(ui, t("Movies"), &movies, actions);
+        row(ui, t("Series"), &series, actions);
         if kept.is_empty() {
             filters::nothing_fits(ui, &mut filter);
         }
@@ -77,7 +77,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
-            if theme::secondary_button(ui, "Try again").clicked() {
+            if theme::secondary_button(ui, t("Try again")).clicked() {
                 actions.push(Action::OpenGenre(name.to_owned()));
             }
         });

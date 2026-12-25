@@ -1,6 +1,6 @@
 //! Colours, spacing and small painting helpers shared by every screen.
 
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Image, Pos2, Rect, Stroke, Ui, Vec2, epaint::Mesh, pos2,
     vec2,
@@ -60,6 +60,14 @@ pub fn over_video<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     darken(ui.style_mut());
     let out = add(ui);
     ui.set_style(style);
+    OVER_VIDEO_NOW.set(before);
+    out
+}
+
+/// The dark palette's colours until `add` returns, for text on a dark chip.
+pub fn on_dark<R>(add: impl FnOnce() -> R) -> R {
+    let before = OVER_VIDEO_NOW.replace(true);
+    let out = add();
     OVER_VIDEO_NOW.set(before);
     out
 }
@@ -695,14 +703,14 @@ pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
 #[expect(dead_code, reason = "helper kept for show status badges")]
 pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
     if show.loading {
-        return Some(("Loading".to_owned(), surface_hover()));
+        return Some((t("Loading").to_owned(), surface_hover()));
     }
     let ep = next_episode(show)?;
     if ep.playing {
-        return Some(("Playing".to_owned(), ACCENT));
+        return Some((t("Playing").to_owned(), ACCENT));
     }
     if ep.size > 0 && ep.downloaded >= ep.size {
-        return Some(("Ready".to_owned(), GOOD_DEEP));
+        return Some((t("Ready").to_owned(), GOOD_DEEP));
     }
     ep.wanted.then(|| {
         (
@@ -782,9 +790,9 @@ pub fn play_label(show: &ShowView) -> String {
         return format!("{play}  Play again");
     };
     let verb = if ep.position_secs > 15.0 && !ep.watched {
-        "Resume"
+        t("Resume")
     } else {
-        "Play"
+        t("Play")
     };
     if show.is_series {
         format!("{play}  {verb} {}", ep.label)
@@ -876,7 +884,7 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
     ui.add(egui::Label::new(galley).show_tooltip_when_elided(false));
     if cut || open {
         let link = egui::Label::new(
-            egui::RichText::new(if open { "Less" } else { "More" })
+            egui::RichText::new(if open { t("Less") } else { t("More") })
                 .size(13.5)
                 .strong()
                 .color(ACCENT),

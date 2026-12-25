@@ -29,7 +29,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `4K`, `HDR`, `Dolby Vision` and `Atmos` badges on what you have.
 - **Show on Discord** what you're watching, only if you turn it on, and never
   from a private session or a Kids profile.
-- **Sajilo in Nepali.** Choose the language in Settings, General.
+- **Sajilo in Nepali.** Choose the language in Settings, General. Settings and
+  <kbd>⌘K</kbd> are searched in Nepali and English.
 - First start: a free film (Big Buck Bunny or Sintel) in one click, before any
   set-up.
 - **An opening.** "Sajilo" writes itself and slides into the S while Home loads
@@ -115,6 +116,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   skip a page, because opening a title wasn't remembered.
 - Cancelling a video that is still loading returns to where it was started.
 - On the first page, a note no longer runs under the Start watching button.
+- Going into and out of full screen no longer squeezes or stretches the picture:
+  it glides there in its own shape while the page darkens behind it.
+- Size and quality labels on posters can be read in the light look.
 
 ### Fixed for movies, series and Live TV
 - **A movie is never treated as a series.** A movie with a bonus clip counted as

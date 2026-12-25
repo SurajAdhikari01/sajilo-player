@@ -6,7 +6,7 @@ use super::{
     Rect, SajiloApp, Screen, Snapshot, ViewportCommand, WINDOW_MIN, dim_picture, egui, knock_card,
     next_episode, now_playing_info, player_view, settings, sleep, theme, timer_card,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 
 impl SajiloApp {
     /// Video full screen. The window itself only changes state when it was not
@@ -253,8 +253,8 @@ impl SajiloApp {
             "cast-quit",
             Icon::Cast,
             &text,
-            "Keep playing",
-            "Stop and quit",
+            t("Keep playing"),
+            t("Stop and quit"),
         ) {
             Some(true) => {
                 self.quit_asked = false;
@@ -414,7 +414,7 @@ impl SajiloApp {
             sleep::SleepTick::Pause => {
                 mpv.set_property("pause", true);
                 self.sleep = sleep::SleepTimer::Off;
-                self.toast = Some(("Sleep timer paused the video".to_owned(), now));
+                self.toast = Some((t("Sleep timer paused the video").to_owned(), now));
             }
             sleep::SleepTick::Warn(left) => {
                 dim_picture(ctx, sleep::dim_amount(left));
@@ -422,7 +422,14 @@ impl SajiloApp {
                     "Pausing in {}",
                     theme::format_time(left.as_secs_f64().ceil())
                 ));
-                match timer_card(ctx, "sleep-card", Icon::Moon, &text, "+10 min", "Turn off") {
+                match timer_card(
+                    ctx,
+                    "sleep-card",
+                    Icon::Moon,
+                    &text,
+                    "+10 min",
+                    t("Turn off"),
+                ) {
                     Some(true) => self.sleep = self.sleep.snooze(now),
                     Some(false) => self.sleep = sleep::SleepTimer::Off,
                     None => ctx.request_repaint_after(Duration::from_millis(250)),
@@ -442,7 +449,7 @@ impl SajiloApp {
                 .and_then(|p| p.show.or(Some(p.title)))
                 .unwrap_or_default();
             let text = tf(format!("Still watching {show}?"));
-            match timer_card(ctx, "still-card", Icon::Tv, &text, "Continue", "Stop") {
+            match timer_card(ctx, "still-card", Icon::Tv, &text, t("Continue"), t("Stop")) {
                 Some(true) => {
                     self.still_there.answered();
                     mpv.set_property("pause", false);
@@ -536,8 +543,8 @@ impl SajiloApp {
             "handoff-card",
             Icon::Smartphone,
             &text,
-            "Continue from there",
-            "Stay here",
+            t("Continue from there"),
+            t("Stay here"),
         ) {
             Some(true) => {
                 mpv.command("seek", &[&format!("{remote_secs:.3}"), "absolute"]);

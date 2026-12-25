@@ -2,7 +2,7 @@
 //! picture with progress and marks, then the number and name, details, and two
 //! lines of synopsis. Shared by the title page and the library page.
 
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::icons::{self, Icon};
@@ -292,9 +292,9 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     if hover > 0.0 {
         let spot = |x: f32| Rect::from_center_size(pos2(x, thumb.top() + 18.0), vec2(26.0, 26.0));
         let tip = if tile.watched {
-            "Mark as not watched"
+            t("Mark as not watched")
         } else {
-            "Mark as watched"
+            t("Mark as watched")
         };
         let right = thumb.right() - 18.0;
         if round_toggle(ui, spot(right), Icon::Check, tile.watched, tip).clicked() {
@@ -306,7 +306,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
                 spot(right - 32.0),
                 Icon::Trash2,
                 false,
-                "Delete this file now",
+                t("Delete this file now"),
             )
             .clicked()
         {
@@ -394,11 +394,11 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
 
     // A tag for the playing, in-progress, or next episode; a check for watched ones.
     let tag = if tile.playing {
-        Some(("Playing", ACCENT))
+        Some((t("Playing"), ACCENT))
     } else if tile.progress > 0.0 && !tile.watched {
-        Some(("Watching", ACCENT))
+        Some((t("Watching"), ACCENT))
     } else if tile.up_next {
-        Some(("Up next", Color32::from_black_alpha(190)))
+        Some((t("Up next"), Color32::from_black_alpha(190)))
     } else {
         None
     };
@@ -507,9 +507,9 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     if hover > 0.0 {
         let spot = |x: f32| Rect::from_center_size(pos2(x, thumb.top() + 24.0), vec2(32.0, 32.0));
         let tip = if tile.watched {
-            "Mark as not watched"
+            t("Mark as not watched")
         } else {
-            "Mark as watched"
+            t("Mark as watched")
         };
         let right = thumb.right() - 24.0;
         if round_toggle(ui, spot(right), Icon::Check, tile.watched, tip).clicked() {
@@ -521,7 +521,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
                 spot(right - 40.0),
                 Icon::Trash2,
                 false,
-                "Delete this file now",
+                t("Delete this file now"),
             )
             .clicked()
         {
@@ -538,7 +538,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
 }
 
 fn draw_hidden_thumb_overlay(painter: &egui::Painter, thumb: Rect) {
-    let text = "Hidden until you watch";
+    let text = t("Hidden until you watch");
     let galley = painter.layout_no_wrap(
         text.to_owned(),
         FontId::proportional(11.5),
@@ -588,7 +588,7 @@ fn draw_synopsis(
         ui.painter().text(
             pos,
             egui::Align2::LEFT_TOP,
-            "Synopsis hidden · Click to show",
+            t("Synopsis hidden · Click to show"),
             FontId::proportional(12.5),
             text_color,
         );

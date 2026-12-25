@@ -97,12 +97,13 @@ fn contents(
                 let playable = !snap.active_profile.kids_safe
                     || torrent::metadata::kids_allowed(meta.certification.as_deref(), &meta.genres);
                 if playable
-                    && theme::primary_button(ui, &icons::with_label(Icon::Play, "Play")).clicked()
+                    && theme::primary_button(ui, &icons::with_label(Icon::Play, t("Play")))
+                        .clicked()
                 {
                     actions.push(Action::QuickPlay(Box::new(card.clone())));
                     done = true;
                 }
-                if theme::secondary_button(ui, "More details").clicked() {
+                if theme::secondary_button(ui, t("More details")).clicked() {
                     actions.push(Action::OpenTitle(Box::new(card.clone())));
                     done = true;
                 }
@@ -128,7 +129,7 @@ fn close_button(ui: &Ui, band: Rect) -> bool {
     let response = ui
         .interact(rect, ui.scope_id().with("close-peek"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = crate::ui::access::button(response, "Close");
+    let response = crate::ui::access::button(response, t("Close"));
     let dark = if response.hovered() { 200 } else { 140 };
     let painter = ui.painter();
     painter.circle_filled(rect.center(), 16.0, Color32::from_black_alpha(dark));
@@ -156,7 +157,7 @@ pub fn peek_button(ui: &Ui, poster: &egui::Response) -> bool {
         .interact(rect, poster.id.with("peek"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(t("Details"));
-    let response = crate::ui::access::button(response, "Details");
+    let response = crate::ui::access::button(response, t("Details"));
     let painter = ui.painter();
     let dark = if response.hovered() { 220 } else { 160 };
     painter.circle_filled(rect.center(), 15.0, Color32::from_black_alpha(dark));

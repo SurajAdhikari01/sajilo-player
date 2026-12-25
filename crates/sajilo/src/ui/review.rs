@@ -54,12 +54,12 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 fn nothing(ui: &mut Ui, actions: &mut Vec<Action>) {
     theme::two_tone(
         ui,
-        "Your year",
+        t("Your year"),
         "will show here once you watch something",
         30.0,
     );
     ui.add_space(18.0);
-    if theme::primary_button(ui, "Find something to watch").clicked() {
+    if theme::primary_button(ui, t("Find something to watch")).clicked() {
         actions.push(Action::Home);
     }
 }
@@ -75,9 +75,11 @@ fn header(ui: &mut Ui, review: &Review, actions: &mut Vec<Action>) -> bool {
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            save =
-                theme::secondary_button(ui, &icons::with_label(Icon::Download, "Save as picture"))
-                    .clicked();
+            save = theme::secondary_button(
+                ui,
+                &icons::with_label(Icon::Download, t("Save as picture")),
+            )
+            .clicked();
         });
     });
     save
@@ -114,12 +116,12 @@ fn card(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
                 ui.spacing_mut().item_spacing.x = GAP;
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    title(ui, "Hours by month");
+                    title(ui, t("Hours by month"));
                     months(ui, &review.months, half);
                 });
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    title(ui, "Watched most");
+                    title(ui, t("Watched most"));
                     top(ui, &review.top, half);
                 });
             });
@@ -128,12 +130,12 @@ fn card(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
                 ui.spacing_mut().item_spacing.x = GAP;
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    title(ui, "Genres");
+                    title(ui, t("Genres"));
                     genres(ui, &review.genres, half);
                 });
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    title(ui, "Worth a mention");
+                    title(ui, t("Worth a mention"));
                     for line in mentions(review) {
                         ui.label(RichText::new(line).size(14.0).color(theme::text_soft()));
                         ui.add_space(4.0);
@@ -384,7 +386,7 @@ fn picture(ui: &Ui, card: Rect, year: i64, save: bool) {
             ui.scroll_to_rect(card, Some(egui::Align::Min));
             super::notices::say(
                 ui.ctx(),
-                "Make the window taller so the whole card fits, then save it.",
+                t("Make the window taller so the whole card fits, then save it."),
             );
         }
     }
@@ -394,7 +396,7 @@ fn picture(ui: &Ui, card: Rect, year: i64, save: bool) {
     };
     let part = image.region(&card, Some(ui.ctx().pixels_per_point()));
     if let Some(path) = rfd::FileDialog::new()
-        .add_filter("Picture", &["png"])
+        .add_filter(t("Picture"), &["png"])
         .set_file_name(format!("sajilo-{year}.png"))
         .save_file()
         && let Err(e) = write_png(&part, &path)

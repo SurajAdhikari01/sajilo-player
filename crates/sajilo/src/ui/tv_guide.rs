@@ -1,6 +1,6 @@
 //! The Live TV guide: channels down the side, the day across, and a line at now.
 
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -164,13 +164,13 @@ fn buttons(ui: &mut Ui, full: Rect) -> f32 {
             .on_hover_text(tip);
         access::button(button, tip).clicked()
     };
-    if small(Icon::ChevronLeft, "Earlier") {
+    if small(Icon::ChevronLeft, t("Earlier")) {
         by = HOUR.mul_add(-2.0, by);
     }
-    if small(Icon::Clock, "Back to now") {
+    if small(Icon::Clock, t("Back to now")) {
         by = f32::NEG_INFINITY;
     }
-    if small(Icon::ChevronRight, "Later") {
+    if small(Icon::ChevronRight, t("Later")) {
         by = HOUR.mul_add(2.0, by);
     }
     by
@@ -349,13 +349,13 @@ fn nothing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.add_space(12.0);
         let (title, text) = if snap.guide.channels.is_empty() {
             (
-                "No TV guide yet",
-                "Many playlists bring their own guide. If yours doesn't, add the address of an XMLTV guide in Settings.",
+                t("No TV guide yet"),
+                t("Many playlists bring their own guide. If yours doesn't, add the address of an XMLTV guide in Settings."),
             )
         } else {
             (
-                "Nothing in the guide for these channels",
-                "Try another country or category, or clear the search.",
+                t("Nothing in the guide for these channels"),
+                t("Try another country or category, or clear the search."),
             )
         };
         ui.label(RichText::new(title).size(20.0).strong());
@@ -363,7 +363,7 @@ fn nothing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.label(RichText::new(text).size(14.0).color(theme::muted()));
         if snap.guide.channels.is_empty() {
             ui.add_space(16.0);
-            if theme::primary_button(ui, "Add a guide").clicked() {
+            if theme::primary_button(ui, t("Add a guide")).clicked() {
                 actions.push(Action::OpenSettings("guide".to_owned()));
             }
         }

@@ -187,7 +187,7 @@ impl SajiloApp {
                 ui.painter().text(
                     zone.center() + vec2(0.0, 16.0),
                     Align2::CENTER_CENTER,
-                    "Choose a .torrent file, or drop one here",
+                    t("Choose a .torrent file, or drop one here"),
                     egui::FontId::proportional(13.0),
                     theme::text(),
                 );
@@ -212,14 +212,14 @@ impl SajiloApp {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let can_add = !link.is_empty() && looks_valid;
-                        let add = theme::Btn::new("Add title", theme::Kind::Primary)
+                        let add = theme::Btn::new(t("Add title"), theme::Kind::Primary)
                             .enabled(can_add)
                             .min_width(108.0)
                             .show(ui);
                         if add.clicked() || (entered && can_add) {
                             submit = Some(std::mem::take(&mut self.link));
                         }
-                        let cancel = theme::Btn::new("Cancel", theme::Kind::Quiet)
+                        let cancel = theme::Btn::new(t("Cancel"), theme::Kind::Quiet)
                             .min_width(72.0)
                             .show(ui);
                         if cancel.clicked() {
@@ -298,14 +298,14 @@ impl SajiloApp {
                         })
                         .map(|f| f.file_id)
                         .collect();
-                    if theme::Btn::new("Select all", theme::Kind::Quiet)
+                    if theme::Btn::new(t("Select all"), theme::Kind::Quiet)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
                     {
                         picked.extend(visible.iter().copied());
                     }
-                    if theme::Btn::new("Select none", theme::Kind::Quiet)
+                    if theme::Btn::new(t("Select none"), theme::Kind::Quiet)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
@@ -370,7 +370,7 @@ impl SajiloApp {
                         .map(|f| f.len)
                         .sum();
                     let label = match picked.len() {
-                        0 => "Pick at least one".to_owned(),
+                        0 => t("Pick at least one").to_owned(),
                         1 => tf(format!("Add 1 video · {}", theme::format_bytes(size))),
                         n => tf(format!("Add {n} videos · {}", theme::format_bytes(size))),
                     };
@@ -381,7 +381,7 @@ impl SajiloApp {
                     {
                         decision = Some(true);
                     }
-                    if theme::secondary_button(ui, "Cancel").clicked() {
+                    if theme::secondary_button(ui, t("Cancel")).clicked() {
                         decision = Some(false);
                     }
                 });
@@ -411,7 +411,7 @@ impl SajiloApp {
         };
         let mut open = true;
         let mut asked = SubtitleAsk::Nothing;
-        Window::new(icons::with_label(Icon::Captions, "Find subtitles"))
+        Window::new(icons::with_label(Icon::Captions, t("Find subtitles")))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -427,7 +427,7 @@ impl SajiloApp {
                 if let (Some(mpv), Some(path)) = (
                     self.mpv,
                     rfd::FileDialog::new()
-                        .add_filter("Subtitles", &["srt", "vtt", "ass", "ssa", "sub"])
+                        .add_filter(t("Subtitles"), &["srt", "vtt", "ass", "ssa", "sub"])
                         .pick_file(),
                 ) {
                     mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
@@ -457,7 +457,7 @@ impl SajiloApp {
                 ui.label(tf(format!("Remove “{title}”?")));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if theme::Btn::new("Remove and delete files", theme::Kind::Danger)
+                    if theme::Btn::new(t("Remove and delete files"), theme::Kind::Danger)
                         .show(ui)
                         .clicked()
                     {
@@ -469,7 +469,7 @@ impl SajiloApp {
                     {
                         choice = Some(Some(false));
                     }
-                    if theme::Btn::new("Cancel", theme::Kind::Quiet)
+                    if theme::Btn::new(t("Cancel"), theme::Kind::Quiet)
                         .show(ui)
                         .clicked()
                     {
@@ -520,7 +520,7 @@ pub(super) fn subtitle_panel(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if theme::Btn::new(
-                    &icons::with_label(Icon::Search, "Search"),
+                    &icons::with_label(Icon::Search, t("Search")),
                     theme::Kind::Primary,
                 )
                 .enabled(!search.loading)
@@ -542,7 +542,7 @@ pub(super) fn subtitle_panel(
                 field(ui, &mut query.languages, "en, es", 84.0)
                     .on_hover_text(t("Languages, as codes: en, es"));
                 let rest = ui.available_width();
-                field(ui, &mut query.text, "Title or release name", rest);
+                field(ui, &mut query.text, t("Title or release name"), rest);
             },
         );
         ui.add_space(6.0);
@@ -558,7 +558,7 @@ pub(super) fn subtitle_panel(
             ui.colored_label(theme::error(), error);
             if !has_key {
                 ui.hyperlink_to(
-                    "Get a free key at opensubtitles.com",
+                    t("Get a free key at opensubtitles.com"),
                     "https://www.opensubtitles.com/en/consumers",
                 );
             }
@@ -583,7 +583,7 @@ pub(super) fn subtitle_panel(
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if theme::Btn::new(
-                &icons::with_label(Icon::FolderOpen, "Use my own file…"),
+                &icons::with_label(Icon::FolderOpen, t("Use my own file…")),
                 theme::Kind::Secondary,
             )
             .show(ui)
@@ -606,7 +606,7 @@ pub(super) fn subtitle_panel(
 fn episode_choice(ui: &mut egui::Ui, query: &mut torrent::subtitles::SubtitleQuery) {
     ui.horizontal(|ui| {
         let mut has_episode = query.season.is_some();
-        if ui.checkbox(&mut has_episode, "One episode").changed() {
+        if ui.checkbox(&mut has_episode, t("One episode")).changed() {
             query.season = has_episode.then_some(1);
             query.episode = has_episode.then_some(1);
         }
@@ -666,7 +666,7 @@ fn subtitle_hit(
     );
     if search.added == Some(hit.file_id) {
         side.label(
-            egui::RichText::new(icons::with_label(Icon::Check, "Added")).color(theme::good()),
+            egui::RichText::new(icons::with_label(Icon::Check, t("Added"))).color(theme::good()),
         );
     } else {
         picked = theme::Btn::new("Use", theme::Kind::Secondary)

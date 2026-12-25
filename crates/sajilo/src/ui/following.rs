@@ -116,7 +116,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 let shows_word = if shows.len() == 1 { "show" } else { "shows" };
                 theme::two_tone(
                     ui,
-                    "Following",
+                    t("Following"),
                     &format!("{} {shows_word}", shows.len()),
                     40.0,
                 );
@@ -333,14 +333,14 @@ fn show_card(
     }
     response.context_menu(|ui| {
         if ui
-            .button(icons::with_label(Icon::Info, "Go to show"))
+            .button(icons::with_label(Icon::Info, t("Go to show")))
             .clicked()
         {
             actions.push(Action::OpenLibraryTitle(title.id.clone()));
             ui.close();
         }
         if ui
-            .button(icons::with_label(Icon::BellOff, "Unfollow"))
+            .button(icons::with_label(Icon::BellOff, t("Unfollow")))
             .clicked()
         {
             actions.push(Action::Send(Command::SetTitleList {
@@ -389,12 +389,12 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
             format!("{} · {when}", episode_code(&e.label))
         }
         Standing::NoDate if title.total > 0 && title.watched >= title.total => {
-            "Up to date".to_owned()
+            t("Up to date").to_owned()
         }
         Standing::NoDate if title.total > title.watched => {
             tf(format!("{} left to watch", title.total - title.watched))
         }
-        Standing::NoDate => "Waiting for news".to_owned(),
+        Standing::NoDate => t("Waiting for news").to_owned(),
     }
 }
 
@@ -402,15 +402,15 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
 fn action_label(title: &TitleView, standing: &Standing<'_>) -> (String, bool) {
     if let Some(next) = &title.up_next {
         let code = episode_code(&next.label);
-        let verb = if next.resume { "Resume" } else { "Play" };
+        let verb = if next.resume { t("Resume") } else { t("Play") };
         let verb = if matches!(standing, Standing::NoDate) && !next.resume && title.watched > 0 {
-            "Continue"
+            t("Continue")
         } else {
             verb
         };
         return (format!("{verb} {code}").trim().to_owned(), true);
     }
-    ("Open show".to_owned(), false)
+    (t("Open show").to_owned(), false)
 }
 
 /// `S02E08` → `E8`, for the small "next" note.
@@ -428,18 +428,18 @@ fn empty(ui: &mut Ui, actions: &mut Vec<Action>) {
         .inner_margin(28.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
-            theme::two_tone(ui, "Follow a series", "and never miss an episode", 22.0);
+            theme::two_tone(ui, t("Follow a series"), "and never miss an episode", 22.0);
             ui.add_space(10.0);
             ui.label(
-                RichText::new(
+                RichText::new(t(
                     "Open a series and press Follow. New episodes show up here and on the \
                      calendar, and Sajilo fetches each one as it airs.",
-                )
+                ))
                 .size(14.0)
                 .color(theme::text_soft()),
             );
             ui.add_space(16.0);
-            if theme::Btn::new("Find a series", theme::Kind::Primary)
+            if theme::Btn::new(t("Find a series"), theme::Kind::Primary)
                 .size(theme::Size::Medium)
                 .show(ui)
                 .clicked()

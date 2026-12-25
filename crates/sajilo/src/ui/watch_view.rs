@@ -168,7 +168,11 @@ pub(super) fn details_bar(
                 ui,
                 &icons::with_label(
                     Icon::CheckCheck,
-                    if watched { "Watched" } else { "Mark Watched" },
+                    if watched {
+                        t("Watched")
+                    } else {
+                        t("Mark Watched")
+                    },
                 ),
                 watched,
             )
@@ -184,7 +188,7 @@ pub(super) fn details_bar(
         if let Some(t) = title_view
             && theme::pill(
                 ui,
-                &icons::with_label(Icon::Bookmark, "Watchlist"),
+                &icons::with_label(Icon::Bookmark, crate::ui::i18n::t("Watchlist")),
                 t.watchlist,
             )
             .clicked()
@@ -200,7 +204,13 @@ pub(super) fn details_bar(
             let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
             let is_open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false)
                 && ui.data(|d| d.get_temp::<DrawerTab>(tab_id)) == Some(DrawerTab::Streams);
-            if theme::pill(ui, &icons::with_label(Icon::ListVideo, "Streams"), is_open).clicked() {
+            if theme::pill(
+                ui,
+                &icons::with_label(Icon::ListVideo, t("Streams")),
+                is_open,
+            )
+            .clicked()
+            {
                 if is_open {
                     ui.data_mut(|d| {
                         if show.is_series {
@@ -379,7 +389,7 @@ fn episode_drawer(
     // Title and how much of the season is watched, the season arrows on the right.
     let (head, _) = child.allocate_exact_size(vec2(inner.width(), 44.0), Sense::hover());
     let heading =
-        current_season.map_or_else(|| "Episodes".to_owned(), |s| tf(format!("Season {s}")));
+        current_season.map_or_else(|| t("Episodes").to_owned(), |s| tf(format!("Season {s}")));
     child.painter().text(
         pos2(head.left() + 2.0, head.top() + 13.0),
         egui::Align2::LEFT_CENTER,
@@ -417,8 +427,13 @@ fn episode_drawer(
         let to_previous = idx.checked_sub(1);
         let to_next = Some(idx + 1).filter(|&i| i < seasons.len());
         for (button, icon, tip, to) in [
-            (previous, Icon::ChevronLeft, "Previous season", to_previous),
-            (next, Icon::ChevronRight, "Next season", to_next),
+            (
+                previous,
+                Icon::ChevronLeft,
+                t("Previous season"),
+                to_previous,
+            ),
+            (next, Icon::ChevronRight, t("Next season"), to_next),
         ] {
             if round_arrow(&child, button, icon, tip, to.is_some()).clicked()
                 && let Some(to) = to
@@ -728,7 +743,7 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     if ep.playing {
         job.append(
-            "Now playing",
+            t("Now playing"),
             0.0,
             egui::TextFormat::simple(font, theme::text()),
         );

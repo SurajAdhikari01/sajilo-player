@@ -123,7 +123,7 @@ pub(super) fn episodes(
             Some(v) if v.deleted => None,
             Some(v) => Some(match downloaded(snap, v) {
                 Some(f) if f < 0.999 => (tf(format!("Downloading {:.0}%", f * 100.0)), ACCENT),
-                _ => ("Downloaded".to_owned(), theme::good()),
+                _ => (t("Downloaded").to_owned(), theme::good()),
             }),
             None => None,
         };
@@ -155,9 +155,9 @@ pub(super) fn episodes(
             selected: selected.as_deref() == Some(key.as_str()),
             can_delete: false,
             tip: Some(if on_disk.is_some_and(|v| !v.deleted) {
-                "Play from your library. Right-click for other streams."
+                t("Play from your library. Right-click for other streams.")
             } else {
-                "Play the best stream. Right-click to pick one yourself."
+                t("Play the best stream. Right-click to pick one yourself.")
             }),
             spoiler_hidden,
         };
@@ -247,7 +247,7 @@ pub(super) fn download_buttons(
         ui.add_space(MARGIN);
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(
-            RichText::new(icons::with_label(Icon::Download, "Download"))
+            RichText::new(icons::with_label(Icon::Download, t("Download")))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -259,7 +259,7 @@ pub(super) fn download_buttons(
             .enabled(season_count > 0)
             .show(ui)
             .on_hover_text(if season_count == 0 {
-                "Every aired episode of this season is here, watched or on its way.".to_owned()
+                t("Every aired episode of this season is here, watched or on its way.").to_owned()
             } else {
                 tf(format!(
                     "Fetch the {season_count} aired episodes you haven't got or watched."
@@ -317,13 +317,13 @@ pub(super) fn download_buttons(
         );
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if theme::Btn::new("Download anyway", theme::Kind::Primary)
+            if theme::Btn::new(t("Download anyway"), theme::Kind::Primary)
                 .show(ui)
                 .clicked()
             {
                 answer = Some(true);
             }
-            if theme::Btn::new("Cancel", theme::Kind::Secondary)
+            if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
                 .show(ui)
                 .clicked()
             {

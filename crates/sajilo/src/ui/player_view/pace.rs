@@ -2,7 +2,7 @@
 //! and watch without stops, switch to a lighter version, or play on.
 
 use super::{Color32, FontId, Icon, PlayerAction, Rect, Ui, egui, icons, pos2, theme, vec2};
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use crate::ui::launch::wait_words;
 use torrent::controller::{PaceChoice, PaceView};
 
@@ -21,11 +21,11 @@ fn headline(pace: &PaceView) -> String {
     let wait = pace.wait_secs.and_then(wait_words);
     match (pace.waiting, wait) {
         (true, Some(wait)) => tf(format!("Getting ahead: it plays by itself in {wait}")),
-        (true, None) => "Getting ahead: it plays by itself soon".to_owned(),
+        (true, None) => t("Getting ahead: it plays by itself soon").to_owned(),
         (false, Some(wait)) => tf(format!(
             "This downloads slower than it plays. Wait {wait} to watch without stops?"
         )),
-        (false, None) => "This downloads slower than it plays.".to_owned(),
+        (false, None) => t("This downloads slower than it plays.").to_owned(),
     }
 }
 
@@ -65,21 +65,21 @@ pub(in crate::ui) fn pace_card(
     );
     child.spacing_mut().item_spacing.x = 8.0;
     if !pace.waiting
-        && theme::pill(&mut child, &icons::with_label(Icon::Pause, "Wait"), true).clicked()
+        && theme::pill(&mut child, &icons::with_label(Icon::Pause, t("Wait")), true).clicked()
     {
         actions.push(PlayerAction::Pace(PaceChoice::Wait));
     }
     if let Some(lighter) = &pace.lighter {
         let words = version_words(&lighter.1);
-        let response = theme::pill(&mut child, "Lighter version", false);
+        let response = theme::pill(&mut child, t("Lighter version"), false);
         if response.on_hover_text(words).clicked() {
             actions.push(PlayerAction::PlayLighter);
         }
     }
     let on = if pace.waiting {
-        "Play now"
+        t("Play now")
     } else {
-        "Keep playing"
+        t("Keep playing")
     };
     if theme::pill(&mut child, on, false).clicked() {
         actions.push(PlayerAction::Pace(PaceChoice::PlayNow));

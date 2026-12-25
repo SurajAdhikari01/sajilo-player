@@ -2,6 +2,7 @@
 //! add-on rows. Nothing plays on hover: the card lifts slightly, and resting
 //! on it warms its stream up so a click starts fast.
 
+use crate::ui::i18n::t;
 use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
 use torrent::discovery::TitleCard;
 use torrent::library::TitleKind;
@@ -109,7 +110,8 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         let inner = image.shrink(14.0);
         theme::paint_wrapped(
             ui,
-            inner.min,
+            // Below the chips a poster can carry in its corners.
+            inner.min + vec2(0.0, 26.0),
             &card.name,
             FontId::proportional(18.0),
             // On the title's own dark colours, in either look.
@@ -144,8 +146,8 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         .truncate(),
     );
     let kind = match card.kind {
-        TitleKind::Movie => "Movie",
-        TitleKind::Series => "Series",
+        TitleKind::Movie => t("Movie"),
+        TitleKind::Series => t("Series"),
     };
     let line = card
         .year
@@ -293,8 +295,8 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
             let mut x = rect.left() + pad;
             let y = rect.top() + chips_top;
             let kind = match card.kind {
-                TitleKind::Movie => "Movie",
-                TitleKind::Series => "Series",
+                TitleKind::Movie => t("Movie"),
+                TitleKind::Series => t("Series"),
             };
             x = chip(
                 painter,

@@ -187,9 +187,9 @@ fn kind_and_genre(
     genre: &mut Option<&'static str>,
 ) {
     let kinds = [
-        (What::All, "Movies and series"),
-        (What::Movies, "Movies"),
-        (What::Series, "Series"),
+        (What::All, t("Movies and series")),
+        (What::Movies, t("Movies")),
+        (What::Series, t("Series")),
     ];
     let shown = kinds
         .iter()
@@ -203,10 +203,10 @@ fn kind_and_genre(
             }
         });
     egui::ComboBox::from_id_salt(id.with("genre"))
-        .selected_text(RichText::new(genre.unwrap_or("Any genre")).size(14.0))
+        .selected_text(RichText::new(genre.unwrap_or(t("Any genre"))).size(14.0))
         .height(420.0)
         .show_ui(ui, |ui| {
-            ui.selectable_value(genre, None, "Any genre");
+            ui.selectable_value(genre, None, t("Any genre"));
             for g in torrent::genres::ALL {
                 let there = titles
                     .iter()
@@ -272,11 +272,11 @@ fn show_with_default(
         .collect();
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(320.0);
     let heading = if forced_sort == Some(Sort::OnDisk) {
-        "Downloaded"
+        t("Downloaded")
     } else if dedicated {
         shelf.label()
     } else {
-        "Library"
+        t("Library")
     };
     let on_disk: u64 = titles.iter().map(|t| t.bytes_on_disk).sum();
     let going = titles
@@ -328,7 +328,7 @@ fn show_with_default(
                     && ui
                         .add(
                             egui::Button::new(
-                                RichText::new(icons::with_label(Icon::Shuffle, "Surprise me"))
+                                RichText::new(icons::with_label(Icon::Shuffle, t("Surprise me")))
                                     .size(14.0)
                                     .family(theme::semibold())
                                     .color(theme::bg()),
@@ -413,7 +413,7 @@ fn show_with_default(
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(t("Nothing fits these filters")).size(18.0));
             ui.add_space(12.0);
-            if theme::secondary_button(ui, "Clear filters").clicked() {
+            if theme::secondary_button(ui, t("Clear filters")).clicked() {
                 ui.data_mut(|d| d.remove::<(What, Option<&'static str>)>(kind_id));
             }
         });
@@ -448,7 +448,7 @@ fn library_card(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
         response.rect.min,
         vec2(posters::WIDTH, posters::WIDTH * 1.5),
     );
-    badges(ui, title, image);
+    theme::on_dark(|| badges(ui, title, image));
     if response.clicked() {
         actions.push(Action::OpenLibraryTitle(title.id.clone()));
     }
@@ -468,11 +468,14 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
         theme::progress_line(ui, line, fraction, ACCENT);
     }
     let chip = if title.keep_downloaded {
-        Some((icons::with_label(Icon::Pin, "Kept"), theme::good()))
+        Some((icons::with_label(Icon::Pin, t("Kept")), theme::good()))
     } else if title.has_local_file {
-        Some((icons::with_label(Icon::FolderOpen, "File"), theme::good()))
+        Some((
+            icons::with_label(Icon::FolderOpen, t("File")),
+            theme::good(),
+        ))
     } else if title.has_server {
-        Some((icons::with_label(Icon::ServerCog, "Server"), ACCENT))
+        Some((icons::with_label(Icon::ServerCog, t("Server")), ACCENT))
     } else if title.bytes_on_disk > 0 {
         Some((
             icons::with_label(Icon::HardDrive, &theme::format_bytes(title.bytes_on_disk)),
@@ -503,9 +506,9 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
 
 fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     let keep_text = if title.keep_downloaded {
-        "Stop keeping downloaded"
+        t("Stop keeping downloaded")
     } else {
-        "Keep downloaded"
+        t("Keep downloaded")
     };
     if ui.button(icons::with_label(Icon::Pin, keep_text)).clicked() {
         actions.push(Action::Send(Command::SetKeepDownloaded {
@@ -516,9 +519,9 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     }
     let finished = title.total > 0 && title.watched >= title.total;
     let watched_text = if finished {
-        "Mark all unwatched"
+        t("Mark all unwatched")
     } else {
-        "Mark all watched"
+        t("Mark all watched")
     };
     if ui
         .button(icons::with_label(Icon::Check, watched_text))
@@ -533,7 +536,7 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     }
     ui.separator();
     if ui
-        .button(icons::with_label(Icon::X, "Remove from library"))
+        .button(icons::with_label(Icon::X, t("Remove from library")))
         .on_hover_text(t(
             "Forget the title and its progress; downloaded files stay on disk",
         ))
@@ -548,8 +551,11 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     if title.bytes_on_disk > 0
         && ui
             .button(
-                RichText::new(icons::with_label(Icon::Trash2, "Remove and delete files"))
-                    .color(theme::error()),
+                RichText::new(icons::with_label(
+                    Icon::Trash2,
+                    t("Remove and delete files"),
+                ))
+                .color(theme::error()),
             )
             .clicked()
     {
@@ -566,38 +572,38 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
     let (icon, title, subtitle) = match (downloads_only, library_empty, shelf) {
         (true, _, _) => (
             Icon::Download,
-            "No downloads yet",
-            "Download a movie or episode to watch it offline.",
+            t("No downloads yet"),
+            t("Download a movie or episode to watch it offline."),
         ),
         (_, _, Shelf::Watchlist) => (
             Icon::Star,
-            "Your Watchlist is empty",
-            "Add a movie or series from Home or Search to save it for later.",
+            t("Your Watchlist is empty"),
+            t("Add a movie or series from Home or Search to save it for later."),
         ),
         (_, _, Shelf::Favorites) => (
             Icon::Heart,
-            "No favorites yet",
-            "Use the heart on a movie or series page to add it to Favorites.",
+            t("No favorites yet"),
+            t("Use the heart on a movie or series page to add it to Favorites."),
         ),
         (_, _, Shelf::Following) => (
             Icon::Bell,
-            "Not following any series",
-            "Open a series page and click Follow to track new episodes.",
+            t("Not following any series"),
+            t("Open a series page and click Follow to track new episodes."),
         ),
         (_, _, Shelf::NeedsMatch) => (
             Icon::Check,
-            "Every local folder is matched",
-            "All your local files are matched to TMDB titles.",
+            t("Every local folder is matched"),
+            t("All your local files are matched to TMDB titles."),
         ),
         (_, true, Shelf::All) => (
             Icon::Film,
-            "Your library is empty",
-            "Add a movie or series from Home or Search to get started.",
+            t("Your library is empty"),
+            t("Add a movie or series from Home or Search to get started."),
         ),
         (_, false, Shelf::All) => (
             Icon::Download,
-            "Nothing downloaded right now",
-            "Download a movie or episode to keep it cached for offline playback.",
+            t("Nothing downloaded right now"),
+            t("Download a movie or episode to keep it cached for offline playback."),
         ),
     };
 
@@ -715,7 +721,7 @@ fn pick_banner(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(if play { "\u{25B6}  Play" } else { "Open" })
+                                RichText::new(if play { "\u{25B6}  Play" } else { t("Open") })
                                     .size(15.0)
                                     .strong()
                                     .color(ACCENT),

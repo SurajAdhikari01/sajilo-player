@@ -147,12 +147,12 @@ impl SajiloApp {
 
             // Main Nav Links
             for (icon, label, screen) in [
-                (Icon::House, "Home", Screen::Home),
-                (Icon::Tv, "Series", Screen::Series),
-                (Icon::Film, "Movies", Screen::Movies),
-                (Icon::Radio, "Live TV", Screen::Tv),
-                (Icon::Library, "Library", Screen::Library),
-                (Icon::Download, "Downloads", Screen::Downloads),
+                (Icon::House, t("Home"), Screen::Home),
+                (Icon::Tv, t("Series"), Screen::Series),
+                (Icon::Film, t("Movies"), Screen::Movies),
+                (Icon::Radio, t("Live TV"), Screen::Tv),
+                (Icon::Library, t("Library"), Screen::Library),
+                (Icon::Download, t("Downloads"), Screen::Downloads),
             ] {
                 let active = self.screen == screen
                     || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
@@ -177,17 +177,27 @@ impl SajiloApp {
             let follow_count = snap.titles.iter().filter(|t| t.follow).count();
             let upcoming_count = snap.upcoming.iter().filter(|u| !u.watched).count();
             for (icon, label, count, screen) in [
-                (Icon::Star, "Watchlist", watchlist_count, Screen::Watchlist),
-                (Icon::Heart, "Favorites", fav_count, Screen::Favorites),
-                (Icon::Bell, "Following", follow_count, Screen::Following),
-                (Icon::Calendar, "Calendar", upcoming_count, Screen::Calendar),
+                (
+                    Icon::Star,
+                    t("Watchlist"),
+                    watchlist_count,
+                    Screen::Watchlist,
+                ),
+                (Icon::Heart, t("Favorites"), fav_count, Screen::Favorites),
+                (Icon::Bell, t("Following"), follow_count, Screen::Following),
+                (
+                    Icon::Calendar,
+                    t("Calendar"),
+                    upcoming_count,
+                    Screen::Calendar,
+                ),
                 (
                     Icon::Users,
-                    "Watch together",
+                    t("Watch together"),
                     snap.home.connected(),
                     Screen::Together,
                 ),
-                (Icon::ChartColumn, "Year in review", 0, Screen::Review),
+                (Icon::ChartColumn, t("Year in review"), 0, Screen::Review),
             ] {
                 let active = self.screen == screen;
                 if sidebar_nav_item(ui, icon, label, Some(count), active).clicked() {
@@ -231,9 +241,9 @@ impl SajiloApp {
     pub(super) fn appearance_toggle(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let light = snap.settings.light_theme;
         let (icon, tip) = if light {
-            (Icon::Moon, "Switch to dark")
+            (Icon::Moon, t("Switch to dark"))
         } else {
-            (Icon::Sun, "Switch to light")
+            (Icon::Sun, t("Switch to light"))
         };
         let clicked = ui
             .add(
@@ -279,14 +289,14 @@ impl SajiloApp {
             let can_back = self.history.can_go_back(&self.screen, there);
             let can_fwd = self.history.can_go_forward(&self.screen, there);
             ui.spacing_mut().item_spacing.x = 4.0;
-            if nav_button(ui, Icon::ChevronLeft, can_back, "Back") {
+            if nav_button(ui, Icon::ChevronLeft, can_back, t("Back")) {
                 self.go_back();
             }
-            if nav_button(ui, Icon::ChevronRight, can_fwd, "Forward") {
+            if nav_button(ui, Icon::ChevronRight, can_fwd, t("Forward")) {
                 self.go_forward();
             }
             // The player page hides the sidebar: give it a way home.
-            if player_page && nav_button(ui, Icon::House, true, "Home") {
+            if player_page && nav_button(ui, Icon::House, true, t("Home")) {
                 self.go(Screen::Home);
             }
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -310,8 +320,12 @@ impl SajiloApp {
                 Screen::Detail(_) => {
                     if let Some(t) = snap.detail.title.as_ref() {
                         let (kind_label, kind_screen) = match t.kind {
-                            torrent::library::TitleKind::Series => ("Series", Screen::Series),
-                            torrent::library::TitleKind::Movie => ("Movies", Screen::Movies),
+                            torrent::library::TitleKind::Series => {
+                                (crate::ui::i18n::t("Series"), Screen::Series)
+                            }
+                            torrent::library::TitleKind::Movie => {
+                                (crate::ui::i18n::t("Movies"), Screen::Movies)
+                            }
                         };
                         if Self::breadcrumb_link(ui, kind_label).clicked() {
                             self.go(kind_screen);
@@ -345,9 +359,9 @@ impl SajiloApp {
                             });
                     if let Some(s) = temp_show.as_ref() {
                         let (kind_label, kind_screen) = if s.is_series {
-                            ("Series", Screen::Series)
+                            (t("Series"), Screen::Series)
                         } else {
-                            ("Movies", Screen::Movies)
+                            (t("Movies"), Screen::Movies)
                         };
                         if Self::breadcrumb_link(ui, kind_label).clicked() {
                             self.go(kind_screen);
@@ -401,21 +415,21 @@ impl SajiloApp {
                 }
                 other => {
                     let label = match other {
-                        Screen::Home => "Home",
-                        Screen::Series => "Series",
-                        Screen::Movies => "Movies",
-                        Screen::Downloads => "Downloads",
-                        Screen::Watchlist => "Watchlist",
-                        Screen::Favorites => "Favorites",
-                        Screen::Following => "Following",
-                        Screen::Calendar => "Calendar",
-                        Screen::Tv => "Live TV",
-                        Screen::Library => "Library",
-                        Screen::Search => "Search",
-                        Screen::Settings => "Settings",
-                        Screen::Genre(_) => "Genre",
-                        Screen::Together => "Watch together",
-                        Screen::Review => "Year in review",
+                        Screen::Home => t("Home"),
+                        Screen::Series => t("Series"),
+                        Screen::Movies => t("Movies"),
+                        Screen::Downloads => t("Downloads"),
+                        Screen::Watchlist => t("Watchlist"),
+                        Screen::Favorites => t("Favorites"),
+                        Screen::Following => t("Following"),
+                        Screen::Calendar => t("Calendar"),
+                        Screen::Tv => t("Live TV"),
+                        Screen::Library => t("Library"),
+                        Screen::Search => t("Search"),
+                        Screen::Settings => t("Settings"),
+                        Screen::Genre(_) => t("Genre"),
+                        Screen::Together => t("Watch together"),
+                        Screen::Review => t("Year in review"),
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
                     if !own_heading {
@@ -493,8 +507,10 @@ impl SajiloApp {
                     };
                     if show.is_series {
                         let ep_active = open && tab == watch_view::DrawerTab::Episodes;
-                        let btn =
-                            top_bar_btn(icons::with_label(Icon::PanelRight, "Episodes"), ep_active);
+                        let btn = top_bar_btn(
+                            icons::with_label(Icon::PanelRight, t("Episodes")),
+                            ep_active,
+                        );
                         if ui
                             .add(btn)
                             .on_hover_text(t("Toggle episode drawer"))
@@ -537,7 +553,7 @@ impl SajiloApp {
                     return;
                 }
                 if theme::Btn::new(
-                    &icons::with_label(Icon::Plus, "Add Media"),
+                    &icons::with_label(Icon::Plus, t("Add Media")),
                     theme::Kind::Primary,
                 )
                 .size(theme::Size::Small)
@@ -551,7 +567,7 @@ impl SajiloApp {
                 let offline_on = snap.settings.offline_mode;
                 if theme::pill(
                     ui,
-                    &icons::with_label(Icon::HardDrive, "Offline"),
+                    &icons::with_label(Icon::HardDrive, t("Offline")),
                     offline_on,
                 )
                 .on_hover_text(t(
@@ -621,7 +637,7 @@ impl SajiloApp {
                 let ep = show.episodes.iter().find(|e| e.playing);
                 let ready = ep.is_some_and(|e| e.size > 0 && e.downloaded >= e.size);
                 let left = if ready {
-                    "Direct Play · Local Cache".to_owned()
+                    t("Direct Play · Local Cache").to_owned()
                 } else {
                     tf(format!(
                         "Streaming · {} peers · {:.1} MiB/s",
@@ -711,8 +727,8 @@ impl SajiloApp {
         }
         let hover_text = match (home.watching(), on_now) {
             _ if knocking > 0 => "A device is asking to join".to_owned(),
-            _ if !home.enabled => "Watch on phones and TVs (off)".to_owned(),
-            (0, 0) => "Watch on phones and TVs".to_owned(),
+            _ if !home.enabled => t("Watch on phones and TVs (off)").to_owned(),
+            (0, 0) => t("Watch on phones and TVs").to_owned(),
             (0, n) => tf(format!("{n} on now")),
             (w, n) => tf(format!("{w} watching · {n} on now")),
         };
@@ -797,12 +813,12 @@ impl SajiloApp {
             }
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
-                if theme::primary_button(ui, &icons::with_label(Icon::Plus, "Add a title"))
+                if theme::primary_button(ui, &icons::with_label(Icon::Plus, t("Add a title")))
                     .clicked()
                 {
                     self.add_open = true;
                 }
-                if theme::secondary_button(ui, "Search titles").clicked() {
+                if theme::secondary_button(ui, t("Search titles")).clicked() {
                     self.go(Screen::Search);
                 }
             });
@@ -947,38 +963,42 @@ fn cast_bar(ui: &mut egui::Ui, cast: &torrent::controller::CastView, actions: &m
         let control = PlayerAction::CastControl;
         button(
             Icon::Square,
-            "Stop casting",
+            t("Stop casting"),
             control(CastControlAction::Stop),
         );
-        button(Icon::Undo2, "Watch it here instead", PlayerAction::StopCast);
+        button(
+            Icon::Undo2,
+            t("Watch it here instead"),
+            PlayerAction::StopCast,
+        );
         if cast.has_next {
             button(
                 Icon::SkipForward,
-                "Next episode on TV",
+                t("Next episode on TV"),
                 control(CastControlAction::Next),
             );
         }
         button(
             Icon::RotateCw,
-            "Forward 10 seconds",
+            t("Forward 10 seconds"),
             control(cast_jump(cast, 10.0)),
         );
         let (icon, tip) = if cast.paused {
-            (Icon::Play, "Play on TV")
+            (Icon::Play, t("Play on TV"))
         } else {
-            (Icon::Pause, "Pause on TV")
+            (Icon::Pause, t("Pause on TV"))
         };
         button(icon, tip, control(cast_toggle(cast)));
         button(
             Icon::RotateCcw,
-            "Back 10 seconds",
+            t("Back 10 seconds"),
             control(cast_jump(cast, -10.0)),
         );
         if let Some(volume) = cast.volume {
             let (icon, tip) = if volume.muted {
-                (Icon::VolumeX, "Turn the TV's sound on")
+                (Icon::VolumeX, t("Turn the TV's sound on"))
             } else {
-                (Icon::Volume2, "Mute the TV")
+                (Icon::Volume2, t("Mute the TV"))
             };
             button(icon, tip, control(CastControlAction::Mute(!volume.muted)));
         }
@@ -1004,7 +1024,7 @@ fn cast_bar(ui: &mut egui::Ui, cast: &torrent::controller::CastView, actions: &m
                 ui.add(label);
                 return;
             }
-            let tip = "Open the remote";
+            let tip = t("Open the remote");
             let response = ui
                 .add(label.sense(egui::Sense::click()))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)

@@ -1,6 +1,6 @@
 //! Posters, placeholders and gradients.
 
-use super::{Color32, CornerRadius, Image, Mesh, Rect, Ui, egui, pos2, reduce_motion};
+use super::{Color32, Image, Mesh, Rect, Ui, egui, pos2, reduce_motion};
 
 /// Two colours derived from the title, so every placeholder poster looks distinct
 /// but stays the same between runs.
@@ -37,35 +37,50 @@ pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
 /// A top-to-bottom gradient with rounded corners: the placeholder under a
 /// rounded cover, so no square corner shows past the artwork's.
 pub fn rounded_gradient(ui: &Ui, rect: Rect, radius: u8, top: Color32, bottom: Color32) {
-    let r = f32::from(radius).min(rect.height() / 2.0);
+    let r = f32::from(radius).min(rect.size().min_elem() / 2.0);
     if r <= 0.0 {
         vertical_gradient(ui, rect, top, bottom);
         return;
     }
-    let corners_top = CornerRadius {
-        nw: radius,
-        ne: radius,
-        sw: 0,
-        se: 0,
+    let soft = 0.5 / ui.ctx().pixels_per_point();
+    ui.painter().add(rounded_mesh(rect, r, soft, [top, bottom]));
+}
+
+/// One mesh for the whole shape: pieces laid side by side show a line between
+/// them. Its edge fades over `soft` points on both sides.
+fn rounded_mesh(rect: Rect, r: f32, soft: f32, [top, bottom]: [Color32; 2]) -> Mesh {
+    /// Steps around each corner.
+    const STEPS: u8 = 8;
+    let at = |y: f32| {
+        let down = (y - rect.top()) / rect.height();
+        top.lerp_to_gamma(bottom, down.clamp(0.0, 1.0))
     };
-    let corners_bottom = CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: radius,
-        se: radius,
-    };
-    let painter = ui.painter();
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, pos2(rect.max.x, rect.top() + r)),
-        corners_top,
-        top,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(pos2(rect.min.x, rect.bottom() - r), rect.max),
-        corners_bottom,
-        bottom,
-    );
-    vertical_gradient(ui, rect.shrink2(egui::vec2(0.0, r)), top, bottom);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), at(rect.center().y));
+    let inner = rect.shrink(r);
+    let corners = [
+        inner.right_bottom(),
+        inner.left_bottom(),
+        inner.left_top(),
+        inner.right_top(),
+    ];
+    for (corner, quarter) in corners.into_iter().zip(0u8..) {
+        for step in 0..=STEPS {
+            let turn = f32::from(quarter) + f32::from(step) / f32::from(STEPS);
+            let out = egui::Vec2::angled(turn * std::f32::consts::FRAC_PI_2);
+            let edge = corner + out * (r - soft);
+            mesh.colored_vertex(edge, at(edge.y));
+            mesh.colored_vertex(corner + out * (r + soft), Color32::TRANSPARENT);
+        }
+    }
+    let around = 4 * (u32::from(STEPS) + 1);
+    for i in 0..around {
+        let (here, next) = (1 + 2 * i, 1 + 2 * ((i + 1) % around));
+        mesh.add_triangle(0, here, next);
+        mesh.add_triangle(here, here + 1, next);
+        mesh.add_triangle(next, here + 1, next + 1);
+    }
+    mesh
 }
 
 /// Fills `rect` with a gradient from `left` to `right`.

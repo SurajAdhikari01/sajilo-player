@@ -29,9 +29,9 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                         RichText::new(icons::with_label(
                             Icon::HardDrive,
                             if snap.settings.offline_mode {
-                                "Offline Mode — showing titles ready on this device."
+                                t("Offline Mode — showing titles ready on this device.")
                             } else {
-                                "No internet connection detected — showing titles ready offline."
+                                t("No internet connection detected — showing titles ready offline.")
                             },
                         ))
                         .size(13.0)
@@ -82,7 +82,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         })
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
-    poster_row(ui, "Your watchlist", &watchlist, actions);
+    poster_row(ui, t("Your watchlist"), &watchlist, actions);
 
     for name in &snap.adding {
         indented(ui, |ui| {
@@ -212,8 +212,8 @@ pub fn show_kind(
         spotlight(ui, kind, &trending, actions);
     }
     let heading = match kind {
-        torrent::library::TitleKind::Series => "Your series",
-        torrent::library::TitleKind::Movie => "Your movies",
+        torrent::library::TitleKind::Series => t("Your series"),
+        torrent::library::TitleKind::Movie => t("Your movies"),
     };
     let mut owned: Vec<&TitleView> = snap
         .titles
@@ -386,8 +386,8 @@ fn spotlight(
         }
         facts.push(
             match card.kind {
-                torrent::library::TitleKind::Movie => "Movie",
-                torrent::library::TitleKind::Series => "Series",
+                torrent::library::TitleKind::Movie => t("Movie"),
+                torrent::library::TitleKind::Series => t("Series"),
             }
             .to_owned(),
         );
@@ -429,13 +429,14 @@ fn spotlight(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         row.spacing_mut().item_spacing.x = 10.0;
-        if theme::primary_button(&mut row, &icons::with_label(Icon::Play, "Play"))
+        if theme::primary_button(&mut row, &icons::with_label(Icon::Play, t("Play")))
             .on_hover_text(t("Play the best stream"))
             .clicked()
         {
             actions.push(Action::QuickPlay(Box::new(card.clone())));
         }
-        if theme::secondary_button(&mut row, &icons::with_label(Icon::Info, "Details")).clicked() {
+        if theme::secondary_button(&mut row, &icons::with_label(Icon::Info, t("Details"))).clicked()
+        {
             actions.push(Action::OpenTitle(Box::new(card.clone())));
         }
         if cards.len() > 1 {
@@ -782,7 +783,7 @@ fn continue_card(
     paint_two_tone(
         ui,
         text.min,
-        ("Continue", "watching"),
+        (t("Continue"), "watching"),
         22.0,
         soft,
         text.width(),
@@ -915,7 +916,7 @@ fn next_card(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(t("Open this episode"));
-    let response = crate::ui::access::button(response, "Open this episode");
+    let response = crate::ui::access::button(response, t("Open this episode"));
     let lift = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
@@ -937,7 +938,7 @@ fn next_card(
     paint_two_tone(
         ui,
         inner.min,
-        ("Next", "to air"),
+        (t("Next"), "to air"),
         22.0,
         (white, soft),
         inner.width() - 60.0,
@@ -1084,7 +1085,7 @@ pub(super) fn next_to_air(upcoming: &[UpcomingView], now: i64) -> Option<&Upcomi
 /// Time until something airs: `2h 14m`, `3d 4h`, `45m`.
 pub(super) fn countdown(secs: i64) -> String {
     if secs <= 0 {
-        return "Now".to_owned();
+        return t("Now").to_owned();
     }
     let minutes = (secs + 59) / 60;
     let hours = minutes / 60;

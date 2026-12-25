@@ -36,7 +36,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
         );
         let ready = !view.installing && !url.trim().is_empty();
         if theme::Btn::new(
-            &icons::with_label(Icon::Download, "Install"),
+            &icons::with_label(Icon::Download, t("Install")),
             theme::Kind::Secondary,
         )
         .enabled(ready)
@@ -121,7 +121,7 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         sized_field(ui, &mut email, "Stremio email", false, 210.0);
-        sized_field(ui, &mut password, "Password", true, 180.0);
+        sized_field(ui, &mut password, t("Password"), true, 180.0);
         let ready = !snap.stremio_import.busy && !email.trim().is_empty() && !password.is_empty();
         if theme::Btn::new("Import from Stremio", theme::Kind::Primary)
             .size(theme::Size::Small)
@@ -206,17 +206,17 @@ pub(super) fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &m
                 }));
             }
             ui.add_space(8.0);
-            if theme::Btn::new(&icons::with_label(Icon::RefreshCw, "Update"), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
+            if theme::Btn::new(&icons::with_label(Icon::RefreshCw, t("Update")), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
             {
                 actions.push(Action::Send(Command::UpdateAddon(addon.id.clone())));
             }
-            if theme::Btn::new(&icons::with_label(Icon::PlugZap, "Test"), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
+            if theme::Btn::new(&icons::with_label(Icon::PlugZap, t("Test")), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
             {
                 actions.push(Action::Send(Command::TestAddon(addon.id.clone())));
             }
             if let Some(url) = &addon.configure_url
                 && ui
-                    .button(icons::with_label(Icon::Settings2, "Configure"))
+                    .button(icons::with_label(Icon::Settings2, t("Configure")))
                     .on_hover_text(t("Opens the add-on's settings page in your browser. After saving there, install the new URL it gives you."))
                     .clicked()
             {

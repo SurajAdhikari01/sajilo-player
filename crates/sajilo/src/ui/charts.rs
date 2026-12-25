@@ -1,7 +1,7 @@
 //! Small hand-drawn charts: line charts for swarm history and the piece map.
 
 use super::theme;
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::theme::ACCENT;
@@ -112,7 +112,7 @@ pub fn line_chart(
         painter.text(
             plot.center(),
             egui::Align2::CENTER_CENTER,
-            "No activity yet",
+            t("No activity yet"),
             FontId::proportional(12.0),
             theme::muted(),
         );

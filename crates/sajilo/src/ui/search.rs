@@ -71,7 +71,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
             if query.is_empty() {
                 // The next search starts without the last one's filters.
                 ui.data_mut(|d| d.remove::<Filter>(filter_id()));
-                theme::two_tone(ui, "Search", "movies, series, people and channels", 40.0);
+                theme::two_tone(ui, t("Search"), "movies, series, people and channels", 40.0);
                 ui.add_space(14.0);
                 ui.label(
                     RichText::new("Type in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together, and typos are forgiven. Try \u{201C}dune 2021\u{201D}, \u{201C}90s comedy\u{201D} or \u{201C}horror movies\u{201D}.")
@@ -91,7 +91,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
                     }
                 });
             } else {
-                theme::two_tone(ui, "Results", &tf(format!("for \u{201C}{query}\u{201D}")), 40.0);
+                theme::two_tone(ui, t("Results"), &tf(format!("for \u{201C}{query}\u{201D}")), 40.0);
                 ui.add_space(20.0);
                 settings_found(ui, query, actions);
                 titles(ui, snap, state, width, actions);
@@ -111,7 +111,7 @@ fn settings_found(ui: &mut Ui, query: &str, actions: &mut Vec<Action>) {
     }
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            RichText::new(icons::with_label(Icon::Settings, "Settings"))
+            RichText::new(icons::with_label(Icon::Settings, t("Settings")))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -236,7 +236,7 @@ fn channel_row(ui: &mut Ui, channels: &[(String, String)], all: bool, actions: &
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = eframe::egui::vec2(8.0, 8.0);
         ui.label(
-            RichText::new(icons::with_label(Icon::Radio, "Live TV"))
+            RichText::new(icons::with_label(Icon::Radio, t("Live TV")))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -377,9 +377,9 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         theme::two_tone(
             ui,
             if person.known_for == "Acting" || person.known_for.is_empty() {
-                "With"
+                t("With")
             } else {
-                "By"
+                t("By")
             },
             &person.name,
             22.0,

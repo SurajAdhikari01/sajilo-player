@@ -118,17 +118,21 @@ pub fn find(query: &str, snap: &Snapshot) -> Vec<Item> {
         }
     }
     for (icon, name, words, screen) in PAGES {
-        let score = name_score(query, name).max(name_score(query, words).min(600));
+        let score = name_score(query, name)
+            .max(name_score(query, t(name)))
+            .max(name_score(query, words).min(600));
         found.push((
             score,
-            Item::new(*icon, name, "Page", Run::Go(screen.clone())),
+            Item::new(*icon, name, t("Page"), Run::Go(screen.clone())),
         ));
     }
     for (words, item) in switches(snap) {
-        found.push((name_score(query, words).min(700), item));
+        let score = name_score(query, words).max(name_score(query, &item.name));
+        found.push((score.min(700), item));
     }
     for (rank, entry) in (0u32..).zip(settings_index::search(query).into_iter().take(4)) {
-        let score = name_score(query, entry.title).max(400) - rank;
+        let named = name_score(query, entry.title).max(name_score(query, t(entry.title)));
+        let score = named.max(400) - rank;
         let detail = tf(format!("Settings · {}", entry.tab.label()));
         let item = Item::new(
             Icon::Settings,
@@ -170,22 +174,22 @@ fn suggestions(snap: &Snapshot) -> Vec<Item> {
         .collect();
     let pages = PAGES
         .iter()
-        .map(|(icon, name, _, screen)| Item::new(*icon, name, "Page", Run::Go(screen.clone())));
+        .map(|(icon, name, _, screen)| Item::new(*icon, name, t("Page"), Run::Go(screen.clone())));
     items.extend(pages.take(ROWS.saturating_sub(items.len())));
     items
 }
 
 fn title_item(title: &torrent::controller::TitleView, resume: bool) -> Item {
     let (icon, kind) = match title.kind {
-        TitleKind::Movie => (Icon::Film, "Movie"),
-        TitleKind::Series => (Icon::Tv, "Series"),
+        TitleKind::Movie => (Icon::Film, t("Movie")),
+        TitleKind::Series => (Icon::Tv, t("Series")),
     };
     let detail = title
         .year
         .map_or_else(|| kind.to_owned(), |year| format!("{kind} · {year}"));
     if resume {
         let run = Run::Resume(title.id.clone());
-        return Item::new(Icon::Play, &title.name, "Continue watching", run);
+        return Item::new(Icon::Play, &title.name, t("Continue watching"), run);
     }
     Item::new(icon, &title.name, &detail, Run::Title(title.id.clone()))
 }
@@ -193,26 +197,26 @@ fn title_item(title: &torrent::controller::TitleView, resume: bool) -> Item {
 /// Things to switch, each with the words that find it.
 fn switches(snap: &Snapshot) -> Vec<(&'static str, Item)> {
     let (icon, look) = if snap.settings.light_theme {
-        (Icon::Moon, "Switch to dark")
+        (Icon::Moon, t("Switch to dark"))
     } else {
-        (Icon::Sun, "Switch to light")
+        (Icon::Sun, t("Switch to light"))
     };
     let private = if snap.private_session {
-        "End private session"
+        t("End private session")
     } else {
-        "Start private session"
+        t("Start private session")
     };
     let mut items = vec![
         (
             "switch dark light theme appearance mode",
-            Item::new(icon, look, "Appearance", Run::Appearance),
+            Item::new(icon, look, t("Appearance"), Run::Appearance),
         ),
         (
             "start end private session incognito history",
             Item::new(
                 Icon::EyeOff,
                 private,
-                "Nothing watched is remembered",
+                t("Nothing watched is remembered"),
                 Run::Private(!snap.private_session),
             ),
         ),
@@ -221,11 +225,11 @@ fn switches(snap: &Snapshot) -> Vec<(&'static str, Item)> {
             Item::new(
                 Icon::Tv,
                 if snap.settings.big_screen {
-                    "Leave big-screen mode"
+                    t("Leave big-screen mode")
                 } else {
-                    "Big-screen mode"
+                    t("Big-screen mode")
                 },
-                "Larger, for the sofa and a game controller",
+                t("Larger, for the sofa and a game controller"),
                 Run::BigScreen,
             ),
         ),
@@ -242,7 +246,7 @@ fn switches(snap: &Snapshot) -> Vec<(&'static str, Item)> {
         let name = tf(format!("Switch to {}", profile.name));
         items.push((
             "switch profile user account",
-            Item::new(Icon::User, &name, "Profile", run),
+            Item::new(Icon::User, &name, t("Profile"), run),
         ));
     }
     items

@@ -5,7 +5,7 @@ use super::{
     ACCENT, Align2, Color32, FontId, Icon, PlayerAction, Rect, Remote, Sense, Stroke, Ui, Vec2,
     access, alpha, egui, icons, player_menu, pos2, theme, vec2,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 
 /// A menu's scrolling body, up to `height` tall.
 ///
@@ -330,7 +330,8 @@ pub(in crate::ui) fn adjust_delay(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, "Back in sync").clicked() {
+            if delay.abs() >= 0.05 && mini_button(ui, Icon::RotateCcw, t("Back in sync")).clicked()
+            {
                 mpv.set_property(property, 0.0);
             }
         });
@@ -358,52 +359,52 @@ pub(in crate::ui) fn subtitle_look(
         let height = 100 - style.position.clamp(50, 100);
         slider(
             ui,
-            "Position",
+            t("Position"),
             &mut changed.position,
             50..=100,
             if height == 0 {
-                "Low".to_owned()
+                t("Low").to_owned()
             } else {
                 format!("{height}%")
             },
         );
         slider(
             ui,
-            "Size",
+            t("Size"),
             &mut changed.size,
             50..=200,
             format!("{}%", style.size),
         );
         slider(
             ui,
-            "Backdrop",
+            t("Backdrop"),
             &mut changed.background,
             0..=100,
             if style.background == 0 {
-                "Off".to_owned()
+                t("Off").to_owned()
             } else {
                 format!("{}%", style.background)
             },
         );
         slider(
             ui,
-            "Outline",
+            t("Outline"),
             &mut changed.outline,
             0..=60,
             if style.outline == 0 {
-                "Off".to_owned()
+                t("Off").to_owned()
             } else {
                 format!("{:.1}", f64::from(style.outline) / 10.0)
             },
         );
-        adjust_row(ui, "Colour", |ui| {
+        adjust_row(ui, t("Colour"), |ui| {
             if let Some(c) =
                 theme::color_swatches(ui, style.color, &torrent::player::SUBTITLE_COLORS)
             {
                 changed.color = c;
             }
         });
-        adjust_row(ui, "Edge", |ui| {
+        adjust_row(ui, t("Edge"), |ui| {
             if let Some(c) =
                 theme::color_swatches(ui, style.outline_color, &torrent::player::OUTLINE_COLORS)
             {
@@ -414,19 +415,19 @@ pub(in crate::ui) fn subtitle_look(
         if switch_row(
             ui,
             style.native_ass,
-            "Keep styled subtitles' look",
-            "Anime .ass fonts, colours and signs",
+            t("Keep styled subtitles' look"),
+            t("Anime .ass fonts, colours and signs"),
         ) {
             changed.native_ass = !style.native_ass;
         }
         if switch_row(
             ui,
             own,
-            "Only for this title",
+            t("Only for this title"),
             if own {
-                "Other titles keep the default look"
+                t("Other titles keep the default look")
             } else {
-                "Changes apply to every title"
+                t("Changes apply to every title")
             },
         ) {
             actions.push(PlayerAction::SetSubtitleStyle {
@@ -510,7 +511,7 @@ pub(in crate::ui) fn track_menu(
     menu_card(ui, |ui| {
         let list = tracks(state, kind, property);
         if kind == "sub"
-            && menu_row(ui, !list.iter().any(|t| t.selected), None, "Off", "").clicked()
+            && menu_row(ui, !list.iter().any(|t| t.selected), None, t("Off"), "").clicked()
         {
             mpv.set_property(property, "no");
         }
@@ -519,9 +520,9 @@ pub(in crate::ui) fn track_menu(
                 ui.add_space(40.0);
                 ui.label(
                     egui::RichText::new(if kind == "sub" {
-                        "None in this video yet"
+                        t("None in this video yet")
                     } else {
-                        "No audio tracks"
+                        t("No audio tracks")
                     })
                     .size(12.5)
                     .color(theme::muted()),
@@ -565,14 +566,14 @@ pub(super) fn track_text(track: &Track) -> (String, String) {
         (Some(language), _) => language.to_owned(),
         (None, Some(title)) => title.to_owned(),
         (None, None) if !track.lang.is_empty() => track.lang.clone(),
-        (None, None) if track.external => "Loaded subtitles".to_owned(),
+        (None, None) if track.external => t("Loaded subtitles").to_owned(),
         (None, None) => tf(format!("Track {}", track.id)),
     };
     if let Some(kind) = codec_name(&track.codec) {
         detail.push(kind);
     }
     if track.external {
-        detail.push("From file".to_owned());
+        detail.push(t("From file").to_owned());
     }
     (name, detail.join(" · "))
 }
@@ -581,10 +582,10 @@ pub(super) fn track_text(track: &Track) -> (String, String) {
 pub(super) fn codec_name(codec: &str) -> Option<String> {
     let name = match codec.to_ascii_lowercase().as_str() {
         "" => return None,
-        "subrip" | "srt" | "webvtt" | "mov_text" | "text" => "Text",
-        "ass" | "ssa" => "Styled text",
-        "dvd_subtitle" | "dvdsub" | "vobsub" => "Image · DVD",
-        "hdmv_pgs_subtitle" | "pgs" | "pgssub" => "Image · Blu-ray",
+        "subrip" | "srt" | "webvtt" | "mov_text" | "text" => t("Text"),
+        "ass" | "ssa" => t("Styled text"),
+        "dvd_subtitle" | "dvdsub" | "vobsub" => t("Image · DVD"),
+        "hdmv_pgs_subtitle" | "pgs" | "pgssub" => t("Image · Blu-ray"),
         "ac3" => "Dolby Digital",
         "eac3" => "Dolby Digital Plus",
         "truehd" => "Dolby TrueHD",
@@ -597,38 +598,38 @@ pub(super) fn codec_name(codec: &str) -> Option<String> {
 /// English names for common ISO 639 codes (two- or three-letter).
 pub(super) fn language_name(code: &str) -> Option<&'static str> {
     let name = match code.to_ascii_lowercase().as_str() {
-        "en" | "eng" => "English",
-        "es" | "spa" => "Spanish",
-        "fr" | "fre" | "fra" => "French",
-        "de" | "ger" | "deu" => "German",
-        "it" | "ita" => "Italian",
-        "pt" | "por" => "Portuguese",
-        "pb" => "Portuguese (Brazil)",
-        "ru" | "rus" => "Russian",
-        "ja" | "jpn" => "Japanese",
-        "ko" | "kor" => "Korean",
-        "zh" | "chi" | "zho" => "Chinese",
-        "ar" | "ara" => "Arabic",
-        "hi" | "hin" => "Hindi",
-        "ne" | "nep" => "Nepali",
-        "nl" | "dut" | "nld" => "Dutch",
-        "sv" | "swe" => "Swedish",
-        "no" | "nor" => "Norwegian",
-        "da" | "dan" => "Danish",
-        "fi" | "fin" => "Finnish",
-        "pl" | "pol" => "Polish",
-        "tr" | "tur" => "Turkish",
-        "el" | "gre" | "ell" => "Greek",
-        "he" | "heb" => "Hebrew",
-        "cs" | "cze" | "ces" => "Czech",
-        "hu" | "hun" => "Hungarian",
-        "ro" | "rum" | "ron" => "Romanian",
-        "uk" | "ukr" => "Ukrainian",
-        "id" | "ind" => "Indonesian",
-        "th" | "tha" => "Thai",
-        "vi" | "vie" => "Vietnamese",
-        "bn" | "ben" => "Bengali",
-        "ta" | "tam" => "Tamil",
+        "en" | "eng" => t("English"),
+        "es" | "spa" => t("Spanish"),
+        "fr" | "fre" | "fra" => t("French"),
+        "de" | "ger" | "deu" => t("German"),
+        "it" | "ita" => t("Italian"),
+        "pt" | "por" => t("Portuguese"),
+        "pb" => t("Portuguese (Brazil)"),
+        "ru" | "rus" => t("Russian"),
+        "ja" | "jpn" => t("Japanese"),
+        "ko" | "kor" => t("Korean"),
+        "zh" | "chi" | "zho" => t("Chinese"),
+        "ar" | "ara" => t("Arabic"),
+        "hi" | "hin" => t("Hindi"),
+        "ne" | "nep" => t("Nepali"),
+        "nl" | "dut" | "nld" => t("Dutch"),
+        "sv" | "swe" => t("Swedish"),
+        "no" | "nor" => t("Norwegian"),
+        "da" | "dan" => t("Danish"),
+        "fi" | "fin" => t("Finnish"),
+        "pl" | "pol" => t("Polish"),
+        "tr" | "tur" => t("Turkish"),
+        "el" | "gre" | "ell" => t("Greek"),
+        "he" | "heb" => t("Hebrew"),
+        "cs" | "cze" | "ces" => t("Czech"),
+        "hu" | "hun" => t("Hungarian"),
+        "ro" | "rum" | "ron" => t("Romanian"),
+        "uk" | "ukr" => t("Ukrainian"),
+        "id" | "ind" => t("Indonesian"),
+        "th" | "tha" => t("Thai"),
+        "vi" | "vie" => t("Vietnamese"),
+        "bn" | "ben" => t("Bengali"),
+        "ta" | "tam" => t("Tamil"),
         _ => return None,
     };
     Some(name)

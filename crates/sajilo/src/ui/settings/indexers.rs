@@ -334,15 +334,15 @@ pub(super) fn indexer_card(
     let state = test.lock().map(|s| s.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
         let (dot, tip) = match &state {
-            TestState::Untested => (theme::wash(50), "Not tested yet".to_owned()),
-            TestState::Testing => (theme::text(), "Testing…".to_owned()),
+            TestState::Untested => (theme::wash(50), t("Not tested yet").to_owned()),
+            TestState::Testing => (theme::text(), t("Testing…").to_owned()),
             TestState::Passed(what) => (theme::good(), what.clone()),
             TestState::Failed(why) => (theme::error(), why.clone()),
         };
         let (rect, response) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.5, dot);
         response.on_hover_text(tip);
-        sized_field(ui, &mut indexer.name, "Name", false, 190.0);
+        sized_field(ui, &mut indexer.name, t("Name"), false, 190.0);
         ui.add_space(4.0);
         for (kind, label) in [
             (Kind::Torznab, "Torznab"),
@@ -382,7 +382,7 @@ pub(super) fn indexer_card(
             ui.add_space(10.0);
             let testing = matches!(state, TestState::Testing);
             if theme::Btn::new(
-                &icons::with_label(Icon::PlugZap, "Test"),
+                &icons::with_label(Icon::PlugZap, t("Test")),
                 theme::Kind::Secondary,
             )
             .enabled(!testing)
@@ -522,7 +522,7 @@ pub(super) fn feed_category(ui: &mut Ui, id: egui::Id, categories: &mut Vec<u32>
     let label = CHOICES
         .iter()
         .find(|(c, _)| *c == current)
-        .map_or("Custom", |(_, l)| l);
+        .map_or_else(|| t("Custom"), |(_, l)| l);
     egui::ComboBox::from_id_salt(id.with("feed-category"))
         .selected_text(format!("Holds: {label}"))
         .width(180.0)
@@ -553,7 +553,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
     divider(ui);
     row(
         ui,
-        "Port",
+        t("Port"),
         "On 127.0.0.1, so only this computer can connect.",
         |ui| {
             let mut port = i64::from(settings.port);
@@ -588,7 +588,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
         "The other app sends this key. Make a new one to lock out apps that have the old one.",
         |ui| {
             if ui
-                .button(icons::with_label(Icon::RefreshCw, "New key"))
+                .button(icons::with_label(Icon::RefreshCw, t("New key")))
                 .clicked()
             {
                 settings.api_key = torrent::torznab_server::new_api_key();
@@ -633,7 +633,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
 /// A value with a Copy button; secrets are shown masked.
 pub(super) fn copy_value(ui: &mut Ui, value: &str, secret: bool) {
     if theme::Btn::new(
-        &icons::with_label(Icon::Copy, "Copy"),
+        &icons::with_label(Icon::Copy, t("Copy")),
         theme::Kind::Secondary,
     )
     .size(theme::Size::Small)
@@ -711,7 +711,7 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 sized_field(ui, &mut import.key, "Prowlarr API key", true, 200.0);
                 let working = matches!(state, ImportState::Working);
                 let ready = !working && !import.url.trim().is_empty() && !import.key.trim().is_empty();
-                if theme::Btn::new(&icons::with_label(Icon::Download, "Import"), theme::Kind::Secondary).enabled(ready).min_width(110.0).show(ui).clicked()
+                if theme::Btn::new(&icons::with_label(Icon::Download, t("Import")), theme::Kind::Secondary).enabled(ready).min_width(110.0).show(ui).clicked()
                 {
                     if let Ok(mut shared) = import.state.lock() {
                         *shared = ImportState::Working;

@@ -5,7 +5,7 @@ use super::{
     Align2, Color32, FontId, Icon, Rect, Remote, SKIP_SECS, Status, Ui, alpha, egui, format_speed,
     icons, pos2, theme, vec2,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use torrent::player::PlayerState;
 
 /// How long a note stays after the last key.
@@ -39,14 +39,14 @@ pub(super) fn tell(ctx: &egui::Context, note: Note) {
 /// The note's icon and words, or `None` when there is nothing to say.
 fn note_text(note: Note, state: &PlayerState, back: Option<f64>) -> Option<(Icon, String)> {
     Some(match note {
-        Note::Volume if state.muted || state.volume < 0.5 => (Icon::VolumeX, "Muted".to_owned()),
+        Note::Volume if state.muted || state.volume < 0.5 => (Icon::VolumeX, t("Muted").to_owned()),
         Note::Volume => (Icon::Volume2, format!("{:.0}%", state.volume)),
         Note::Speed => (Icon::Gauge, format_speed(state.speed)),
         Note::SubtitleDelay => (Icon::Captions, delay_text(state.sub_delay)),
         Note::Subtitles => (
             Icon::Captions,
             super::menus::showing_track(state, "sub", "sid").map_or_else(
-                || "Subtitles off".to_owned(),
+                || t("Subtitles off").to_owned(),
                 |name| tf(format!("Subtitles: {name}")),
             ),
         ),
@@ -60,7 +60,7 @@ fn note_text(note: Note, state: &PlayerState, back: Option<f64>) -> Option<(Icon
 /// "Subtitles 0.3 s later".
 fn delay_text(delay: f64) -> String {
     if delay.abs() < 0.05 {
-        "Subtitles on time".to_owned()
+        t("Subtitles on time").to_owned()
     } else {
         format!(
             "Subtitles {:.1} s {}",

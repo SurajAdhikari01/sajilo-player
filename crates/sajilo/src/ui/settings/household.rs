@@ -49,10 +49,10 @@ pub(super) fn household_profiles(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
         );
         ui.checkbox(
             &mut kids,
-            "Kids mode (only titles rated for children; no NSFW Live TV)",
+            t("Kids mode (only titles rated for children; no NSFW Live TV)"),
         );
         if theme::Btn::new(
-            &icons::with_label(Icon::Plus, "Add profile"),
+            &icons::with_label(Icon::Plus, t("Add profile")),
             theme::Kind::Secondary,
         )
         .enabled(!name.trim().is_empty())
@@ -100,8 +100,10 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     divider(ui);
     row(
         ui,
-        "Address",
-        "Open it in any browser on your Wi-Fi. Phones can also scan the code under the phone button at the bottom left.",
+        t("Address"),
+        t(
+            "Open it in any browser on your Wi-Fi. Phones can also scan the code under the phone button at the bottom left.",
+        ),
         |ui| {
             ui.vertical(|ui| {
                 if let Some(url) = home.ip_url.as_deref() {
@@ -125,9 +127,9 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     if home.ffmpeg_missing {
         ui.label(
             RichText::new(if cfg!(target_os = "macos") {
-                "Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg"
+                t("Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg")
             } else {
-                "Phones need ffmpeg to play most videos. Install it and restart Sajilo."
+                t("Phones need ffmpeg to play most videos. Install it and restart Sajilo.")
             })
             .size(12.5)
             .color(theme::warn()),
@@ -136,7 +138,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     divider(ui);
     row(
         ui,
-        "Name",
+        t("Name"),
         "What devices show, and the address: “Living room” becomes living-room.local.",
         |ui| {
             let id = ui.make_persistent_id("home-sharing-name");
@@ -158,8 +160,10 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     divider(ui);
     row(
         ui,
-        "Guests",
-        "Anyone on your Wi-Fi can watch without a profile. What they watch isn't saved to anyone's history.",
+        t("Guests"),
+        t(
+            "Anyone on your Wi-Fi can watch without a profile. What they watch isn't saved to anyone's history.",
+        ),
         |ui| {
             if home.guest
                 && let Some(access) = access_picker(
@@ -181,7 +185,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     let allowed = home.known_devices.iter().filter(|d| !d.blocked).count();
     row(
         ui,
-        "Ask before new devices join",
+        t("Ask before new devices join"),
         "On: a device this computer hasn't seen asks first, and you allow it from a popup. Devices allowed before, and phones that scan the code on this screen, come straight in. Off: anyone on your Wi-Fi may join. Blocked devices stay out either way.",
         |ui| {
             let mut asking = ask;
@@ -189,7 +193,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
                 send(actions, true, home.guest, home.name.clone(), asking);
             }
             if allowed > 0
-                && theme::secondary_button(ui, "Forget allowed")
+                && theme::secondary_button(ui, t("Forget allowed"))
                     .on_hover_text(t("Every allowed device must ask again"))
                     .clicked()
             {
@@ -208,13 +212,13 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
         });
     }
     for (blocked, title, empty) in [
-        (false, "Allowed devices", None),
+        (false, t("Allowed devices"), None),
         (
             true,
-            "Blocked devices",
-            Some(
+            t("Blocked devices"),
+            Some(t(
                 "None. A device you turn away lands here and never asks again until you unblock it.",
-            ),
+            )),
         ),
     ] {
         let devices: Vec<_> = home
@@ -249,9 +253,9 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     for profile in &snap.household_profiles {
         divider(ui);
         let pin = if profile.pin.is_some() {
-            "Asks for its PIN."
+            t("Asks for its PIN.")
         } else {
-            "No PIN, so anyone on your Wi-Fi can use it. Set one from the profile menu."
+            t("No PIN, so anyone on your Wi-Fi can use it. Set one from the profile menu.")
         };
         let finds = if profile.sharing.browse && profile.sharing.access.is_everything() {
             " Can find new movies and series, and this computer gets them."
@@ -259,7 +263,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
             " Watches only what's here."
         };
         let note = if profile.sharing.hidden {
-            "Only on this computer.".to_owned()
+            t("Only on this computer.").to_owned()
         } else {
             format!("Offered on other devices. {pin}{finds}")
         };
@@ -283,7 +287,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
             if !sharing.hidden && sharing.access.is_everything() {
                 let mut browse = sharing.browse;
                 if ui
-                    .checkbox(&mut browse, "Finds new")
+                    .checkbox(&mut browse, t("Finds new"))
                     .on_hover_text(t("Can search for movies and series on their device, and this computer gets them"))
                     .changed()
                 {
@@ -310,7 +314,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
     ui.add_space(10.0);
     ui.label(
         RichText::new(match home.devices.len() {
-            0 => "No devices signed in yet".to_owned(),
+            0 => t("No devices signed in yet").to_owned(),
             1 => "1 device signed in".to_owned(),
             n => tf(format!("{n} devices signed in")),
         })
@@ -322,7 +326,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
         ui.horizontal(|ui| {
             super::super::device_row(ui, device);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::secondary_button(ui, "Sign out").clicked() {
+                if theme::secondary_button(ui, t("Sign out")).clicked() {
                     actions.push(Action::Send(Command::SignOutDevice(device.id.clone())));
                 }
             });
@@ -341,8 +345,8 @@ pub(super) fn access_picker(
 ) -> Option<torrent::home::TitleAccess> {
     use torrent::home::TitleAccess;
     let label = match current {
-        TitleAccess::Everything => "Sees everything".to_owned(),
-        TitleAccess::Only(ids) if ids.len() == 1 => "Sees 1 title".to_owned(),
+        TitleAccess::Everything => t("Sees everything").to_owned(),
+        TitleAccess::Only(ids) if ids.len() == 1 => t("Sees 1 title").to_owned(),
         TitleAccess::Only(ids) => tf(format!("Sees {} titles", ids.len())),
     };
     let button = theme::secondary_button(ui, &label);
@@ -396,10 +400,10 @@ pub(super) fn blocklist(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>)
     ui.add_space(14.0);
     if snap.blocklist.is_empty() {
         ui.label(
-            RichText::new(
+            RichText::new(t(
                 "Nothing blocked. Streams that stall are blocked here so Auto-Play skips them; \
                  right-click a stream in the picker to block it yourself.",
-            )
+            ))
             .size(12.5)
             .color(theme::muted()),
         );
@@ -424,7 +428,7 @@ pub(super) fn blocklist(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>)
             &blocked.name,
             &format!("{title} · {scope} · {}", blocked.reason),
             |ui| {
-                if theme::secondary_button(ui, "Unblock").clicked() {
+                if theme::secondary_button(ui, t("Unblock")).clicked() {
                     actions.push(Action::Send(Command::Unblock {
                         title: blocked.title_id.clone(),
                         key: blocked.key.clone(),

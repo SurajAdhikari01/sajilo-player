@@ -4,7 +4,7 @@ use super::{
     ACCENT, Align2, Color32, DrawerEpisode, FontId, Icon, NOT_HELD, PlayerAction, Rect, Sense,
     Stroke, Ui, access, alpha, egui, format_minutes, icons, menu_heading, pos2, theme, vec2,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 
 /// The ring on the Episodes button: how much of the next episode is on disk, so
 /// it is clear at a glance whether it will start straight away. A small dot
@@ -66,7 +66,7 @@ pub(super) fn episode_heading(
     ui.painter().text(
         pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
-        "Episodes",
+        t("Episodes"),
         FontId::proportional(16.0),
         Color32::WHITE,
     );
@@ -80,13 +80,13 @@ pub(super) fn episode_heading(
             (
                 previous,
                 Icon::ChevronLeft,
-                "Previous season",
+                t("Previous season"),
                 at.checked_sub(1),
             ),
             (
                 next,
                 Icon::ChevronRight,
-                "Next season",
+                t("Next season"),
                 Some(at + 1).filter(|&i| i < seasons.len()),
             ),
         ] {
@@ -386,24 +386,24 @@ pub(super) fn episode_status(episode: &DrawerEpisode, is_next: bool) -> String {
             .map_or_else(|| text.to_owned(), |l| format!("{text}  ·  {l}"))
     };
     if episode.playing {
-        return "Now playing".to_owned();
+        return t("Now playing").to_owned();
     }
     if is_next {
         return match readiness(episode) {
-            Readiness::Ready => "Up next  ·  Downloaded, starts at once".to_owned(),
+            Readiness::Ready => t("Up next  ·  Downloaded, starts at once").to_owned(),
             Readiness::Downloading(done) => {
                 tf(format!("Up next  ·  {:.0}% downloaded", done * 100.0))
             }
-            Readiness::Streams => "Up next  ·  Streams when played".to_owned(),
+            Readiness::Streams => t("Up next  ·  Streams when played").to_owned(),
         };
     }
     if episode.watched {
-        with_length("Watched")
+        with_length(t("Watched"))
     } else {
         match readiness(episode) {
-            Readiness::Ready => "Downloaded".to_owned(),
+            Readiness::Ready => t("Downloaded").to_owned(),
             Readiness::Downloading(done) => tf(format!("Downloading  {:.0}%", done * 100.0)),
-            Readiness::Streams => "Streams when played".to_owned(),
+            Readiness::Streams => t("Streams when played").to_owned(),
         }
     }
 }

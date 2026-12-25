@@ -169,9 +169,9 @@ impl Picker {
     ) {
         self.mode = if manage { Mode::Manage } else { Mode::Pick };
         let heading = if manage {
-            "Manage profiles"
+            t("Manage profiles")
         } else {
-            "Who's watching?"
+            t("Who's watching?")
         };
         ui.label(
             RichText::new(heading)
@@ -218,7 +218,7 @@ impl Picker {
         );
         ui.add_space(48.0);
         if manage {
-            if theme::primary_button(ui, "Done").clicked() || escape {
+            if theme::primary_button(ui, t("Done")).clicked() || escape {
                 self.mode = Mode::Pick;
             }
         } else {
@@ -229,8 +229,11 @@ impl Picker {
             ui.horizontal(|ui| {
                 let buttons = if self.gate { 190.0 } else { 300.0 };
                 ui.add_space(((ui.available_width() - buttons) / 2.0).max(0.0));
-                if theme::secondary_button(ui, &icons::with_label(Icon::Pencil, "Manage profiles"))
-                    .clicked()
+                if theme::secondary_button(
+                    ui,
+                    &icons::with_label(Icon::Pencil, t("Manage profiles")),
+                )
+                .clicked()
                 {
                     self.mode = Mode::Manage;
                 }
@@ -246,9 +249,9 @@ impl Picker {
 
     fn edit(&mut self, ui: &mut Ui, mut draft: Draft, escape: bool, commands: &mut Vec<Command>) {
         let heading = if draft.id.is_some() {
-            "Edit profile"
+            t("Edit profile")
         } else {
-            "Add profile"
+            t("Add profile")
         };
         let mut back = escape;
         let card_w = 420.0;
@@ -371,8 +374,8 @@ impl Picker {
                         ui.set_width(inner_w - 28.0);
                         option_toggle_row(
                             ui,
-                            "Kids profile",
-                            "Hides adult Live TV channels",
+                            t("Kids profile"),
+                            t("Hides adult Live TV channels"),
                             &mut draft.kids,
                         );
                         ui.add_space(10.0);
@@ -385,16 +388,16 @@ impl Picker {
                         ui.add_space(10.0);
                         option_toggle_row(
                             ui,
-                            "Lock with a PIN",
-                            "Asked before opening this profile",
+                            t("Lock with a PIN"),
+                            t("Asked before opening this profile"),
                             &mut draft.lock,
                         );
                         if draft.lock {
                             ui.add_space(10.0);
                             let hint = if draft.had_pin {
-                                "New 4-digit PIN (empty keeps current)"
+                                t("New 4-digit PIN (empty keeps current)")
                             } else {
-                                "Enter 4-digit PIN"
+                                t("Enter 4-digit PIN")
                             };
                             egui::Frame::new()
                                 .fill(theme::bg())
@@ -427,9 +430,9 @@ impl Picker {
                 ui.horizontal(|ui| {
                     if deletable && let Some(id) = draft.id.clone() {
                         let text = if draft.confirm_delete {
-                            "Confirm delete?"
+                            t("Confirm delete?")
                         } else {
-                            "Delete"
+                            t("Delete")
                         };
                         let label = icons::with_label(Icon::Trash2, text);
                         if theme::Btn::new(&label, theme::Kind::Danger)
@@ -447,7 +450,7 @@ impl Picker {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if theme::Btn::new("Save", theme::Kind::Primary)
+                        if theme::Btn::new(t("Save"), theme::Kind::Primary)
                             .enabled(can_save)
                             .min_width(84.0)
                             .show(ui)
@@ -456,7 +459,7 @@ impl Picker {
                             save_clicked = true;
                         }
 
-                        if theme::Btn::new("Cancel", theme::Kind::Secondary)
+                        if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
                             .min_width(80.0)
                             .show(ui)
                             .clicked()
@@ -550,12 +553,16 @@ impl Picker {
                         });
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new(if wrong { "Wrong PIN. Try again." } else { " " })
-                            .size(12.5)
-                            .color(theme::error()),
+                        RichText::new(if wrong {
+                            t("Wrong PIN. Try again.")
+                        } else {
+                            " "
+                        })
+                        .size(12.5)
+                        .color(theme::error()),
                     );
                     ui.add_space(14.0);
-                    if theme::Btn::new("Cancel", theme::Kind::Secondary)
+                    if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
                         .min_width(100.0)
                         .show(ui)
                         .clicked()
@@ -709,7 +716,7 @@ fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui:
 /// The plus tile that adds a profile.
 fn add_tile(ui: &mut Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(TILE, TILE + 56.0), Sense::click());
-    let response = super::access::button(response, "Add a profile")
+    let response = super::access::button(response, t("Add a profile"))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let picture = Rect::from_min_size(rect.min, vec2(TILE, TILE));
     let hovered = response.hovered();
@@ -745,7 +752,7 @@ fn add_tile(ui: &mut Ui) -> egui::Response {
     ui.painter().text(
         pos2(rect.center().x, rect.top() + TILE + 16.0),
         Align2::CENTER_TOP,
-        "Add profile",
+        t("Add profile"),
         FontId::proportional(16.0),
         if hovered {
             theme::text()
@@ -859,9 +866,9 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if private {
-            "Private session: nothing you watch is remembered"
+            t("Private session: nothing you watch is remembered")
         } else {
-            "Switch or manage profiles"
+            t("Switch or manage profiles")
         });
     if response.hovered() {
         ui.painter().rect_filled(rect, 8, theme::surface_hover());

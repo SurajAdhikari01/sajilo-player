@@ -5,6 +5,7 @@ use super::{
     egui, icon_button, note_skip, player_menu, pos2, seek_relative, tell, theme, toggle_pause,
     toggle_shortcuts, undo_jump, vec2,
 };
+use crate::ui::i18n::t;
 
 /// Keyboard shortcuts while a video is playing. Returns true when F was pressed.
 /// Result of handling player keyboard shortcuts for one frame.
@@ -416,7 +417,7 @@ pub(super) fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     painter.text(
         pos2(inner.left(), inner.top() + 14.0),
         Align2::LEFT_CENTER,
-        "Keyboard shortcuts",
+        t("Keyboard shortcuts"),
         FontId::proportional(18.0),
         Color32::WHITE,
     );
@@ -424,7 +425,7 @@ pub(super) fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
         pos2(inner.right() - 12.0, inner.top() + 14.0),
         vec2(28.0, 28.0),
     );
-    if icon_button(ui, close, Icon::X, "Close").clicked() {
+    if icon_button(ui, close, Icon::X, t("Close")).clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(help_id, false));
     }
     let column_width = if two {

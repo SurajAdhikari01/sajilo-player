@@ -4,7 +4,7 @@
 //! affects downloading goes through the controller.
 
 use crate::remote::Remote;
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use super::access;
@@ -37,6 +37,7 @@ mod learn;
 pub use keys::*;
 pub(super) use learn::menu as learn_menu;
 mod feel;
+mod glide;
 use feel::{Note, arrow_skip, hold_for_speed, show_note, tell, undo_jump, watch_jumps};
 
 /// What the viewer asked the player to do that the app must handle.
@@ -140,7 +141,11 @@ pub struct VideoFrame<'a> {
     pub texture: Option<egui::TextureId>,
     /// The picture's colours, for the black bars around it.
     pub ambient: Option<crate::video::Ambient>,
+    /// The size mpv draws at; the texture is this big until it is changed.
     pub render_px: &'a mut [i32; 2],
+    /// How black the box behind the picture is, 0 to 1. Less on the way into and
+    /// out of full screen, where the whole page darkens instead.
+    pub box_shade: f32,
     /// Seek-bar preview frames.
     pub thumbnails: &'a crate::thumbnails::Thumbnailer,
     /// Piece map of the playing file (0–255 per cell), to know what is downloaded.
@@ -360,7 +365,7 @@ fn loading_pill(ui: &mut Ui, rect: Rect, compact: bool) {
     ui.painter().text(
         pos2(pill.left() + 42.0, pill.center().y),
         Align2::LEFT_CENTER,
-        "Loading…",
+        t("Loading…"),
         FontId::proportional(13.0),
         Color32::WHITE,
     );
@@ -412,6 +417,8 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
     // Keep mpv's render size while the video glides between places: resizing its
     // framebuffer every frame of the move made the animation stutter. The frame is
     // scaled meanwhile and re-rendered sharp once it lands.
+    #[expect(clippy::cast_precision_loss, reason = "a screen's pixels")]
+    let made = vec2(video.render_px[0] as f32, video.render_px[1] as f32);
     if !video.moving {
         let ppp = ui.ctx().pixels_per_point();
         *video.render_px = [px(rect.width() * ppp), px(rect.height() * ppp)];
@@ -435,11 +442,14 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
     }
 
     let radius = if compact { 12 } else { 0 };
-    ui.painter().rect_filled(rect, radius, Color32::BLACK);
+    let shade = Color32::BLACK.gamma_multiply(video.box_shade);
+    ui.painter().rect_filled(rect, radius, shade);
     if let Some(texture) = video.texture {
-        egui::Image::new((texture, rect.size()))
+        let (place, part) = glide::placed(rect, made, video.state.aspect, video.picture.0.fit);
+        egui::Image::new((texture, place.size()))
+            .uv(part)
             .corner_radius(radius)
-            .paint_at(ui, rect);
+            .paint_at(ui, place);
     }
     if let Some(ambient) = &video.ambient
         && video.picture.0.fit == torrent::library::VideoFit::Fit
@@ -513,12 +523,12 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
             let label = if status.buffering_pct > 0 {
                 tf(format!("Buffering {}%", status.buffering_pct.clamp(0, 100)))
             } else {
-                "Buffering…".to_owned()
+                t("Buffering…").to_owned()
             };
             pill_ui.label(egui::RichText::new(label).size(13.0).color(Color32::WHITE));
             if rebuffer_count >= 2 {
                 pill_ui.add_space(10.0);
-                if theme::pill(&mut pill_ui, "Switch Source", false).clicked() {
+                if theme::pill(&mut pill_ui, t("Switch Source"), false).clicked() {
                     actions.push(PlayerAction::SwitchSource);
                 }
             }
@@ -607,8 +617,8 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
             rect,
             mpv,
             video.marks.recap,
-            "Skip recap",
-            "Jump past the recap",
+            t("Skip recap"),
+            t("Jump past the recap"),
             &status,
             opacity,
         );
@@ -617,8 +627,8 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
             rect,
             mpv,
             video.marks.intro,
-            "Skip intro",
-            "Jump past the opening",
+            t("Skip intro"),
+            t("Jump past the opening"),
             &status,
             opacity,
         );
@@ -743,14 +753,14 @@ pub(super) fn intro_marker_rows(
         match start {
             Some(start) if position > start + 1.0 => {
                 let detail = format!("{} – {now}", theme::format_time(start));
-                if menu_row(ui, false, Some(Icon::Flag), "Intro ends here", &detail).clicked() {
+                if menu_row(ui, false, Some(Icon::Flag), t("Intro ends here"), &detail).clicked() {
                     actions.push(PlayerAction::SetIntroMarker(Some((start, position))));
                     ui.ctx().data_mut(|d| d.remove::<f64>(start_id));
                     ui.close();
                 }
             }
             _ => {
-                if menu_row(ui, false, Some(Icon::Flag), "Intro starts here", &now).clicked() {
+                if menu_row(ui, false, Some(Icon::Flag), t("Intro starts here"), &now).clicked() {
                     ui.ctx().data_mut(|d| d.insert_temp(start_id, position));
                 }
             }
@@ -760,7 +770,7 @@ pub(super) fn intro_marker_rows(
                 ui,
                 false,
                 Some(Icon::X),
-                "Forget marked intro",
+                t("Forget marked intro"),
                 &format!("{} – {}", theme::format_time(from), theme::format_time(to)),
             )
             .clicked()
@@ -888,7 +898,7 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Remote, status: &Status) {
     let response = ui
         .interact(rect, ui.scope_id().with("volume"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = crate::ui::access::slider(response, "Volume");
+    let response = crate::ui::access::slider(response, t("Volume"));
     let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 12.0, 4.0));
     let mut volume = status.volume.clamp(0.0, 100.0);
     if let Some(pointer) = response
@@ -1088,9 +1098,9 @@ fn play_triangle(painter: &egui::Painter, center: egui::Pos2, height: f32, color
 /// It matches the close button in the other corner.
 fn back_button(ui: &Ui, min: egui::Pos2, fullscreen: bool) -> egui::Response {
     let (icon, label) = if fullscreen {
-        (Icon::Minimize2, "Exit full screen")
+        (Icon::Minimize2, t("Exit full screen"))
     } else {
-        (Icon::ArrowLeft, "Back")
+        (Icon::ArrowLeft, t("Back"))
     };
     round_button(
         ui,

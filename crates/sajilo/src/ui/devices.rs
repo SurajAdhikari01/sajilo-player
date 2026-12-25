@@ -87,9 +87,9 @@ pub(super) fn home_sharing_card(
                     .request_repaint_after(std::time::Duration::from_millis(500));
             } else {
                 // Never spin for ever: say what went wrong and offer another go.
-                let why = snap.cast.error.as_deref().unwrap_or(
-                    "Another app may be using the network port, or the firewall blocked it.",
-                );
+                let why = snap.cast.error.as_deref().unwrap_or_else(|| {
+                    t("Another app may be using the network port, or the firewall blocked it.")
+                });
                 ui.label(
                     RichText::new(t("Couldn't start sharing"))
                         .size(13.5)
@@ -98,7 +98,7 @@ pub(super) fn home_sharing_card(
                 );
                 ui.label(RichText::new(why).size(12.0).color(theme::muted()));
                 ui.add_space(6.0);
-                if theme::primary_button(ui, "Try again").clicked() {
+                if theme::primary_button(ui, t("Try again")).clicked() {
                     ui.data_mut(|d| d.insert_temp(waiting_id, now));
                     sends.push(Command::OpenPhoneLibrary);
                 }
@@ -150,9 +150,9 @@ pub(super) fn home_sharing_card(
         ui.add_space(8.0);
         ui.label(
             RichText::new(if cfg!(target_os = "macos") {
-                "Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg"
+                t("Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg")
             } else {
-                "Phones need ffmpeg to play most videos. Install it and restart Sajilo."
+                t("Phones need ffmpeg to play most videos. Install it and restart Sajilo.")
             })
             .size(12.0)
             .color(theme::warn()),
@@ -162,7 +162,7 @@ pub(super) fn home_sharing_card(
     let on_now: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
     ui.label(
         RichText::new(if on_now.is_empty() {
-            "No devices on now".to_owned()
+            t("No devices on now").to_owned()
         } else {
             tf(format!("On now · {}", on_now.len()))
         })
@@ -213,7 +213,7 @@ pub(super) fn home_sharing_card(
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::secondary_button(ui, "Manage").clicked() {
+            if theme::secondary_button(ui, t("Manage")).clicked() {
                 manage = true;
             }
         });
@@ -249,10 +249,10 @@ pub fn knock_row(ui: &mut egui::Ui, knock: &torrent::controller::KnockView) -> O
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::primary_button(ui, "Allow").clicked() {
+                    if theme::primary_button(ui, t("Allow")).clicked() {
                         answer = Some(true);
                     }
-                    if theme::secondary_button(ui, "Block").clicked() {
+                    if theme::secondary_button(ui, t("Block")).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -335,14 +335,14 @@ pub(super) fn knock_card(
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if theme::primary_button(ui, "Allow").clicked() {
+                        if theme::primary_button(ui, t("Allow")).clicked() {
                             answer = Some(KnockAnswer::Allow);
                         }
-                        if theme::secondary_button(ui, "Block").clicked() {
+                        if theme::secondary_button(ui, t("Block")).clicked() {
                             answer = Some(KnockAnswer::Block);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, "Later")
+                            if theme::secondary_button(ui, t("Later"))
                                 .on_hover_text(t("It waits in Settings, Home sharing"))
                                 .clicked()
                             {
@@ -386,7 +386,11 @@ pub fn known_device_row(
                     .size(13.0)
                     .color(theme::text()),
             );
-            let what = if device.blocked { "Blocked" } else { "Allowed" };
+            let what = if device.blocked {
+                t("Blocked")
+            } else {
+                t("Allowed")
+            };
             ui.label(
                 RichText::new(format!("{} · {what} {}", device.address, ago(device.at)))
                     .size(11.5)
@@ -394,16 +398,16 @@ pub fn known_device_row(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::secondary_button(ui, "Forget")
+            if theme::secondary_button(ui, t("Forget"))
                 .on_hover_text(t("It must ask again next time"))
                 .clicked()
             {
                 verdict = Some(Verdict::Forget);
             }
             let (text, then) = if device.blocked {
-                ("Unblock", Verdict::Allow)
+                (t("Unblock"), Verdict::Allow)
             } else {
-                ("Block", Verdict::Block)
+                (t("Block"), Verdict::Block)
             };
             if theme::secondary_button(ui, text).clicked() {
                 verdict = Some(then);
@@ -447,12 +451,16 @@ pub fn device_row(ui: &mut egui::Ui, device: &torrent::controller::DeviceView) {
             let doing = match &device.watching {
                 Some(what) if device.duration_secs > 0.0 => format!(
                     "{} {what} · {} of {}",
-                    if device.paused { "Paused" } else { "Watching" },
+                    if device.paused {
+                        t("Paused")
+                    } else {
+                        t("Watching")
+                    },
                     theme::format_time(device.position_secs),
                     theme::format_time(device.duration_secs),
                 ),
                 Some(what) => tf(format!("Watching {what}")),
-                None if device.connected => "Looking through the library".to_owned(),
+                None if device.connected => t("Looking through the library").to_owned(),
                 None => tf(format!("Last seen {}", ago(device.last_seen))),
             };
             ui.label(RichText::new(doing).size(11.5).color(theme::muted()));

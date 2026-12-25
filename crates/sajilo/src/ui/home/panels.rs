@@ -84,7 +84,7 @@ pub(super) fn paired(
     let head = paint_two_tone(
         ui,
         inner.min,
-        ("Coming up", "on your shows"),
+        (t("Coming up"), "on your shows"),
         22.0,
         ink,
         inner.width() - 150.0,
@@ -125,7 +125,7 @@ pub(super) fn show_progress(titles: &[TitleView], episode: &UpcomingView) -> f32
 pub(super) fn calendar_link(ui: &Ui, anchor: egui::Pos2, actions: &mut Vec<Action>) {
     let Some(link) = fit(
         ui,
-        "Full calendar →",
+        t("Full calendar →"),
         FontId::new(14.0, theme::semibold()),
         theme::text(),
         200.0,
@@ -437,7 +437,7 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
         if ui
             .button(icons::with_label(
                 Icon::EyeOff,
-                "Remove from Continue watching",
+                t("Remove from Continue watching"),
             ))
             .clicked()
         {
@@ -445,7 +445,7 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
             ui.close();
         }
         if ui
-            .button(icons::with_label(Icon::Info, "Go to show"))
+            .button(icons::with_label(Icon::Info, t("Go to show")))
             .clicked()
         {
             actions.push(Action::OpenLibraryTitle(title.id.clone()));
@@ -472,7 +472,7 @@ pub(super) fn coming_up_body(
         paint_two_tone(
             ui,
             head.min,
-            ("Coming up", "on your shows"),
+            (t("Coming up"), "on your shows"),
             22.0,
             (theme::text(), theme::muted()),
             width - 160.0,
@@ -613,13 +613,13 @@ pub(super) fn show_card(
 /// The badge on a show's card, and whether it's the red kind.
 pub(super) fn badge_for(episode: &UpcomingView) -> (String, bool) {
     if episode.aired && !episode.have {
-        ("Out now".to_owned(), true)
+        (t("Out now").to_owned(), true)
     } else if episode.aired {
-        ("Ready".to_owned(), false)
+        (t("Ready").to_owned(), false)
     } else if episode.label.ends_with("E01") && !episode.label.starts_with("S01") {
-        ("New season".to_owned(), true)
+        (t("New season").to_owned(), true)
     } else if episode.when == "Today" {
-        ("Today".to_owned(), true)
+        (t("Today").to_owned(), true)
     } else {
         (episode.when.clone(), false)
     }

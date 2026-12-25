@@ -67,7 +67,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                 .size(12.5)
                 .color(theme::muted()),
             );
-            if theme::pill(ui, "Let me choose", false)
+            if theme::pill(ui, t("Let me choose"), false)
                 .on_hover_text(t("Keep this list open instead of playing the best stream."))
                 .clicked()
             {
@@ -160,7 +160,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         }
         if theme::pill(
             ui,
-            &icons::with_label(Icon::FileText, "File names"),
+            &icons::with_label(Icon::FileText, t("File names")),
             show_raw,
         )
         .on_hover_text(t("Show each release's full file name"))
@@ -194,13 +194,13 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
                 .iter()
                 .any(torrent::indexer::Indexer::usable)
         {
-            "Nothing here. Try another filter, or check your add-ons and indexers in Settings."
+            t("Nothing here. Try another filter, or check your add-ons and indexers in Settings.")
         } else {
-            "Install a stream add-on or add an indexer in Settings to find streams."
+            t("Install a stream add-on or add an indexer in Settings to find streams.")
         };
         ui.label(RichText::new(hint).color(theme::muted()));
         ui.add_space(8.0);
-        if theme::secondary_button(ui, "Open sources").clicked() {
+        if theme::secondary_button(ui, t("Open sources")).clicked() {
             actions.push(Action::OpenSettings("add-ons".to_owned()));
         }
     }
@@ -211,7 +211,7 @@ fn clean_summary(summary: &str, quality: &str) -> String {
     for raw in summary.split(" · ") {
         let part = raw.trim();
         if part.is_empty()
-            || part.eq_ignore_ascii_case("Ready offline")
+            || part.eq_ignore_ascii_case(t("Ready offline"))
             || part.eq_ignore_ascii_case(quality)
             || matches!(part, "4K" | "1080p" | "720p" | "480p" | "SD")
         {
@@ -257,7 +257,7 @@ fn row(
     response.context_menu(|ui| {
         let (label, command) = if candidate.blocked.is_some() {
             (
-                icons::with_label(Icon::Undo2, "Unblock this release"),
+                icons::with_label(Icon::Undo2, t("Unblock this release")),
                 torrent::controller::Command::Unblock {
                     title: request.title.id.clone(),
                     key: candidate.key(),
@@ -268,9 +268,9 @@ fn row(
                 icons::with_label(
                     Icon::Ban,
                     if candidate.is_pack() {
-                        "Block this release for every episode"
+                        t("Block this release for every episode")
                     } else {
-                        "Block this release"
+                        t("Block this release")
                     },
                 ),
                 torrent::controller::Command::BlockStream {
@@ -313,7 +313,7 @@ fn row(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(t("Play this one"));
-    let button = crate::ui::access::button(button, "Play this one");
+    let button = crate::ui::access::button(button, t("Play this one"));
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with(("stream", index)),
         response.hovered() || button.hovered(),
@@ -377,13 +377,13 @@ fn row(
     }
     let mut chips: Vec<(&str, Color32)> = Vec::new();
     if top_pick {
-        chips.push(("Top pick", ACCENT));
+        chips.push((t("Top pick"), ACCENT));
     }
     if candidate.local {
-        chips.push(("On this computer", theme::good()));
+        chips.push((t("On this computer"), theme::good()));
     }
     if candidate.is_pack() {
-        chips.push(("Season pack", theme::text_soft()));
+        chips.push((t("Season pack"), theme::text_soft()));
     }
     let chip_font = FontId::new(11.0, theme::semibold());
     let chip_galleys: Vec<_> = chips
@@ -442,7 +442,7 @@ fn row(
     }
     match (&candidate.source, candidate.seeders) {
         (Source::Http { .. }, _) => {
-            meta.push((icons::with_label(Icon::Zap, "Direct"), theme::good()));
+            meta.push((icons::with_label(Icon::Zap, t("Direct")), theme::good()));
         }
         (Source::Usenet { .. }, _) => {
             meta.push((icons::with_label(Icon::Zap, "Usenet"), theme::text_soft()));
@@ -516,7 +516,7 @@ fn row(
         if compact {
             icons::icon(Icon::Play)
         } else {
-            icons::with_label(Icon::Play, "Play")
+            icons::with_label(Icon::Play, t("Play"))
         },
         FontId::new(13.5, theme::semibold()),
         ink,
@@ -532,7 +532,7 @@ fn row(
 /// `4:2` → `S04E02`; a film has no episode, so its heading reads "Streams".
 pub fn episode_label(video_key: &str) -> String {
     torrent::library::parse_episode_key(video_key).map_or_else(
-        || "Streams".to_owned(),
+        || t("Streams").to_owned(),
         |(season, episode)| format!("S{season:02}E{episode:02}"),
     )
 }

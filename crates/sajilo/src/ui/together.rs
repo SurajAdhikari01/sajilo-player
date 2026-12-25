@@ -95,7 +95,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
     let hosted = home.parties.iter().find(|p| p.hosted_here);
     let detail = if !home.enabled {
-        "Off on this computer".to_owned()
+        t("Off on this computer").to_owned()
     } else if let Some(party) = hosted {
         let n = party.members.len();
         format!(
@@ -109,12 +109,12 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         )
     } else {
         match home.connected() {
-            0 => "On your Wi-Fi".to_owned(),
+            0 => t("On your Wi-Fi").to_owned(),
             1 => "1 phone connected".to_owned(),
             n => tf(format!("{n} phones connected")),
         }
     };
-    let heading = |ui: &mut Ui| theme::two_tone(ui, "Watch together", &detail, 40.0);
+    let heading = |ui: &mut Ui| theme::two_tone(ui, t("Watch together"), &detail, 40.0);
     let controls = |ui: &mut Ui| {
         if !home.enabled {
             return;
@@ -124,7 +124,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
             let just_copied = copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5);
             let label = if just_copied {
-                icons::with_label(Icon::Check, "Copied")
+                icons::with_label(Icon::Check, t("Copied"))
             } else {
                 icons::with_label(Icon::Copy, url.trim_start_matches("http://"))
             };
@@ -145,7 +145,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             }
         }
         if theme::Btn::new(
-            &icons::with_label(Icon::Settings, "Sharing settings"),
+            &icons::with_label(Icon::Settings, t("Sharing settings")),
             theme::Kind::Secondary,
         )
         .show(ui)
@@ -695,7 +695,7 @@ fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
                             egui::Button::new(icons::sized(Icon::X, 14.0).color(theme::muted()))
                                 .frame(false),
                         )
-                        .on_hover_text("Clear")
+                        .on_hover_text(t("Clear"))
                         .clicked()
                 {
                     query.clear();
@@ -760,7 +760,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
     let sub = if pick.playing {
         "Starts from where it is here".to_owned()
     } else if pick.episode.is_empty() {
-        "Movie".to_owned()
+        t("Movie").to_owned()
     } else {
         pick.episode.clone()
     };
@@ -785,7 +785,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
 fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
     let connected: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
-    section(ui, "Connected", &tf(format!("{} now", connected.len())));
+    section(ui, t("Connected"), &tf(format!("{} now", connected.len())));
     Frame::new()
         .fill(theme::surface())
         .corner_radius(CARD_RADIUS)

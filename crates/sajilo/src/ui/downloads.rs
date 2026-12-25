@@ -88,10 +88,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 let row = 2.0f32.mul_add(140.0, 12.0);
                 ui.add_space(((ui.available_width() - row) / 2.0).max(0.0));
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if theme::primary_button(ui, "Browse movies").clicked() {
+                if theme::primary_button(ui, t("Browse movies")).clicked() {
                     actions.push(Action::Go(super::Screen::Movies));
                 }
-                if theme::secondary_button(ui, "Browse series").clicked() {
+                if theme::secondary_button(ui, t("Browse series")).clicked() {
                     actions.push(Action::Go(super::Screen::Series));
                 }
             });
@@ -100,7 +100,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     }
     if !active.is_empty() {
         let word = if active.len() == 1 { "title" } else { "titles" };
-        section(ui, "Downloading", &format!("{} {word}", active.len()));
+        section(ui, t("Downloading"), &format!("{} {word}", active.len()));
         for (n, (_, show)) in active.iter().enumerate() {
             // Places in the whole queue, finished downloads included.
             let neighbours = (
@@ -117,7 +117,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         let word = if stored.len() == 1 { "title" } else { "titles" };
         section(
             ui,
-            "On this device",
+            t("On this device"),
             &format!(
                 "{} {word} · {}",
                 stored.len(),
@@ -149,9 +149,9 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             super::settings::stepper(ui, &mut at_once, 0, 10);
             ui.label(
                 RichText::new(if at_once == 0 {
-                    "Download all at once".to_owned()
+                    t("Download all at once").to_owned()
                 } else {
-                    "Download at once".to_owned()
+                    t("Download at once").to_owned()
                 })
                 .size(13.0)
                 .color(theme::muted()),
@@ -322,7 +322,7 @@ fn download_row(
     ));
     let status = match state {
         State::Checking => RichText::new(show.check_progress.map_or_else(
-            || "Loading…".to_owned(),
+            || t("Loading…").to_owned(),
             |p| tf(format!("Checking files · {:.0}%", p * 100.0)),
         ))
         .color(theme::muted()),
@@ -355,14 +355,14 @@ fn download_row(
         (&episodes_line(show, false), status),
         Some((fraction, color)),
         |ui| {
-            if icon_button(ui, Icon::X, "Cancel and delete what it downloaded", true) {
+            if icon_button(ui, Icon::X, t("Cancel and delete what it downloaded"), true) {
                 ui.data_mut(|d| d.insert_temp(confirm_id(&show.id), true));
             }
             let paused = show.paused;
             let (icon, tip) = if paused {
-                (Icon::Play, "Resume")
+                (Icon::Play, t("Resume"))
             } else {
-                (Icon::Pause, "Pause")
+                (Icon::Pause, t("Pause"))
             };
             if icon_button(ui, icon, tip, state != State::Checking) {
                 actions.push(Action::Send(Command::PauseDownload {
@@ -370,7 +370,7 @@ fn download_row(
                     paused: !paused,
                 }));
             }
-            if icon_button(ui, Icon::ArrowDown, "Move down", after.is_some())
+            if icon_button(ui, Icon::ArrowDown, t("Move down"), after.is_some())
                 && let Some(to) = after
             {
                 actions.push(Action::Send(Command::MoveDownload {
@@ -378,7 +378,7 @@ fn download_row(
                     to,
                 }));
             }
-            if icon_button(ui, Icon::ArrowUp, "Move up", before.is_some())
+            if icon_button(ui, Icon::ArrowUp, t("Move up"), before.is_some())
                 && let Some(to) = before
             {
                 actions.push(Action::Send(Command::MoveDownload {
@@ -391,7 +391,7 @@ fn download_row(
     if response.clicked() {
         open_title(snap, show, actions);
     }
-    confirm_delete(ui, show, "Cancel this download?", actions);
+    confirm_delete(ui, show, t("Cancel this download?"), actions);
 }
 
 /// How long a title stays offline, and whether that's running out.
@@ -399,7 +399,7 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
     let t = title.filter(|t| t.keep_downloaded)?;
     let now = torrent::library::now_secs();
     Some(t.offline_until.map_or_else(
-        || ("Kept offline".to_owned(), false),
+        || (crate::ui::i18n::t("Kept offline").to_owned(), false),
         |until| {
             let soon = matches!(
                 torrent::planner::offline_state(Some(until), now),
@@ -442,7 +442,7 @@ fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut
                 } else if response.clicked() {
                     open_title(snap, show, actions);
                 }
-                confirm_delete(ui, show, "Delete these files?", actions);
+                confirm_delete(ui, show, t("Delete these files?"), actions);
             }
         });
         ui.add_space(gap);
@@ -489,7 +489,7 @@ fn stored_card(
         .interact(bin, response.id.with("delete"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(t("Delete from this device"));
-    let bin_response = super::access::button(bin_response, "Delete from this device");
+    let bin_response = super::access::button(bin_response, t("Delete from this device"));
     if bin_response.hovered() {
         painter.rect_filled(bin, 8, theme::error().gamma_multiply(0.15));
     }
@@ -519,7 +519,7 @@ fn stored_card(
     let episodes = if show.is_series {
         episodes
     } else if episodes.is_empty() {
-        "Movie".to_owned()
+        t("Movie").to_owned()
     } else {
         tf(format!("Movie · {episodes}"))
     };
@@ -586,13 +586,13 @@ fn confirm_delete(ui: &Ui, show: &ShowView, question: &str, actions: &mut Vec<Ac
         );
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if theme::Btn::new("Delete", theme::Kind::Danger)
+            if theme::Btn::new(t("Delete"), theme::Kind::Danger)
                 .show(ui)
                 .clicked()
             {
                 answer = Some(true);
             }
-            if theme::Btn::new("Keep", theme::Kind::Secondary)
+            if theme::Btn::new(t("Keep"), theme::Kind::Secondary)
                 .show(ui)
                 .clicked()
             {

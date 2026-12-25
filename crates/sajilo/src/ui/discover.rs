@@ -108,7 +108,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 .color(theme::muted()),
             );
             if ui
-                .button(icons::with_label(Icon::Eye, "Show them"))
+                .button(icons::with_label(Icon::Eye, t("Show them")))
                 .clicked()
             {
                 let mut settings = (*snap.settings).clone();
@@ -136,7 +136,9 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     if no_tmdb && snap.addon_shelves.is_empty() {
         note(
             ui,
-            "Nothing to browse yet. Add a TMDB key or a Stremio add-on with a catalog in Settings.",
+            t(
+                "Nothing to browse yet. Add a TMDB key or a Stremio add-on with a catalog in Settings.",
+            ),
         );
     }
 }
@@ -162,14 +164,14 @@ fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowCh
         ui.add_space(8.0);
         let (up, down) = place;
         for (icon, enabled, tip, what) in [
-            (Icon::ChevronUp, up, "Move this row up", RowChange::Up),
+            (Icon::ChevronUp, up, t("Move this row up"), RowChange::Up),
             (
                 Icon::ChevronDown,
                 down,
-                "Move this row down",
+                t("Move this row down"),
                 RowChange::Down,
             ),
-            (Icon::EyeOff, true, "Hide this row", RowChange::Hide),
+            (Icon::EyeOff, true, t("Hide this row"), RowChange::Hide),
         ] {
             let color = theme::muted().gamma_multiply(shown);
             let button =

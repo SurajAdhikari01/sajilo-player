@@ -77,21 +77,21 @@ impl SajiloApp {
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
                                         if release.manual.is_some() {
-                                            if theme::Btn::new("Open release page", theme::Kind::Primary)
+                                            if theme::Btn::new(t("Open release page"), theme::Kind::Primary)
                                                 .size(theme::Size::Small)
                                                 .show(ui)
                                                 .clicked()
                                             {
                                                 ui.ctx().open_url(egui::OpenUrl::new_tab(&release.page_url));
                                             }
-                                        } else if theme::Btn::new("Update & restart", theme::Kind::Primary)
+                                        } else if theme::Btn::new(t("Update & restart"), theme::Kind::Primary)
                                             .size(theme::Size::Small)
                                             .show(ui)
                                             .clicked()
                                         {
                                             install = Some(release.clone());
                                         }
-                                        let later = theme::Btn::new("Later", theme::Kind::Quiet)
+                                        let later = theme::Btn::new(t("Later"), theme::Kind::Quiet)
                                             .size(theme::Size::Small)
                                             .show(ui);
                                         if later.clicked() {
@@ -124,9 +124,9 @@ impl SajiloApp {
                                     ui.add_space(8.0);
                                     ui.horizontal(|ui| {
                                         if let Some(url) = page_url {
-                                            ui.hyperlink_to("Download it yourself", url);
+                                            ui.hyperlink_to(t("Download it yourself"), url);
                                         }
-                                        if theme::Btn::new("Close", theme::Kind::Quiet).size(theme::Size::Small).show(ui).clicked() {
+                                        if theme::Btn::new(t("Close"), theme::Kind::Quiet).size(theme::Size::Small).show(ui).clicked() {
                                             self.updater.dismissed = true;
                                         }
                                     });
@@ -233,9 +233,13 @@ impl SajiloApp {
                                 .wrap(),
                             );
                             if let Some((title, key)) = &notice.undo_block
-                                && theme::pill(ui, &icons::with_label(Icon::Undo2, "Undo"), false)
-                                    .on_hover_text(t("Unblock the stalled release."))
-                                    .clicked()
+                                && theme::pill(
+                                    ui,
+                                    &icons::with_label(Icon::Undo2, t("Undo")),
+                                    false,
+                                )
+                                .on_hover_text(t("Unblock the stalled release."))
+                                .clicked()
                             {
                                 command = Some(Command::Unblock {
                                     title: title.clone(),
@@ -289,9 +293,9 @@ impl SajiloApp {
             && !snap.player_ready
             && snap.last_error.is_none()
             && !self.mpv_warning_dismissed)
-            .then_some(
+            .then_some(t(
                 "The video player didn't start: run `brew install mpv`, then restart Sajilo.",
-            );
+            ));
         let toast = self
             .toast
             .as_ref()

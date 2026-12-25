@@ -2,6 +2,7 @@
 //! that tab's Advanced heading, and the words that find it. The Settings page
 //! draws its rows from this table, and Settings search matches against it.
 
+use crate::ui::i18n::t;
 use torrent::library::Settings;
 
 /// A Settings tab.
@@ -843,7 +844,7 @@ fn word_score(word: &str, entry: &Entry) -> Option<u32> {
 pub fn search(query: &str) -> Vec<&'static Entry> {
     let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
     if words.is_empty() {
-        return Vec::new();
+        return shown_as(query, t);
     }
     let mut hits: Vec<(u32, usize, &Entry)> = ENTRIES
         .iter()
@@ -857,7 +858,24 @@ pub fn search(query: &str) -> Vec<&'static Entry> {
         })
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    if hits.is_empty() {
+        return shown_as(query, t);
+    }
     hits.into_iter().map(|(_, _, entry)| entry).collect()
+}
+
+/// The settings whose words, as `translate` shows them, hold `query`: for a
+/// search in the interface's own language.
+fn shown_as(query: &str, translate: impl Fn(&'static str) -> &'static str) -> Vec<&'static Entry> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let holds = |text| translate(text).to_lowercase().contains(&query);
+    ENTRIES
+        .iter()
+        .filter(|e| holds(e.title) || holds(e.description))
+        .collect()
 }
 
 /// The title closest to `query` by edit distance, for "Did you mean …?",
@@ -959,6 +977,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn finds_settings_by_their_translated_words() {
+        let first = ENTRIES[0].title;
+        let found = shown_as(" भाषा ", |text| {
+            if text == first {
+                "मेरो भाषा"
+            } else {
+                text
+            }
+        });
+        assert_eq!(found.first().map(|e| e.title), Some(first));
+        assert!(shown_as("  ", |text| text).is_empty());
     }
 
     #[test]

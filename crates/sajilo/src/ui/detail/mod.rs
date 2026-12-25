@@ -72,7 +72,7 @@ pub fn show(
             ui.label(
                 RichText::new(icons::with_label(
                     Icon::ShieldAlert,
-                    "This title isn't rated for kids, so it can't be played on a Kids profile.",
+                    t("This title isn't rated for kids, so it can't be played on a Kids profile."),
                 ))
                 .size(14.0)
                 .color(theme::warn()),
@@ -304,7 +304,7 @@ fn up_next(
             })
         };
         if let Some(key) = key
-            && theme::primary_button(ui, &icons::with_label(Icon::Play, "Play"))
+            && theme::primary_button(ui, &icons::with_label(Icon::Play, t("Play")))
                 .on_hover_text(t(
                     "Play the best stream using your quality profile and settings",
                 ))
@@ -316,7 +316,11 @@ fn up_next(
         return None;
     };
     let on_disk = local(snap, &next.key);
-    let verb = if next.resume { "Continue" } else { "Play" };
+    let verb = if next.resume {
+        t("Continue")
+    } else {
+        t("Play")
+    };
     let mut label = if next.label.is_empty() {
         verb.to_owned()
     } else {
@@ -344,7 +348,7 @@ fn up_next(
             actions.push(find(title, &next.key, true));
         }
     }
-    if theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, "More streams"))
+    if theme::secondary_button(ui, &icons::with_label(Icon::ListVideo, t("More streams")))
         .on_hover_text(t("Every way to watch it, to pick one yourself."))
         .clicked()
     {
@@ -397,14 +401,14 @@ fn profile_choice(
     let current = title.profile.as_deref();
     let name = |id: Option<&str>| {
         id.and_then(|id| profiles.iter().find(|p| p.id == id))
-            .map_or("Default profile", |p| p.name.as_str())
+            .map_or_else(|| t("Default profile"), |p| p.name.as_str())
             .to_owned()
     };
     egui::ComboBox::from_id_salt(("title-profile", &title.id))
         .selected_text(icons::with_label(Icon::SlidersHorizontal, &name(current)))
         .show_ui(ui, |ui| {
             let mut choice = current.map(str::to_owned);
-            ui.selectable_value(&mut choice, None, "Default profile");
+            ui.selectable_value(&mut choice, None, t("Default profile"));
             for profile in profiles
                 .iter()
                 .filter(|p| p.id != torrent::planner::DEFAULT_PROFILE)
@@ -459,11 +463,15 @@ fn picker(
 fn anime_audio_choice(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
     use torrent::anime::AnimeAudio;
     for (choice, label, tip) in [
-        (AnimeAudio::Sub, "Sub", "Japanese audio with subtitles"),
+        (
+            AnimeAudio::Sub,
+            t("Sub"),
+            t("Japanese audio with subtitles"),
+        ),
         (
             AnimeAudio::Dub,
-            "Dub",
-            "Audio in your language (Settings → Playback → Audio)",
+            t("Dub"),
+            t("Audio in your language (Settings → Playback → Audio)"),
         ),
     ] {
         let on = title.anime_audio == Some(choice);
@@ -713,8 +721,8 @@ fn facts(
         sep(ui);
         ui.label(
             RichText::new(match title.kind {
-                TitleKind::Movie => "Movie",
-                TitleKind::Series => "Series",
+                TitleKind::Movie => t("Movie"),
+                TitleKind::Series => t("Series"),
             })
             .size(14.0)
             .color(theme::text_soft()),
@@ -772,7 +780,7 @@ fn facts(
         if detail.in_library {
             ui.add_space(16.0);
             ui.label(
-                RichText::new(icons::with_label(Icon::CircleCheck, "In your library"))
+                RichText::new(icons::with_label(Icon::CircleCheck, t("In your library")))
                     .size(13.0)
                     .color(theme::good()),
             );
@@ -989,7 +997,7 @@ fn offline_expiry(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
 }
 
 fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut Vec<Action>) {
-    super::widgets::section_header(ui, "Cast & Crew", None);
+    super::widgets::section_header(ui, t("Cast & Crew"), None);
     let arrow_y = 87.0;
     super::carousel::show(ui, "detail-cast", 20.0, arrow_y, |ui| {
         for member in cast {
@@ -1055,7 +1063,7 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
     reason = "rating out of 10 scaled to tenths fits u8"
 )]
 fn related_row(ui: &mut Ui, items: &[torrent::metadata::RelatedTitle], actions: &mut Vec<Action>) {
-    super::widgets::section_header(ui, "More Like This", None);
+    super::widgets::section_header(ui, t("More Like This"), None);
     let arrow_y = super::widgets::CARD_IMAGE_HEIGHT / 2.0;
     super::carousel::show(ui, "detail-related", 24.0, arrow_y, |ui| {
         for item in items {
@@ -1091,7 +1099,10 @@ fn related_row(ui: &mut Ui, items: &[torrent::metadata::RelatedTitle], actions: 
                     .map(|r| (format!("★ {:.1}", f32::from(r) / 10.0), ACCENT)),
                 progress: None,
             };
-            if super::widgets::card(ui, "More Like This", &c).0.clicked() {
+            if super::widgets::card(ui, t("More Like This"), &c)
+                .0
+                .clicked()
+            {
                 actions.push(Action::OpenTitle(Box::new(card)));
             }
         }
@@ -1158,7 +1169,7 @@ fn extras_row(
         anime_audio_choice(ui, title, actions);
     }
     if can_fix_match
-        && theme::pill(ui, &icons::with_label(Icon::Search, "Fix match"), false)
+        && theme::pill(ui, &icons::with_label(Icon::Search, t("Fix match")), false)
             .on_hover_text(t("Match this title to the right movie or series on TMDB"))
             .clicked()
     {

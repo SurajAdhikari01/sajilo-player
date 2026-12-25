@@ -246,10 +246,10 @@ fn advanced_header(ui: &mut Ui, advanced: &[&index::Entry], open: bool) -> bool 
     // One row that takes the click, painted rather than built from labels
     // (selectable labels would catch the click first).
     let (row, header) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
-    let header = crate::ui::access::button(header, "Advanced");
+    let header = crate::ui::access::button(header, t("Advanced"));
     let header = header.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
-    let names: Vec<&str> = advanced.iter().map(|e| e.title).collect();
+    let names: Vec<&str> = advanced.iter().map(|e| t(e.title)).collect();
     let mut job = egui::text::LayoutJob::single_section(
         names.join(" · "),
         egui::TextFormat::simple(FontId::proportional(12.5), theme::muted()),
@@ -259,7 +259,7 @@ fn advanced_header(ui: &mut Ui, advanced: &[&index::Entry], open: bool) -> bool 
     painter.text(
         pos2(row.left(), row.center().y - 1.0),
         egui::Align2::LEFT_BOTTOM,
-        "Advanced",
+        t("Advanced"),
         FontId::proportional(14.5),
         theme::text(),
     );
@@ -302,7 +302,7 @@ fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
     };
     if let Some((_, at, before)) = &undo {
         if theme::Btn::new(
-            &icons::with_label(Icon::Undo2, "Undo"),
+            &icons::with_label(Icon::Undo2, t("Undo")),
             theme::Kind::Secondary,
         )
         .size(theme::Size::Small)
@@ -312,7 +312,7 @@ fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
             index::copy_tab(tab, before, draft);
             ui.data_mut(|d| d.remove::<(String, f64, Settings)>(id));
         }
-        note(ui, "Back to defaults");
+        note(ui, t("Back to defaults"));
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(
                 (UNDO_FOR - (now - at)).max(0.1),
@@ -321,11 +321,11 @@ fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
     }
     let mut probe = draft.clone();
     if !index::copy_tab(tab, &Settings::default(), &mut probe) || probe == *draft {
-        note(ui, "Saved automatically");
+        note(ui, t("Saved automatically"));
         return;
     }
     if theme::Btn::new(
-        &icons::with_label(Icon::RotateCcw, "Reset"),
+        &icons::with_label(Icon::RotateCcw, t("Reset")),
         theme::Kind::Secondary,
     )
     .size(theme::Size::Small)
@@ -424,7 +424,7 @@ fn sources_overview(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = theme::Btn::new(
-                &icons::with_label(Icon::Plus, "Add a source"),
+                &icons::with_label(Icon::Plus, t("Add a source")),
                 theme::Kind::Primary,
             )
             .size(theme::Size::Small)
@@ -532,7 +532,7 @@ fn source_card(
         painter.galley(pos2(left, rect.center().y - 19.0), name, theme::text());
     }
     let (line, color) =
-        status.map_or_else(|| ("Not set up", theme::muted()), |s| (s, theme::good()));
+        status.map_or_else(|| (t("Not set up"), theme::muted()), |s| (s, theme::good()));
     let dot = pos2(left + 4.0, rect.center().y + 10.0);
     if status.is_some() {
         painter.circle_filled(dot, 3.5, color);
@@ -587,7 +587,7 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
                 }
                 if entry.advanced {
                     ui.add_space(10.0);
-                    chip(ui, "Advanced", theme::muted());
+                    chip(ui, t("Advanced"), theme::muted());
                 }
                 match entry.place {
                     Place::Settings => draw(ui, entry.id, page),
@@ -655,9 +655,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             let (title, description) =
                 index::entry(id).map_or(("", ""), |e| (e.title, e.description));
             stacked_row(ui, title, description, |ui| {
-                labeled_field(ui, "Subtitles", &mut draft.subtitle_languages, "en,eng");
+                labeled_field(ui, t("Subtitles"), &mut draft.subtitle_languages, "en,eng");
                 ui.add_space(16.0);
-                labeled_field(ui, "Audio", &mut draft.audio_languages, "original");
+                labeled_field(ui, t("Audio"), &mut draft.audio_languages, "original");
             });
         }
         Id::Autoplay => entry_row(ui, id, |ui| {
@@ -705,8 +705,8 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         Id::FullscreenScreen => entry_row(ui, id, |ui| {
             use torrent::library::FullscreenScreen;
             for (choice, label) in [
-                (FullscreenScreen::Main, "Main screen"),
-                (FullscreenScreen::Current, "This screen"),
+                (FullscreenScreen::Main, t("Main screen")),
+                (FullscreenScreen::Current, t("This screen")),
             ] {
                 if theme::pill(ui, label, draft.fullscreen_screen == choice).clicked() {
                     draft.fullscreen_screen = choice;
@@ -793,7 +793,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         }),
         Id::DownloadFolder => entry_row(ui, id, |ui| {
             if theme::Btn::new(
-                &icons::with_label(Icon::FolderOpen, "Change…"),
+                &icons::with_label(Icon::FolderOpen, t("Change…")),
                 theme::Kind::Secondary,
             )
             .size(theme::Size::Small)
@@ -831,7 +831,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                 ("20 GB", 20),
                 ("10 GB", 10),
                 ("5 GB", 5),
-                ("Off", 0),
+                (t("Off"), 0),
             ] {
                 if theme::pill(ui, label, draft.min_free_gb == gb).clicked() {
                     draft.min_free_gb = gb;
@@ -876,9 +876,9 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             let was_on =
                 draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
             entry_row(ui, id, |ui| {
-                ui.checkbox(&mut draft.notify_reminders, "Reminders");
-                ui.checkbox(&mut draft.notify_ready_download, "Finished downloads");
-                ui.checkbox(&mut draft.notify_new_episode, "New episodes");
+                ui.checkbox(&mut draft.notify_reminders, t("Reminders"));
+                ui.checkbox(&mut draft.notify_ready_download, t("Finished downloads"));
+                ui.checkbox(&mut draft.notify_new_episode, t("New episodes"));
             });
             let on =
                 draft.notify_reminders || draft.notify_ready_download || draft.notify_new_episode;
@@ -887,7 +887,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
                     // A developer's check; release builds ask for permission
                     // when notifications are first turned on (below).
                     if cfg!(debug_assertions)
-                        && theme::pill(ui, "Send a test notification", false).clicked()
+                        && theme::pill(ui, t("Send a test notification"), false).clicked()
                     {
                         actions.push(Action::Send(Command::TestNotification));
                     }
@@ -930,11 +930,11 @@ fn reversed<T: Copy>(choices: &[(T, &'static str)]) -> Vec<(T, &'static str)> {
 fn about(ui: &mut Ui) {
     row(
         ui,
-        "Diagnostics & logs",
-        "Crash reports and runtime logs are saved locally in your data folder.",
+        t("Diagnostics & logs"),
+        t("Crash reports and runtime logs are saved locally in your data folder."),
         |ui| {
             if theme::Btn::new(
-                &icons::with_label(Icon::FolderOpen, "Open log folder"),
+                &icons::with_label(Icon::FolderOpen, t("Open log folder")),
                 theme::Kind::Secondary,
             )
             .size(theme::Size::Small)
@@ -944,7 +944,7 @@ fn about(ui: &mut Ui) {
                 crate::logging::open_log_folder();
             }
             if theme::Btn::new(
-                &icons::with_label(Icon::ExternalLink, "Report crash on GitHub"),
+                &icons::with_label(Icon::ExternalLink, t("Report crash on GitHub")),
                 theme::Kind::Secondary,
             )
             .size(theme::Size::Small)
@@ -959,11 +959,13 @@ fn about(ui: &mut Ui) {
     divider(ui);
     row(
         ui,
-        "Credits",
-        "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
+        t("Credits"),
+        t(
+            "Film and TV data from TMDB, TVmaze and Wikipedia. This product uses the TMDB API but is not endorsed or certified by TMDB. Playback by mpv (GPL).",
+        ),
         |ui| {
             ui.hyperlink_to(
-                "Licenses",
+                t("Licenses"),
                 "https://github.com/SurajAdhikari01/sajilo-player/blob/main/THIRD_PARTY_NOTICES.md",
             );
         },
@@ -979,7 +981,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     };
     row(
         ui,
-        "Size",
+        t("Size"),
         "Text size, from half to twice the normal size.",
         |ui| {
             percent(ui, &mut style.size, 50..=200);
@@ -988,7 +990,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     divider(ui);
     row(
         ui,
-        "Position",
+        t("Position"),
         "100% sits at the bottom of the picture; lower raises the text.",
         |ui| {
             percent(ui, &mut style.position, 50..=100);
@@ -997,14 +999,14 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     divider(ui);
     row(
         ui,
-        "Backdrop",
+        t("Backdrop"),
         "A dark box behind the text, for busy or bright scenes. 0% draws only an outline.",
         |ui| {
             percent(ui, &mut style.background, 0..=100);
         },
     );
     divider(ui);
-    row(ui, "Colour", "The colour of the text.", |ui| {
+    row(ui, t("Colour"), "The colour of the text.", |ui| {
         if let Some(c) = theme::color_swatches(ui, style.color, &torrent::player::SUBTITLE_COLORS) {
             style.color = c;
         }
@@ -1012,7 +1014,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     divider(ui);
     row(
         ui,
-        "Outline",
+        t("Outline"),
         "The edge around each letter, and its colour. 0 draws none.",
         |ui| {
             if let Some(c) =
@@ -1031,7 +1033,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     divider(ui);
     row(
         ui,
-        "Keep styled subtitles' look",
+        t("Keep styled subtitles' look"),
         "Show .ass subtitles (common for anime) with their own fonts, colours and signs instead of Sajilo's plain style.",
         |ui| {
             theme::switch(ui, &mut style.native_ass);
@@ -1069,7 +1071,7 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
                 ui.hyperlink_to("Open releases page", &release.page_url)
                     .on_hover_text(how);
             } else if ui
-                .button(icons::with_label(Icon::Download, "Update & Restart"))
+                .button(icons::with_label(Icon::Download, t("Update & Restart")))
                 .clicked()
             {
                 updater.install(ui.ctx(), release.clone());
@@ -1085,7 +1087,7 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
             ui.horizontal(|ui| {
                 ui.hyperlink_to("Open releases page", url);
                 if ui
-                    .button(icons::with_label(Icon::RefreshCw, "Check for Updates"))
+                    .button(icons::with_label(Icon::RefreshCw, t("Check for Updates")))
                     .clicked()
                 {
                     updater.check(ui.ctx());
@@ -1094,7 +1096,7 @@ fn update_row(ui: &mut Ui, updater: &mut crate::updater::Updater) {
         }
         _ => {
             if ui
-                .button(icons::with_label(Icon::RefreshCw, "Check for Updates"))
+                .button(icons::with_label(Icon::RefreshCw, t("Check for Updates")))
                 .clicked()
             {
                 updater.check(ui.ctx());
@@ -1231,9 +1233,9 @@ fn step_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
     let response = crate::ui::access::button(
         response,
         if matches!(icon, Icon::Minus) {
-            "Less"
+            t("Less")
         } else {
-            "More"
+            t("More")
         },
     );
     let active = enabled && ui.is_enabled();

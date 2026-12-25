@@ -2,7 +2,7 @@
 
 use super::menu_card;
 use super::{Icon, Ui, VideoFrame};
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use crate::ui::notices;
 use crate::ui::player_menu::action_row;
 use torrent::clip::{Cut, place};
@@ -30,14 +30,14 @@ pub fn rows(ui: &mut Ui, video: &VideoFrame<'_>) {
 fn start(ui: &Ui, video: &VideoFrame<'_>, secs: f64, extension: &'static str) {
     let ctx = ui.ctx().clone();
     let Some(cut) = Cut::last(video.state, secs) else {
-        notices::say(&ctx, "Nothing to cut yet: let it play for a moment.");
+        notices::say(&ctx, t("Nothing to cut yet: let it play for a moment."));
         return;
     };
     let name = video.heading.episode.as_ref().map_or_else(
         || video.heading.title.clone(),
         |episode| format!("{} {episode}", video.heading.title),
     );
-    notices::say(&ctx, "Making your clip…");
+    notices::say(&ctx, t("Making your clip…"));
     let cutting = std::thread::Builder::new()
         .name("clip".to_owned())
         .spawn(move || {

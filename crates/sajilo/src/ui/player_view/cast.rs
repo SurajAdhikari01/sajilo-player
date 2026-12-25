@@ -6,7 +6,7 @@ use super::{
     capsule, egui, icon_button, icons, menu_card, menu_heading, menu_row, menu_scroll,
     menu_settled, player_menu, popup, pos2, round_button, season_button, theme, vec2,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 use torrent::controller::{CastControlAction, CastSubtitles, CastView};
 
 /// The link the phone card shows: the one it had when it came on screen, kept
@@ -71,11 +71,11 @@ pub(super) fn cast_menu(
         if cast.devices.is_empty() {
             let (title, detail) = if cast.discovering {
                 (
-                    "Looking for TVs…",
-                    "Chromecast and DLNA TVs on this network",
+                    t("Looking for TVs…"),
+                    t("Chromecast and DLNA TVs on this network"),
                 )
             } else {
-                ("No TVs found", NO_TVS_HINT)
+                (t("No TVs found"), NO_TVS_HINT)
             };
             cast_status_row(ui, cast.discovering, title, detail);
         }
@@ -90,7 +90,7 @@ pub(super) fn cast_menu(
     if let Some(url) = phone_link.filter(|_| with_phone) {
         let handoff = phone_handoff_url(url, position_secs);
         ui.add_space(6.0);
-        menu_heading(ui, "Phone or tablet");
+        menu_heading(ui, t("Phone or tablet"));
         menu_card(ui, |ui| phone_card(ui, &handoff));
     }
 }
@@ -111,7 +111,7 @@ pub(super) fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
     ui.painter().text(
         pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
-        "Cast",
+        t("Cast"),
         FontId::proportional(16.0),
         Color32::WHITE,
     );
@@ -125,7 +125,7 @@ pub(super) fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
         );
         false
     } else {
-        season_button(ui, button, Icon::RefreshCw, "Search for TVs again", true).clicked()
+        season_button(ui, button, Icon::RefreshCw, t("Search for TVs again"), true).clicked()
     };
     ui.add_space(6.0);
     clicked
@@ -227,15 +227,17 @@ pub(super) fn phone_card(ui: &mut Ui, url: &str) {
         ui.vertical(|ui| {
             ui.add_space(8.0);
             ui.label(
-                egui::RichText::new("Watch on your phone")
+                egui::RichText::new(t("Watch on your phone"))
                     .size(14.0)
                     .color(Color32::WHITE),
             );
             ui.add_space(2.0);
             ui.label(
-                egui::RichText::new("Scan with the camera. Your phone must be on the same Wi-Fi.")
-                    .size(12.0)
-                    .color(theme::muted()),
+                egui::RichText::new(t(
+                    "Scan with the camera. Your phone must be on the same Wi-Fi.",
+                ))
+                .size(12.0)
+                .color(theme::muted()),
             );
             ui.add_space(8.0);
             let now = ui.input(|i| i.time);
@@ -243,9 +245,9 @@ pub(super) fn phone_card(ui: &mut Ui, url: &str) {
                 .data(|d| d.get_temp::<f64>(copied_id))
                 .is_some_and(|at| now - at < 1.5);
             let label = if copied {
-                icons::with_label(Icon::Check, "Copied")
+                icons::with_label(Icon::Check, t("Copied"))
             } else {
-                icons::with_label(Icon::Copy, "Copy link")
+                icons::with_label(Icon::Copy, t("Copy link"))
             };
             let button = egui::Button::new(egui::RichText::new(label).size(12.5))
                 .fill(Color32::from_white_alpha(14))
@@ -290,7 +292,7 @@ pub(in crate::ui) fn cast_jump(cast: &CastView, secs: f64) -> CastControlAction 
 /// What the TV does with its subtitles, in a line.
 fn cast_subtitle_line(subtitles: &CastSubtitles) -> String {
     match subtitles {
-        CastSubtitles::Off => "Subtitles off".to_owned(),
+        CastSubtitles::Off => t("Subtitles off").to_owned(),
         CastSubtitles::Preparing(label) => tf(format!("Getting subtitles ready: {label}")),
         CastSubtitles::On(label) => tf(format!("Subtitles: {label}")),
         CastSubtitles::Waiting(label) => tf(format!(
@@ -326,7 +328,7 @@ pub(in crate::ui) fn cast_screen(
         actions.push(PlayerAction::Back);
     }
     let close = Rect::from_min_size(rect.right_top() + vec2(-52.0, 14.0), vec2(38.0, 38.0));
-    if round_button(ui, close, Icon::X, "Close video").clicked() {
+    if round_button(ui, close, Icon::X, t("Close video")).clicked() {
         actions.push(PlayerAction::Close);
     }
 
@@ -478,11 +480,11 @@ fn cast_words(
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-        let here = icons::with_label(Icon::Monitor, "Watch here too");
+        let here = icons::with_label(Icon::Monitor, t("Watch here too"));
         if theme::secondary_button(ui, &here).clicked() {
             actions.push(PlayerAction::WatchHereToo);
         }
-        let back = icons::with_label(Icon::Undo2, "Back to this computer");
+        let back = icons::with_label(Icon::Undo2, t("Back to this computer"));
         if theme::secondary_button(ui, &back).clicked() {
             actions.push(PlayerAction::StopCast);
         }
@@ -492,7 +494,7 @@ fn cast_words(
         let hint = if crate::lid_hold::AVAILABLE {
             "Browse, watch something else or close the lid: the TV keeps playing."
         } else {
-            "Browse or watch something else: the TV keeps playing."
+            t("Browse or watch something else: the TV keeps playing.")
         };
         line(ui, hint, 12.5, MUTED, 2);
     }
@@ -513,9 +515,9 @@ fn cast_volume(ui: &Ui, rect: Rect, y: f32, cast: &CastView, actions: &mut Vec<P
     let mute = Rect::from_center_size(pos2(rect.left() + 38.0, y), vec2(40.0, 40.0));
     let silent = volume.muted || volume.level == 0;
     let (icon, tip) = if silent {
-        (Icon::VolumeX, "Turn the TV's sound on (M)")
+        (Icon::VolumeX, t("Turn the TV's sound on (M)"))
     } else {
-        (Icon::Volume2, "Mute the TV (M)")
+        (Icon::Volume2, t("Mute the TV (M)"))
     };
     if icon_button(ui, mute, icon, tip).clicked() {
         push(CastControlAction::Mute(!volume.muted));
@@ -532,7 +534,7 @@ fn cast_volume(ui: &Ui, rect: Rect, y: f32, cast: &CastView, actions: &mut Vec<P
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = crate::ui::access::slider(response, "Volume");
+    let response = crate::ui::access::slider(response, t("Volume"));
     let track = Rect::from_center_size(area.center(), vec2(area.width() - 12.0, 4.0));
     if let Some(at) = response
         .interact_pointer_pos()
@@ -568,7 +570,7 @@ fn cast_volume(ui: &Ui, rect: Rect, y: f32, cast: &CastView, actions: &mut Vec<P
         FontId::proportional(13.0),
         MUTED,
     );
-    let _described = response.on_hover_text("The TV's volume (Up and Down)");
+    let _described = response.on_hover_text(t("The TV's volume (Up and Down)"));
 }
 
 /// The remote in the mini player and the floating window.
@@ -590,15 +592,15 @@ fn cast_small(
     );
     let play = Rect::from_center_size(rect.center() + vec2(0.0, 6.0), vec2(44.0, 44.0));
     let (icon, tip) = if cast.paused {
-        (Icon::Play, "Play on TV")
+        (Icon::Play, t("Play on TV"))
     } else {
-        (Icon::Pause, "Pause on TV")
+        (Icon::Pause, t("Pause on TV"))
     };
     if round_button(ui, play, icon, tip).clicked() {
         actions.push(PlayerAction::CastControl(cast_toggle(cast)));
     }
     let open = Rect::from_min_size(rect.right_top() + vec2(-40.0, 8.0), vec2(32.0, 32.0));
-    if icon_button(ui, open, Icon::Maximize2, "Open the remote").clicked() {
+    if icon_button(ui, open, Icon::Maximize2, t("Open the remote")).clicked() {
         actions.push(if place == Place::Mini {
             PlayerAction::Expand
         } else {
@@ -637,7 +639,7 @@ fn cast_seek(ui: &Ui, rect: Rect, y: f32, cast: &CastView, actions: &mut Vec<Pla
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = crate::ui::access::slider(response, "Seek");
+    let response = crate::ui::access::slider(response, t("Seek"));
     // While dragging, the bar follows the pointer; the TV jumps on release.
     let pointed = response
         .interact_pointer_pos()
@@ -686,7 +688,7 @@ fn cast_buttons(
         ui,
         slot(center - 58.0, 42.0),
         Icon::RotateCcw,
-        "Back 10 seconds",
+        t("Back 10 seconds"),
     )
     .clicked()
     {
@@ -695,9 +697,9 @@ fn cast_buttons(
     let play = slot(center, 52.0);
     ui.painter().circle_filled(play.center(), 26.0, ACCENT);
     let (icon, tip) = if cast.paused {
-        (Icon::Play, "Play on TV")
+        (Icon::Play, t("Play on TV"))
     } else {
-        (Icon::Pause, "Pause on TV")
+        (Icon::Pause, t("Pause on TV"))
     };
     if icon_button(ui, play, icon, tip).clicked() {
         push(cast_toggle(cast));
@@ -706,7 +708,7 @@ fn cast_buttons(
         ui,
         slot(center + 58.0, 42.0),
         Icon::RotateCw,
-        "Forward 10 seconds",
+        t("Forward 10 seconds"),
     )
     .clicked()
     {
@@ -717,7 +719,7 @@ fn cast_buttons(
             ui,
             slot(center + 108.0, 42.0),
             Icon::SkipForward,
-            "Next episode on TV",
+            t("Next episode on TV"),
         )
         .clicked()
     {
@@ -730,7 +732,7 @@ fn cast_buttons(
     );
     capsule(ui, group);
     let at = |n: f32| slot(n.mul_add(44.0, group.left() + 26.0), 40.0);
-    let subs = icon_button(ui, at(0.0), Icon::Captions, "Audio & subtitles");
+    let subs = icon_button(ui, at(0.0), Icon::Captions, t("Audio & subtitles"));
     let page = subs.id.with("page");
     let height = (rect.height() - 160.0).max(160.0);
     let shown = popup(&subs, player_menu::PANEL_WIDTH)
@@ -747,10 +749,10 @@ fn cast_buttons(
     } else {
         Icon::Maximize
     };
-    if icon_button(ui, at(1.0), full, "Full screen (F)").clicked() {
+    if icon_button(ui, at(1.0), full, t("Full screen (F)")).clicked() {
         actions.push(PlayerAction::ToggleFullscreen);
     }
-    if icon_button(ui, at(2.0), Icon::Square, "Stop casting").clicked() {
+    if icon_button(ui, at(2.0), Icon::Square, t("Stop casting")).clicked() {
         actions.push(PlayerAction::CastControl(CastControlAction::Stop));
     }
 }

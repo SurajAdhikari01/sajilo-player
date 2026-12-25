@@ -9,6 +9,7 @@ use super::{
     player_view, posters, search, settings, stats, theme, title_page, together, tv, vec2,
     watch_view, welcome,
 };
+use crate::ui::i18n::t;
 use torrent::library::TitleKind;
 
 impl SajiloApp {
@@ -541,6 +542,7 @@ impl SajiloApp {
                                 texture,
                                 ambient,
                                 render_px: &mut *render_px,
+                                box_shade: 1.0,
                                 thumbnails,
                                 pieces: &playing_pieces,
                                 has_next,
@@ -601,6 +603,7 @@ impl SajiloApp {
                             texture,
                             ambient,
                             render_px: &mut *render_px,
+                            box_shade: 1.0,
                             thumbnails,
                             pieces: &playing_pieces,
                             has_next,
@@ -713,6 +716,7 @@ impl SajiloApp {
                                                 texture,
                                                 ambient,
                                                 render_px: &mut *render_px,
+                                                box_shade: 1.0,
                                                 thumbnails,
                                                 pieces: &playing_pieces,
                                                 has_next,
@@ -799,6 +803,7 @@ impl SajiloApp {
                 texture,
                 ambient,
                 render_px: &mut self.render_px,
+                box_shade: if moving { 1.0 - backdrop } else { 1.0 },
                 thumbnails: &self.thumbnails,
                 pieces: &playing_pieces,
                 has_next,
@@ -973,7 +978,7 @@ pub(super) fn now_playing_info(
     if let Some(channel) = &snap.now_playing_live {
         return Some(NowPlaying {
             title: channel.name.clone(),
-            show: Some("Live TV".to_owned()),
+            show: Some(t("Live TV").to_owned()),
             cover_url: channel.logo.clone(),
             duration_secs: 0.0,
         });

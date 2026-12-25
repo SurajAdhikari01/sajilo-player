@@ -58,7 +58,7 @@ fn stream(film: &Film) -> (StreamRequest, Candidate) {
         },
         Candidate {
             title: format!("{} ({})", film.name, film.year),
-            detail: "Free from the Blender Foundation".to_owned(),
+            detail: t("Free from the Blender Foundation").to_owned(),
             sources: vec!["Blender Foundation".to_owned()],
             source: Source::Torrent {
                 infohash: Some(film.infohash.to_owned()),

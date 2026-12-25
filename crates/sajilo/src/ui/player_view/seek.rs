@@ -4,7 +4,7 @@ use super::{
     ACCENT, Align2, Color32, FontId, Rect, Sense, Status, Stroke, Ui, Vec2, VideoFrame, alpha,
     chapters, egui, fraction, pos2, theme, vec2,
 };
-use crate::ui::i18n::tf;
+use crate::ui::i18n::{t, tf};
 
 /// Whether the moment at `fraction` of the file is already on disk or in mpv's cache,
 /// so a preview can be grabbed without new downloading.
@@ -57,7 +57,7 @@ pub(super) fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &St
     let response = ui
         .interact(hit, ui.scope_id().with("seek"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = crate::ui::access::slider(response, "Seek");
+    let response = crate::ui::access::slider(response, t("Seek"));
     let active = ui.ctx().animate_bool_with_time(
         response.id,
         response.hovered() || response.dragged(),
@@ -195,7 +195,7 @@ pub(super) fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &St
 pub(super) fn meaningful_chapter(title: &str) -> bool {
     let title = title.trim();
     let numbered = title
-        .strip_prefix("Chapter")
+        .strip_prefix(t("Chapter"))
         .is_some_and(|rest| rest.trim().chars().all(|c| c.is_ascii_digit()));
     !title.is_empty()
         && !numbered
