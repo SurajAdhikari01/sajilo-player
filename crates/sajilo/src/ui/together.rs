@@ -681,7 +681,7 @@ fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
                         .id(id)
                         .frame(Frame::NONE)
                         .align(Align2::LEFT_CENTER)
-                        .hint_text("Find a show or film")
+                        .hint_text("Find a movie or series")
                         .font(FontId::proportional(14.5))
                         .desired_width(ui.available_width() - clear_w),
                 );
@@ -758,7 +758,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
     let sub = if pick.playing {
         "Starts from where it is here".to_owned()
     } else if pick.episode.is_empty() {
-        "Film".to_owned()
+        "Movie".to_owned()
     } else {
         pick.episode.clone()
     };

@@ -66,9 +66,14 @@ pub fn show(
         episodes(ui, snap, show, season, thumbs, actions);
     } else if !show.is_series
         && !playing
-        && let Some(ep) = show.episodes.first()
+        && let Some((film, extras)) = show.episodes.split_first()
     {
-        movie_file(ui, snap, show, ep, thumbs, actions);
+        movie_files(ui, snap, show, "Your copy", &[film], thumbs, actions);
+        if !extras.is_empty() {
+            ui.add_space(28.0);
+            let extras: Vec<&EpisodeView> = extras.iter().collect();
+            movie_files(ui, snap, show, "Extras", &extras, thumbs, actions);
+        }
     }
     other_streams(ui, snap, show, actions);
     ui.add_space(28.0);
@@ -253,7 +258,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                     });
                     ui.add_space(10.0);
                     if ep.pieces.is_empty() {
-                        ui.label(RichText::new("The piece map appears while this episode is downloading or playing.").size(13.0).color(theme::muted()));
+                        ui.label(RichText::new(if show.is_series { "The piece map appears while this episode is downloading or playing." } else { "The piece map appears while this movie is downloading or playing." }).size(13.0).color(theme::muted()));
                     } else {
                         charts::piece_grid(ui, &ep.pieces, ep.read_head, inner);
                         ui.add_space(10.0);
@@ -398,7 +403,7 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new("Episodes on disk play once the check finishes.")
+                RichText::new("What is on disk plays once the check finishes.")
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -744,22 +749,23 @@ fn episode_clicked(
     }
 }
 
-/// For a movie: its file as one tile, with its download state and progress.
-fn movie_file(
+/// For a movie: its file, or the extras beside it, as tiles with their download
+/// state and progress.
+fn movie_files(
     ui: &mut Ui,
     snap: &Snapshot,
     show: &ShowView,
-    ep: &EpisodeView,
+    heading: &str,
+    files: &[&EpisodeView],
     thumbs: &Thumbnailer,
     actions: &mut Vec<Action>,
 ) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        section_heading(ui, "Your copy", "");
+        section_heading(ui, heading, "");
     });
     ui.add_space(14.0);
-    let one = [ep];
-    episode_tile::grid(ui, &one, |ui, ep, width| {
+    episode_tile::grid(ui, files, |ui, ep, width| {
         let tile = tile_for(ui, snap, show, ep, false, thumbs);
         episode_clicked(
             show,

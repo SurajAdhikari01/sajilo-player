@@ -11,6 +11,12 @@ pub fn today() -> i64 {
         .unwrap_or_else(|| i64::try_from(crate::library::now_secs() / DAY).unwrap_or(i64::MAX))
 }
 
+/// The year now.
+#[must_use]
+pub fn this_year() -> u16 {
+    u16::try_from(ymd(today()).0).unwrap_or(2026)
+}
+
 /// The viewer's day and clock time (`9:00 PM`) at `stamp`, seconds since 1970.
 #[must_use]
 pub fn local_time(stamp: i64) -> Option<(i64, String)> {

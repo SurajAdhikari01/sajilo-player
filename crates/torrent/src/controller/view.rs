@@ -64,6 +64,13 @@ pub enum Command {
         /// File index of the episode.
         file_id: usize,
     },
+    /// Forget the place in a video, so it plays from the beginning.
+    StartOver {
+        /// Title id.
+        title: String,
+        /// The video's key.
+        key: String,
+    },
     /// Mark an episode watched or unwatched.
     SetWatched {
         /// Show id.
@@ -536,6 +543,10 @@ pub enum Command {
     CastControl(CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Play the video being cast here as well, while the TV goes on.
+    WatchHereToo,
+    /// Answers the offer to wait for a slow download.
+    ChoosePace(PaceChoice),
     /// Refresh the list of local network interfaces for VPN Guard.
     RefreshNetworkInterfaces,
     /// Run an opt-in IP leak check against `api.ipify.org`.
@@ -570,6 +581,12 @@ pub enum CastControlAction {
     Seek(f64),
     /// Stop playback on the renderer without resuming locally.
     Stop,
+    /// Go on to the next episode.
+    Next,
+    /// As loud as this, 0 to 100, and not muted.
+    Volume(u8),
+    /// Muted or not.
+    Mute(bool),
 }
 
 /// A discovered DLNA renderer on the local network.
@@ -583,7 +600,24 @@ pub struct CastDeviceView {
     pub chromecast: bool,
 }
 
+/// Subtitles on the TV.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CastSubtitles {
+    /// None picked.
+    #[default]
+    Off,
+    /// Being made ready for the TV.
+    Preparing(String),
+    /// Showing.
+    On(String),
+    /// Inside a video that is still downloading.
+    Waiting(String),
+    /// Why they can't be shown.
+    Failed(String),
+}
+
 /// Current LAN casting and web-player state.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts")]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CastView {
     /// Whether SSDP discovery is currently running.
@@ -592,6 +626,23 @@ pub struct CastView {
     pub devices: Vec<CastDeviceView>,
     /// The renderer currently being cast to, if any.
     pub active_device: Option<CastDeviceView>,
+    /// The show or film on it.
+    pub title: String,
+    /// The episode, such as `S01E02 · Pilot`.
+    pub detail: Option<String>,
+    /// Wide artwork of what plays.
+    pub backdrop_url: Option<String>,
+    /// Its poster.
+    pub poster_url: Option<String>,
+    /// How loud the device is, once it said so; `None` if it can't be set.
+    pub volume: Option<crate::cast::Volume>,
+    /// The player here stands aside for the TV: it shows the remote. False
+    /// once the viewer watches something here too.
+    pub covers_player: bool,
+    /// There is an episode after this one.
+    pub has_next: bool,
+    /// The subtitles on it.
+    pub subtitles: CastSubtitles,
     /// Tokenized LAN web-player URL (`/watch/{token}`) while LAN streaming is active.
     pub watch_url: Option<String>,
     /// Latest synced playback position in seconds.
@@ -605,8 +656,12 @@ pub struct CastView {
     /// When the phone player last reported that it was playing (it reports
     /// every 5 s); `None` once it reports a pause.
     pub phone_playing_at: Option<Instant>,
-    /// The video (`now_playing` key) the phone last reported a position for.
-    pub phone_video: Option<(String, usize)>,
+    /// The video the phone last reported a position for, and the position.
+    pub phone_video: Option<String>,
+    /// See [`Self::phone_video`].
+    pub phone_secs: f64,
+    /// Where the phone got to, if it was in the video open here.
+    pub phone_here: Option<f64>,
 }
 
 /// Home sharing, for Settings and the phone button.
@@ -1331,6 +1386,8 @@ pub struct TitleView {
     pub is_anime: bool,
     /// Sub or dub chosen for it.
     pub anime_audio: Option<crate::anime::AnimeAudio>,
+    /// Genres, by the names in [`crate::genres`].
+    pub genres: Vec<&'static str>,
 }
 
 /// A folder of the viewer's own videos, for Settings.
@@ -1555,6 +1612,28 @@ pub struct Snapshot {
     pub subsync_busy: bool,
     /// Calm status from the last speech-to-subtitle alignment.
     pub subsync_status: Option<String>,
+    /// The download can't keep up with the video on screen.
+    pub pace: Option<PaceView>,
+}
+
+/// What to do about a download slower than its video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaceChoice {
+    /// Hold playback until the rest comes in in time.
+    Wait,
+    /// Play on (or end the wait), stops and all.
+    PlayNow,
+}
+
+/// The offer the player makes while a download can't keep up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaceView {
+    /// Playback is being held.
+    pub waiting: bool,
+    /// Seconds until it plays without stops, when that can be told.
+    pub wait_secs: Option<u32>,
+    /// A smaller version of the same video, to play instead.
+    pub lighter: Option<Box<(StreamRequest, crate::streams::Candidate)>>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1599,6 +1678,8 @@ pub struct LoadingSnapshot {
     pub speed_mibps: f64,
     /// Debug-only: startup buffer percentage `0.0..=100.0` (for Stats for Nerds).
     pub buffer_pct: f32,
+    /// About how many seconds until it can play, once the speed is known.
+    pub wait_secs: Option<u32>,
 }
 
 /// Summary of one local household profile.
@@ -1838,7 +1919,11 @@ impl Controller {
             subtitle_search: self.subtitle_search.clone(),
             tv: tv_arc,
             now_playing_live: self.now_playing_live_view(),
-            cast: self.cast.clone(),
+            cast: CastView {
+                covers_player: self.cast_covers_player(),
+                phone_here: self.phone_here(),
+                ..self.cast.clone()
+            },
             home: self.home.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             free_space: self.free_space,
@@ -1878,6 +1963,7 @@ impl Controller {
             ip_check: self.ip_check.clone(),
             subsync_busy: self.subsync_busy,
             subsync_status: self.subsync_status.clone(),
+            pace: self.pace_view(),
         }));
     }
 
@@ -1948,7 +2034,7 @@ impl Controller {
             .map(|(_, f)| *f);
         let maps = self.piece_cache.get(&show.id);
         let torrent_id = loaded.handle.id();
-        let episodes = loaded
+        let mut episodes = loaded
             .videos
             .iter()
             .map(|v| {
@@ -2009,14 +2095,25 @@ impl Controller {
                 }
             })
             .collect::<Vec<EpisodeView>>();
+        // The title says what it is: a film beside its extras stays a film, and a
+        // series of one unnumbered file a series.
+        view.is_series = title.map_or_else(|| crate::library::kind_of(&loaded.videos), |t| t.kind)
+            == crate::library::TitleKind::Series;
+        if !view.is_series {
+            let film = crate::library::film_file(&loaded.videos);
+            episodes.sort_by_key(|e| Some(e.file_id) != film);
+            // An extra is never "up next".
+            for extra in &mut episodes {
+                extra.season = None;
+                extra.episode = None;
+            }
+        }
+        let up_next = if view.is_series { episodes.len() } else { 1 };
         view.next_up = episodes
             .iter()
             .find(|e| e.playing)
-            .or_else(|| episodes.iter().find(|e| !e.watched))
+            .or_else(|| episodes.iter().take(up_next).find(|e| !e.watched))
             .map(|e| e.file_id);
-        // Several videos, or even one whose name carries an episode number (a single
-        // episode picked from a season pack), make it a series.
-        view.is_series = episodes.len() > 1 || episodes.iter().any(|e| e.episode.is_some());
         view.loading = self.loading.contains(&show.id);
         view.down_mibps = stats.down_mibps;
         view.up_mibps = stats.up_mibps;
@@ -2117,6 +2214,7 @@ pub fn library_title_views(
                 total: order.len(),
                 hidden_from_continue: title.hidden_from_continue(),
                 kids_ok: crate::metadata::kids_allowed(meta.certification.as_deref(), &meta.genres),
+                genres: crate::genres::from_names(&meta.genres),
                 file_keys: library
                     .files
                     .iter()

@@ -28,16 +28,19 @@ impl Controller {
         self.title_search = TitleSearchView {
             query: query.clone(),
             loading: !query.is_empty(),
-            genre: crate::genres::named(&query).map(|g| g.name.to_owned()),
+            genre: crate::search::Ask::read(&query, crate::calendar::this_year())
+                .genre
+                .map(|g| g.name.to_owned()),
             ..TitleSearchView::default()
         };
         if query.is_empty() {
             return;
         }
         let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let kids = self.library.is_kids_profile();
         let (tx, addons) = (self.catalog_tx.clone(), self.discovery_addons());
         tokio::spawn(async move {
-            let found = crate::discovery::search(key, addons, &query).await;
+            let found = crate::discovery::search(key, addons, &query, kids).await;
             let _closed_receiver_is_fine = tx.send(CatalogReply::Titles(query, found)).await;
         });
     }
@@ -323,10 +326,9 @@ impl Controller {
         }
         let previous = title.metadata.clone();
         let info = parse_release_name(&show.name);
-        let is_series = self
-            .loaded
-            .get(show_id)
-            .is_some_and(|l| l.videos.len() > 1 || l.videos.iter().any(|v| v.number.is_some()));
+        let is_series = self.loaded.get(show_id).is_some_and(|l| {
+            crate::library::kind_of(&l.videos) == crate::library::TitleKind::Series
+        });
         let kind = if is_series || info.season.is_some() {
             Kind::Tv
         } else {

@@ -94,7 +94,7 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             languages(ui, state);
             ui.add_space(30.0);
 
-            question(ui, "2", "Where do your films and shows come from?");
+            question(ui, "2", "Where do your movies and series come from?");
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Pick any. You can add more later in Settings → Sources.")
@@ -235,7 +235,7 @@ fn sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut
             Source::Folder,
             Icon::FolderOpen,
             "Videos on this computer",
-            "Pick a folder; Sajilo finds the films and shows inside.",
+            "Pick a folder; Sajilo finds the movies and series inside.",
             (folders > 0).then(|| plural(folders, "folder")),
         ),
         (

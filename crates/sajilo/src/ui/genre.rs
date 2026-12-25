@@ -3,8 +3,10 @@
 use eframe::egui::{RichText, Ui};
 use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
+use torrent::library::TitleKind;
 
 use super::Action;
+use super::filters::{self, Filter, Hit};
 use super::icons::{self, Icon};
 use super::theme::{self, MARGIN};
 
@@ -31,8 +33,35 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         });
         return;
     }
-    row(ui, "Films", &genre.films, actions);
-    row(ui, "Series", &genre.series, actions);
+    let hits: Vec<Hit> = genre
+        .films
+        .iter()
+        .chain(&genre.series)
+        .map(|card| Hit {
+            mine: snap.titles.iter().any(|t| t.id == card.id),
+            card: card.clone(),
+        })
+        .collect();
+    if !hits.is_empty() {
+        let id = ui.scope_id().with(("genre-filter", name));
+        let mut filter: Filter = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.vertical(|ui| filters::bar(ui, id, &hits, 0, &mut filter));
+        });
+        let kept = filter.apply(&hits);
+        let (movies, series): (Vec<&TitleCard>, Vec<&TitleCard>) = kept
+            .iter()
+            .map(|h| &h.card)
+            .partition(|c| c.kind == TitleKind::Movie);
+        row(ui, "Movies", &movies, actions);
+        row(ui, "Series", &series, actions);
+        if kept.is_empty() {
+            filters::nothing_fits(ui, &mut filter);
+        }
+        ui.data_mut(|d| d.insert_temp(id, filter));
+    }
     if !genre.loading && genre.films.is_empty() && genre.series.is_empty() {
         ui.add_space(20.0);
         ui.horizontal(|ui| {
@@ -53,7 +82,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
     ui.add_space(30.0);
 }
 
-fn row(ui: &mut Ui, heading: &str, cards: &[TitleCard], actions: &mut Vec<Action>) {
+fn row(ui: &mut Ui, heading: &str, cards: &[&TitleCard], actions: &mut Vec<Action>) {
     if cards.is_empty() {
         return;
     }
@@ -62,7 +91,7 @@ fn row(ui: &mut Ui, heading: &str, cards: &[TitleCard], actions: &mut Vec<Action
     super::carousel::show(ui, ("genre", heading), 18.0, 120.0, |ui| {
         for card in cards {
             if super::posters::sized(ui, heading, card, super::posters::WIDTH).clicked() {
-                actions.push(Action::OpenTitle(Box::new(card.clone())));
+                actions.push(Action::OpenTitle(Box::new((*card).clone())));
             }
         }
     });

@@ -287,14 +287,9 @@ impl Controller {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Selects the files the planner wants and deletes the ones it is done with.
-    pub(super) async fn apply_plan(&mut self, show_id: &str) -> anyhow::Result<()> {
-        let (Some(loaded), Some(title)) =
-            (self.loaded.get(show_id), self.library.title_of(show_id))
-        else {
-            return Ok(());
-        };
-        let states: Vec<EpisodeState> = loaded
+    /// What the planner needs to know of each video in `loaded`.
+    fn episode_states(&self, show_id: &str, loaded: &Loaded) -> Vec<EpisodeState> {
+        loaded
             .videos
             .iter()
             .map(|v| EpisodeState {
@@ -306,7 +301,29 @@ impl Controller {
                 deleted: self.library.is_deleted(show_id, v.file_id),
                 pieces: Engine::piece_range(&loaded.handle, v.file_id).unwrap_or((0, 0)),
             })
-            .collect();
+            .collect()
+    }
+
+    /// A film's extras aren't "the next episodes": unless the viewer chose them,
+    /// only the film is fetched.
+    fn fetches_only_the_film(&self, show_id: &str, kind: crate::library::TitleKind) -> bool {
+        kind == crate::library::TitleKind::Movie
+            && self
+                .library
+                .download(show_id)
+                .is_some_and(|d| d.files.is_none())
+    }
+
+    /// Selects the files the planner wants and deletes the ones it is done with.
+    pub(super) async fn apply_plan(&mut self, show_id: &str) -> anyhow::Result<()> {
+        let (Some(loaded), Some(title)) =
+            (self.loaded.get(show_id), self.library.title_of(show_id))
+        else {
+            return Ok(());
+        };
+        let states = self.episode_states(show_id, loaded);
+        // A TV may play one episode while another, or another title, plays here.
+        let cast = self.cast_file(show_id);
         // An episode waiting to play (its torrent is reloading) counts as playing, so
         // it is downloaded rather than cleaned up again.
         let playing = self
@@ -314,7 +331,8 @@ impl Controller {
             .as_ref()
             .or(self.pending_play.as_ref())
             .filter(|(s, _)| s == show_id)
-            .map(|(_, f)| *f);
+            .map(|(_, f)| *f)
+            .or(cast);
         let settings = &self.library.settings;
         let lookahead = title.lookahead.unwrap_or(if settings.prefetch_whole_show {
             usize::MAX
@@ -325,7 +343,12 @@ impl Controller {
         // nothing ahead of it, and no other show, downloads meanwhile.
         let yielding = self.prefetch_yield;
         let lookahead = if yielding { 0 } else { lookahead };
-        let plan = planner::plan(
+        let states = if self.fetches_only_the_film(show_id, title.kind) {
+            planner::film_only(&states, crate::library::film_file(&loaded.videos), playing)
+        } else {
+            states
+        };
+        let mut plan = planner::plan(
             &states,
             playing,
             Policy {
@@ -333,6 +356,10 @@ impl Controller {
                 delete_watched: settings.delete_watched && !title.keep_downloaded,
             },
         );
+        if let Some(cast) = cast {
+            plan.delete.remove(&cast);
+            plan.download.insert(cast);
+        }
         let handle = loaded.handle.clone();
 
         // A cleaned-up episode only comes back when the viewer plays it (see `play`);
@@ -687,6 +714,7 @@ impl Controller {
             .iter()
             .chain(self.pending_play.iter())
             .map(|(s, _)| s.as_str())
+            .chain(self.cast_show())
             .chain(self.loading.iter().map(String::as_str))
             .collect();
         let cached: Vec<planner::Cached<'_>> = self

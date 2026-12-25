@@ -1,8 +1,9 @@
 //! Keyboard shortcuts in the player and the shortcuts overlay.
 
 use super::{
-    ACCENT, Align2, Color32, FontId, Icon, Rect, Remote, SKIP_SECS, Stroke, Ui, egui, icon_button,
-    note_skip, player_menu, pos2, seek_relative, theme, toggle_pause, toggle_shortcuts, vec2,
+    ACCENT, Align2, Color32, FontId, Icon, Note, Rect, Remote, SKIP_SECS, Stroke, Ui, arrow_skip,
+    egui, icon_button, note_skip, player_menu, pos2, seek_relative, tell, theme, toggle_pause,
+    toggle_shortcuts, undo_jump, vec2,
 };
 
 /// Keyboard shortcuts while a video is playing. Returns true when F was pressed.
@@ -32,12 +33,25 @@ pub fn handle_keys(
     }
     // Read the keys first and act after: calling into egui (or mpv, whose callbacks
     // ask egui to repaint) while `ctx.input` holds its lock deadlocked the app.
-    let (now, keys, shift, texts) = ctx.input(|i| {
-        let keys: Vec<egui::Key> = egui::Key::ALL
-            .iter()
-            .copied()
-            .filter(|&k| i.key_pressed(k))
-            .collect();
+    // `keys` counts again while held, for the ones that move a value; `fresh`
+    // holds only new presses, so holding M doesn't flicker the sound.
+    let (now, keys, fresh, shift, texts) = ctx.input(|i| {
+        let mut keys = Vec::new();
+        let mut fresh = Vec::new();
+        for event in &i.events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+            {
+                keys.push(*key);
+                if !repeat {
+                    fresh.push(*key);
+                }
+            }
+        }
         let texts: Vec<String> = i
             .events
             .iter()
@@ -46,9 +60,10 @@ pub fn handle_keys(
                 _ => None,
             })
             .collect();
-        (i.time, keys, i.modifiers.shift, texts)
+        (i.time, keys, fresh, i.modifiers.shift, texts)
     });
-    let pressed = |key: egui::Key| keys.contains(&key);
+    let pressed = |key: egui::Key| fresh.contains(&key);
+    let held = |key: egui::Key| keys.contains(&key);
     let typed = |text: &str| texts.iter().any(|t| t == text);
     if pressed(egui::Key::Questionmark) || (pressed(egui::Key::Slash) && shift) || typed("?") {
         toggle_shortcuts(ctx);
@@ -56,54 +71,54 @@ pub fn handle_keys(
     if pressed(egui::Key::Space) || pressed(egui::Key::K) {
         toggle_pause(mpv, state.paused);
     }
+    for (key, way) in [(egui::Key::ArrowLeft, -1.0), (egui::Key::ArrowRight, 1.0)] {
+        if held(key)
+            && let Some(secs) = arrow_skip(ctx, key, pressed(key), now)
+        {
+            seek_relative(mpv, secs * way);
+            note_skip(ctx, way > 0.0, secs, now);
+        }
+    }
     for (key, secs) in [
-        (egui::Key::ArrowLeft, -SKIP_SECS),
-        (egui::Key::ArrowRight, SKIP_SECS),
         (egui::Key::J, -jump_secs(ctx)),
         (egui::Key::L, jump_secs(ctx)),
     ] {
-        if pressed(key) {
+        if held(key) {
             seek_relative(mpv, secs);
             note_skip(ctx, secs > 0.0, secs.abs(), now);
         }
     }
-    if pressed(egui::Key::ArrowUp) {
-        mpv.command("add", &["volume", "5"]);
-    }
-    if pressed(egui::Key::ArrowDown) {
-        mpv.command("add", &["volume", "-5"]);
+    if pressed(egui::Key::U) {
+        undo_jump(ctx, mpv, state);
     }
     // Shift with , or . (that is < and >) changes speed; alone they step frames.
     let slower = typed("<") || (shift && pressed(egui::Key::Comma));
     let faster = typed(">") || (shift && pressed(egui::Key::Period));
     if slower || faster {
-        let speed = state.speed;
-        mpv.set_property("speed", step_speed(speed, faster));
+        mpv.set_property("speed", step_speed(state.speed, faster));
+        tell(ctx, Note::Speed);
     } else {
-        if pressed(egui::Key::Comma) {
+        if held(egui::Key::Comma) {
             mpv.command("frame-back-step", &[]);
         }
-        if pressed(egui::Key::Period) {
+        if held(egui::Key::Period) {
             mpv.command("frame-step", &[]);
         }
     }
-    if pressed(egui::Key::OpenBracket) {
-        mpv.command("multiply", &["speed", "0.9"]);
-    }
-    if pressed(egui::Key::CloseBracket) {
-        mpv.command("multiply", &["speed", "1.1111"]);
-    }
-    if pressed(egui::Key::Z) {
-        mpv.command("add", &["sub-delay", "-0.1"]);
-    }
-    if pressed(egui::Key::X) {
-        mpv.command("add", &["sub-delay", "0.1"]);
+    // Keys that nudge a value, and the note that shows it.
+    for (key, order, args, note) in NUDGES {
+        if held(key) {
+            mpv.command(order, args);
+            tell(ctx, note);
+        }
     }
     if pressed(egui::Key::M) {
         mpv.command("cycle", &["mute"]);
+        tell(ctx, Note::Volume);
     }
     if pressed(egui::Key::C) {
         toggle_subtitles(ctx, mpv, state.sid);
+        tell(ctx, Note::Subtitles);
     }
     let digit = DIGITS
         .iter()
@@ -132,6 +147,46 @@ pub fn handle_keys(
         toggle_stats: pressed(egui::Key::I),
         next_episode: has_next && pressed(egui::Key::N),
     }
+}
+
+/// The player's keys while a TV plays: they drive the TV.
+pub fn cast_keys(
+    ctx: &egui::Context,
+    cast: &torrent::controller::CastView,
+) -> (KeyResult, Option<torrent::controller::CastControlAction>) {
+    use torrent::controller::CastControlAction;
+    if ctx.egui_wants_keyboard_input() {
+        return (KeyResult::default(), None);
+    }
+    let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
+    let jump = jump_secs(ctx);
+    let action = if pressed(egui::Key::Space) || pressed(egui::Key::K) {
+        Some(super::cast_toggle(cast))
+    } else if cast.has_next && pressed(egui::Key::N) {
+        Some(CastControlAction::Next)
+    } else if let Some(volume) = cast.volume
+        && let Some(action) = [(egui::Key::ArrowUp, 5), (egui::Key::ArrowDown, -5)]
+            .into_iter()
+            .find_map(|(key, by)| pressed(key).then(|| super::cast::cast_louder(volume, by)))
+            .or_else(|| pressed(egui::Key::M).then_some(CastControlAction::Mute(!volume.muted)))
+    {
+        Some(action)
+    } else {
+        [
+            (egui::Key::ArrowLeft, -SKIP_SECS),
+            (egui::Key::ArrowRight, SKIP_SECS),
+            (egui::Key::J, -jump),
+            (egui::Key::L, jump),
+        ]
+        .into_iter()
+        .find_map(|(key, secs)| pressed(key).then(|| super::cast_jump(cast, secs)))
+    };
+    let keys = KeyResult {
+        toggle_fullscreen: pressed(egui::Key::F),
+        toggle_pip: !ctx.input(|i| i.modifiers.shift) && pressed(egui::Key::P),
+        ..KeyResult::default()
+    };
+    (keys, action)
 }
 
 /// The number keys, 0 to 9, for jumping to a tenth of the video.
@@ -178,6 +233,38 @@ pub(super) fn jump_secs(ctx: &egui::Context) -> f64 {
 
 /// The shortcut list's row for J and L, which follows the setting.
 pub(super) const JUMP_ROW: &str = "Back or forward 10 seconds";
+
+/// A key that nudges a value: what it sends mpv, and the note that shows it.
+type Nudge = (egui::Key, &'static str, &'static [&'static str], Note);
+
+const NUDGES: [Nudge; 6] = [
+    (egui::Key::ArrowUp, "add", &["volume", "5"], Note::Volume),
+    (egui::Key::ArrowDown, "add", &["volume", "-5"], Note::Volume),
+    (
+        egui::Key::OpenBracket,
+        "multiply",
+        &["speed", "0.9"],
+        Note::Speed,
+    ),
+    (
+        egui::Key::CloseBracket,
+        "multiply",
+        &["speed", "1.1111"],
+        Note::Speed,
+    ),
+    (
+        egui::Key::Z,
+        "add",
+        &["sub-delay", "-0.1"],
+        Note::SubtitleDelay,
+    ),
+    (
+        egui::Key::X,
+        "add",
+        &["sub-delay", "0.1"],
+        Note::SubtitleDelay,
+    ),
+];
 
 /// The playback speeds offered, slowest first.
 pub(super) const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -237,9 +324,11 @@ pub(super) const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
         "Playback",
         &[
             ("Play or pause", &["Space", "K"]),
-            ("Back or forward 5 seconds", &["←", "→"]),
+            ("Back or forward (hold to go faster)", &["←", "→"]),
             (JUMP_ROW, &["J", "L"]),
             ("Jump to 0%–90%", &["0–9"]),
+            ("Undo a jump", &["U"]),
+            ("Double speed", &["Hold the mouse"]),
             ("Slower or faster", &["<", ">"]),
             ("Fine speed steps", &["[", "]"]),
             ("Previous or next frame", &[",", "."]),

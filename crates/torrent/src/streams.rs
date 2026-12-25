@@ -1066,6 +1066,19 @@ pub fn best(candidates: &[Candidate]) -> Option<&Candidate> {
         .find(|c| c.rejected.is_none() && c.blocked.is_none())
 }
 
+/// The best accepted version of clearly smaller size than `now`, for a
+/// connection that can't keep up with it.
+#[must_use]
+pub fn lighter<'a>(candidates: &'a [Candidate], now: &Candidate) -> Option<&'a Candidate> {
+    let size = now.size?;
+    candidates.iter().find(|c| {
+        c.blocked.is_none()
+            && c.key() != now.key()
+            && c.size.is_some_and(|s| s > 0 && s <= size / 10 * 6)
+            && c.seeders != Some(0)
+    })
+}
+
 /// Marks the blocked candidates, with why (`why_blocked` says), and moves them
 /// last, keeping the rest in order.
 pub fn mark_blocked(

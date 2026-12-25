@@ -32,6 +32,20 @@ impl Controller {
         }
     }
 
+    /// How much later the playing video's subtitles show, in seconds.
+    pub(super) fn subtitle_delay(&self) -> f64 {
+        self.playing_key()
+            .and_then(|(title, key)| {
+                let title = self.library.title(&title)?;
+                Some(sync_for(
+                    title.progress.get(&key),
+                    title.release_sync.as_ref(),
+                    self.playing_source().as_deref(),
+                ))
+            })
+            .map_or(0.0, |offsets| offsets.subtitle)
+    }
+
     /// mpv reported a new offset: once the video's own are applied, it is the
     /// viewer's change and is kept for the video and the rest of its release.
     pub(super) fn on_sync(&mut self, field: fn(&mut SyncOffsets) -> &mut f64, secs: f64) {

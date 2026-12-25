@@ -305,7 +305,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
                 spot(right - 32.0),
                 Icon::Trash2,
                 false,
-                "Delete this episode's file now",
+                "Delete this file now",
             )
             .clicked()
         {
@@ -520,7 +520,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
                 spot(right - 40.0),
                 Icon::Trash2,
                 false,
-                "Delete this episode's file now",
+                "Delete this file now",
             )
             .clicked()
         {

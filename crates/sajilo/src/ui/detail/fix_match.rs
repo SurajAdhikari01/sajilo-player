@@ -185,7 +185,7 @@ pub(super) fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -
         theme::text(),
     );
     let kind = match card.kind {
-        TitleKind::Movie => "Film",
+        TitleKind::Movie => "Movie",
         TitleKind::Series => "Series",
     };
     let sub = card

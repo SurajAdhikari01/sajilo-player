@@ -44,6 +44,10 @@ pub struct TitleCard {
     /// Rating out of 10 in tenths (74 is 7.4): the `IMDb` rating from an add-on,
     /// else TMDB's score.
     pub rating: Option<u8>,
+    /// Genres, by the names in [`crate::genres`]; empty when unknown.
+    pub genres: Vec<&'static str>,
+    /// How well known it is by TMDB's count; 0 when unknown.
+    pub popularity: u32,
 }
 
 impl TitleCard {
@@ -60,6 +64,7 @@ impl TitleCard {
                 overview: self.overview.clone(),
                 poster_url: self.poster.clone(),
                 year: self.year,
+                genres: self.genres.iter().map(|g| (*g).to_owned()).collect(),
                 ..Metadata::default()
             }),
             ..Title::default()
@@ -171,6 +176,8 @@ fn card_from_meta(meta: MetaPreview, source: &str) -> Option<TitleCard> {
     Some(TitleCard {
         kind: kind_from(&meta.kind)?,
         year: year_of(meta.release_info.as_deref()),
+        genres: crate::genres::from_names(&meta.genres),
+        popularity: 0,
         id: meta.id,
         name: meta.name,
         poster: meta.poster,
@@ -206,6 +213,8 @@ struct MultiHit {
     known_for: Vec<Self>,
     #[serde(default)]
     popularity: f32,
+    #[serde(default)]
+    genre_ids: Vec<u32>,
     /// A person's portrait.
     profile_path: Option<String>,
     /// What a person is known for: `Acting`, `Directing`.
@@ -356,7 +365,20 @@ pub async fn genre_titles(
 ) -> anyhow::Result<(Vec<TitleCard>, Vec<TitleCard>)> {
     let list = |media: &'static str| async move {
         match crate::genres::discover_path(genre, media, kids) {
-            Some(path) => tmdb_list(api_key, &path, media).await,
+            Some(path) => {
+                // Enough to filter by year and rating; the first page decides
+                // whether it worked.
+                let (second, third) = (format!("{path}&page=2"), format!("{path}&page=3"));
+                let (first, second, third) = tokio::join!(
+                    tmdb_list(api_key, &path, media),
+                    tmdb_list(api_key, &second, media),
+                    tmdb_list(api_key, &third, media),
+                );
+                let mut cards = first?;
+                cards.extend(second.unwrap_or_default());
+                cards.extend(third.unwrap_or_default());
+                Ok(dedupe(cards))
+            }
             None => Ok(Vec::new()),
         }
     };
@@ -419,9 +441,17 @@ fn card_from_hit(hit: MultiHit, media: Option<&str>) -> Option<TitleCard> {
         Some("tv") => (TitleKind::Series, "tv"),
         _ => return None,
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to what fits"
+    )]
+    let popularity = hit.popularity.clamp(0.0, 1e6) as u32;
     Some(TitleCard {
         id: format!("tmdb:{tmdb}:{}", hit.id),
         kind,
+        genres: crate::genres::from_ids(&hit.genre_ids, kind),
+        popularity,
         name: hit.title.or(hit.name)?,
         year: year_of(hit.release_date.or(hit.first_air_date).as_deref()),
         poster: hit
@@ -448,7 +478,18 @@ pub struct Found {
 
 /// Searches TMDB (when there is a key) for titles and people, and every
 /// add-on catalog that takes a search, at once.
-pub async fn search(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -> Found {
+///
+/// "dune 2021" also asks for "dune", "90s horror movies" for TMDB's list of
+/// those, and a name nobody knows is asked for once more with less of it, so a
+/// typo still finds its title. For a `kids` profile, lists hold only children's
+/// titles.
+pub async fn search(
+    tmdb_key: Option<String>,
+    addons: Vec<Addon>,
+    query: &str,
+    kids: bool,
+) -> Found {
+    let ask = crate::search::Ask::read(query, crate::calendar::this_year());
     let people = async {
         let Some(key) = tmdb_key.as_deref() else {
             return Vec::new();
@@ -462,9 +503,73 @@ pub async fn search(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -
             Err(_) => Vec::new(),
         }
     };
-    let (mut found, people) = tokio::join!(search_titles(tmdb_key.clone(), addons, query), people);
+    let hinted = async {
+        if ask.browses() {
+            match tmdb_key.as_deref() {
+                Some(key) => browse(key, &ask, kids).await,
+                None => Vec::new(),
+            }
+        } else if ask.has_hints() {
+            search_titles(tmdb_key.clone(), addons.clone(), &ask.text)
+                .await
+                .results
+        } else {
+            Vec::new()
+        }
+    };
+    let typed = search_titles(tmdb_key.clone(), addons.clone(), query);
+    let (mut found, hinted, people) = tokio::join!(typed, hinted, people);
+    found.results.extend(hinted);
+    let answers = |cards: &[TitleCard]| cards.iter().any(|c| ask.score(c, false).is_some());
+    if !answers(&found.results)
+        && people.is_empty()
+        && let Some(looser) = crate::search::looser(if ask.text.is_empty() {
+            &ask.typed
+        } else {
+            &ask.text
+        })
+    {
+        let near = search_titles(tmdb_key.clone(), addons, &looser).await;
+        found.results.extend(
+            near.results
+                .into_iter()
+                .filter(|c| ask.score(c, false).is_some()),
+        );
+    }
+    found.results = dedupe(found.results);
+    rank(&mut found.results, &ask);
     found.people = people;
     found
+}
+
+/// Best answers first. What a source found under another name (a translation)
+/// stays, in the source's order, after the rest.
+fn rank(cards: &mut [TitleCard], ask: &crate::search::Ask) {
+    cards.sort_by_cached_key(|c| std::cmp::Reverse(ask.score(c, false).unwrap_or(0)));
+}
+
+/// TMDB's popular titles that fit a search made only of hints.
+async fn browse(api_key: &str, ask: &crate::search::Ask, kids: bool) -> Vec<TitleCard> {
+    let list = |kind: TitleKind| async move {
+        let media = kind.tmdb();
+        if ask.kind.is_some_and(|k| k != kind) {
+            return Vec::new();
+        }
+        let Some(path) = crate::genres::browse_path(ask, media, kids) else {
+            return Vec::new();
+        };
+        match tokio::time::timeout(TIMEOUT, tmdb_list(api_key, &path, media)).await {
+            Ok(Ok(cards)) => cards,
+            Ok(Err(e)) => {
+                tracing::warn!(error = format!("{e:#}"), media, "browsing by hints");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+    let (mut films, series) = tokio::join!(list(TitleKind::Movie), list(TitleKind::Series));
+    films.extend(series);
+    films
 }
 
 async fn search_titles(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -> Found {
@@ -1313,6 +1418,25 @@ mod tests {
         );
         assert_eq!(cards[1].id, "tmdb:movie:45745");
         Ok(())
+    }
+
+    #[test]
+    fn ranks_the_film_asked_for_first() {
+        let card = |id: &str, name: &str, year: u16| TitleCard {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            year: Some(year),
+            ..TitleCard::default()
+        };
+        let mut cards = vec![
+            card("other", "Duna", 2021),
+            card("two", "Dune: Part Two", 2024),
+            card("new", "Dune", 2021),
+            card("old", "Dune", 1984),
+        ];
+        rank(&mut cards, &crate::search::Ask::read("dune 1984", 2026));
+        let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["old", "new", "two", "other"]);
     }
 
     #[test]

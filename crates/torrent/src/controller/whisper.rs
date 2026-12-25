@@ -16,16 +16,17 @@ pub(super) enum WhisperReply {
     Downloaded(WhisperModel, anyhow::Result<()>),
     /// How far the transcription is.
     Status(String),
-    /// The subtitle file, or why there is none.
-    Made(anyhow::Result<PathBuf>),
+    /// The subtitle file for the video it names, or why there is none.
+    Made(Option<String>, anyhow::Result<PathBuf>),
 }
 
 impl Controller {
     /// The model to transcribe with: the chosen one when downloaded, else any.
-    fn whisper_model_path(&self) -> Option<PathBuf> {
+    fn whisper_model_path(&self, output: Output) -> Option<PathBuf> {
         let chosen = self.library.settings.whisper_model;
         std::iter::once(chosen)
             .chain(WhisperModel::ALL)
+            .filter(|m| output != Output::English || m.translates())
             .map(|m| m.path(&self.models_dir))
             .find(|p| p.is_file())
     }
@@ -105,11 +106,13 @@ impl Controller {
         } else {
             None
         };
-        let model = self.whisper_model_path();
+        let model = self.whisper_model_path(output);
         let source = self.active_media_source();
         let (Some(model), Some(source), None) = (model, source, problem) else {
             let fallback = if self.active_media_source().is_none() {
                 "Start playing a video first."
+            } else if self.whisper_model_path(Output::Spoken).is_some() {
+                "Only the Light model can turn speech into English. Download it in Settings."
             } else {
                 "Download a speech model in Settings first."
             };
@@ -122,10 +125,11 @@ impl Controller {
         let translator = self.library.settings.translator.clone();
         let dir = self.subtitles_dir.clone();
         let tx = self.catalog_tx.clone();
+        let video = self.playing_token();
         tokio::spawn(async move {
             let made = make(model, source, output, translator, dir, tx.clone()).await;
             let _closed_receiver_is_fine = tx
-                .send(CatalogReply::Whisper(WhisperReply::Made(made)))
+                .send(CatalogReply::Whisper(WhisperReply::Made(video, made)))
                 .await;
         });
         self.publish();
@@ -151,9 +155,12 @@ impl Controller {
                     self.whisper_status = Some(status);
                 }
             }
-            WhisperReply::Made(result) => {
+            WhisperReply::Made(video, result) => {
                 self.whisper_busy = false;
                 self.whisper_status = Some(match result {
+                    Ok(_) if self.playing_token() != video => {
+                        "Made, but another video is playing now.".to_owned()
+                    }
                     Ok(path) => self.player.as_ref().map_or_else(
                         || "Made, but nothing is playing now.".to_owned(),
                         |player| match player.add_subtitle(&path.to_string_lossy()) {
@@ -234,7 +241,8 @@ fn transcribe_all(
         }
         lines.extend(transcriber.run(&audio, english, u64::from(start) * 1000)?);
         start += transcribe::CHUNK_SECS;
-        if audio.len() < full_chunk {
+        // A chunk can come out a little short without the video being over.
+        if audio.len() + 32_000 < full_chunk {
             break;
         }
     }

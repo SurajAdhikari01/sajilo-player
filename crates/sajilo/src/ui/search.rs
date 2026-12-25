@@ -4,16 +4,17 @@
 //! pauses, or on Enter. Opening a title shows its episodes, and for each one
 //! every way to watch it: copies on disk, add-on streams and torrents.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{RichText, Ui};
 use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
-use torrent::indexer::aggregate::words;
-use torrent::library::TitleKind;
+use torrent::search::Ask;
 
 use super::Action;
 use super::discover::Owned;
+use super::filters::{self, Filter, Hit, What};
 use super::icons::{self, Icon};
 use super::library;
 use super::theme::{self, MARGIN};
@@ -23,39 +24,6 @@ const MAX_WIDTH: f32 = 1200.0;
 
 /// How long typing pauses before TMDB and add-ons are asked.
 const PAUSE: Duration = Duration::from_millis(450);
-
-/// Which results show: films, series or both, and in what order.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Filter {
-    kind: Option<TitleKind>,
-    order: Order,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Order {
-    /// Library matches first, then as TMDB and add-ons ranked them.
-    #[default]
-    Best,
-    Newest,
-    TopRated,
-}
-
-impl Filter {
-    fn keeps(self, card: &TitleCard) -> bool {
-        self.kind.is_none_or(|kind| card.kind == kind)
-    }
-
-    /// `cards` of the chosen kind, in the chosen order.
-    fn apply(self, cards: &[TitleCard]) -> Vec<TitleCard> {
-        let mut kept: Vec<TitleCard> = cards.iter().filter(|c| self.keeps(c)).cloned().collect();
-        match self.order {
-            Order::Best => {}
-            Order::Newest => kept.sort_by_key(|c| std::cmp::Reverse(c.year)),
-            Order::TopRated => kept.sort_by_key(|c| std::cmp::Reverse(c.rating)),
-        }
-        kept
-    }
-}
 
 /// What the viewer typed in the search field, and when.
 #[derive(Clone, Default)]
@@ -99,13 +67,27 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
             ui.set_width(width);
             let query = state.query.trim();
             if query.is_empty() {
-                theme::two_tone(ui, "Search", "films, series and people", 40.0);
+                // The next search starts without the last one's filters.
+                ui.data_mut(|d| d.remove::<Filter>(filter_id()));
+                theme::two_tone(ui, "Search", "movies, series, people and channels", 40.0);
                 ui.add_space(14.0);
                 ui.label(
-                    RichText::new("Type in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together, and typos are forgiven.")
+                    RichText::new("Type in the search field above, or press / to jump to it. Your library, TMDB and your add-ons are searched together, and typos are forgiven. Try \u{201C}dune 2021\u{201D}, \u{201C}90s comedy\u{201D} or \u{201C}horror movies\u{201D}.")
                         .size(15.0)
                         .color(theme::text_soft()),
                 );
+                ui.add_space(24.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = eframe::egui::vec2(8.0, 8.0);
+                    for genre in torrent::genres::ALL {
+                        if theme::pill(ui, genre.name, false)
+                            .on_hover_text("Popular movies and series in this genre")
+                            .clicked()
+                        {
+                            actions.push(Action::OpenGenre(genre.name.to_owned()));
+                        }
+                    }
+                });
             } else {
                 theme::two_tone(ui, "Results", &format!("for \u{201C}{query}\u{201D}"), 40.0);
                 ui.add_space(20.0);
@@ -148,95 +130,138 @@ fn settings_found(ui: &mut Ui, query: &str, actions: &mut Vec<Action>) {
     ui.add_space(14.0);
 }
 
-/// Edits (insertions, deletions, substitutions) between two words.
-pub(super) fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = if ca == *cb {
-                diagonal
-            } else {
-                1 + diagonal.min(above).min(row[j])
-            };
-            diagonal = above;
+/// Everything found for a search, best first, worked out once per search and
+/// not on every frame.
+#[derive(Default)]
+struct Found {
+    titles: Vec<Hit>,
+    /// Live TV channels whose name matches: id and name.
+    channels: Vec<(String, String)>,
+}
+
+/// What `Found` was worked out from.
+type FoundKey = (String, String, bool, usize, usize, usize);
+
+/// Live TV channels shown at most.
+const CHANNELS_SHOWN: usize = 24;
+
+/// The results for `query`: library titles, TMDB's and add-ons' in one list
+/// without repeats, and matching channels.
+fn found(ui: &Ui, snap: &Snapshot, query: &str) -> Arc<Found> {
+    let search = &snap.title_search;
+    let key: FoundKey = (
+        query.trim().to_owned(),
+        search.query.clone(),
+        search.loading,
+        search.results.len(),
+        snap.titles.len(),
+        snap.tv.channels.len(),
+    );
+    let id = eframe::egui::Id::NULL.with("search-found");
+    let kept: Option<(FoundKey, Arc<Found>)> = ui.data(|d| d.get_temp(id));
+    if let Some((_, found)) = kept.filter(|(k, _)| *k == key) {
+        return found;
+    }
+    let ask = Ask::read(query, torrent::calendar::this_year());
+    let library: Vec<TitleCard> = snap.titles.iter().map(library::card_of).collect();
+    let found = Arc::new(Found {
+        titles: ranked(&ask, library, &search.results),
+        channels: channels(&ask.typed, snap),
+    });
+    ui.data_mut(|d| d.insert_temp(id, (key, Arc::clone(&found))));
+    found
+}
+
+/// Library titles that answer `ask` and what sources found, best first.
+fn ranked(ask: &Ask, library: Vec<TitleCard>, results: &[TitleCard]) -> Vec<Hit> {
+    let mut seen = Owned::default();
+    let mut scored: Vec<(u32, Hit)> = Vec::new();
+    for mut card in library {
+        // The library doesn't know how popular a title is; TMDB's hit does.
+        if let Some(same) = results.iter().find(|r| {
+            r.id == card.id || (r.kind == card.kind && r.year == card.year && r.name == card.name)
+        }) {
+            card.popularity = same.popularity;
+        }
+        if let Some(score) = ask.score(&card, true) {
+            seen.insert(&card);
+            scored.push((score, Hit { card, mine: true }));
         }
     }
-    row[b.len()]
-}
-
-/// How well `query` matches a title's `name`, forgiving typos; `None` when
-/// some typed word matches nothing. Higher is better.
-fn fuzzy_score(query: &str, name: &str) -> Option<u32> {
-    let wanted = words(query);
-    if wanted.is_empty() {
-        return None;
-    }
-    let have = words(name);
-    let mut score = 0;
-    for word in &wanted {
-        let best = have
-            .iter()
-            .filter_map(|h| {
-                let len = word.chars().count();
-                if h == word {
-                    Some(4)
-                } else if h.starts_with(word.as_str()) {
-                    Some(3)
-                } else if len >= 4 && h.contains(word.as_str()) {
-                    Some(2)
-                } else {
-                    let allowed = match len {
-                        0..=3 => 0,
-                        4..=7 => 1,
-                        _ => 2,
-                    };
-                    // A typo in a word, or in the part typed so far.
-                    let prefix: String = h.chars().take(len).collect();
-                    (allowed > 0
-                        && (edit_distance(word, h) <= allowed
-                            || edit_distance(word, &prefix) <= allowed))
-                        .then_some(1)
-                }
-            })
-            .max()?;
-        score += best;
-    }
-    Some(score)
-}
-
-/// Library titles matching `query` (typos forgiven), best first, then what
-/// TMDB and add-ons found, without repeats.
-fn found(snap: &Snapshot, query: &str) -> Vec<TitleCard> {
-    let search = &snap.title_search;
-    let mut scored: Vec<(u32, TitleCard)> = snap
-        .titles
-        .iter()
-        .map(library::card_of)
-        .filter_map(|c| Some((fuzzy_score(query, &c.name)?, c)))
-        .collect();
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let mut cards: Vec<TitleCard> = scored.into_iter().map(|(_, c)| c).collect();
-    let mut seen = Owned::default();
-    for card in &cards {
-        seen.insert(card);
-    }
-    for card in &search.results {
+    for card in results {
         if !seen.has(card) {
             seen.insert(card);
-            cards.push(card.clone());
+            // A source may know it by another name; it stays, last.
+            let score = ask.score(card, false).unwrap_or(0);
+            scored.push((
+                score,
+                Hit {
+                    card: card.clone(),
+                    mine: false,
+                },
+            ));
         }
     }
-    cards
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(_, hit)| hit).collect()
+}
+
+/// The channels whose name matches `query`, best first.
+fn channels(query: &str, snap: &Snapshot) -> Vec<(String, String)> {
+    if query.chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut scored: Vec<(u32, &torrent::controller::TvChannelView)> = snap
+        .tv
+        .channels
+        .iter()
+        .filter(|c| !c.offline)
+        .map(|c| (torrent::search::name_score(query, &c.name), c))
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    scored.sort_by_key(|(score, c)| std::cmp::Reverse((*score, c.favorite)));
+    scored
+        .into_iter()
+        .take(CHANNELS_SHOWN)
+        .map(|(_, c)| (c.id.clone(), c.name.clone()))
+        .collect()
+}
+
+/// Matching Live TV channels; a click plays one.
+fn channel_row(ui: &mut Ui, channels: &[(String, String)], all: bool, actions: &mut Vec<Action>) {
+    const SHOWN: usize = 6;
+    ui.add_space(16.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = eframe::egui::vec2(8.0, 8.0);
+        ui.label(
+            RichText::new(icons::with_label(Icon::Radio, "Live TV"))
+                .size(13.0)
+                .color(theme::muted()),
+        );
+        let shown = if all { channels.len() } else { SHOWN };
+        for (id, name) in channels.iter().take(shown) {
+            if theme::pill(ui, name, false)
+                .on_hover_text("Watch this channel")
+                .clicked()
+            {
+                actions.push(Action::Send(torrent::controller::Command::PlayChannel(
+                    id.clone(),
+                )));
+            }
+        }
+    });
+}
+
+/// Where the filters over the results are kept.
+fn filter_id() -> eframe::egui::Id {
+    eframe::egui::Id::NULL.with("search-filter")
 }
 
 /// The titles found, as posters.
 fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut Vec<Action>) {
     let search = &snap.title_search;
-    let cards = found(snap, &state.query);
+    let found = found(ui, snap, &state.query);
+    let cards = &found.titles;
     let busy = search.loading || state.waiting();
     ui.horizontal_wrapped(|ui| {
         let n = cards.len();
@@ -313,25 +338,39 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             &icons::with_label(Icon::Tags, &format!("Browse {genre}")),
             false,
         )
-        .on_hover_text("Popular films and series in this genre")
+        .on_hover_text("Popular movies and series in this genre")
         .clicked()
         {
             actions.push(Action::OpenGenre(genre.clone()));
         }
     }
-    let filter_id = eframe::egui::Id::NULL.with("search-filter");
+    let filter_id = filter_id();
     let mut filter: Filter = ui.ctx().data(|d| d.get_temp(filter_id).unwrap_or_default());
-    if !cards.is_empty() || !search.people.is_empty() {
+    let any = !cards.is_empty() || !search.people.is_empty() || !found.channels.is_empty();
+    if any {
         ui.add_space(12.0);
-        filter_bar(ui, &cards, &mut filter);
-        ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter));
+        filters::bar(ui, filter_id, cards, found.channels.len(), &mut filter);
     }
-    let cards = filter.apply(&cards);
+    if !found.channels.is_empty() && matches!(filter.what, What::All | What::Live) {
+        channel_row(ui, &found.channels, filter.what == What::Live, actions);
+    }
+    let cards = filter.apply(cards);
+    let mut people_shown = false;
     for person in &search.people {
-        let person_titles = filter.apply(&person.titles);
+        let hits: Vec<Hit> = person
+            .titles
+            .iter()
+            .map(|card| Hit {
+                mine: snap.titles.iter().any(|t| t.id == card.id),
+                card: card.clone(),
+            })
+            .collect();
+        let person_titles: Vec<&TitleCard> =
+            filter.apply(&hits).into_iter().map(|h| &h.card).collect();
         if person_titles.is_empty() {
             continue;
         }
+        people_shown = true;
         ui.add_space(18.0);
         theme::two_tone(
             ui,
@@ -353,7 +392,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             |ui| {
                 for card in &person_titles {
                     if super::posters::sized(ui, "person", card, super::posters::WIDTH).clicked() {
-                        actions.push(Action::OpenTitle(Box::new(card.clone())));
+                        actions.push(Action::OpenTitle(Box::new((*card).clone())));
                     }
                 }
             },
@@ -370,7 +409,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for card in row {
+            for card in row.iter().map(|hit| &hit.card) {
                 let response = super::posters::sized(ui, "titles", card, super::posters::WIDTH);
                 let poster_rect = eframe::egui::Rect::from_min_size(
                     response.rect.min,
@@ -512,62 +551,19 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
 
     if busy && cards.is_empty() {
         theme::skeleton_poster_row(ui, per_row.min(5), gap, 0);
-    } else if !busy && cards.is_empty() {
+    } else if !busy && cards.is_empty() && any && filter.what != What::Live {
+        if !people_shown {
+            filters::nothing_fits(ui, &mut filter);
+        }
+    } else if !busy && !any {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
             ui.label(icons::sized(Icon::SearchX, 40.0).color(theme::muted()));
             ui.label(RichText::new("No titles found").size(18.0));
-            ui.label(RichText::new("Try another spelling.").color(theme::muted()));
+            ui.label(RichText::new("Try fewer words, or another spelling.").color(theme::muted()));
         });
     }
-}
-
-/// Chips for All / Films / Series, with how many of each were found, and
-/// the order results show in.
-fn filter_bar(ui: &mut Ui, cards: &[TitleCard], filter: &mut Filter) {
-    let films = cards.iter().filter(|c| c.kind == TitleKind::Movie).count();
-    let series = cards.len() - films;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = eframe::egui::vec2(12.0, 8.0);
-        let kinds = [None, Some(TitleKind::Movie), Some(TitleKind::Series)];
-        let labels = [
-            format!("All  {}", cards.len()),
-            format!("Films  {films}"),
-            format!("Series  {series}"),
-        ];
-        let selected = kinds.iter().position(|k| *k == filter.kind).unwrap_or(0);
-        if let Some(i) = theme::segmented_tabs(
-            ui,
-            ui.scope_id().with("search-kind-tabs"),
-            &labels,
-            selected,
-            false,
-            true,
-            0.0,
-            44.0,
-        ) {
-            filter.kind = kinds[i];
-        }
-        let orders = [Order::Best, Order::Newest, Order::TopRated];
-        let order_labels = [
-            "Best match".to_owned(),
-            "Newest".to_owned(),
-            "Top rated".to_owned(),
-        ];
-        let current = orders.iter().position(|o| *o == filter.order).unwrap_or(0);
-        if let Some(i) = theme::segmented_tabs(
-            ui,
-            ui.scope_id().with("search-order-tabs"),
-            &order_labels,
-            current,
-            false,
-            true,
-            0.0,
-            44.0,
-        ) {
-            filter.order = orders[i];
-        }
-    });
+    ui.data_mut(|d| d.insert_temp(filter_id, filter));
 }
 
 const fn plural(n: usize) -> &'static str {
@@ -577,66 +573,41 @@ const fn plural(n: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use torrent::library::TitleKind;
 
-    fn card(id: &str, kind: TitleKind, year: u16, rating: u8) -> TitleCard {
+    fn card(id: &str, name: &str, year: u16, popularity: u32) -> TitleCard {
         TitleCard {
             id: id.to_owned(),
-            kind,
-            name: id.to_owned(),
+            kind: TitleKind::Movie,
+            name: name.to_owned(),
             year: Some(year),
-            poster: None,
-            overview: String::new(),
-            source: String::new(),
-            rating: Some(rating),
+            popularity,
+            ..TitleCard::default()
         }
     }
 
     #[test]
-    fn filters_and_orders_results() {
-        let cards = [
-            card("a", TitleKind::Series, 2001, 70),
-            card("b", TitleKind::Movie, 2015, 60),
-            card("c", TitleKind::Series, 2010, 85),
+    fn one_list_with_the_best_answer_first() {
+        let library = vec![
+            card("tmdb:movie:1", "June", 2015, 0),
+            card("tmdb:movie:2", "Dune", 2021, 0),
         ];
-        let ids = |f: Filter| {
-            f.apply(&cards)
-                .into_iter()
-                .map(|c| c.id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(Filter::default()), ["a", "b", "c"]);
-        let series = Filter {
-            kind: Some(TitleKind::Series),
-            order: Order::Best,
-        };
-        assert_eq!(ids(series), ["a", "c"]);
-        assert_eq!(
-            ids(Filter {
-                order: Order::Newest,
-                ..series
-            }),
-            ["c", "a"]
-        );
-        assert_eq!(
-            ids(Filter {
-                kind: None,
-                order: Order::TopRated
-            }),
-            ["c", "a", "b"]
-        );
-    }
-
-    #[test]
-    fn library_search_forgives_typos() {
-        assert!(fuzzy_score("breaking", "Breaking Bad").is_some());
-        assert!(fuzzy_score("braking bad", "Breaking Bad").is_some());
-        assert!(fuzzy_score("severence", "Severance").is_some());
-        assert!(fuzzy_score("sev", "Severance").is_some());
-        assert!(fuzzy_score("xyz", "Severance").is_none());
-        assert!(fuzzy_score("bad", "The Office").is_none());
-        assert!(
-            fuzzy_score("office", "The Office") > fuzzy_score("ofice", "The Office"),
-            "exact beats a typo"
-        );
+        let results = [
+            card("tmdb:movie:3", "Dune: Part Two", 2024, 500),
+            card("tmdb:movie:2", "Dune", 2021, 300),
+            card("tmdb:movie:4", "Dune", 1984, 40),
+        ];
+        let ids: Vec<(String, bool)> = ranked(&Ask::read("dune", 2026), library, &results)
+            .into_iter()
+            .map(|h| (h.card.id, h.mine))
+            .collect();
+        let want = [
+            ("tmdb:movie:2", true),
+            ("tmdb:movie:4", false),
+            ("tmdb:movie:3", false),
+            // A near miss in the library no longer comes before the title typed.
+            ("tmdb:movie:1", true),
+        ];
+        assert_eq!(ids, want.map(|(id, mine)| (id.to_owned(), mine)));
     }
 }

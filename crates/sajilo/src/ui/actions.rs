@@ -207,6 +207,22 @@ impl SajiloApp {
             Action::Video(PlayerAction::StopCast) => {
                 self.send(Command::StopCast);
             }
+            Action::Video(PlayerAction::WatchHereToo) => {
+                self.send(Command::WatchHereToo);
+            }
+            Action::Video(PlayerAction::Pace(choice)) => {
+                self.send(Command::ChoosePace(choice));
+            }
+            Action::Video(PlayerAction::PlayLighter) => {
+                let offer = snap.pace.as_ref().and_then(|p| p.lighter.clone());
+                if let Some((request, candidate)) = offer.map(|both| *both) {
+                    let play = Action::PlayStream {
+                        request: Box::new(request),
+                        candidate: Box::new(candidate),
+                    };
+                    self.apply(ctx, snap, play);
+                }
+            }
             // The watch page opens its own episode panel; nothing reaches here.
             Action::Video(PlayerAction::ToggleEpisodePanel) => {}
             Action::Video(PlayerAction::SwitchSource) => {
@@ -308,7 +324,7 @@ impl SajiloApp {
                         .find(|s| Some(&s.id) == view.download.as_ref())?;
                     show.episodes
                         .iter()
-                        .find(|e| local_key_matches(e, key, show.episodes.len()))
+                        .find(|e| local_key_matches(e, key, show))
                         .filter(|e| !e.deleted)
                         .map(|e| (show.id.clone(), e.file_id))
                 });

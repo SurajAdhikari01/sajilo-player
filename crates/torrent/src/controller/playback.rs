@@ -378,6 +378,16 @@ impl Controller {
         }
     }
 
+    /// Before switching to profile `id`: what plays is the old profile's, so
+    /// its place is saved there and it stops. A TV goes on for whoever cast it.
+    pub(super) fn leave_profile_for(&mut self, id: &str) -> anyhow::Result<()> {
+        let someone_else = self.library.active_profile != id;
+        if someone_else && (self.playing.is_some() || self.playing_direct.is_some()) {
+            self.stop_playing()?;
+        }
+        Ok(())
+    }
+
     /// Starting `file_id` of `show` leaves whatever else was playing.
     /// Saves where the viewer was and stops whatever plays.
     pub(super) fn stop_playing(&mut self) -> anyhow::Result<()> {
@@ -405,13 +415,20 @@ impl Controller {
         }
     }
 
+    /// Whether a download is of a film, whose other videos are extras.
+    pub(super) fn is_film(&self, show: &str) -> bool {
+        self.library
+            .title_of(show)
+            .is_some_and(|t| t.kind == crate::library::TitleKind::Movie)
+    }
+
     /// Late in an episode, fetches the opening of the next one in the same
     /// torrent when it isn't buffered yet, so it starts at once.
     pub(super) fn warm_next_episode(&mut self) {
         let Some((show, file_id)) = self.playing.clone() else {
             return;
         };
-        if self.warmed_next.as_ref() == Some(&(show.clone(), file_id)) {
+        if self.is_film(&show) || self.warmed_next.as_ref() == Some(&(show.clone(), file_id)) {
             return;
         }
         let Some((position, duration)) = self.player.as_ref().map(|p| {
@@ -537,17 +554,7 @@ impl Controller {
         {
             return self.shuffle(&title).await;
         }
-        let next = self
-            .loaded
-            .get(show)
-            .and_then(|l| {
-                let index = l.videos.iter().position(|v| v.file_id == file_id)?;
-                l.videos
-                    .get(index + 1)
-                    .map(|v| (show.to_owned(), v.file_id))
-            })
-            .or_else(|| self.next_elsewhere(show, file_id));
-        match next {
+        match self.next_video(show, file_id) {
             Some((next_show, next)) if self.library.settings.autoplay_next => {
                 self.play(&next_show, next).await
             }
@@ -669,6 +676,22 @@ impl Controller {
         let p = self.library.title(title_id)?.progress.get(video_key)?;
         let at = p.resume_from(self.library.settings.watched_threshold)?;
         Some((at, (p.duration_secs > 0.0).then_some(p.duration_secs)))
+    }
+
+    /// The video after `file_id` of `show`, in the same download or another.
+    pub(super) fn next_video(&self, show: &str, file_id: usize) -> Option<(String, usize)> {
+        if self.is_film(show) {
+            return None;
+        }
+        self.loaded
+            .get(show)
+            .and_then(|l| {
+                let index = l.videos.iter().position(|v| v.file_id == file_id)?;
+                l.videos
+                    .get(index + 1)
+                    .map(|v| (show.to_owned(), v.file_id))
+            })
+            .or_else(|| self.next_elsewhere(show, file_id))
     }
 
     /// The episode after `file_id` of `show` when another of the title's loaded

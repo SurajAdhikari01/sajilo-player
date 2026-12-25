@@ -2,7 +2,8 @@
 //! asleep, and leaves it paused: the viewer presses play when they're back.
 //! While a video plays it also keeps the screen from dimming or sleeping,
 //! and while a TV or phone plays what this computer serves, it keeps the
-//! computer (not the screen) awake so the stream doesn't stop.
+//! computer (not the screen) awake so the stream doesn't stop, even with the
+//! lid shut where the system allows it.
 
 use std::time::{Duration, SystemTime};
 
@@ -16,6 +17,9 @@ const TICK: Duration = Duration::from_secs(1);
 /// A gap in wall-clock time longer than this between two looks means the
 /// computer slept in between.
 const SLEPT_AFTER: Duration = Duration::from_secs(5);
+
+/// How long a TV or phone may be paused before the computer may sleep again.
+const PAUSED_GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// Starts the guard on its own thread.
 pub fn start(mpv: &'static Mpv, snapshot: watch::Receiver<std::sync::Arc<Snapshot>>) {
@@ -32,6 +36,8 @@ fn run(mpv: &'static Mpv, snapshot: &watch::Receiver<std::sync::Arc<Snapshot>>) 
     let mut lid_was_closed = false;
     let mut awake = WakeLock::screen();
     let mut serving = WakeLock::computer();
+    let mut lid = crate::lid_hold::LidHold::default();
+    let mut remote_last_played = None;
     loop {
         std::thread::sleep(TICK);
         let now = SystemTime::now();
@@ -40,12 +46,20 @@ fn run(mpv: &'static Mpv, snapshot: &watch::Receiver<std::sync::Arc<Snapshot>>) 
         let playing = !mpv.get_property::<bool>("pause").unwrap_or(true)
             && !mpv.get_property::<bool>("idle-active").unwrap_or(true);
         awake.hold(playing);
-        serving.hold(
-            snapshot
-                .borrow()
-                .cast
-                .remote_playing(std::time::Instant::now()),
-        );
+        let (remote_playing, casting) = {
+            let cast = &snapshot.borrow().cast;
+            let on_tv = cast.active_device.is_some();
+            (cast.remote_playing(std::time::Instant::now()), on_tv)
+        };
+        if remote_playing {
+            remote_last_played = Some(now);
+        } else if !casting {
+            remote_last_played = None;
+        }
+        let paused_for = remote_last_played.and_then(|at| now.duration_since(at).ok());
+        let serve = should_serve(remote_playing, paused_for);
+        serving.hold(serve);
+        lid.set(serve);
         if !playing {
             continue;
         }
@@ -138,6 +152,12 @@ const fn wake_change(playing: bool, held: bool, failed: bool) -> WakeChange {
         (false, true) => WakeChange::Release,
         _ => WakeChange::Keep,
     }
+}
+
+/// Stay awake for a TV or phone while it plays, and for a while after it was
+/// paused, so play still works there.
+fn should_serve(playing: bool, paused_for: Option<Duration>) -> bool {
+    playing || paused_for.is_some_and(|d| d < PAUSED_GRACE)
 }
 
 /// Pause when the computer slept or its lid is shut.
@@ -250,6 +270,14 @@ mod tests {
         assert_eq!(wake_change(false, false, false), WakeChange::Keep);
         // A system that refused once isn't asked again every second.
         assert_eq!(wake_change(true, false, true), WakeChange::Keep);
+    }
+
+    #[test]
+    fn a_paused_tv_keeps_the_computer_up_for_ten_minutes() {
+        assert!(should_serve(true, None));
+        assert!(should_serve(false, Some(Duration::from_secs(60))));
+        assert!(!should_serve(false, Some(Duration::from_secs(601))));
+        assert!(!should_serve(false, None), "nothing is being cast");
     }
 
     #[test]

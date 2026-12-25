@@ -467,6 +467,10 @@ pub fn show_in_video_rect(
                     || status_copy.to_owned(),
                     |swarm| format!("{status_copy}  {swarm}"),
                 );
+            let line = state
+                .filter(|s| s.elapsed_secs >= DETAILS_AFTER_SECS)
+                .and_then(|s| wait_words(s.wait_secs?))
+                .map_or_else(|| line.clone(), |wait| format!("{line}  ·  {wait}"));
             ui.label(
                 RichText::new(line)
                     .size(13.5)
@@ -640,7 +644,7 @@ const QUIET_AFTER_SECS: f32 = 8.0;
 /// What a slow start is waiting for: who is sharing the video and how fast it
 /// comes in. `speed` is in MiB a second. A direct link has no peers, so then
 /// only its speed shows.
-fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<String> {
+pub(super) fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<String> {
     if elapsed < DETAILS_AFTER_SECS {
         return None;
     }
@@ -662,6 +666,17 @@ fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<String> {
         (None, Some(rate)) => Some(rate),
         (None, None) => (elapsed >= QUIET_AFTER_SECS)
             .then(|| "Looking for people sharing it. This can take a minute.".to_owned()),
+    }
+}
+
+/// A wait of `secs` in words, rounded so it doesn't flicker; `None` when it is
+/// all but over.
+pub(super) fn wait_words(secs: u32) -> Option<String> {
+    match secs {
+        0..=4 => None,
+        5..=55 => Some(format!("about {} seconds", secs.div_ceil(5) * 5)),
+        56..=90 => Some("about a minute".to_owned()),
+        _ => Some(format!("about {} minutes", secs.div_ceil(60))),
     }
 }
 
@@ -716,7 +731,7 @@ fn ease_progress(shown: f32, target: f32, dt: f32) -> f32 {
 mod tests {
     use super::{
         CREEP_CAP, LOGO_WITHIN_SECS, Mark, backdrop_of, choose_mark, ease_progress, ken_burns,
-        swarm_line,
+        swarm_line, wait_words,
     };
     use torrent::library::Title;
     use torrent::metadata::{EpisodeMeta, Metadata};
@@ -748,6 +763,16 @@ mod tests {
         assert_eq!(line(5.0, 0, 4.0), "4.0 MB/s", "a direct link has no peers");
         assert_eq!(line(5.0, 0, 0.0), "");
         assert!(line(9.0, 0, 0.0).starts_with("Looking for people"));
+    }
+
+    #[test]
+    fn a_wait_is_said_in_round_words() {
+        let words = |secs| wait_words(secs).unwrap_or_default();
+        assert_eq!(words(3), "");
+        assert_eq!(words(11), "about 15 seconds");
+        assert_eq!(words(55), "about 55 seconds");
+        assert_eq!(words(70), "about a minute");
+        assert_eq!(words(91), "about 2 minutes");
     }
 
     #[test]

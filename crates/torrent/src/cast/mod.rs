@@ -3,7 +3,18 @@
 pub mod chromecast;
 pub mod dlna;
 pub mod handoff;
+pub mod orders;
+pub mod subtitle;
 pub mod web_player;
+
+/// How loud a TV is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Volume {
+    /// 0 to 100.
+    pub level: u8,
+    /// Muted, whatever its level.
+    pub muted: bool,
+}
 
 /// What to tell the viewer when looking for TVs failed.
 ///

@@ -740,6 +740,35 @@ impl TorrentStateLive {
         Ok(true)
     }
 
+    /// Sajilo: the first of `pieces` that isn't here and that no connected peer
+    /// has. `None` when there is none, or no peer has said what it holds.
+    pub fn first_unavailable(&self, pieces: std::ops::RangeInclusive<u32>) -> Option<u32> {
+        // The two locks are never held together: a peer's is taken before the
+        // torrent's elsewhere.
+        let mut wanted: Vec<u32> = {
+            let g = self.lock_read("first_unavailable");
+            let have = g.get_chunks().ok()?.get_have_pieces().as_slice();
+            pieces
+                .filter(|p| have.get(*p as usize).map(|b| *b) != Some(true))
+                .collect()
+        };
+        let mut told = false;
+        for peer in self.peers.states.iter() {
+            let Some(live) = peer.value().get_live() else {
+                continue;
+            };
+            if live.bitfield.is_empty() {
+                continue;
+            }
+            told = true;
+            wanted.retain(|p| live.bitfield.get(*p as usize).map(|b| *b) != Some(true));
+            if wanted.is_empty() {
+                return None;
+            }
+        }
+        told.then(|| wanted.first().copied()).flatten()
+    }
+
     pub fn stats_snapshot(&self) -> StatsSnapshot {
         use Ordering::*;
         let downloaded_bytes = self.stats.downloaded_and_checked_bytes.load(Relaxed);
@@ -845,6 +874,17 @@ impl TorrentStateLive {
             && !self.has_active_streams_unfinished_files(
                 &self.lock_read("is_finished_and_dont_need_peers"),
             )
+    }
+
+    /// Sajilo: how long a dropped peer waits, given its usual `backoff`.
+    fn reconnect_wait(&self, backoff: Duration, worked: bool) -> Duration {
+        let live = self.peers.stats.live.load(Ordering::Relaxed) as usize;
+        if live >= FEW_PEERS || backoff <= RECONNECT_SOON {
+            return backoff;
+        }
+        let streaming =
+            self.has_active_streams_unfinished_files(&self.lock_read("reconnect_wait"));
+        reconnect_wait(backoff, worked, live, streaming)
     }
 
     fn on_piece_completed(&self, id: ValidPieceIndex) -> anyhow::Result<()> {
@@ -1358,6 +1398,14 @@ impl PeerHandler {
         }
 
         let backoff = pe.value_mut().stats.backoff.next();
+        // Sajilo: it has worked before, so it is worth asking again soon.
+        let worked = pe
+            .value_mut()
+            .stats
+            .counters
+            .outgoing_connections
+            .load(Ordering::Relaxed)
+            > 0;
 
         // Prevent deadlocks.
         drop(pe);
@@ -1376,7 +1424,18 @@ impl PeerHandler {
                 format!("[{}][addr={}]wait_for_peer", self.state.shared.id, handle),
                 async move {
                     trace!("waiting to reconnect again");
-                    tokio::time::sleep(dur).await;
+                    // Sajilo: look again now and then, as a stream may start,
+                    // or the other peers leave, during a long wait.
+                    let mut waited = Duration::ZERO;
+                    loop {
+                        let left = self.state.reconnect_wait(dur, worked).saturating_sub(waited);
+                        if left.is_zero() {
+                            break;
+                        }
+                        let nap = left.min(Duration::from_secs(5));
+                        tokio::time::sleep(nap).await;
+                        waited += nap;
+                    }
                     trace!("finished waiting");
                     let should_requeue = self
                         .state
@@ -2108,4 +2167,43 @@ fn format_peer_client_name(value: &ByteBuf<'_>) -> Option<String> {
     }
 
     Some(client_name)
+}
+
+/// Sajilo: with fewer connected peers than this, a stream can't wait for one
+/// that dropped.
+const FEW_PEERS: usize = 5;
+/// The longest wait for a peer that worked before, and for one that never
+/// answered, while a stream is short of peers.
+const RECONNECT_SOON: Duration = Duration::from_secs(30);
+const RECONNECT_UNPROVEN: Duration = Duration::from_secs(120);
+
+/// How long a dropped peer waits: its `backoff`, cut short while a video is
+/// being streamed with few peers.
+fn reconnect_wait(backoff: Duration, worked: bool, live: usize, streaming: bool) -> Duration {
+    if !streaming || live >= FEW_PEERS {
+        return backoff;
+    }
+    backoff.min(if worked {
+        RECONNECT_SOON
+    } else {
+        RECONNECT_UNPROVEN
+    })
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    #[test]
+    fn a_lone_seeder_is_asked_again_soon() {
+        let hour = Duration::from_secs(3600);
+        assert_eq!(reconnect_wait(hour, true, 0, true), RECONNECT_SOON);
+        assert_eq!(reconnect_wait(hour, false, 0, true), RECONNECT_UNPROVEN);
+        // Plenty of peers, or nobody watching: the usual wait.
+        assert_eq!(reconnect_wait(hour, true, FEW_PEERS, true), hour);
+        assert_eq!(reconnect_wait(hour, true, 0, false), hour);
+        // Never longer than the usual wait.
+        let short = Duration::from_secs(8);
+        assert_eq!(reconnect_wait(short, true, 0, true), short);
+    }
 }

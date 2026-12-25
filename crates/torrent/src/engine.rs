@@ -1192,6 +1192,29 @@ impl Engine {
             .unwrap_or(0)
     }
 
+    /// Where in one file, from byte `from` on, the first piece is that neither
+    /// this computer nor anyone connected has. `None` when there is none, or
+    /// nobody connected has said what they hold.
+    #[must_use]
+    pub fn missing_from_everyone(handle: &TorrentHandle, file_id: usize, from: u64) -> Option<u64> {
+        let live = handle.live()?;
+        let (offset, len, piece_len) = handle
+            .with_metadata(|meta| {
+                let file = meta.file_infos.get(file_id)?;
+                let piece_len = u64::from(meta.info.lengths().default_piece_length());
+                Some((file.offset_in_torrent, file.len, piece_len))
+            })
+            .ok()
+            .flatten()?;
+        if len == 0 || piece_len == 0 {
+            return None;
+        }
+        let first = u32::try_from((offset + from.min(len - 1)) / piece_len).ok()?;
+        let last = u32::try_from((offset + len - 1) / piece_len).ok()?;
+        let piece = live.first_unavailable(first..=last)?;
+        Some((u64::from(piece) * piece_len).saturating_sub(offset))
+    }
+
     /// HTTP mirrors of one file, from the torrent's web seeds (BEP 19).
     #[must_use]
     pub fn web_seed_urls(handle: &TorrentHandle, file_id: usize) -> Vec<String> {

@@ -178,6 +178,7 @@ impl SajiloApp {
     pub(super) fn menu_command(
         &mut self,
         ctx: &egui::Context,
+        snap: &Snapshot,
         active: bool,
         command: crate::menubar::MenuCommand,
         actions: &mut Vec<Action>,
@@ -212,6 +213,16 @@ impl SajiloApp {
                 let Some(mpv) = self.mpv.filter(|_| active) else {
                     return;
                 };
+                if snap.cast.covers_player {
+                    use torrent::controller::CastControlAction;
+                    self.send(Command::CastControl(match command {
+                        M::PlayPause => player_view::cast_toggle(&snap.cast),
+                        M::NextEpisode => CastControlAction::Next,
+                        M::Back10 => player_view::cast_jump(&snap.cast, -10.0),
+                        _ => player_view::cast_jump(&snap.cast, 10.0),
+                    }));
+                    return;
+                }
                 match command {
                     M::PlayPause => {
                         mpv.command("cycle", &["pause"]);
@@ -221,6 +232,46 @@ impl SajiloApp {
                     _ => player_view::seek_relative(mpv, 10.0),
                 }
             }
+        }
+    }
+
+    /// Closing the window would stop the TV: asks first, and can leave the
+    /// window out of the way instead.
+    pub(super) fn quit_while_casting(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let Some(device) = &snap.cast.active_device else {
+            self.quit_asked = false;
+            return;
+        };
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway {
+            self.closing = None;
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quit_asked = true;
+        }
+        if !self.quit_asked {
+            return;
+        }
+        let text = format!("{} is still playing", device.friendly_name);
+        match timer_card(
+            ctx,
+            "cast-quit",
+            Icon::Cast,
+            &text,
+            "Keep playing",
+            "Stop and quit",
+        ) {
+            Some(true) => {
+                self.quit_asked = false;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+            Some(false) => {
+                self.quit_asked = false;
+                self.quit_anyway = true;
+                self.send(Command::CastControl(
+                    torrent::controller::CastControlAction::Stop,
+                ));
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            None => {}
         }
     }
 
@@ -248,7 +299,7 @@ impl SajiloApp {
         self.follow_link_watch(snap, player_state);
         let mut actions = Vec::new();
         for command in crate::menubar::take() {
-            self.menu_command(ctx, active, command, &mut actions);
+            self.menu_command(ctx, snap, active, command, &mut actions);
         }
         let Some(mpv) = self.mpv else {
             return actions;
@@ -263,6 +314,26 @@ impl SajiloApp {
                 Remote::Raise => crate::media_controls::raise(ctx),
                 Remote::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
                 _ if !active => {}
+                Remote::Play
+                | Remote::Pause
+                | Remote::Toggle
+                | Remote::Next
+                | Remote::Restart
+                | Remote::SeekBy(_)
+                | Remote::SeekTo(_)
+                    if snap.cast.covers_player =>
+                {
+                    use torrent::controller::CastControlAction;
+                    self.send(Command::CastControl(match press {
+                        Remote::Play => CastControlAction::Play,
+                        Remote::Pause => CastControlAction::Pause,
+                        Remote::Next => CastControlAction::Next,
+                        Remote::Restart => CastControlAction::Seek(0.0),
+                        Remote::SeekBy(secs) => player_view::cast_jump(&snap.cast, secs),
+                        Remote::SeekTo(secs) => CastControlAction::Seek(secs),
+                        _ => player_view::cast_toggle(&snap.cast),
+                    }));
+                }
                 Remote::Play => {
                     mpv.set_property("pause", false);
                 }
@@ -444,9 +515,7 @@ impl SajiloApp {
         let started = self.handoff_was_paused && !player_state.paused;
         self.handoff_was_paused = player_state.paused;
         if started && snap.cast.active_device.is_none() {
-            let remote = (snap.cast.phone_video.is_some()
-                && snap.cast.phone_video == snap.now_playing)
-                .then_some(snap.cast.position_secs);
+            let remote = snap.cast.phone_here;
             if let Resume::Offer { remote_secs } =
                 resume_choice(player_state.position, remote, player_state.duration)
                 && self.handoff_declined != Some(remote_secs)

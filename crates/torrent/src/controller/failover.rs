@@ -11,6 +11,24 @@ use super::{Controller, Failover, Notice, StreamRequest};
 /// How long a stream runs before its download rate counts as the link's.
 const LINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
 
+impl super::Failover {
+    /// Takes in the `bytes` on disk at `now`: the smoothed rate, and when they
+    /// last grew.
+    fn measure(&mut self, bytes: u64, now: Instant) {
+        let elapsed = now.duration_since(self.checked_at).as_secs_f64();
+        if elapsed > 0.0 {
+            #[expect(clippy::cast_precision_loss, reason = "a byte rate")]
+            let sample = bytes.saturating_sub(self.bytes) as f64 / elapsed;
+            self.rate = crate::planner::smoothed_rate(self.rate, sample);
+        }
+        self.checked_at = now;
+        if bytes > self.bytes {
+            self.bytes = bytes;
+            self.grew_at = now;
+        }
+    }
+}
+
 impl Controller {
     /// Starts watching a torrent stream just chosen. Direct links and copies
     /// already downloaded aren't watched. A torrent the library already holds
@@ -35,6 +53,8 @@ impl Controller {
             rate: 0.0,
             peers: 0,
             peers_now: 0,
+            behind: false,
+            pace: super::pace::Pace::default(),
         });
     }
 
@@ -95,18 +115,16 @@ impl Controller {
                     .find(|v| v.file_id == *file)
                     .map_or(u64::MAX, |v| v.len);
                 let now = Instant::now();
-                let elapsed = now.duration_since(failover.checked_at).as_secs_f64();
-                if elapsed > 0.0 {
-                    #[expect(clippy::cast_precision_loss, reason = "a byte rate")]
-                    let sample = bytes.saturating_sub(failover.bytes) as f64 / elapsed;
-                    failover.rate = crate::planner::smoothed_rate(failover.rate, sample);
-                }
-                failover.checked_at = now;
-                if bytes > failover.bytes {
-                    failover.bytes = bytes;
-                    failover.grew_at = now;
-                }
+                failover.measure(bytes, now);
                 let bitrate = crate::planner::estimated_bitrate_bps(len, Some(duration));
+                failover.behind = self.position_trusted
+                    && bytes < len
+                    && crate::planner::falls_behind(
+                        failover.behind,
+                        buffer_ahead,
+                        failover.rate,
+                        bitrate,
+                    );
                 // Set every check, not only on a change: a reload resets mpv to 1 s.
                 if let Some(player) = self.player.as_ref() {
                     let wait = crate::planner::cache_pause_wait(failover.rate, bitrate);
@@ -162,7 +180,7 @@ impl Controller {
 
     /// Blocks the stalled stream, drops its torrent and plays the next stream the
     /// profile accepts, if the picker still lists any.
-    async fn fail_over(&mut self, stall: Stall) -> anyhow::Result<()> {
+    pub(super) async fn fail_over(&mut self, stall: Stall) -> anyhow::Result<()> {
         let Some(failed) = self.failover.take() else {
             return Ok(());
         };
@@ -210,7 +228,7 @@ impl Controller {
         let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
         let switching = |this: &mut Self| {
             this.set_notice(
-                "That source stopped responding. Trying another…".to_owned(),
+                crate::planner::switch_notice(stall, failed.peers).to_owned(),
                 undo_block.clone(),
             );
             this.begin_loading_state(&failed.request);

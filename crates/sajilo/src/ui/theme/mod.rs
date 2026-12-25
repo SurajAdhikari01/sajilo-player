@@ -184,6 +184,11 @@ pub fn info() -> Color32 {
 pub const MARGIN: f32 = 28.0;
 /// Corner radius for small controls: chips, inputs, compact buttons.
 pub const RADIUS_SM: u8 = 8;
+/// Behind the TV remote, which is dark in either theme like the video it
+/// stands in for.
+pub const REMOTE_BG: Color32 = Color32::from_rgb(16, 18, 22);
+/// Quieter text on it.
+pub const REMOTE_MUTED: Color32 = Color32::from_rgb(168, 172, 180);
 /// Corner radius for large buttons and panels.
 pub const RADIUS_MD: u8 = 10;
 /// Corner radius for cards and dialogs.

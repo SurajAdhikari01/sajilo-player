@@ -320,7 +320,18 @@ fn up_next(
     if let Some(name) = next.name.as_ref().filter(|n| !n.is_empty()) {
         label = format!("{label} · {name}");
     }
-    if theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked() {
+    let play = theme::primary_button(ui, &icons::with_label(Icon::Play, &label)).clicked();
+    let start_over = next.resume
+        && theme::secondary_button(ui, &icons::icon(Icon::RotateCcw))
+            .on_hover_text("Play from the beginning")
+            .clicked();
+    if start_over {
+        actions.push(Action::Send(Command::StartOver {
+            title: title.id.clone(),
+            key: next.key.clone(),
+        }));
+    }
+    if play || start_over {
         if let Some(video) = on_disk {
             play_local(title, video, actions);
         } else {
@@ -609,7 +620,7 @@ fn facts(
         sep(ui);
         ui.label(
             RichText::new(match title.kind {
-                TitleKind::Movie => "Film",
+                TitleKind::Movie => "Movie",
                 TitleKind::Series => "Series",
             })
             .size(14.0)
@@ -971,6 +982,7 @@ fn related_row(ui: &mut Ui, items: &[torrent::metadata::RelatedTitle], actions: 
                 rating: item
                     .rating
                     .map(|r| (r * 10.0).round().clamp(0.0, 100.0) as u8),
+                ..torrent::discovery::TitleCard::default()
             };
             let subtitle = card.year.map(|y| y.to_string()).unwrap_or_default();
             let c = super::widgets::Card {
@@ -1051,7 +1063,7 @@ fn extras_row(
     }
     if can_fix_match
         && theme::pill(ui, &icons::with_label(Icon::Search, "Fix match"), false)
-            .on_hover_text("Match this title to the right film or series on TMDB")
+            .on_hover_text("Match this title to the right movie or series on TMDB")
             .clicked()
     {
         open_fix_match_modal(ui.ctx(), title, actions);

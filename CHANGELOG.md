@@ -8,15 +8,70 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **An opening.** "Sajilo" writes itself and slides into the S while Home loads
   underneath. A click or a key skips it, and reduced motion turns it off.
+- **Wait and watch without stops.** When a video downloads slower than it
+  plays, the player says how long to wait, plays by itself when it is ready,
+  and offers a lighter version of the same video.
+- **Leaves a version nobody has all of** shortly before the missing part, and
+  says why it switched.
+- **The TV's sound from here**: a volume bar and mute on the remote, with the
+  Up, Down and M keys.
+- **A better screen while casting**: the poster and artwork, the real name and
+  episode instead of the file's, and plain words when the TV refuses something.
+- **A remote while casting.** The TV's position, play, pause, jump, next
+  episode, subtitles and stop take the place of the picture, and the keyboard
+  and media keys drive the TV too.
+- **Casting in the background.** Watch the same video or another one here, or
+  close the player: the TV goes on, with its controls in the bar at the bottom.
+  The next episode follows on the TV by itself.
+- **Close the lid while casting** on a Mac or Linux laptop: the TV keeps
+  playing. Ten minutes after it stops, the lid puts the computer to sleep again.
+  Closing the window asks whether to keep the TV playing.
 - The bar at the bottom shows the version and who made Sajilo, and opens its
   page on GitHub.
+- **Every player key shows what it did**: volume, speed, subtitles and their
+  timing.
+- Hold the mouse on the video for double speed, hold an arrow key to skip in
+  growing steps, and press U to undo a jump. "Play from the beginning" sits
+  beside Continue on a title's page.
+- **Search understands what you type**: "dune 2021", "90s comedy", "horror
+  movies". Typing slips, accents and "spiderman" for "Spider-Man" are fine.
+- **Filters** for type, genre, years, rating and "In my library" in search and
+  on genre pages, and for type and genre in the Library. Matching Live TV
+  channels show in search once the channel list has loaded.
 
 ### Changed
+- **A TV no longer stops to load when the drive is busy.** Sajilo read the video
+  for it in small pieces, so each pause of a slow USB drive reached the TV; now
+  up to 24 MB are kept ready.
+- **A busy TV gets the video too.** One still busy with the last video refused the
+  next, and Sajilo let go of it, leaving nothing to control it with; now it
+  waits its turn and asks again.
+- **The TV's controls stay in reach.** Leave the player and they sit in the bar
+  at the bottom of every page; click the title there to open the full remote.
+- **Samsung TVs can jump.** Sajilo didn't tell them that a video can be skipped
+  through, so they refused, and a film you resumed began at the start.
+- **A TV that starts slowly still gets to your place.** Many refuse to jump
+  until they really play; Sajilo now asks again once they do.
+- **Other downloads wait before a video freezes**, not only once it has: they
+  pause while it downloads slower than it plays with little buffered.
+- The loading screen says about how long is left, and a video that stops to
+  buffer shows who is sharing it and how fast.
 - **The player's buttons and keys never wait for the video.** Seeking, pausing
   and changing the volume used to hold up the whole window until the video
   player answered. Dragging along the seek bar goes straight to where you let go.
+- **Few seeders:** a seeder that drops while you watch is tried again within 30
+  seconds. It used to take up to an hour.
 - **Less memory.** Every poster was kept in memory twice; now once. On a Mac
   short of memory, those copies went to disk and helped freeze the app.
+
+### Fixed for movies, series and Live TV
+- **A movie is never treated as a series.** A movie with a bonus clip counted as
+  one: it offered "Episodes", "Next episode" and autoplay. Its extras now have
+  their own heading and are downloaded only when you choose them, and your
+  place in the movie is kept.
+- Live TV no longer offers to sleep at "End of this video".
+- Search puts the best match first, from your library and online together.
+- "Movie" everywhere, where some pages said "Film".
 
 ### Fixed in accounts and imports
 - The loading screen picks a title's logo or its name in plain letters once,
@@ -47,6 +102,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Chinese are found. A season pack gives the episode you are watching.
 - "Find subtitles" uses its whole width, with every button in line.
 - Channel logos keep their shape and take a fraction of the memory.
+
+### Fixed in casting
+- **The subtitles you pick show on the TV**, and change there when you change
+  them here. Before, the TV was given an address with no file behind it. The
+  ones inside a video work once it has downloaded; until then Sajilo looks for
+  separate ones in the same language.
+- The remote no longer disappears while the TV plays on: a TV that refused to
+  jump to your place counted as a failed cast.
+- Your own files, and links only this computer can open, play on a TV.
+- MKV files are announced as what they are, so more TVs accept them.
+- The synopsis under the player no longer runs beneath the buttons.
+
+### Fixed in profiles, phone and speech-to-text
+- Changing profile while something plays or casts keeps your place with the
+  person who was watching.
+- Your own files can move to the phone, and a place reached on the phone no
+  longer mixes with the TV's.
+- Subtitles made from speech load only into the video they were made for, and
+  the small gaps at the end of a video no longer stop them. Only the Small
+  model can translate to English; the others now say so.
+
+### Fixed in Live TV
+- Playlists at home, behind a redirect or in an older encoding load.
+- Only public channels are checked for being on. Checking a paid playlist
+  opened many streams at once, which some providers block.
+
+### Fixed in privacy and updates
+- The VPN guard holds downloads from the first moment, not only after the VPN
+  was seen once.
+- Someone on a preview is offered the finished version.
 
 ### Fixed in backup and sync
 - A backup made without tokens holds none: server and playlist addresses with a

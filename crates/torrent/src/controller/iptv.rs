@@ -75,6 +75,9 @@ impl Controller {
             let Some(ch) = self.iptv_catalog.channels.iter().find(|c| &c.id == id) else {
                 continue;
             };
+            if !ch.may_probe() {
+                continue;
+            }
             for stream in &ch.streams {
                 if self.iptv_liveness.is_offline(&stream.url, now)
                     || self.iptv_liveness.is_live(&stream.url, now)
@@ -102,6 +105,10 @@ impl Controller {
 
     pub(super) fn on_iptv_probed(&mut self, results: Vec<(String, bool)>) {
         self.iptv_probing = false;
+        // Every one failing at once is this computer's connection, not theirs.
+        if results.len() >= 3 && results.iter().all(|(_, ok)| !ok) {
+            return;
+        }
         let now = now_secs();
         for (url, ok) in results {
             if ok {

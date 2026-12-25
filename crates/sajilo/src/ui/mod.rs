@@ -10,6 +10,7 @@ mod discover;
 mod downloads;
 mod episode_tile;
 mod error_fix;
+mod filters;
 mod following;
 #[cfg(test)]
 mod frame_bench;
@@ -447,6 +448,10 @@ pub struct SajiloApp {
     stats_for_nerds: bool,
     /// Pending window close while macOS exits native full screen first.
     closing: Option<Instant>,
+    /// The window was closed while a TV plays: what to do is being asked.
+    quit_asked: bool,
+    /// The viewer chose to stop the TV and quit.
+    quit_anyway: bool,
     /// The opening, until it has played.
     splash: Option<splash::Splash>,
 }
@@ -526,6 +531,8 @@ impl SajiloApp {
             forward_stack: Vec::new(),
             stats_for_nerds: false,
             closing: None,
+            quit_asked: false,
+            quit_anyway: false,
             splash: Some(splash::Splash::default()),
         }
     }
@@ -595,12 +602,8 @@ impl SajiloApp {
         let card = known.unwrap_or_else(|| torrent::discovery::TitleCard {
             id: id.to_owned(),
             kind: kind.unwrap_or_else(|| link_kind_guess(id)),
-            name: String::new(),
-            year: None,
-            poster: None,
-            overview: String::new(),
             source: "a link".to_owned(),
-            rating: None,
+            ..torrent::discovery::TitleCard::default()
         });
         self.go(Screen::Detail(id.to_owned()));
         self.send(Command::OpenTitle(Box::new(card)));

@@ -45,6 +45,8 @@ pub(super) struct LoadingRace {
     pub peers: usize,
     pub speed_mibps: f64,
     pub buffer_pct: f32,
+    /// About how long until the nearest source can play, once it can be told.
+    pub wait_secs: Option<u32>,
     /// A `TorBox` Usenet answer is still to come; the race isn't lost until it is.
     pub service_pending: bool,
     /// When the first source was ready to play; the others get a moment more.
@@ -95,6 +97,9 @@ impl LoadingRace {
             peers: self.peers,
             speed_mibps: self.speed_mibps,
             buffer_pct: self.buffer_pct,
+            wait_secs: matches!(self.phase, LoadingPhase::Buffering)
+                .then_some(self.wait_secs)
+                .flatten(),
         }
     }
 
@@ -146,6 +151,7 @@ impl Controller {
             peers: 0,
             speed_mibps: 0.0,
             buffer_pct: 0.0,
+            wait_secs: None,
             service_pending: false,
             ready_at: None,
             metadata_ms: None,
@@ -235,17 +241,25 @@ impl Controller {
     }
 
     /// Pauses downloads ahead while the chosen video starts (for at most
-    /// [`YIELD_STARTUP_SECS`]) or stalls, and for a while after a stall clears.
+    /// [`YIELD_STARTUP_SECS`]), stalls or falls behind, and for a while after a
+    /// stall clears.
     pub(super) fn update_prefetch_yield(&mut self) {
         let starting = self.loading_race.as_ref().is_some_and(|r| {
             !matches!(r.phase, LoadingPhase::Ready | LoadingPhase::Failed(_))
                 && r.started.elapsed().as_secs_f32() < YIELD_STARTUP_SECS
         });
         let stalled = self.mid_stall_since.is_some();
+        let behind = self.failover.as_ref().is_some_and(|f| f.behind);
         let since = self.stall_cleared_at.map(|t| t.elapsed().as_secs_f32());
-        let wanted = planner::yield_prefetch(starting, stalled, since);
+        let wanted = planner::yield_prefetch(starting, stalled, behind, since);
         if wanted != self.prefetch_yield {
-            tracing::debug!(yielding = wanted, starting, stalled, "downloads ahead");
+            tracing::debug!(
+                yielding = wanted,
+                starting,
+                stalled,
+                behind,
+                "downloads ahead"
+            );
             self.prefetch_yield = wanted;
         }
     }
@@ -355,6 +369,7 @@ impl Controller {
             peers: 0,
             speed_mibps: 0.0,
             buffer_pct: 0.0,
+            wait_secs: None,
             service_pending,
             ready_at: None,
             metadata_ms: None,
@@ -462,6 +477,7 @@ impl Controller {
         let mut best_speed = 0.0_f64;
         let mut best_buf_pct = 0.0_f32;
         let mut best_name = String::new();
+        let mut wait: Option<u32> = None;
         let mut ready = Vec::new();
         let mut loading = false;
         let mut any_has_metadata = false;
@@ -483,9 +499,7 @@ impl Controller {
             };
 
             let stats = Engine::stats(handle);
-            if usize::try_from(stats.peers).unwrap_or(usize::MAX) > best_peers {
-                best_peers = usize::try_from(stats.peers).unwrap_or(usize::MAX);
-            }
+            best_peers = best_peers.max(usize::try_from(stats.peers).unwrap_or(usize::MAX));
             if stats.down_mibps > best_speed {
                 best_speed = stats.down_mibps;
                 best_name.clone_from(&entry.candidate.title);
@@ -495,7 +509,8 @@ impl Controller {
                 continue;
             };
             any_has_metadata = true;
-            let (buf_pct, score) = readiness(&self.engine, entry, handle, fid, &stats);
+            let (buf_pct, score, needs) = readiness(&self.engine, entry, handle, fid, &stats);
+            wait = wait.into_iter().chain(needs).min();
             if buf_pct > best_buf_pct {
                 best_buf_pct = buf_pct;
                 best_name.clone_from(&entry.candidate.title);
@@ -523,6 +538,7 @@ impl Controller {
         race.peers = best_peers;
         race.speed_mibps = best_speed;
         race.buffer_pct = best_buf_pct;
+        race.wait_secs = wait;
         if !best_name.is_empty() {
             race.source_name = best_name;
         }
@@ -759,7 +775,7 @@ fn readiness(
     handle: &TorrentHandle,
     fid: usize,
     stats: &crate::engine::TransferStats,
-) -> (f32, Option<f64>) {
+) -> (f32, Option<f64>, Option<u32>) {
     let head_run = engine.contiguous_from(handle, fid, 0);
     let start = planner::race_start_bytes(entry.file_len, entry.head_bytes);
     let buf_pct = planner::percent_of(head_run, start.buffer);
@@ -768,14 +784,15 @@ fn readiness(
     } else {
         0
     };
-    if !planner::race_ready(head_run, start, resume_run, entry.resume_bytes) {
-        return (buf_pct, None);
-    }
     let download_bps = stats.down_mibps * 1024.0 * 1024.0;
+    if !planner::race_ready(head_run, start, resume_run, entry.resume_bytes) {
+        let missing = planner::race_missing(head_run, start, resume_run, entry.resume_bytes);
+        return (buf_pct, None, planner::wait_secs(missing, download_bps));
+    }
     let bitrate = planner::estimated_bitrate_bps(entry.file_len, None);
     let peers = usize::try_from(stats.peers).unwrap_or(usize::MAX);
     let score = planner::race_score(download_bps, bitrate, peers, entry.candidate.seeders);
-    (buf_pct, Some(score))
+    (buf_pct, Some(score), Some(0))
 }
 
 /// A magnet as it is; an indexer's download link followed to its magnet, or to a

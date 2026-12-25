@@ -193,6 +193,8 @@ pub fn parse_list_items_json(list_name: &str, json: &str) -> anyhow::Result<Vec<
                 }),
                 overview: String::new(),
                 source: list_name.to_owned(),
+                genres: Vec::new(),
+                popularity: 0,
                 rating: None,
             })
         })

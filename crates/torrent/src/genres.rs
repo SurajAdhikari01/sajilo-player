@@ -76,6 +76,58 @@ pub const ALL: &[Genre] = &[
     genre("Western", Some(37), Some(37), &["westerns"]),
 ];
 
+/// The names of TMDB's genre ids for a film or a series.
+#[must_use]
+pub fn from_ids(ids: &[u32], kind: crate::library::TitleKind) -> Vec<&'static str> {
+    ALL.iter()
+        .filter(|g| {
+            let id = match kind {
+                crate::library::TitleKind::Movie => g.movie,
+                crate::library::TitleKind::Series => g.tv,
+            };
+            id.is_some_and(|id| ids.contains(&id))
+        })
+        .map(|g| g.name)
+        .collect()
+}
+
+/// The genres that names from TMDB or an add-on stand for, each once.
+#[must_use]
+pub fn from_names(names: &[String]) -> Vec<&'static str> {
+    let mut found: Vec<&'static str> = Vec::new();
+    for genre in names.iter().filter_map(|n| named(n)) {
+        if !found.contains(&genre.name) {
+            found.push(genre.name);
+        }
+    }
+    found
+}
+
+/// TMDB's discover path for a search made only of hints ("90s horror movies"),
+/// or `None` when `media` has no such genre.
+#[must_use]
+pub fn browse_path(ask: &crate::search::Ask, media: &str, kids: bool) -> Option<String> {
+    let mut path = match ask.genre {
+        Some(genre) => discover_path(genre, media, kids)?,
+        None if kids && media == "tv" => {
+            "discover/tv?with_genres=10762&sort_by=popularity.desc".to_owned()
+        }
+        None if kids => "discover/movie?sort_by=popularity.desc&include_adult=false&vote_count.gte=50&certification_country=US&certification.lte=PG".to_owned(),
+        None => format!(
+            "discover/{media}?sort_by=popularity.desc&include_adult=false&vote_count.gte=50"
+        ),
+    };
+    if let Some((from, to)) = ask.years {
+        let date = if media == "movie" {
+            "primary_release_date"
+        } else {
+            "first_air_date"
+        };
+        path = format!("{path}&{date}.gte={from}-01-01&{date}.lte={to}-12-31");
+    }
+    Some(path)
+}
+
 /// The genre `text` names, ignoring case: its name or one of its aliases.
 #[must_use]
 pub fn named(text: &str) -> Option<&'static Genre> {
@@ -119,6 +171,36 @@ mod tests {
         assert_eq!(named("romcom").map(|g| g.name), Some("Romance"));
         assert_eq!(named("breaking bad"), None);
         assert_eq!(named(""), None);
+    }
+
+    #[test]
+    fn reads_genres_and_browses_by_hints() {
+        use crate::library::TitleKind;
+        assert_eq!(from_ids(&[27, 35], TitleKind::Movie), ["Comedy", "Horror"]);
+        assert_eq!(
+            from_ids(&[10759], TitleKind::Series),
+            ["Action", "Adventure"]
+        );
+        assert_eq!(
+            from_names(&["Sci-Fi & Fantasy".to_owned(), "Nonsense".to_owned()]),
+            ["Science Fiction"]
+        );
+        let ask = crate::search::Ask::read("90s horror movies", 2026);
+        let path = browse_path(&ask, "movie", false).unwrap_or_default();
+        assert!(path.contains("with_genres=27"), "{path}");
+        assert!(
+            path.contains("primary_release_date.gte=1990-01-01"),
+            "{path}"
+        );
+        assert!(
+            path.contains("primary_release_date.lte=1999-12-31"),
+            "{path}"
+        );
+        assert_eq!(
+            browse_path(&ask, "tv", false),
+            None,
+            "no horror series on TMDB"
+        );
     }
 
     #[test]

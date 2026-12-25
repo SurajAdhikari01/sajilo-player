@@ -214,7 +214,9 @@ pub fn settings_menu(
             }
             let chosen = sleep_choice_index(video.sleep);
             menu_card(ui, |ui| {
-                for (index, (choice, title)) in sleep_choices().into_iter().enumerate() {
+                for (index, (choice, title)) in
+                    sleep_choices(video.live.is_some()).into_iter().enumerate()
+                {
                     if menu_row(ui, chosen == Some(index), None, &title, "").clicked() {
                         actions.push(PlayerAction::SetSleepTimer(choice));
                         go(ui, id, Page::Main);
@@ -257,7 +259,9 @@ pub fn settings_menu(
                 if nav_row(ui, Icon::Moon, "Sleep timer", &sleep).clicked() {
                     go(ui, id, Page::Sleep);
                 }
-                if video.live.is_none() {
+                // Only episodes share an opening; a movie shows it when it has one.
+                let has_intro = video.heading.episode.is_some() || video.marks.intro.is_some();
+                if video.live.is_none() && has_intro {
                     let intro = intro_label(video.marks.intro, video.intro_source);
                     if nav_row(ui, Icon::SkipForward, "Intro", &intro).clicked() {
                         go(ui, id, Page::Intro);
@@ -691,14 +695,17 @@ fn sleep_label(sleep: SleepTimer, now: std::time::Instant) -> Option<String> {
 }
 
 /// The sleep timer's choices, in menu order.
-fn sleep_choices() -> Vec<(SleepChoice, String)> {
+fn sleep_choices(live: bool) -> Vec<(SleepChoice, String)> {
     let mut list = vec![(SleepChoice::Off, "Off".to_owned())];
     list.extend(
         CHOICES
             .iter()
             .map(|&m| (SleepChoice::Minutes(m), format!("{m} minutes"))),
     );
-    list.push((SleepChoice::EndOfVideo, "End of this video".to_owned()));
+    // A channel has no end.
+    if !live {
+        list.push((SleepChoice::EndOfVideo, "End of this video".to_owned()));
+    }
     list
 }
 
@@ -799,7 +806,8 @@ mod tests {
     #[test]
     fn sleep_menu_ticks_the_right_choice() {
         let now = std::time::Instant::now();
-        let choices = sleep_choices();
+        assert_eq!(sleep_choices(true).len() + 1, sleep_choices(false).len());
+        let choices = sleep_choices(false);
         assert_eq!(choices.len(), CHOICES.len() + 2);
         assert_eq!(sleep_choice_index(SleepTimer::Off), Some(0));
         let end = sleep_choice_index(SleepTimer::EndOfVideo).unwrap_or_default();

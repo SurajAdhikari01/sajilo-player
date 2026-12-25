@@ -20,6 +20,9 @@ pub(in crate::ui) use episodes::*;
 mod menus;
 pub(in crate::ui) use menus::*;
 mod prompts;
+
+mod pace;
+pub(in crate::ui) use pace::pace_card;
 use prompts::{
     NextPrompt, auto_skip_target, chapters, next_episode_prompt, skip_prompt, skip_target,
 };
@@ -27,6 +30,8 @@ mod seek;
 use seek::{SKIP_SECS, note_skip, seek_bar, seek_flash};
 mod keys;
 pub use keys::*;
+mod feel;
+use feel::{Note, arrow_skip, hold_for_speed, show_note, tell, undo_jump, watch_jumps};
 
 /// What the viewer asked the player to do that the app must handle.
 pub enum PlayerAction {
@@ -83,6 +88,12 @@ pub enum PlayerAction {
     CastControl(torrent::controller::CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Play here as well, while the TV goes on.
+    WatchHereToo,
+    /// Wait for a slow download, or play on.
+    Pace(torrent::controller::PaceChoice),
+    /// Play the smaller version on offer.
+    PlayLighter,
     /// Open the Streams drawer to switch to another source.
     SwitchSource,
     /// Show or hide the episode panel beside the player.
@@ -168,6 +179,8 @@ pub struct VideoFrame<'a> {
     pub subsync_busy: bool,
     /// Status message from the last speech-to-subtitle alignment.
     pub subsync_status: Option<&'a str>,
+    /// The download can't keep up: what the player offers.
+    pub pace: Option<&'a torrent::controller::PaceView>,
     /// Subtitles from speech: models and progress.
     pub whisper: &'a torrent::controller::WhisperView,
     /// What is playing, shown beside Back while the controls are up.
@@ -361,6 +374,23 @@ pub fn show(
         *video.render_px = [px(rect.width() * ppp), px(rect.height() * ppp)];
     }
 
+    if video.cast.covers_player {
+        if response.double_clicked() {
+            actions.push(match place {
+                Place::Mini => PlayerAction::Expand,
+                Place::Floating => PlayerAction::TogglePopOut,
+                Place::Page | Place::Full => PlayerAction::ToggleFullscreen,
+            });
+        }
+        let video: &VideoFrame<'_> = video;
+        let mut menu = |ui: &mut Ui, page: egui::Id, actions: &mut Vec<PlayerAction>| {
+            player_menu::subtitles_menu(ui, page, video, actions);
+        };
+        let mut area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        cast_screen(&mut area, rect, video.cast, place, &mut menu, &mut actions);
+        return actions;
+    }
+
     let radius = if compact { 12 } else { 0 };
     ui.painter().rect_filled(rect, radius, Color32::BLACK);
     if let Some(texture) = video.texture {
@@ -374,6 +404,10 @@ pub fn show(
     }
     let mpv = video.mpv;
     let status = Status::from_state(video.state);
+    if video.live.is_none() {
+        watch_jumps(ui.ctx(), video.state);
+    }
+    let speeding = hold_for_speed(ui, &response, mpv, &status, !small && video.live.is_none());
     if !compact && !video.moving && video.texture.is_some() {
         pause_indicator(ui, rect, &status);
     }
@@ -390,7 +424,7 @@ pub fn show(
                 .rect_filled(rect, 0, Color32::from_black_alpha(51));
             let now_secs = ui.input(|i| i.time);
             let rebuf_id = egui::Id::NULL.with("rebuffer-history");
-            let rebuffer_count = ui.ctx().data_mut(|d| {
+            let (rebuffer_count, waited) = ui.ctx().data_mut(|d| {
                 let (was_waiting, mut times): (bool, Vec<f64>) =
                     d.get_temp(rebuf_id).unwrap_or((false, Vec::new()));
                 times.retain(|t| now_secs - *t <= 60.0);
@@ -398,9 +432,25 @@ pub fn show(
                     times.push(now_secs);
                 }
                 let count = times.len();
+                // A start older than the minute kept has waited at least that.
+                let waited = times.last().map_or(60.0, |t| now_secs - *t);
                 d.insert_temp(rebuf_id, (true, times));
-                count
+                (count, waited)
             });
+            #[expect(clippy::cast_possible_truncation, reason = "seconds waited")]
+            let line = video.transfer.and_then(|t| {
+                let peers = usize::try_from(t.peers).unwrap_or(usize::MAX);
+                super::launch::swarm_line(waited as f32, peers, t.down_mibps)
+            });
+            if let Some(line) = line {
+                ui.painter().text(
+                    rect.center() + vec2(0.0, 32.0),
+                    egui::Align2::CENTER_TOP,
+                    line,
+                    egui::FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+            }
             let pill_w = if rebuffer_count >= 2 { 258.0 } else { 148.0 };
             let pill_rect = Rect::from_center_size(rect.center(), vec2(pill_w, 36.0));
             ui.painter()
@@ -451,7 +501,7 @@ pub fn show(
             Place::Floating => PlayerAction::TogglePopOut,
             Place::Page | Place::Full => PlayerAction::ToggleFullscreen,
         });
-    } else if response.clicked() && !compact {
+    } else if response.clicked() && !compact && !speeding {
         toggle_pause(mpv, status.paused);
     }
 
@@ -523,6 +573,15 @@ pub fn show(
             opacity,
         );
     }
+    if !small
+        && !video.moving
+        && let Some(offer) = video.pace
+    {
+        pace_card(ui, rect, offer, opacity, &mut actions);
+    }
+    if !compact && !video.moving {
+        show_note(ui, rect, mpv, video.state);
+    }
     if opacity <= 0.0 {
         if fullscreen {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
@@ -537,14 +596,7 @@ pub fn show(
     } else if place == Place::Floating {
         float_controls(&controls, rect, video, &status, &mut actions);
     } else {
-        full_controls(
-            &mut controls,
-            rect,
-            video,
-            &status,
-            fullscreen,
-            &mut actions,
-        );
+        full_controls(&controls, rect, video, &status, fullscreen, &mut actions);
         let help_id = egui::Id::NULL.with("player-shortcuts-open");
         if ui
             .ctx()
@@ -566,6 +618,7 @@ fn wheel_volume(ui: &Ui, mpv: &Remote, status: &Status) {
     });
     if let Some(volume) = wheel_step(status.volume, delta) {
         mpv.set_property("volume", volume);
+        tell(ui.ctx(), Note::Volume);
         if status.muted && volume > 0.0 {
             mpv.set_property("mute", false);
         }

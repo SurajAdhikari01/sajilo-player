@@ -13,6 +13,7 @@
 
 mod app_icon;
 mod artwork;
+mod lid_hold;
 mod logging;
 mod media_controls;
 mod menubar;
@@ -43,6 +44,10 @@ struct Args {
     /// Run a headless startup and artwork self-test and exit.
     #[arg(long)]
     self_test: bool,
+    /// Ignore the laptop's lid until standard input closes (the app starts
+    /// itself with this while a TV plays).
+    #[arg(long, hide = true)]
+    hold_lid: bool,
     /// Magnet links or `.torrent` files to add on start.
     add: Vec<String>,
 }
@@ -85,6 +90,9 @@ fn migrate_old_data_dir(data_dir: &std::path::Path) {
 fn main() -> anyhow::Result<()> {
     ui::stats::mark_process_start();
     let args = Args::parse();
+    if args.hold_lid {
+        return lid_hold::hold_until_input_closes();
+    }
     torrent::update::clean_up();
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);

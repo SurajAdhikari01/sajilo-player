@@ -24,6 +24,9 @@ const SSDP_MULTICAST_ADDR: SocketAddr =
 /// `UPnP` `AVTransport:1` service type URN.
 const AV_TRANSPORT_SERVICE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 
+/// `UPnP` `RenderingControl:1` service type URN: the volume.
+const RENDERING_SERVICE: &str = "urn:schemas-upnp-org:service:RenderingControl:1";
+
 /// Some TVs answer this search more reliably than the service one. Their
 /// description is still checked for `AVTransport` before they are listed.
 const MEDIA_RENDERER_DEVICE: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
@@ -32,6 +35,11 @@ const MEDIA_RENDERER_DEVICE: &str = "urn:schemas-upnp-org:device:MediaRenderer:1
 /// this many times, a short gap apart.
 const SEARCH_ROUNDS: u32 = 3;
 const SEARCH_GAP: Duration = Duration::from_millis(200);
+
+/// Tells a TV that a video can be read from any place. Without it Samsung TVs
+/// offer only pause and stop, and refuse every jump.
+pub const FEATURES: &str =
+    "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
 
 /// The `M-SEARCH` request for one search target.
 fn search_request(target: &str) -> String {
@@ -62,6 +70,8 @@ pub struct DlnaDevice {
     pub location: String,
     /// Resolved HTTP URL for the `AVTransport:1` SOAP control endpoint.
     pub control_url: String,
+    /// The same for `RenderingControl:1`, if its volume can be set.
+    pub volume_url: Option<String>,
 }
 
 /// Playback position and transport state returned by `AVTransport:1`.
@@ -170,7 +180,16 @@ pub async fn set_av_transport_uri(
 ) -> anyhow::Result<()> {
     let caption = subtitle_url.map_or_else(String::new, |sub| {
         format!(
-            "<sec:CaptionInfoEx sec:type=\"srt\">{}</sec:CaptionInfoEx>",
+            "<sec:CaptionInfo sec:type=\"srt\">{0}</sec:CaptionInfo>\
+             <sec:CaptionInfoEx sec:type=\"srt\">{0}</sec:CaptionInfoEx>\
+             <res protocolInfo=\"http-get:*:text/srt:*\">{0}</res>",
+            escape(sub)
+        )
+    });
+    // Samsung reads the elements above; others the attributes on the video.
+    let caption_of = subtitle_url.map_or_else(String::new, |sub| {
+        format!(
+            " pv:subtitleFileUri=\"{}\" pv:subtitleFileType=\"SRT\"",
             escape(sub)
         )
     });
@@ -179,11 +198,12 @@ pub async fn set_av_transport_uri(
         "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" \
          xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
          xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
-         xmlns:sec=\"http://www.sec.co.kr/\">\
+         xmlns:sec=\"http://www.sec.co.kr/\" \
+         xmlns:pv=\"http://www.pv.com/pvns/\">\
          <item id=\"0\" parentID=\"-1\" restricted=\"1\">\
          <dc:title>{}</dc:title>\
          <upnp:class>object.item.videoItem</upnp:class>\
-         <res protocolInfo=\"http-get:*:{}:*\">{}</res>\
+         <res protocolInfo=\"http-get:*:{}:{FEATURES}\"{caption_of}>{}</res>\
          {caption}\
          </item>\
          </DIDL-Lite>",
@@ -264,6 +284,68 @@ pub async fn stop(control_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How loud the TV is; `volume_url` is its [`DlnaDevice::volume_url`].
+///
+/// # Errors
+/// Fails if the TV doesn't answer or its answer has no volume.
+pub async fn volume(volume_url: &str) -> anyhow::Result<super::Volume> {
+    const MASTER: &str = "<InstanceID>0</InstanceID><Channel>Master</Channel>";
+    let xml = soap_to(RENDERING_SERVICE, volume_url, "GetVolume", MASTER).await?;
+    let level = field(&xml, "CurrentVolume")
+        .and_then(|v| v.parse::<u8>().ok())
+        .context("no volume in the TV's answer")?;
+    // Not every TV can tell whether it is muted.
+    let muted = soap_to(RENDERING_SERVICE, volume_url, "GetMute", MASTER)
+        .await
+        .ok()
+        .and_then(|xml| field(&xml, "CurrentMute"))
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    Ok(super::Volume {
+        level: level.min(100),
+        muted,
+    })
+}
+
+/// Makes the TV as loud as `to`, asking only for what differs from `from`.
+///
+/// # Errors
+/// Fails if the TV doesn't answer or refuses.
+pub async fn set_volume(
+    volume_url: &str,
+    from: super::Volume,
+    to: super::Volume,
+) -> anyhow::Result<()> {
+    if from.level != to.level {
+        let body = format!(
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>\
+             <DesiredVolume>{}</DesiredVolume>",
+            to.level.min(100)
+        );
+        soap_to(RENDERING_SERVICE, volume_url, "SetVolume", &body).await?;
+    }
+    if from.muted != to.muted {
+        let body = format!(
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>\
+             <DesiredMute>{}</DesiredMute>",
+            u8::from(to.muted)
+        );
+        soap_to(RENDERING_SERVICE, volume_url, "SetMute", &body).await?;
+    }
+    Ok(())
+}
+
+/// The text of the field `name` in a SOAP answer.
+fn field(xml: &str, name: &str) -> Option<String> {
+    let mut found = None;
+    parse_soap_fields(xml, |n, value| {
+        if n == name {
+            found = Some(value.trim().to_owned());
+        }
+    })
+    .ok()?;
+    found
+}
+
 /// Queries the current transport state (`GetTransportInfo`) of an `AVTransport:1` renderer.
 ///
 /// # Errors
@@ -291,51 +373,6 @@ pub async fn get_position_info(control_url: &str) -> anyhow::Result<PositionInfo
         info.transport_state = state;
     }
     Ok(info)
-}
-
-/// Sets the media URI, starts playback, and optionally seeks to `start_secs`.
-///
-/// When `start_secs > 1.0`, polls [`get_transport_state`] up to 5 times every
-/// 400 ms until the renderer reports `"PLAYING"`, then invokes [`seek`]. If
-/// the seek fails or the renderer was still transitioning, waits 1.5 s and
-/// retries `seek` once.
-///
-/// # Errors
-/// Fails if setting the URI or starting playback fails.
-pub async fn start_and_seek(
-    control_url: &str,
-    media_url: &str,
-    title: &str,
-    subtitle_url: Option<&str>,
-    start_secs: f64,
-) -> anyhow::Result<()> {
-    set_av_transport_uri(control_url, media_url, title, subtitle_url).await?;
-    play(control_url).await?;
-
-    if start_secs > 1.0 {
-        let mut is_playing = false;
-        for _ in 0..5 {
-            sleep(Duration::from_millis(400)).await;
-            if let Ok(state) = get_transport_state(control_url).await
-                && state == "PLAYING"
-            {
-                is_playing = true;
-                break;
-            }
-        }
-
-        let seek_res = seek(control_url, start_secs).await;
-        if seek_res.is_err() || !is_playing {
-            sleep(Duration::from_millis(1500)).await;
-            // Some renderers can't seek at all; playing from the start beats
-            // not playing.
-            if let Err(e) = seek(control_url, start_secs).await {
-                tracing::warn!(error = %e, "the TV couldn't jump to the saved place");
-            }
-        }
-    }
-
-    Ok(())
 }
 
 /// Formats a duration in seconds as `HH:MM:SS`.
@@ -422,6 +459,7 @@ pub fn parse_device_xml(xml: &str, location: &str) -> Option<DlnaDevice> {
     let mut friendly_name = String::new();
     let mut udn = String::new();
     let mut av_control_raw: Option<String> = None;
+    let mut volume_raw: Option<String> = None;
 
     let mut in_service = false;
     let mut service_type = String::new();
@@ -467,6 +505,9 @@ pub fn parse_device_xml(xml: &str, location: &str) -> Option<DlnaDevice> {
                             {
                                 av_control_raw = Some(service_control.clone());
                             }
+                            if service_type == RENDERING_SERVICE && !service_control.is_empty() {
+                                volume_raw.get_or_insert_with(|| service_control.clone());
+                            }
                             in_service = false;
                         }
                         _ => {}
@@ -494,15 +535,22 @@ pub fn parse_device_xml(xml: &str, location: &str) -> Option<DlnaDevice> {
     if !is_private_lan_http(&resolved_control) {
         return None;
     }
+    // Samsung TVs put "[TV]" before their name.
+    let friendly_name = friendly_name.trim_start_matches("[TV]").trim().to_owned();
     if friendly_name.is_empty() {
         return None;
     }
+    let volume_url = volume_raw
+        .and_then(|raw| base_url.join(raw.trim()).ok())
+        .map(|url| url.to_string())
+        .filter(|url| is_private_lan_http(url));
 
     Some(DlnaDevice {
         udn,
         friendly_name,
         location: location.to_owned(),
         control_url: resolved_control,
+        volume_url,
     })
 }
 
@@ -564,9 +612,9 @@ pub fn parse_transport_state_xml(xml: &str) -> anyhow::Result<String> {
     state.ok_or_else(|| anyhow!("GetTransportInfo response missing CurrentTransportState"))
 }
 
-/// Wraps `body_inner` in a SOAP 1.1 envelope for the given `AVTransport:1` `action`.
+/// Wraps `body_inner` in a SOAP 1.1 envelope for the given `action` of `service`.
 #[must_use]
-pub fn build_soap_envelope(action: &str, body_inner: &str) -> String {
+pub fn build_soap_envelope(service: &str, action: &str, body_inner: &str) -> String {
     let mut out = String::with_capacity(256 + body_inner.len());
     out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
     let _ = write!(
@@ -574,7 +622,7 @@ pub fn build_soap_envelope(action: &str, body_inner: &str) -> String {
         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
          s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
          <s:Body>\
-         <u:{action} xmlns:u=\"{AV_TRANSPORT_SERVICE}\">\
+         <u:{action} xmlns:u=\"{service}\">\
          {body_inner}\
          </u:{action}>\
          </s:Body>\
@@ -622,13 +670,23 @@ async fn fetch_limited_get(client: &reqwest::Client, url: &str) -> anyhow::Resul
 
 /// Sends a SOAP `AVTransport:1` action to `control_url` and returns the bounded response XML.
 async fn soap_call(control_url: &str, action: &str, body_inner: &str) -> anyhow::Result<String> {
+    soap_to(AV_TRANSPORT_SERVICE, control_url, action, body_inner).await
+}
+
+/// Sends an `action` of any `service` to its `control_url`.
+async fn soap_to(
+    service: &str,
+    control_url: &str,
+    action: &str,
+    body_inner: &str,
+) -> anyhow::Result<String> {
     ensure!(
         is_private_lan_http(control_url),
         "refusing non-LAN DLNA control URL: {control_url}"
     );
     let client = build_http_client()?;
-    let envelope = build_soap_envelope(action, body_inner);
-    let soap_action = format!("\"{AV_TRANSPORT_SERVICE}#{action}\"");
+    let envelope = build_soap_envelope(service, action, body_inner);
+    let soap_action = format!("\"{service}#{action}\"");
 
     let resp = client
         .post(control_url)
@@ -640,6 +698,18 @@ async fn soap_call(control_url: &str, action: &str, body_inner: &str) -> anyhow:
         .with_context(|| format!("SOAP {action} request failed"))?;
 
     read_limited_response(resp).await
+}
+
+/// What a device's error answer says: its `UPnP` code and words, else its start.
+fn fault_text(body: &str) -> String {
+    let tag = |name: &str| {
+        let (_, rest) = body.split_once(&format!("<{name}>"))?;
+        rest.split_once('<').map(|(value, _)| value.trim())
+    };
+    tag("errorCode").map_or_else(
+        || body.chars().take(200).collect(),
+        |code| format!("{code} {}", tag("errorDescription").unwrap_or_default()),
+    )
 }
 
 /// Reads a `reqwest::Response` up to [`MAX_RESPONSE_BYTES`] and ensures 2xx status.
@@ -664,7 +734,7 @@ async fn read_limited_response(mut resp: reqwest::Response) -> anyhow::Result<St
     ensure!(
         status.is_success(),
         "DLNA HTTP error {status}: {}",
-        text.chars().take(200).collect::<String>()
+        fault_text(&text)
     );
     Ok(text)
 }
@@ -710,6 +780,22 @@ fn parse_soap_fields(xml: &str, mut on_element: impl FnMut(&str, &str)) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_field_of_an_answer() {
+        let xml = "<s:Envelope><s:Body><u:GetVolumeResponse>\
+            <CurrentVolume>17</CurrentVolume></u:GetVolumeResponse></s:Body></s:Envelope>";
+        assert_eq!(field(xml, "CurrentVolume").as_deref(), Some("17"));
+        assert_eq!(field(xml, "CurrentMute"), None);
+    }
+
+    #[test]
+    fn a_refusal_shows_the_code_and_words() {
+        let body = "<s:Fault><detail><UPnPError><errorCode>701</errorCode>\
+            <errorDescription>Transition not available</errorDescription></UPnPError>";
+        assert_eq!(fault_text(body), "701 Transition not available");
+        assert_eq!(fault_text("Not found"), "Not found");
+    }
 
     #[test]
     fn tells_the_tv_what_it_gets() {
@@ -795,6 +881,13 @@ mod tests {
             dev.control_url,
             "http://192.168.1.50:1400/upnp/control/AVTransport1"
         );
+        assert_eq!(
+            dev.volume_url.as_deref(),
+            Some("http://192.168.1.50:1400/upnp/control/RenderingControl1")
+        );
+        let samsung = xml.replace("Living Room", "[TV] Living Room");
+        let named = parse_device_xml(&samsung, location).map(|d| d.friendly_name);
+        assert_eq!(named.as_deref(), Some("Living Room & TV"));
         Ok(())
     }
 
@@ -865,7 +958,11 @@ mod tests {
 
     #[test]
     fn build_soap_envelope_wraps_action_and_body() {
-        let env = build_soap_envelope("Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+        let env = build_soap_envelope(
+            AV_TRANSPORT_SERVICE,
+            "Play",
+            "<InstanceID>0</InstanceID><Speed>1</Speed>",
+        );
         assert!(env.contains("<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">"));
         assert!(env.contains("<InstanceID>0</InstanceID><Speed>1</Speed>"));
         assert!(env.contains("</u:Play>"));

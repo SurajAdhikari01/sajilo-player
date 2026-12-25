@@ -586,10 +586,13 @@ impl Progress {
         !self.finished() && self.position_secs >= 15.0
     }
 
-    /// Keeps whichever of the two was played more recently.
+    /// Keeps whichever of the two was played more recently. Of the same date, or
+    /// none, the one that is watched or has a place wins over an empty one.
     pub const fn merge(&mut self, other: Self) {
+        let empty = !self.watched && self.position_secs <= 0.0;
         if other.last_watched_at > self.last_watched_at
-            || (other.last_watched_at == self.last_watched_at && other.watched && !self.watched)
+            || (other.last_watched_at == self.last_watched_at
+                && ((other.watched && !self.watched) || (empty && other.position_secs > 0.0)))
         {
             let before = (self.on_trackers, self.sync, self.duration_secs);
             *self = other;
@@ -903,25 +906,45 @@ pub fn parse_episode_key(key: &str) -> Option<(u32, u32)> {
     Some((season.parse().ok()?, episode.parse().ok()?))
 }
 
-/// Film or series, judged from the files: one video without an episode number is
-/// a film.
+/// Film or series, judged from the files: a video without an episode number is a
+/// film, alone or beside clips under a third of its size (trailers, interviews).
 #[must_use]
 pub fn kind_of(videos: &[VideoFile]) -> TitleKind {
-    if videos.len() == 1 && videos.iter().all(|v| v.number.is_none()) {
+    let mut sizes: Vec<u64> = videos.iter().map(|v| v.len).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let one_film = match sizes.as_slice() {
+        [] => false,
+        [_] => true,
+        [film, extra, ..] => extra.saturating_mul(3) < *film,
+    };
+    if one_film && videos.iter().all(|v| v.number.is_none()) {
         TitleKind::Movie
     } else {
         TitleKind::Series
     }
 }
 
-/// The detected video key of each file.
+/// The film among a film torrent's videos: the largest.
+#[must_use]
+pub fn film_file(videos: &[VideoFile]) -> Option<usize> {
+    // The first of equals: `max_by_key` alone would take the last.
+    videos
+        .iter()
+        .max_by_key(|v| (v.len, std::cmp::Reverse(v.file_id)))
+        .map(|v| v.file_id)
+}
+
+/// The detected video key of each file. A film's torrent holds the film and maybe
+/// extras, never episodes, whatever numbers their names carry.
 #[must_use]
 pub fn detect_keys(videos: &[VideoFile], kind: TitleKind) -> BTreeMap<usize, String> {
+    let film = film_file(videos);
     videos
         .iter()
         .map(|v| {
             let key = match (kind, v.number) {
-                (TitleKind::Movie, _) if videos.len() == 1 => MOVIE_KEY.to_owned(),
+                (TitleKind::Movie, _) if film == Some(v.file_id) => MOVIE_KEY.to_owned(),
+                (TitleKind::Movie, _) => file_key(v.file_id),
                 (_, Some(n)) => episode_key(n.season, n.episode),
                 _ => file_key(v.file_id),
             };
@@ -1363,6 +1386,13 @@ impl Library {
         };
         let pending = std::mem::take(&mut download.pending);
         let changed = download.episodes != keys || !pending.is_empty();
+        // Before 0.8 a film beside extras was kept under its file number.
+        let film = keys
+            .iter()
+            .find(|(file, key)| {
+                *key == MOVIE_KEY && download.episodes.get(file) == Some(&file_key(**file))
+            })
+            .map(|(file, _)| file_key(*file));
         download.episodes = keys;
         let moved: Vec<(String, Progress)> = pending
             .into_iter()
@@ -1371,6 +1401,13 @@ impl Library {
         if let Some(title) = self.title_mut(&title_id) {
             if title_id.starts_with("local:") {
                 title.kind = kind;
+            }
+            if let Some(progress) = film.and_then(|key| title.progress.remove(&key)) {
+                title
+                    .progress
+                    .entry(MOVIE_KEY.to_owned())
+                    .or_default()
+                    .merge(progress);
             }
             for (key, progress) in moved {
                 title.progress.entry(key).or_default().merge(progress);
@@ -1849,6 +1886,49 @@ mod tests {
         assert_eq!(
             library.title_of("cd").map(|t| t.kind),
             Some(TitleKind::Movie)
+        );
+    }
+
+    #[test]
+    fn a_film_beside_its_extras_is_still_a_film() {
+        let mut files = videos(&["Dune.2021.mkv", "Extras/Interview.mkv"]);
+        files[0].len = 9_000;
+        files[1].len = 300;
+        assert_eq!(kind_of(&files), TitleKind::Movie);
+        let mut library = library_with("ef");
+        let main = files[0].file_id;
+        // The place kept by an older version, under the file's number.
+        if let Some(d) = library.download_mut("ef") {
+            d.episodes.insert(main, file_key(main));
+        }
+        if let Some(t) = library.titles.first_mut() {
+            t.progress.insert(
+                file_key(main),
+                Progress {
+                    position_secs: 600.0,
+                    ..Progress::default()
+                },
+            );
+        }
+        library.map_files("ef", &files);
+        assert_eq!(
+            library.download("ef").map(|d| d.video_key(main)).as_deref(),
+            Some(MOVIE_KEY)
+        );
+        let place = library
+            .title_of("ef")
+            .and_then(|t| t.progress.get(MOVIE_KEY))
+            .map(|p| p.position_secs);
+        assert_eq!(place, Some(600.0));
+        // Two films of a size, or numbered files, are not one film.
+        files[1].len = 8_000;
+        assert_eq!(kind_of(&files), TitleKind::Series);
+        let numbered = videos(&["Show.S01E01.mkv"]);
+        assert_eq!(kind_of(&numbered), TitleKind::Series);
+        // A film's number in its name is not an episode.
+        assert_eq!(
+            detect_keys(&numbered, TitleKind::Movie).values().next(),
+            Some(&MOVIE_KEY.to_owned())
         );
     }
 

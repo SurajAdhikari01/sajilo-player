@@ -822,7 +822,7 @@ pub fn did_you_mean(query: &str) -> Option<&'static str> {
                 .chain(e.synonyms.iter().copied())
                 .map(move |word| (e.title, word))
         })
-        .map(|(title, word)| (super::search::edit_distance(&query, &fold(word)), title))
+        .map(|(title, word)| (torrent::search::edit_distance(&query, &fold(word)), title))
         .filter(|(distance, _)| *distance <= limit)
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, title)| title)

@@ -133,7 +133,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         .truncate(),
     );
     let kind = match card.kind {
-        TitleKind::Movie => "Film",
+        TitleKind::Movie => "Movie",
         TitleKind::Series => "Series",
     };
     let line = card
@@ -282,7 +282,7 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
             let mut x = rect.left() + pad;
             let y = rect.top() + chips_top;
             let kind = match card.kind {
-                TitleKind::Movie => "Film",
+                TitleKind::Movie => "Movie",
                 TitleKind::Series => "Series",
             };
             x = chip(

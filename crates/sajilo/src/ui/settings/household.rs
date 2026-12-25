@@ -253,7 +253,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
             "No PIN, so anyone on your Wi-Fi can use it. Set one from the profile menu."
         };
         let finds = if profile.sharing.browse && profile.sharing.access.is_everything() {
-            " Can find new shows and films, and this computer gets them."
+            " Can find new movies and series, and this computer gets them."
         } else {
             " Watches only what's here."
         };
@@ -283,7 +283,7 @@ pub(super) fn home_sharing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
                 let mut browse = sharing.browse;
                 if ui
                     .checkbox(&mut browse, "Finds new")
-                    .on_hover_text("Can search for shows and films on their device, and this computer gets them")
+                    .on_hover_text("Can search for movies and series on their device, and this computer gets them")
                     .changed()
                 {
                     actions.push(Action::Send(Command::SetProfileSharing {

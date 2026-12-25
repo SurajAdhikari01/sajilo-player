@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 
+use super::filters::What;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, MARGIN};
 use super::{Action, posters};
@@ -162,6 +163,8 @@ pub fn card_of(title: &TitleView) -> TitleCard {
         overview: title.overview.clone(),
         source: "your library".to_owned(),
         rating: title.rating,
+        genres: title.genres.clone(),
+        popularity: 0,
     }
 }
 
@@ -172,6 +175,46 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 /// Shows a dedicated collection (`Watchlist`, `Favorites`, or `Following`).
 pub fn show_shelf(ui: &mut Ui, snap: &Snapshot, shelf: Shelf, actions: &mut Vec<Action>) {
     show_with_default(ui, snap, None, Some(shelf), actions);
+}
+
+/// Pickers for movies or series and for a genre, of those the library has.
+fn kind_and_genre(
+    ui: &mut Ui,
+    id: egui::Id,
+    titles: &[TitleView],
+    what: &mut What,
+    genre: &mut Option<&'static str>,
+) {
+    let kinds = [
+        (What::All, "Movies and series"),
+        (What::Movies, "Movies"),
+        (What::Series, "Series"),
+    ];
+    let shown = kinds
+        .iter()
+        .find(|(w, _)| w == what)
+        .map_or("", |(_, name)| name);
+    egui::ComboBox::from_id_salt(id.with("kind"))
+        .selected_text(RichText::new(shown).size(14.0))
+        .show_ui(ui, |ui| {
+            for (option, name) in kinds {
+                ui.selectable_value(what, option, name);
+            }
+        });
+    egui::ComboBox::from_id_salt(id.with("genre"))
+        .selected_text(RichText::new(genre.unwrap_or("Any genre")).size(14.0))
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(genre, None, "Any genre");
+            for g in torrent::genres::ALL {
+                let there = titles
+                    .iter()
+                    .any(|t| what.keeps(t.kind) && t.genres.contains(&g.name));
+                if there || *genre == Some(g.name) {
+                    ui.selectable_value(genre, Some(g.name), g.name);
+                }
+            }
+        });
 }
 
 fn show_with_default(
@@ -194,11 +237,18 @@ fn show_with_default(
     } else {
         ui.data_mut(|d| d.get_temp(src_id)).unwrap_or_default()
     };
+    let kind_id = id.with("kind-genre");
+    let (mut what, mut genre): (What, Option<&'static str>) = if dedicated {
+        (What::All, None)
+    } else {
+        ui.data(|d| d.get_temp(kind_id)).unwrap_or_default()
+    };
     let offline = snap.settings.offline_mode || snap.auto_offline;
     let mut titles: Vec<&TitleView> = snap
         .titles
         .iter()
         .filter(|t| shelf.keeps(t) && source_filter.keeps(t) && (!offline || t.bytes_on_disk > 0))
+        .filter(|t| what.keeps(t.kind) && genre.is_none_or(|g| t.genres.contains(&g)))
         .collect();
     sort.apply(&mut titles);
 
@@ -327,6 +377,7 @@ fn show_with_default(
                     ) {
                         shelf = shelves[i].0;
                     }
+                    kind_and_genre(ui, kind_id, &snap.titles, &mut what, &mut genre);
                 });
             }
             if let Some(chosen) = pick
@@ -349,11 +400,22 @@ fn show_with_default(
         }
         if !dedicated {
             d.insert_temp(src_id, source_filter);
+            d.insert_temp(kind_id, (what, genre));
         }
         d.insert_temp(pick_id, pick);
     });
     ui.add_space(28.0);
 
+    if titles.is_empty() && (what != What::All || genre.is_some()) {
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("Nothing fits these filters").size(18.0));
+            ui.add_space(12.0);
+            if theme::secondary_button(ui, "Clear filters").clicked() {
+                ui.data_mut(|d| d.remove::<(What, Option<&'static str>)>(kind_id));
+            }
+        });
+        return;
+    }
     if titles.is_empty() {
         empty_state(ui, shelf, false, snap.titles.is_empty());
         return;

@@ -20,6 +20,7 @@ mod home;
 mod iptv;
 mod library;
 mod local;
+mod pace;
 mod playback;
 mod prewarm;
 mod race;
@@ -53,13 +54,13 @@ use crate::stream_server;
 use crate::subtitles::{self, SubtitleHit};
 
 pub use view::{
-    AddonView, AddonsView, CastControlAction, CastDeviceView, CastView, ChoiceFile, Command,
-    DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView, HISTORY_SECS,
-    HomeView, KnockView, KnownDeviceView, LabView, LoadingPhase, LoadingSnapshot, LocalVideo,
-    Notice, PartyMemberView, PartyPickView, PartyView, PlayHere, ProfileView, ServerStatus,
-    ShowView, Snapshot, StreamRequest, StreamsView, StremioImportView, SubtitleSearchView,
-    SwarmSample, TitleList, TitleSearchView, TitleView, TrackersView, TvChannelView, TvView,
-    UpcomingView, VideoRef, WhisperModelView, WhisperView,
+    AddonView, AddonsView, CastControlAction, CastDeviceView, CastSubtitles, CastView, ChoiceFile,
+    Command, DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView,
+    HISTORY_SECS, HomeView, KnockView, KnownDeviceView, LabView, LoadingPhase, LoadingSnapshot,
+    LocalVideo, Notice, PaceChoice, PaceView, PartyMemberView, PartyPickView, PartyView, PlayHere,
+    ProfileView, ServerStatus, ShowView, Snapshot, StreamRequest, StreamsView, StremioImportView,
+    SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView, TrackersView,
+    TvChannelView, TvView, UpcomingView, VideoRef, WhisperModelView, WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -103,6 +104,10 @@ struct Failover {
     peers: u32,
     /// Peers connected at the last check.
     peers_now: u32,
+    /// It downloads slower than it plays, with little buffered.
+    behind: bool,
+    /// What the player offers about it.
+    pace: pace::Pace,
 }
 
 enum CatalogReply {
@@ -384,6 +389,7 @@ pub async fn run(
         streams_search: 0,
         streams_pending: 0,
         failover: None,
+        holding: None,
         standby: None,
         link_rate_bps: None,
         warm_start: None,
@@ -416,6 +422,11 @@ pub async fn run(
         cast_devices: Vec::new(),
         chromecasts: Vec::new(),
         cast_active: None,
+        cast_job: None,
+        cast_round: 0,
+        cast_volume: cast::VolumeLink::default(),
+        cast_orders: std::sync::Arc::default(),
+        cast_profile: None,
         cast: CastView::default(),
         last_cast_poll: Instant::now(),
         cast_progress_tx,
@@ -548,6 +559,8 @@ struct Controller {
     streams_pending: usize,
     /// The torrent stream just chosen, until it plays through or is replaced.
     failover: Option<Failover>,
+    /// Playback waits for a slow download to get ahead.
+    holding: Option<pace::Holding>,
     /// A race's runner-up, kept for a minute to take over should the winner stall.
     standby: Option<race::Standby>,
     /// The torrent a pre-warm (`false`) or the standby (`true`) just handed to
@@ -601,6 +614,14 @@ struct Controller {
     cast_devices: Vec<crate::cast::dlna::DlnaDevice>,
     chromecasts: Vec<crate::cast::chromecast::ChromecastDevice>,
     cast_active: Option<cast::ActiveCast>,
+    cast_job: Option<cast::CastJob>,
+    /// Counts what was sent to a TV (see [`cast::CastJob`]).
+    cast_round: u64,
+    /// Volume changes on their way to the TV.
+    cast_volume: cast::VolumeLink,
+    cast_orders: std::sync::Arc<crate::cast::orders::Orders>,
+    /// The profile that chose the TV.
+    cast_profile: Option<String>,
     cast: CastView,
     last_cast_poll: Instant,
     cast_progress_tx: mpsc::UnboundedSender<crate::cast::web_player::ProgressUpdate>,
@@ -884,6 +905,17 @@ impl Controller {
                 }
                 self.play(&show, file_id).await?;
             }
+            Command::StartOver { title, key } => {
+                if let Some(entry) = self
+                    .library
+                    .title_mut(&title)
+                    .and_then(|t| t.progress.get_mut(&key))
+                {
+                    entry.position_secs = 0.0;
+                    entry.last_watched_at = now_secs();
+                    self.dirty = true;
+                }
+            }
             Command::SetWatched {
                 show,
                 file_id,
@@ -1046,6 +1078,7 @@ impl Controller {
             }
             Command::SwitchProfile(id) => {
                 let was_kids = self.library.is_kids_profile();
+                self.leave_profile_for(&id)?;
                 if self.library.switch_profile(&id) {
                     self.dirty = true;
                     self.apply_subtitle_style();
@@ -1074,6 +1107,7 @@ impl Controller {
                 if pin.is_some() {
                     self.library.set_profile_pin(&id, pin.as_deref());
                 }
+                self.leave_profile_for(&id)?;
                 self.library.switch_profile(&id);
                 self.dirty = true;
                 if !self.library.settings.iptv_sources.is_empty() {
@@ -1096,6 +1130,9 @@ impl Controller {
                 }
             }
             Command::DeleteProfile(id) => {
+                if id == self.library.active_profile {
+                    self.leave_profile_for(crate::library::profiles::DEFAULT_PROFILE_ID)?;
+                }
                 if self.library.delete_profile(&id) {
                     self.dirty = true;
                     if !self.library.settings.iptv_sources.is_empty() {
@@ -1326,7 +1363,9 @@ impl Controller {
             Command::SignOutDevice(id) => self.sign_out_device(&id),
             Command::CastToDevice(udn) => self.cast_to_device(&udn).await?,
             Command::CastControl(action) => self.cast_control(action),
-            Command::StopCast => self.stop_cast_and_resume_local(),
+            Command::StopCast => self.stop_cast_and_resume_local().await?,
+            Command::WatchHereToo => self.watch_here_too(),
+            Command::ChoosePace(choice) => self.choose_pace(choice),
             Command::RefreshNetworkInterfaces => self.refresh_network_interfaces(),
             Command::CheckIpLeak => self.start_ip_leak_check(),
             Command::SyncSubtitles => self.start_subsync(),
@@ -1775,6 +1814,7 @@ impl Controller {
         self.follow_party();
         self.tick_prewarms().await;
         self.check_failover().await?;
+        self.update_pace().await?;
         self.check_standby().await;
         self.warm_next_episode();
         self.check_follows();

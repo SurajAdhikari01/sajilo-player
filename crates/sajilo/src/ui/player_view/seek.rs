@@ -391,7 +391,11 @@ pub(super) fn seek_flash(ui: &Ui, rect: Rect) {
     painter.text(
         mid + vec2(0.0, 16.0),
         Align2::CENTER_CENTER,
-        format!("{:.0} seconds", flash.total),
+        if flash.total < 60.0 {
+            format!("{:.0} seconds", flash.total)
+        } else {
+            theme::format_time(flash.total)
+        },
         FontId::proportional(15.0),
         Color32::WHITE.gamma_multiply(fade),
     );

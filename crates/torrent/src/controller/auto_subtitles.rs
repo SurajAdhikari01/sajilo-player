@@ -21,7 +21,7 @@ struct Ask {
 
 impl Controller {
     /// Names what is playing, so a late answer for another video is ignored.
-    fn playing_token(&self) -> Option<String> {
+    pub(super) fn playing_token(&self) -> Option<String> {
         match (&self.playing, &self.playing_direct) {
             (Some((show, file)), _) => Some(format!("{show}#{file}")),
             (None, Some((title, key))) => Some(format!("{title}#{key}")),
@@ -39,16 +39,31 @@ impl Controller {
         {
             return;
         }
+        self.look_for_subtitles(languages, "");
+    }
+
+    /// The TV can't use the subtitles inside the video: looks for separate
+    /// ones in the same language, once per video per run. Loading them here
+    /// picks them, and the TV follows.
+    pub(super) fn fetch_subtitles_for_cast(&mut self, language: &str) {
+        if self.library.settings.auto_subtitles && !language.is_empty() {
+            self.look_for_subtitles(language.to_owned(), "tv:");
+        }
+    }
+
+    /// `purpose` keeps apart why they are looked for.
+    fn look_for_subtitles(&mut self, languages: String, purpose: &str) {
         let Some(token) = self.playing_token() else {
             return;
         };
-        if self.auto_subtitled.contains(&token) {
+        let once = format!("{purpose}{token}");
+        if self.auto_subtitled.contains(&once) {
             return;
         }
         let Some(ask) = self.subtitle_ask(&languages) else {
             return;
         };
-        self.auto_subtitled.insert(token.clone());
+        self.auto_subtitled.insert(once);
         tracing::info!(video = %token, "no subtitles in a preferred language; looking for some");
         let (tx, dir) = (self.catalog_tx.clone(), self.subtitles_dir.clone());
         tokio::spawn(async move {

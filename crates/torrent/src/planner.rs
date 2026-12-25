@@ -5,6 +5,7 @@
 //! files should be downloading and which can be removed from disk.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +110,23 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
     };
 
     Plan { download, delete }
+}
+
+/// What to plan of a film's torrent: the film first, then what is playing or was
+/// watched. Its extras are fetched only when the viewer opens one.
+#[must_use]
+pub fn film_only(
+    videos: &[EpisodeState],
+    film: Option<usize>,
+    playing: Option<usize>,
+) -> Vec<EpisodeState> {
+    let mut kept: Vec<EpisodeState> = videos
+        .iter()
+        .filter(|v| Some(v.file_id) == film || Some(v.file_id) == playing || v.watched)
+        .copied()
+        .collect();
+    kept.sort_by_key(|v| Some(v.file_id) != film);
+    kept
 }
 
 /// One download, as the cache cleanup sees it.
@@ -285,14 +303,41 @@ pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<(usize, BingeMa
 /// Seconds after playback recovers from a stall before fetching ahead resumes.
 pub const PREFETCH_RECOVER_SECS: f32 = 20.0;
 
+/// Buffered seconds under which a download slower than the video is falling behind.
+const BEHIND_SECS: f64 = 20.0;
+/// Buffered seconds that say it has caught up again.
+const CAUGHT_UP_SECS: f64 = 40.0;
+/// How far past the bitrate a download must be to catch up on a short buffer.
+const CATCHING_UP_RATIO: f64 = 1.3;
+
+/// Whether the video on screen is falling behind.
+///
+/// Little is buffered and it downloads slower than it plays (both rates in
+/// bytes a second). Once behind (`was`), it stays so until the buffer has clearly grown, so other downloads
+/// don't stop and start every second.
+#[must_use]
+pub fn falls_behind(was: bool, ahead_secs: f64, rate_bps: f64, bitrate_bps: f64) -> bool {
+    if was {
+        let safe = ahead_secs >= BEHIND_SECS && rate_bps >= bitrate_bps * CATCHING_UP_RATIO;
+        ahead_secs < CAUGHT_UP_SECS && !safe
+    } else {
+        ahead_secs < BEHIND_SECS && rate_bps < bitrate_bps
+    }
+}
+
 /// Whether downloads ahead of the viewer should pause for the video on screen.
 ///
-/// They pause while it starts, while it stalls, and for
-/// [`PREFETCH_RECOVER_SECS`] after a stall clears (`since_recovered`), so it gets
-/// all the bandwidth.
+/// They pause while it starts, while it stalls or is `behind` (see
+/// [`falls_behind`]), and for [`PREFETCH_RECOVER_SECS`] after a stall clears
+/// (`since_recovered`), so it gets all the bandwidth.
 #[must_use]
-pub fn yield_prefetch(starting: bool, stalled: bool, since_recovered: Option<f32>) -> bool {
-    starting || stalled || since_recovered.is_some_and(|s| s < PREFETCH_RECOVER_SECS)
+pub fn yield_prefetch(
+    starting: bool,
+    stalled: bool,
+    behind: bool,
+    since_recovered: Option<f32>,
+) -> bool {
+    starting || stalled || behind || since_recovered.is_some_and(|s| s < PREFETCH_RECOVER_SECS)
 }
 
 /// Which videos of a torrent to keep once one of them is streamed.
@@ -1090,17 +1135,17 @@ fn contains_words(name: &[String], phrase: &str) -> bool {
 
 /// How long a stream may go without its torrent's file list before it fails over.
 /// Finding the first peer of a small swarm often takes most of a minute.
-pub const METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long a stream may go without a new byte while nobody is connected.
-pub const QUIET_ALONE: std::time::Duration = std::time::Duration::from_secs(30);
+pub const QUIET_ALONE: Duration = Duration::from_secs(30);
 
 /// How long it may go without a new byte while peers are connected: a peer
 /// often queues a new downloader for half a minute before it sends anything.
-pub const QUIET_WITH_PEERS: std::time::Duration = std::time::Duration::from_secs(60);
+pub const QUIET_WITH_PEERS: Duration = Duration::from_secs(60);
 
 /// The longest a stream may go without a new byte, however much is buffered.
-pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a stream may go without a new byte before it fails over.
 ///
@@ -1108,25 +1153,25 @@ pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12
 /// plus the `buffer_ahead` seconds of video the player still holds, at most
 /// [`STALL_TIMEOUT`]: real swarms are slow, and moving on starts the wait over.
 #[must_use]
-pub fn stall_timeout(buffer_ahead: f64, peers: u32) -> std::time::Duration {
+pub fn stall_timeout(buffer_ahead: f64, peers: u32) -> Duration {
     let quiet = if peers > 0 {
         QUIET_WITH_PEERS
     } else {
         QUIET_ALONE
     };
     let secs = (quiet.as_secs_f64() + buffer_ahead.max(0.0)).min(STALL_TIMEOUT.as_secs_f64());
-    std::time::Duration::from_secs_f64(secs)
+    Duration::from_secs_f64(secs)
 }
 
 /// What is known about a stream that was just started.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamWatch {
     /// Time since the stream was chosen.
-    pub since_start: std::time::Duration,
+    pub since_start: Duration,
     /// The torrent's file list is known (it loaded).
     pub has_metadata: bool,
     /// Time since the video last gained a byte (or since it loaded).
-    pub idle_for: std::time::Duration,
+    pub idle_for: Duration,
     /// The whole video is on disk.
     pub complete: bool,
     /// The viewer is still picking which file is the episode.
@@ -1144,6 +1189,8 @@ pub enum Stall {
     NoMetadata,
     /// The video stopped downloading (or never started).
     NoData,
+    /// Nobody connected has a part that is about to play.
+    Incomplete,
 }
 
 impl Stall {
@@ -1153,6 +1200,7 @@ impl Stall {
         match self {
             Self::NoMetadata => "no peers sent its file list in a minute",
             Self::NoData => "it stopped downloading",
+            Self::Incomplete => "nobody sharing it had all of it",
         }
     }
 }
@@ -1175,9 +1223,95 @@ pub enum StallVerdict {
 #[must_use]
 pub const fn stall_verdict(stall: Stall, peers: u32) -> StallVerdict {
     match stall {
-        Stall::NoData if peers > 0 => StallVerdict::Demote,
-        Stall::NoMetadata | Stall::NoData => StallVerdict::Block,
+        Stall::NoData | Stall::Incomplete if peers > 0 => StallVerdict::Demote,
+        Stall::NoMetadata | Stall::NoData | Stall::Incomplete => StallVerdict::Block,
     }
+}
+
+/// What the viewer is told when a stream is given up for another; `peers` is
+/// the most it had at once.
+#[must_use]
+pub const fn switch_notice(stall: Stall, peers: u32) -> &'static str {
+    match stall {
+        Stall::Incomplete => "Nobody sharing that version has all of it. Trying another…",
+        _ if peers == 0 => "Nobody is sharing that version right now. Trying another…",
+        Stall::NoMetadata | Stall::NoData => "That source stopped responding. Trying another…",
+    }
+}
+
+/// Where second `position` of a `duration` second video is in its `len` bytes,
+/// taking them as evenly spread.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "an estimate inside the file"
+)]
+pub fn byte_at(position: f64, duration: f64, len: u64) -> u64 {
+    if duration <= 0.0 {
+        return 0;
+    }
+    ((position / duration).clamp(0.0, 1.0) * len as f64) as u64
+}
+
+/// The second that plays byte `at`: the other way round of [`byte_at`].
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "an estimate inside the file")]
+pub fn secs_at(at: u64, duration: f64, len: u64) -> f64 {
+    if len == 0 {
+        return 0.0;
+    }
+    at as f64 / len as f64 * duration
+}
+
+/// Seconds to wait so that the `left` bytes come in before they are needed.
+///
+/// `play_left` is the seconds of video to go. 0 when the download is far enough
+/// ahead; `None` when hardly anything arrives or it would take over an hour.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a rough wait, capped at an hour"
+)]
+pub fn wait_to_finish(left: u64, rate_bps: f64, play_left: f64) -> Option<u32> {
+    // Speeds go up and down: count on a bit less.
+    const COUNT_ON: f64 = 0.9;
+    if left == 0 {
+        return Some(0);
+    }
+    if rate_bps < WAIT_MIN_RATE {
+        return None;
+    }
+    let wait = (left as f64 / (rate_bps * COUNT_ON) - play_left).max(0.0);
+    (wait <= WAIT_MAX_SECS).then_some(wait.ceil() as u32)
+}
+
+/// How long a video falls behind before the player offers to wait.
+const OFFER_AFTER: Duration = Duration::from_secs(10);
+/// A shorter wait isn't worth a question.
+const OFFER_MIN_WAIT: u32 = 30;
+
+/// Whether to offer a wait, `behind` for this long and `wait` seconds to go.
+/// Without a known wait there is still a lighter version to offer.
+#[must_use]
+pub fn offers_wait(behind: Option<Duration>, wait: Option<u32>) -> bool {
+    behind.is_some_and(|at| at >= OFFER_AFTER) && wait.is_none_or(|w| w >= OFFER_MIN_WAIT)
+}
+
+/// How long a piece has to be missing from everyone before it counts: people
+/// come and go.
+const GAP_PATIENCE: Duration = Duration::from_secs(120);
+/// How close playback may come to it.
+const GAP_NEAR_SECS: f64 = 60.0;
+
+/// Whether to leave a version because a piece `ahead` seconds on has been
+/// missing from everyone for `missing_for`.
+#[must_use]
+pub fn leave_before_gap(ahead: f64, missing_for: Duration) -> bool {
+    missing_for >= GAP_PATIENCE && ahead <= GAP_NEAR_SECS
 }
 
 /// How far through an episode the next one must have its opening buffered.
@@ -1499,6 +1633,35 @@ pub fn resume_window(
 #[must_use]
 pub fn race_ready(head_run: u64, start: RaceStart, resume_run: u64, resume_bytes: u64) -> bool {
     head_run >= start.buffer.max(start.headers) && resume_run >= resume_bytes.min(RACE_START_CAP)
+}
+
+/// Bytes a race entry still needs before [`race_ready`] says yes.
+#[must_use]
+pub fn race_missing(head_run: u64, start: RaceStart, resume_run: u64, resume_bytes: u64) -> u64 {
+    start.buffer.max(start.headers).saturating_sub(head_run)
+        + resume_bytes.min(RACE_START_CAP).saturating_sub(resume_run)
+}
+
+/// Below this many bytes a second a wait can't be worked out.
+const WAIT_MIN_RATE: f64 = 4096.0;
+/// Waits longer than this say nothing useful as a number.
+const WAIT_MAX_SECS: f64 = 3600.0;
+
+/// About how many seconds `missing` bytes take at `rate_bps` bytes a second;
+/// `None` when hardly anything arrives or it would take over an hour.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a rough wait, capped at an hour"
+)]
+pub fn wait_secs(missing: u64, rate_bps: f64) -> Option<u32> {
+    if rate_bps < WAIT_MIN_RATE {
+        return None;
+    }
+    let secs = (missing as f64 / rate_bps).ceil();
+    (secs <= WAIT_MAX_SECS).then_some(secs as u32)
 }
 
 /// How long a race's runner-up stays on hand after the winner starts playing.
@@ -2066,11 +2229,24 @@ mod tests {
 
     #[test]
     fn yields_bandwidth_while_playback_starts_or_stalls() {
-        assert!(yield_prefetch(true, false, None));
-        assert!(yield_prefetch(false, true, None));
-        assert!(yield_prefetch(false, false, Some(5.0)));
-        assert!(!yield_prefetch(false, false, Some(PREFETCH_RECOVER_SECS)));
-        assert!(!yield_prefetch(false, false, None));
+        assert!(yield_prefetch(true, false, false, None));
+        assert!(yield_prefetch(false, true, false, None));
+        assert!(yield_prefetch(false, false, true, None));
+        assert!(yield_prefetch(false, false, false, Some(5.0)));
+        let recovered = Some(PREFETCH_RECOVER_SECS);
+        assert!(!yield_prefetch(false, false, false, recovered));
+        assert!(!yield_prefetch(false, false, false, None));
+    }
+
+    #[test]
+    fn a_slow_video_with_little_buffered_is_behind_until_it_caught_up() {
+        let bitrate = 500_000.0;
+        assert!(falls_behind(false, 10.0, 300_000.0, bitrate));
+        assert!(!falls_behind(false, 10.0, 600_000.0, bitrate), "keeps up");
+        assert!(!falls_behind(false, 60.0, 0.0, bitrate), "plenty buffered");
+        assert!(falls_behind(true, 25.0, 550_000.0, bitrate), "not safe yet");
+        assert!(!falls_behind(true, 25.0, 700_000.0, bitrate));
+        assert!(!falls_behind(true, 40.0, 300_000.0, bitrate));
     }
 
     #[test]
@@ -2527,6 +2703,51 @@ mod tests {
         assert!(race_ready(start.buffer, start, RACE_START_CAP, 12 * MIB));
         // Bytes past a gap don't count.
         assert!(!race_ready(start.buffer - 1, start, RACE_START_CAP, 0));
+    }
+
+    #[test]
+    fn the_wait_ends_once_the_rest_comes_in_in_time() {
+        const MIB: u64 = 1024 * 1024;
+        // 900 MiB at 0.45 MiB a second (0.5 counted a bit lower) take 2,000 s.
+        let rate = 0.5 * 1024.0 * 1024.0;
+        assert_eq!(wait_to_finish(900 * MIB, rate, 1_800.0), Some(200));
+        assert_eq!(wait_to_finish(900 * MIB, rate, 2_500.0), Some(0));
+        assert_eq!(wait_to_finish(0, 0.0, 10.0), Some(0), "all here");
+        assert_eq!(wait_to_finish(MIB, 0.0, 10.0), None);
+        let behind = Some(Duration::from_secs(12));
+        assert!(offers_wait(behind, Some(200)));
+        assert!(offers_wait(behind, None));
+        assert!(!offers_wait(behind, Some(5)), "not worth asking");
+        assert!(!offers_wait(Some(Duration::from_secs(2)), Some(200)));
+        assert!(!offers_wait(None, Some(200)));
+    }
+
+    #[test]
+    fn a_version_is_left_only_shortly_before_a_piece_nobody_has() {
+        let long = Duration::from_secs(130);
+        assert!(leave_before_gap(40.0, long));
+        assert!(!leave_before_gap(600.0, long), "far off: somebody may come");
+        assert!(!leave_before_gap(40.0, Duration::from_secs(20)));
+        assert_eq!(byte_at(50.0, 100.0, 1_000), 500);
+        assert!((secs_at(500, 100.0, 1_000) - 50.0).abs() < 1e-9);
+        assert!(switch_notice(Stall::NoMetadata, 0).starts_with("Nobody is sharing"));
+        assert!(switch_notice(Stall::NoData, 3).contains("stopped responding"));
+    }
+
+    #[test]
+    fn the_wait_comes_from_what_is_missing_and_the_speed() {
+        const MIB: u64 = 1024 * 1024;
+        let start = race_start_bytes(700 * MIB, 2 * MIB);
+        assert_eq!(race_missing(start.buffer, start, 0, 0), 0);
+        assert_eq!(race_missing(start.buffer - 10, start, 0, 0), 10);
+        assert_eq!(
+            race_missing(start.buffer, start, MIB, 90 * MIB),
+            RACE_START_CAP - MIB
+        );
+        assert_eq!(wait_secs(MIB, 100.0 * 1024.0), Some(11));
+        assert_eq!(wait_secs(0, 50_000.0), Some(0));
+        assert_eq!(wait_secs(MIB, 0.0), None, "nothing arrives");
+        assert_eq!(wait_secs(u64::MAX, 50_000.0), None, "no useful number");
     }
 
     #[test]

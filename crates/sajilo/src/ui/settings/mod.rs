@@ -1224,7 +1224,7 @@ fn labeled_field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     let label =
         ui.painter()
             .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), theme::muted());
-    let size = vec2(label.size().x + 10.0 + 246.0, 38.0);
+    let size = vec2(label.size().x + 10.0 + 246.0, 48.0);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.label(RichText::new(label.text()).size(13.0).color(theme::muted()));

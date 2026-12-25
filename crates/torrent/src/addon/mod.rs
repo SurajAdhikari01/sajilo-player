@@ -183,6 +183,8 @@ pub struct MetaPreview {
     /// `IMDb` rating out of 10, as the add-on wrote it (`"7.4"` or `7.4`).
     #[serde(deserialize_with = "text_or_number")]
     pub imdb_rating: Option<String>,
+    /// Genre names.
+    pub genres: Vec<String>,
 }
 
 /// A value add-ons write as text or as a number, kept as text.

@@ -21,6 +21,7 @@ impl Controller {
             .iter()
             .chain(self.pending_play.iter())
             .map(|(s, _)| s.as_str())
+            .chain(self.cast_show())
             .collect();
         let queue: Vec<Queued<'_>> = self
             .library
@@ -64,6 +65,7 @@ impl Controller {
             }
             self.playing = None;
         }
+        self.stop_cast_of(id);
         if let Some(loaded) = self.loaded.remove(id) {
             self.engine.remove(&loaded.handle, true).await?;
         }

@@ -37,6 +37,7 @@ impl SajiloApp {
         // Shared, not copied: the controller already left out what this profile
         // may not see.
         let snap = std::sync::Arc::clone(&self.snapshot.borrow());
+        self.quit_while_casting(&ctx, &snap);
         // The window comes back as it was left, but never in full screen: that is
         // tied to a video, and the app starts on Home.
         if ctx.cumulative_frame_nr() < 2
@@ -256,7 +257,15 @@ impl SajiloApp {
             .unwrap_or_default();
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
             player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
-            let keys = player_view::handle_keys(&ctx, mpv, &player_state);
+            let keys = if snap.cast.covers_player {
+                let (keys, action) = player_view::cast_keys(&ctx, &snap.cast);
+                if let Some(action) = action {
+                    self.send(Command::CastControl(action));
+                }
+                keys
+            } else {
+                player_view::handle_keys(&ctx, mpv, &player_state)
+            };
             if keys.toggle_fullscreen {
                 self.set_fullscreen(&ctx, !self.fullscreen);
             }
@@ -394,7 +403,10 @@ impl SajiloApp {
                         .stroke(egui::Stroke::new(1.0, theme::border()))
                         .inner_margin(vec2(0.0, 11.0)),
                 )
-                .show(ui, |ui| Self::status_bar(ui, &snap, player_show));
+                .show(ui, |ui| {
+                    let shown = mode == Some(VideoMode::Page);
+                    Self::status_bar(ui, &snap, player_show, shown, &mut actions);
+                });
 
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(theme::bg()))
@@ -518,6 +530,7 @@ impl SajiloApp {
                                 },
                                 transfer: playing_transfer,
                                 subsync_busy: snap.subsync_busy,
+                                pace: snap.pace.as_ref(),
                                 subsync_status: snap.subsync_status.as_deref(),
                                 whisper: &snap.whisper,
                                 heading: &heading,
@@ -575,6 +588,7 @@ impl SajiloApp {
                             },
                             transfer: playing_transfer,
                             subsync_busy: snap.subsync_busy,
+                            pace: snap.pace.as_ref(),
                             subsync_status: snap.subsync_status.as_deref(),
                             whisper: &snap.whisper,
                             heading: &heading,
@@ -687,6 +701,7 @@ impl SajiloApp {
                                             },
                                             transfer: playing_transfer,
                                             subsync_busy: snap.subsync_busy,
+                                            pace: snap.pace.as_ref(),
                                             subsync_status: snap.subsync_status.as_deref(),
                                             whisper: &snap.whisper,
                                             heading: &heading,
@@ -763,6 +778,7 @@ impl SajiloApp {
                 },
                 transfer: playing_transfer,
                 subsync_busy: snap.subsync_busy,
+                pace: snap.pace.as_ref(),
                 subsync_status: snap.subsync_status.as_deref(),
                 whisper: &snap.whisper,
                 heading: &heading,
@@ -946,14 +962,15 @@ pub(super) fn playing_title_id(snap: &Snapshot) -> Option<String> {
         .map(|(title, _)| title.clone())
 }
 
-/// The playing series' episodes, for the player's episode list. A stream
+/// The playing series' episodes, for the player's episode list; none for a
+/// movie, whose other files are extras. A stream
 /// torrent may hold one season or one episode, so the title's other episodes
 /// are listed too; choosing one of those finds streams for it.
 pub(super) fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode> {
     let Some((show_id, file_id)) = &snap.now_playing else {
         return Vec::new();
     };
-    let Some(show) = snap.shows.iter().find(|s| &s.id == show_id) else {
+    let Some(show) = snap.shows.iter().find(|s| &s.id == show_id && s.is_series) else {
         return Vec::new();
     };
     let mut episodes: Vec<player_view::DrawerEpisode> = show
@@ -1139,7 +1156,11 @@ pub(super) fn fraction(part: f64, whole: f64) -> f32 {
 /// The episode after the one playing, in watch order.
 pub(super) fn next_episode(snap: &Snapshot) -> Option<(String, usize)> {
     let (show_id, file_id) = snap.now_playing.as_ref()?;
-    let show = snap.shows.iter().find(|s| &s.id == show_id)?;
+    // A movie's other files are extras, not what comes next.
+    let show = snap
+        .shows
+        .iter()
+        .find(|s| &s.id == show_id && s.is_series)?;
     let index = show.episodes.iter().position(|e| e.file_id == *file_id)?;
     show.episodes
         .get(index + 1)
@@ -1179,12 +1200,14 @@ pub(super) fn subtitle_query_for(snap: &Snapshot) -> SubtitleQuery {
 pub(super) fn local_key_matches(
     episode: &torrent::controller::EpisodeView,
     key: &str,
-    videos: usize,
+    show: &torrent::controller::ShowView,
 ) -> bool {
     if let Some((season, number)) = torrent::library::parse_episode_key(key) {
         episode.season == Some(season) && episode.episode == Some(number)
     } else if key == torrent::library::MOVIE_KEY {
-        videos == 1
+        // The film comes before its extras.
+        (!show.is_series || show.episodes.len() == 1)
+            && show.episodes.first().map(|e| e.file_id) == Some(episode.file_id)
     } else {
         key.strip_prefix('f').and_then(|n| n.parse::<usize>().ok()) == Some(episode.file_id)
     }

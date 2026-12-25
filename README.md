@@ -66,14 +66,20 @@ Your library and your sources in one place. **Continue watching** picks up
 where you stopped; **Because you watched** and the trending rows come from
 TMDB and your add-ons' catalogs. Everything in the sidebar (Series, Movies,
 Live TV, Library, Downloads, your lists and the calendar) is one click or a
-keyboard shortcut away; <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> searches by title,
-actor or genre.
+keyboard shortcut away.
+
+### Finding something
+<kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> searches your library, movies, series and
+Live TV channels together. It understands what you type: "dune 2021", "90s
+comedy" or "horror series" work, and so do small typing slips. Narrow the
+results by type, genre, years, rating or what is already in your library.
 
 ### A title
-Each film or series gets a page with artwork, rating, genres, trailer, cast
+Each movie or series gets a page with artwork, rating, genres, trailer, cast
 and every stream Sajilo found for it, ranked by your quality profile. **Play**
 (or **Continue**) starts the top pick; **More streams** lets you choose by
 resolution, size or source. Titles you already have show as **On disk**.
+A movie stays a movie: no episode lists or "next episode" where there are none.
 
 ![Title page for Sintel with Continue, More streams and the ranked stream list](docs/images/title.jpg)
 
@@ -97,7 +103,20 @@ Anything you judge by eye or ear is changed while you watch: the player's
 drawn shows) and smooth motion; **Sound** has loudness levelling and audio
 sync.
 
-![The Audio & subtitles menu over the playing film](docs/images/subtitles.jpg)
+![The Audio & subtitles menu over the playing movie](docs/images/subtitles.jpg)
+
+### When a torrent is slow
+The loading screen says who is sharing the video, how fast it comes in and
+about how long is left. If a video downloads slower than it plays, the player
+offers to wait a few minutes and then play without stops, or to switch to a
+lighter version. Other downloads pause meanwhile, and people who shared with
+you before are asked again quickly.
+
+### On the TV
+**Cast** sends the video to a Chromecast or DLNA TV with the subtitles you
+picked, and the player turns into a remote: jump, pause, next episode and the
+TV's own volume. Watch something else on the computer meanwhile, or, on a Mac
+or Linux laptop, close the lid; the TV keeps playing.
 
 ### Live TV
 Add an M3U playlist, or the public [iptv-org](https://github.com/iptv-org/iptv)
@@ -129,7 +148,7 @@ Advanced.
 
 ### First start
 One page, two questions: which language you want subtitles in, and where
-your films and shows come from (Stremio, an add-on link, a folder on your
+your movies and shows come from (Stremio, an add-on link, a folder on your
 computer, or free live TV). Quality and disk space start on sensible
 defaults you can change in Settings.
 
@@ -168,6 +187,8 @@ showing an endless spinner.
 - Two subtitle languages at once; subtitle timing and audio sync remembered
   per video and release; adjustable jump length.
 - Automatic subtitles (with your own OpenSubtitles key), per-profile styling.
+- Every key shows what it did; hold the mouse for double speed, hold an arrow to
+  jump further each time, and <kbd>U</kbd> to go back to before a jump.
 - Full keyboard control, media keys and system Now Playing, mini-player, float
   on top, choice of screen for full screen.
 - Picture presets (sharpening, Anime4K for anime), HDR tone-mapping and smooth
@@ -177,13 +198,15 @@ showing an endless spinner.
 
 **Finding things**
 - Home rows from your library, TMDB and your add-ons' catalogs; "Because you
-  watched"; genre pages; search by title, actor or genre with typo tolerance.
+  watched"; genre pages.
+- Search by title, actor, genre, year or type with typo tolerance, and filters
+  for type, genre, years, rating and your library.
 - Your own indexers: Torznab (Jackett, Prowlarr), RSS and JSON APIs, searched
   together and de-duplicated. Sajilo can also serve that merged search as a
   Torznab API for Sonarr and Radarr.
 - Follow a series to fetch new episodes as they air.
 - Calendar (week agenda and month) with local air times and desktop
-  notifications; search filters for films and series.
+  notifications; search filters for movies and series.
 - Anime mode: AniList and MyAnimeList sync, AniSkip, season and episode
   numbering that matches releases, Sub/Dub preference.
 - Stream rules (quality profiles with conditions), several debrid services
@@ -199,7 +222,9 @@ showing an endless spinner.
 
 **Living-room**
 - Cast to **Chromecast / Google TV** and **DLNA TVs**, or open a LAN web player
-  on a phone by QR code.
+  on a phone by QR code. The TV shows the subtitles you pick, goes on while you
+  watch something else here, and keeps playing with the laptop's lid shut
+  (macOS and Linux).
 - **Live TV** from M3U playlists or the public iptv-org directory of
   free-to-air channels, with dead-stream detection.
 
@@ -298,7 +323,7 @@ Sajilo is a general-purpose media player and BitTorrent client, like VLC or
 qBittorrent. It does not host, index, link to or recommend any copyrighted
 content, and it includes no indexers, add-ons or torrent sites. You are
 responsible for what you add and play, and for following the copyright law
-where you live. Good legal sources include public-domain films (Internet
+where you live. Good legal sources include public-domain movies (Internet
 Archive), Creative Commons releases (Blender open movies) and free-to-air
 channels.
 

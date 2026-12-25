@@ -381,7 +381,7 @@ fn spotlight(
         }
         facts.push(
             match card.kind {
-                torrent::library::TitleKind::Movie => "Film",
+                torrent::library::TitleKind::Movie => "Movie",
                 torrent::library::TitleKind::Series => "Series",
             }
             .to_owned(),
@@ -851,7 +851,7 @@ fn continue_card(
     if row
         .add(
             egui::Button::new(
-                RichText::new("Episodes")
+                RichText::new(more_label(title.kind))
                     .size(15.0)
                     .family(theme::semibold())
                     .color(theme::text()),
@@ -1119,6 +1119,14 @@ pub(super) fn continue_episode(next: &torrent::controller::VideoRef) -> String {
         (true, _) => String::new(),
         (false, Some(name)) if !name.is_empty() => format!("{code}  ·  {name}"),
         (false, _) => code,
+    }
+}
+
+/// The button beside Resume: a series has episodes to pick from, a movie a page.
+const fn more_label(kind: torrent::library::TitleKind) -> &'static str {
+    match kind {
+        torrent::library::TitleKind::Series => "Episodes",
+        torrent::library::TitleKind::Movie => "Details",
     }
 }
 

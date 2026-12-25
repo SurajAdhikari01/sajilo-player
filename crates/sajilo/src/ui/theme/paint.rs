@@ -108,12 +108,15 @@ fn paint_cover_tinted(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8, t
     };
     // No spinner while it decodes: egui sizes it to the image, so a full-screen
     // backdrop showed a circle as big as the screen.
-    Image::new(uri)
+    let image = Image::new(uri)
         .uv(uv)
         .corner_radius(radius)
         .tint(tint)
-        .show_loading_spinner(false)
-        .paint_at(ui, rect);
+        .show_loading_spinner(false);
+    // Artwork that can't be shown leaves the placeholder, not a warning sign.
+    if image.load_for_size(ui.ctx(), rect.size()).is_ok() {
+        image.paint_at(ui, rect);
+    }
 }
 
 /// The size of the artwork at `url` in points, once it is decoded.

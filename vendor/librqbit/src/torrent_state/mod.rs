@@ -418,7 +418,17 @@ impl ManagedTorrent {
                     }
                     let paused = g.state.take().assert_paused();
                     let (tx, rx) = tokio::sync::oneshot::channel();
-                    let live = TorrentStateLive::new(paused, tx, token.clone())?;
+                    let live = match TorrentStateLive::new(paused, tx, token.clone()) {
+                        Ok(live) => live,
+                        Err(e) => {
+                            // Sajilo: the state was left empty here, and the
+                            // torrent could never be started again.
+                            let shown = anyhow::anyhow!("{e:#}");
+                            g.state = ManagedTorrentState::Error(e);
+                            t.state_change_notify.notify_waiters();
+                            return Err(shown);
+                        }
+                    };
                     g.state = ManagedTorrentState::Live(live.clone());
                     t.state_change_notify.notify_waiters();
 

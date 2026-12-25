@@ -78,14 +78,22 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             ui.label(RichText::new("Nothing downloaded yet").size(18.0).strong());
             ui.label(
                 RichText::new(
-                    "Open a series and choose Download season or Download next, or save a title for offline.",
+                    "Open a movie and save it for offline, or a series and choose Download season or Download next.",
                 )
                 .color(theme::muted()),
             );
             ui.add_space(14.0);
-            if theme::primary_button(ui, "Browse series").clicked() {
-                actions.push(Action::Go(super::Screen::Series));
-            }
+            ui.horizontal(|ui| {
+                let row = 2.0f32.mul_add(140.0, 12.0);
+                ui.add_space(((ui.available_width() - row) / 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if theme::primary_button(ui, "Browse movies").clicked() {
+                    actions.push(Action::Go(super::Screen::Movies));
+                }
+                if theme::secondary_button(ui, "Browse series").clicked() {
+                    actions.push(Action::Go(super::Screen::Series));
+                }
+            });
         });
         return;
     }
@@ -505,9 +513,9 @@ fn stored_card(
     let episodes = if show.is_series {
         episodes
     } else if episodes.is_empty() {
-        "Film".to_owned()
+        "Movie".to_owned()
     } else {
-        format!("Film · {episodes}")
+        format!("Movie · {episodes}")
     };
     if let Some(line) = super::home::fit(
         ui,

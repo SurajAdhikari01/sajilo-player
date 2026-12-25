@@ -39,6 +39,8 @@ pub mod notify;
 pub mod planner;
 pub mod player;
 pub mod rar;
+mod read_ahead;
+pub mod search;
 pub mod skipdb;
 pub mod stream_server;
 pub mod streams;

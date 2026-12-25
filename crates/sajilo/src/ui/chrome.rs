@@ -584,9 +584,17 @@ impl SajiloApp {
         ui: &mut egui::Ui,
         snap: &Snapshot,
         player_show: Option<&torrent::controller::ShowView>,
+        player_shown: bool,
+        actions: &mut Vec<Action>,
     ) {
         ui.horizontal_centered(|ui| {
             ui.add_space(20.0);
+            // The player itself is the remote while it stands aside for the TV.
+            let remote_shown = snap.cast.covers_player && player_shown;
+            if snap.cast.active_device.is_some() && !remote_shown {
+                cast_bar(ui, &snap.cast, actions);
+                return;
+            }
             if let Some(ls) = snap.loading_state.as_ref().filter(|s| {
                 !matches!(s.phase, torrent::controller::LoadingPhase::Ready)
                     || player_show.is_none()
@@ -883,6 +891,105 @@ pub(super) fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str
         ink,
     );
     access::button(response, tip).clicked() && enabled
+}
+
+/// What a TV plays while the viewer does something else here, with its remote.
+fn cast_bar(ui: &mut egui::Ui, cast: &torrent::controller::CastView, actions: &mut Vec<Action>) {
+    use super::player_view::{PlayerAction, cast_jump, cast_toggle};
+    use torrent::controller::CastControlAction;
+    let device = cast
+        .active_device
+        .as_ref()
+        .map_or("TV", |d| d.friendly_name.as_str());
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(20.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let mut button = |icon: Icon, tip: &str, action: PlayerAction| {
+            let text = RichText::new(icons::icon(icon))
+                .size(15.0)
+                .color(theme::text());
+            let response = ui
+                .add(
+                    egui::Button::new(text)
+                        .frame(false)
+                        .min_size(egui::vec2(28.0, 18.0)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            if super::access::button(response, tip).clicked() {
+                actions.push(Action::Video(action));
+            }
+        };
+        let control = PlayerAction::CastControl;
+        button(
+            Icon::Square,
+            "Stop casting",
+            control(CastControlAction::Stop),
+        );
+        button(Icon::Undo2, "Watch it here instead", PlayerAction::StopCast);
+        if cast.has_next {
+            button(
+                Icon::SkipForward,
+                "Next episode on TV",
+                control(CastControlAction::Next),
+            );
+        }
+        button(
+            Icon::RotateCw,
+            "Forward 10 seconds",
+            control(cast_jump(cast, 10.0)),
+        );
+        let (icon, tip) = if cast.paused {
+            (Icon::Play, "Play on TV")
+        } else {
+            (Icon::Pause, "Pause on TV")
+        };
+        button(icon, tip, control(cast_toggle(cast)));
+        button(
+            Icon::RotateCcw,
+            "Back 10 seconds",
+            control(cast_jump(cast, -10.0)),
+        );
+        if let Some(volume) = cast.volume {
+            let (icon, tip) = if volume.muted {
+                (Icon::VolumeX, "Turn the TV's sound on")
+            } else {
+                (Icon::Volume2, "Mute the TV")
+            };
+            button(icon, tip, control(CastControlAction::Mute(!volume.muted)));
+        }
+        ui.add_space(8.0);
+        let time = format!(
+            "{} / {}",
+            theme::format_time(cast.position_secs),
+            theme::format_time(cast.duration_secs)
+        );
+        ui.label(RichText::new(time).size(12.0).color(theme::muted()));
+        ui.add_space(12.0);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let detail = cast.detail.as_ref();
+            let detail = detail.map(|d| format!("  {d}")).unwrap_or_default();
+            let text = format!("{device}: {}{detail}", cast.title);
+            let label = egui::Label::new(
+                RichText::new(icons::with_label(Icon::Cast, &text))
+                    .size(12.5)
+                    .color(super::ACCENT),
+            )
+            .truncate();
+            if !cast.covers_player {
+                ui.add(label);
+                return;
+            }
+            let tip = "Open the remote";
+            let response = ui
+                .add(label.sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            if super::access::button(response, tip).clicked() {
+                actions.push(Action::Video(PlayerAction::Expand));
+            }
+        });
+    });
 }
 
 /// The version and who made Sajilo, opening its page on GitHub.

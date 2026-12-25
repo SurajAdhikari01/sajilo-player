@@ -130,7 +130,7 @@ pub fn show(
     });
 }
 
-fn details_bar(
+pub(super) fn details_bar(
     ui: &mut Ui,
     snap: &Snapshot,
     show: &ShowView,
@@ -158,10 +158,69 @@ fn details_bar(
             .layout(Layout::left_to_right(Align::Center)),
     );
 
-    // Left: Title + badge + time left + 1-line overview.
-    let left_w = (inner.width() - 320.0).max(180.0);
-    child.allocate_ui(vec2(left_w, inner.height()), |ui| {
-        ui.vertical(|ui| {
+    // Right: Quick actions (Streams, Watchlist, Mark Watched).
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some(ep) = playing_ep {
+            let watched = ep.watched;
+            if theme::pill(
+                ui,
+                &icons::with_label(
+                    Icon::CheckCheck,
+                    if watched { "Watched" } else { "Mark Watched" },
+                ),
+                watched,
+            )
+            .clicked()
+            {
+                actions.push(Action::SetWatched {
+                    show: show.id.clone(),
+                    file_id: ep.file_id,
+                    watched: !watched,
+                });
+            }
+        }
+        if let Some(t) = title_view
+            && theme::pill(
+                ui,
+                &icons::with_label(Icon::Bookmark, "Watchlist"),
+                t.watchlist,
+            )
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SetTitleList {
+                title: t.id.clone(),
+                list: TitleList::Watchlist,
+                on: !t.watchlist,
+            }));
+        }
+        if show.title_id.is_some() {
+            let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
+            let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
+            let is_open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false)
+                && ui.data(|d| d.get_temp::<DrawerTab>(tab_id)) == Some(DrawerTab::Streams);
+            if theme::pill(ui, &icons::with_label(Icon::ListVideo, "Streams"), is_open).clicked() {
+                if is_open {
+                    ui.data_mut(|d| {
+                        if show.is_series {
+                            d.insert_temp(tab_id, DrawerTab::Episodes);
+                        } else {
+                            d.insert_temp(open_id, false);
+                        }
+                    });
+                } else {
+                    ui.data_mut(|d| {
+                        d.insert_temp(open_id, true);
+                        d.insert_temp(tab_id, DrawerTab::Streams);
+                    });
+                }
+            }
+        }
+
+        // Left, in what the buttons leave: Title + badge + time left + overview.
+        ui.add_space(16.0);
+        let left = vec2(ui.available_width(), inner.height());
+        ui.allocate_ui_with_layout(left, Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -228,66 +287,6 @@ fn details_bar(
                     });
             }
         });
-    });
-
-    // Right: Quick actions (Streams, Watchlist, Mark Watched).
-    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if let Some(ep) = playing_ep {
-            let watched = ep.watched;
-            if theme::pill(
-                ui,
-                &icons::with_label(
-                    Icon::CheckCheck,
-                    if watched { "Watched" } else { "Mark Watched" },
-                ),
-                watched,
-            )
-            .clicked()
-            {
-                actions.push(Action::SetWatched {
-                    show: show.id.clone(),
-                    file_id: ep.file_id,
-                    watched: !watched,
-                });
-            }
-        }
-        if let Some(t) = title_view
-            && theme::pill(
-                ui,
-                &icons::with_label(Icon::Bookmark, "Watchlist"),
-                t.watchlist,
-            )
-            .clicked()
-        {
-            actions.push(Action::Send(Command::SetTitleList {
-                title: t.id.clone(),
-                list: TitleList::Watchlist,
-                on: !t.watchlist,
-            }));
-        }
-        if show.title_id.is_some() {
-            let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
-            let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
-            let is_open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false)
-                && ui.data(|d| d.get_temp::<DrawerTab>(tab_id)) == Some(DrawerTab::Streams);
-            if theme::pill(ui, &icons::with_label(Icon::ListVideo, "Streams"), is_open).clicked() {
-                if is_open {
-                    ui.data_mut(|d| {
-                        if show.is_series {
-                            d.insert_temp(tab_id, DrawerTab::Episodes);
-                        } else {
-                            d.insert_temp(open_id, false);
-                        }
-                    });
-                } else {
-                    ui.data_mut(|d| {
-                        d.insert_temp(open_id, true);
-                        d.insert_temp(tab_id, DrawerTab::Streams);
-                    });
-                }
-            }
-        }
     });
 }
 

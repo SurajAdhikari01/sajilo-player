@@ -4,25 +4,21 @@
 use super::{
     ACCENT, Align2, BACK_SIDE, Color32, EPISODE_HEADING, EPISODE_MENU_WIDTH, EPISODE_ROW, FontId,
     Icon, PHONE_START_WAIT, PlayerAction, Rect, Remote, Sense, Status, Ui, VideoFrame, access,
-    alpha, back_button, capsule, cast_menu, cast_remote_controls, cast_status_row, default_season,
-    egui, ends_at, episode_heading, episode_list, episode_scroll_index, fraction, icon_button,
-    icons, jump_secs, menu_card, menu_row, menu_scroll, menu_settled, next_download_ring,
-    note_skip, phone_card, phone_handoff_url, player_heading, player_menu, popup, pos2,
-    round_button, seek_bar, seek_relative, theme, toggle_pause, up_next, vec2, volume_slider,
+    alpha, back_button, capsule, cast_menu, cast_status_row, default_season, egui, ends_at,
+    episode_heading, episode_list, episode_scroll_index, fraction, icon_button, icons, jump_secs,
+    menu_card, menu_row, menu_scroll, menu_settled, next_download_ring, note_skip, phone_card,
+    phone_handoff_url, player_heading, player_menu, popup, pos2, round_button, seek_bar,
+    seek_relative, theme, toggle_pause, up_next, vec2, volume_slider,
 };
 
 pub(super) fn full_controls(
-    ui: &mut Ui,
+    ui: &Ui,
     rect: Rect,
     video: &VideoFrame<'_>,
     status: &Status,
     fullscreen: bool,
     actions: &mut Vec<PlayerAction>,
 ) {
-    if let Some(device) = &video.cast.active_device {
-        cast_remote_controls(ui, rect, video, device, fullscreen, actions);
-        return;
-    }
     let mpv = video.mpv;
     let bar_height = 150.0;
     let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bar_height), rect.max);

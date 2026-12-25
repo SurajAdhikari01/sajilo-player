@@ -51,6 +51,22 @@ impl IptvSource {
     }
 }
 
+/// The [`Channel::source`] of the public directory.
+pub const PUBLIC_SOURCE: &str = "iptv-org";
+
+/// Most redirects followed to a playlist.
+const MAX_REDIRECTS: usize = 5;
+
+impl Channel {
+    /// Whether to check if it is on before anyone watches. Only channels from
+    /// the public directory: a playlist of the viewer's own is often paid for,
+    /// and many providers block an account that opens several streams at once.
+    #[must_use]
+    pub fn may_probe(&self) -> bool {
+        self.source == PUBLIC_SOURCE
+    }
+}
+
 /// One playable stream URL for a channel, with optional HTTP headers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -127,26 +143,41 @@ pub fn save_cache(path: &Path, catalog: &Catalog) -> anyhow::Result<()> {
     crate::library::write_atomically(path, json.as_bytes())
 }
 
-/// Fetches UTF-8 text from a public `http(s)://` URL through [`guard`] with a byte cap.
+/// Fetches text from an `http(s)://` URL through [`guard`] with a byte cap,
+/// following redirects and checking each. `allow_local` is for an address the
+/// viewer typed, which may be a tuner or proxy at home.
 ///
 /// # Errors
 /// Returns an error if the URL is invalid, blocked by SSRF rules, fails HTTP, or
 /// exceeds `max_bytes`.
-pub async fn fetch_text_guarded(url: &str, max_bytes: usize) -> anyhow::Result<String> {
-    let parsed = reqwest::Url::parse(url).with_context(|| format!("invalid URL: {url}"))?;
-    let addrs = guard::check(&parsed, false)
-        .await
-        .map_err(|e| anyhow::anyhow!("blocked URL {url}: {e}"))?;
-    let client = guard::pinned_client(&parsed, &addrs)
-        .map_err(|e| anyhow::anyhow!("building client for {url}: {e}"))?;
-    let mut response = client
-        .get(parsed)
-        .send()
-        .await
-        .with_context(|| format!("fetching {url}"))?;
-    if response.status().is_redirection() {
-        anyhow::bail!("unexpected redirect from {url}");
-    }
+pub async fn fetch_text_guarded(
+    url: &str,
+    max_bytes: usize,
+    allow_local: bool,
+) -> anyhow::Result<String> {
+    let mut parsed = reqwest::Url::parse(url).with_context(|| format!("invalid URL: {url}"))?;
+    let mut redirects = 0;
+    let mut response = loop {
+        let client = guard::client_for(&parsed, allow_local)
+            .await
+            .map_err(|e| anyhow::anyhow!("blocked URL {url}: {e}"))?;
+        let response = client
+            .get(parsed.clone())
+            .send()
+            .await
+            .with_context(|| format!("fetching {url}"))?;
+        if !response.status().is_redirection() {
+            break response;
+        }
+        redirects += 1;
+        anyhow::ensure!(redirects <= MAX_REDIRECTS, "too many redirects from {url}");
+        parsed = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|to| to.to_str().ok())
+            .and_then(|to| parsed.join(to).ok())
+            .with_context(|| format!("a redirect without a destination from {url}"))?;
+    };
     if !response.status().is_success() {
         anyhow::bail!("HTTP {} from {url}", response.status().as_u16());
     }
@@ -166,7 +197,8 @@ pub async fn fetch_text_guarded(url: &str, max_bytes: usize) -> anyhow::Result<S
         }
         buf.extend_from_slice(&chunk);
     }
-    String::from_utf8(buf).with_context(|| format!("non-UTF-8 response from {url}"))
+    // Some playlists are in an older encoding; a few odd letters beat no channels.
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Fetches and merges all configured `sources` into a [`Catalog`], returning
@@ -211,10 +243,10 @@ async fn fetch_iptv_org(include_nsfw: bool) -> anyhow::Result<Vec<Channel>> {
     let logos_url = format!("{base}/logos.json");
     let countries_url = format!("{base}/countries.json");
     let (channels_json, streams_json, logos_json, countries_json) = tokio::try_join!(
-        fetch_text_guarded(&channels_url, MAX_CATALOG_BYTES),
-        fetch_text_guarded(&streams_url, MAX_CATALOG_BYTES),
-        fetch_text_guarded(&logos_url, MAX_CATALOG_BYTES),
-        fetch_text_guarded(&countries_url, MAX_CATALOG_BYTES),
+        fetch_text_guarded(&channels_url, MAX_CATALOG_BYTES, false),
+        fetch_text_guarded(&streams_url, MAX_CATALOG_BYTES, false),
+        fetch_text_guarded(&logos_url, MAX_CATALOG_BYTES, false),
+        fetch_text_guarded(&countries_url, MAX_CATALOG_BYTES, false),
     )?;
     let channels: Vec<iptv_org::RawChannel> =
         serde_json::from_str(&channels_json).context("parsing iptv-org channels.json")?;
@@ -245,7 +277,7 @@ async fn fetch_iptv_org(include_nsfw: bool) -> anyhow::Result<Vec<Channel>> {
                     user_agent: s.user_agent,
                 })
                 .collect(),
-            source: "iptv-org".to_owned(),
+            source: PUBLIC_SOURCE.to_owned(),
         })
         .collect())
 }
@@ -253,11 +285,12 @@ async fn fetch_iptv_org(include_nsfw: bool) -> anyhow::Result<Vec<Channel>> {
 async fn fetch_m3u(name: &str, location: &str) -> anyhow::Result<Vec<Channel>> {
     let loc = location.trim();
     let text = if loc.starts_with("http://") || loc.starts_with("https://") {
-        fetch_text_guarded(loc, MAX_CATALOG_BYTES).await?
+        fetch_text_guarded(loc, MAX_CATALOG_BYTES, true).await?
     } else {
-        tokio::fs::read_to_string(loc)
+        let bytes = tokio::fs::read(loc)
             .await
-            .with_context(|| format!("reading M3U file {loc}"))?
+            .with_context(|| format!("reading M3U file {loc}"))?;
+        String::from_utf8_lossy(&bytes).into_owned()
     };
     let source_label = if name.trim().is_empty() {
         loc.to_owned()
@@ -314,6 +347,39 @@ pub fn channels_from_m3u(entries: &[m3u::M3uEntry], source_label: &str) -> Vec<C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_playlist_at_home_loads_through_a_redirect() -> anyhow::Result<()> {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        let list = b"#EXTM3U\n#EXTINF:-1,Caf\xe9 TV\nhttp://192.168.1.9/1.ts\n".to_vec();
+        let app = axum::Router::new()
+            .route(
+                "/short",
+                get(|| async { (StatusCode::FOUND, [("location", "/list.m3u")]) }),
+            )
+            .route("/list.m3u", get(move || async move { list }))
+            .route(
+                "/loop",
+                get(|| async { (StatusCode::FOUND, [("location", "/loop")]) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let channels = fetch_m3u("Home", &format!("{base}/short")).await?;
+        assert_eq!(channels.len(), 1);
+        assert!(channels[0].name.ends_with("TV"));
+        assert!(!channels[0].may_probe(), "a playlist of their own");
+        assert!(fetch_m3u("", &format!("{base}/loop")).await.is_err());
+        assert!(
+            fetch_text_guarded(&format!("{base}/short"), 100, false)
+                .await
+                .is_err(),
+            "the public directory never leads home"
+        );
+        Ok(())
+    }
 
     #[test]
     fn groups_m3u_entries_into_channels_with_fallbacks() {
