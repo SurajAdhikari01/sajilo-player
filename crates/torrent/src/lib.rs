@@ -22,6 +22,7 @@ pub mod controller;
 pub mod debrid;
 pub mod deeplink;
 pub mod discovery;
+mod endpoint;
 pub mod engine;
 pub mod episode;
 pub mod genres;

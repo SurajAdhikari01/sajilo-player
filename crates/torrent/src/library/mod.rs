@@ -428,29 +428,26 @@ impl Settings {
 }
 
 impl Settings {
-    /// Ordered debrid accounts with non-empty tokens, falling back to the legacy
-    /// single `debrid_service` / `debrid_token` fields when `debrid_accounts` is empty.
+    /// The debrid accounts to ask, in order: the one chosen in Settings, then
+    /// its backups. None when debrid is off or the first has no token, which is
+    /// when Settings doesn't show the backups either.
     #[must_use]
     pub fn active_debrid_accounts(&self) -> Vec<DebridAccount> {
-        let mut out: Vec<DebridAccount> = self
-            .debrid_accounts
-            .iter()
-            .filter(|a| !a.token.trim().is_empty())
-            .map(|a| DebridAccount {
-                service: a.service,
-                token: a.token.trim().to_owned(),
-            })
-            .collect();
-        if out.is_empty()
-            && let Some(service) = self.debrid_service
-            && !self.debrid_token.trim().is_empty()
-        {
-            out.push(DebridAccount {
-                service,
-                token: self.debrid_token.trim().to_owned(),
-            });
-        }
-        out
+        let first = self.debrid_service.map(|service| DebridAccount {
+            service,
+            token: self.debrid_token.trim().to_owned(),
+        });
+        let Some(first) = first.filter(|a| !a.token.is_empty()) else {
+            return Vec::new();
+        };
+        // `debrid_accounts[0]` is a copy of the first.
+        let backups = self.debrid_accounts.iter().skip(1).map(|a| DebridAccount {
+            service: a.service,
+            token: a.token.trim().to_owned(),
+        });
+        std::iter::once(first)
+            .chain(backups.filter(|a| !a.token.is_empty()))
+            .collect()
     }
 
     /// The quality profile `id`, else the default one (built in when missing).
@@ -1673,6 +1670,37 @@ mod tests {
                 .unwrap_or_default();
         assert_eq!(old.key, "k");
         assert!(old.live(u64::MAX) && !old.demoted);
+    }
+
+    #[test]
+    fn debrid_accounts_follow_the_switch_in_settings() {
+        use crate::debrid::Service;
+        let account = |service, token: &str| DebridAccount {
+            service,
+            token: token.to_owned(),
+        };
+        let mut settings = Settings {
+            debrid_service: Some(Service::RealDebrid),
+            debrid_token: " rd ".to_owned(),
+            debrid_accounts: vec![
+                account(Service::RealDebrid, "rd"),
+                account(Service::TorBox, "tb"),
+                account(Service::AllDebrid, " "),
+            ],
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.active_debrid_accounts(),
+            [
+                account(Service::RealDebrid, "rd"),
+                account(Service::TorBox, "tb")
+            ]
+        );
+        settings.debrid_token.clear();
+        assert!(settings.active_debrid_accounts().is_empty(), "no token");
+        settings.debrid_token = "rd".to_owned();
+        settings.debrid_service = None;
+        assert!(settings.active_debrid_accounts().is_empty(), "off");
     }
 
     fn library_with(download: &str) -> Library {

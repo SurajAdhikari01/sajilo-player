@@ -19,8 +19,10 @@ pub struct Launch {
     pub name: String,
     /// `S05E07 · Hitting Home` for an episode, the year for a film.
     pub detail: String,
-    /// The title drawn as its logo; its name is written out until it loads.
+    /// The title drawn as its logo, when it has one.
     logo: Option<String>,
+    /// Whether the logo or the written name shows, once chosen.
+    mark: Option<Mark>,
     backdrop: Option<String>,
     backdrop_aspect: f32,
     since: Instant,
@@ -31,6 +33,30 @@ pub struct Launch {
     /// The last error when this started, so only a new one counts.
     error_before: Option<String>,
     about: About,
+}
+
+/// How the title is drawn. Chosen once per start, so it never changes from
+/// one lettering to another while the viewer watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Logo,
+    Name,
+}
+
+/// How long the logo may take to load before the written name shows instead.
+const LOGO_WITHIN_SECS: f32 = 0.7;
+
+/// What to draw for the title, `secs` into the start: what was `chosen`
+/// before, else the logo once `logo_ready`, else the name when time is up.
+/// Nothing while the logo may still come.
+fn choose_mark(chosen: Option<Mark>, logo_ready: bool, secs: f32) -> Option<Mark> {
+    chosen.or(if logo_ready {
+        Some(Mark::Logo)
+    } else if secs >= LOGO_WITHIN_SECS {
+        Some(Mark::Name)
+    } else {
+        None
+    })
 }
 
 /// What the loading screen shows to read, all of it known before the first
@@ -153,6 +179,7 @@ impl Launch {
             name: title.name.clone(),
             detail,
             logo: meta.and_then(|m| m.logo_url.clone()),
+            mark: None,
             backdrop,
             backdrop_aspect,
             since: Instant::now(),
@@ -195,8 +222,8 @@ impl Launch {
                 |name| format!("S{season:02}E{episode:02} · {name}"),
             );
         }
-        if let Some(logo) = meta.and_then(|m| m.logo_url.clone()) {
-            self.logo = Some(logo);
+        if self.logo.is_none() {
+            self.logo = meta.and_then(|m| m.logo_url.clone());
         }
         let (backdrop, aspect) = backdrop_of(title, video_key);
         if backdrop.is_some() && (self.backdrop.is_none() || aspect > 1.0) {
@@ -477,10 +504,10 @@ pub fn show_in_video_rect(
     outcome
 }
 
-/// Paints the title's logo in the middle of `area`, or its name until the logo
-/// has loaded: faint, and lit from the left as far as the video has loaded.
+/// Paints the title's logo in the middle of `area`, or its name when the logo
+/// didn't load in time (see [`choose_mark`]): faint, and lit from the left as far as the video has loaded.
 /// Returns whether the logo is what shows.
-fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
+fn paint_mark(ui: &mut Ui, launch: &mut Launch, area: Rect, secs: f32) -> bool {
     const FAINT: f32 = 0.28;
     let progress = launch.lerped_progress.clamp(0.0, 1.0);
     // A slow breath, so a quiet wait still looks alive.
@@ -502,12 +529,18 @@ fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
         .logo
         .as_deref()
         .and_then(|url| Some((url, theme::artwork_size(ui, url)?)));
+    launch.mark = choose_mark(launch.mark, logo.is_some(), secs);
+    let Some(mark) = launch.mark else {
+        return false;
+    };
     let shown = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with(("launch-logo", &launch.title_id)),
-        logo.is_some(),
+        ui.scope_id().with(("launch-mark", launch.since)),
+        true,
         0.25,
     );
-    if let Some((url, size)) = logo {
+    if mark == Mark::Logo
+        && let Some((url, size)) = logo
+    {
         let scale = (area.width() / size.x).min(area.height() / size.y);
         let at = Rect::from_center_size(area.center(), size * scale);
         let tint = |alpha: f32| Color32::WHITE.gamma_multiply(alpha * breath * shown);
@@ -516,7 +549,7 @@ fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
         bright.set_clip_rect(lit(at));
         theme::paint_whole(&bright, url, at, tint(1.0));
     }
-    if shown < 1.0 {
+    if mark == Mark::Name {
         let size = (area.height() * 0.36).clamp(26.0, 60.0);
         let galley = ui.painter().layout_job(wrapped(
             &launch.name,
@@ -526,14 +559,14 @@ fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
             2,
         ));
         let at = pos2(area.center().x, area.center().y - galley.size().y / 2.0);
-        let ink = |alpha: f32| Color32::WHITE.gamma_multiply(alpha * breath * (1.0 - shown));
+        let ink = |alpha: f32| Color32::WHITE.gamma_multiply(alpha * breath * shown);
         let shape = galley.rect.translate(at.to_vec2());
         ui.painter().galley(at, galley.clone(), ink(FAINT));
         ui.painter()
             .with_clip_rect(lit(shape))
             .galley(at, galley, ink(1.0));
     }
-    logo.is_some()
+    mark == Mark::Logo
 }
 
 /// Seconds into a start before the recap or synopsis joins, at the bottom.
@@ -679,9 +712,26 @@ fn ease_progress(shown: f32, target: f32, dt: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{CREEP_CAP, backdrop_of, ease_progress, ken_burns, swarm_line};
+    use super::{
+        CREEP_CAP, LOGO_WITHIN_SECS, Mark, backdrop_of, choose_mark, ease_progress, ken_burns,
+        swarm_line,
+    };
     use torrent::library::Title;
     use torrent::metadata::{EpisodeMeta, Metadata};
+
+    #[test]
+    fn the_title_never_changes_lettering_once_shown() {
+        // The logo is there in time: it shows, and stays even if its image is
+        // dropped and has to load again.
+        assert_eq!(choose_mark(None, true, 0.0), Some(Mark::Logo));
+        assert_eq!(choose_mark(Some(Mark::Logo), false, 5.0), Some(Mark::Logo));
+        // Still loading: nothing yet, rather than a name that would be replaced.
+        assert_eq!(choose_mark(None, false, 0.1), None);
+        // Too late: the name shows, and a logo that turns up doesn't replace it.
+        let late = choose_mark(None, false, LOGO_WITHIN_SECS);
+        assert_eq!(late, Some(Mark::Name));
+        assert_eq!(choose_mark(late, true, 3.0), Some(Mark::Name));
+    }
 
     #[test]
     fn a_slow_start_says_what_it_waits_for() {

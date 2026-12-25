@@ -165,7 +165,7 @@ pub async fn resolve(
         &format!("sajilo{hash}"),
     );
     let created = client
-        .post(format!("{API}/createusenetdownload"))
+        .post(crate::endpoint::at(&format!("{API}/createusenetdownload")))
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(body)
@@ -189,7 +189,7 @@ pub async fn resolve(
         };
         let file = &files[index];
         let link = client
-            .get(format!("{API}/requestdl"))
+            .get(crate::endpoint::at(&format!("{API}/requestdl")))
             .query(&[
                 ("token", token),
                 ("usenet_id", id.as_str()),
@@ -207,6 +207,7 @@ pub async fn resolve(
             return Ok(None);
         }
         Ok(Some(Ready {
+            service: debrid::Service::TorBox,
             url,
             file_name: file.path.rsplit('/').next().unwrap_or_default().to_owned(),
             added: Some(format!("{ADDED_PREFIX}{id}")),
@@ -225,7 +226,7 @@ pub async fn resolve(
 /// Fails on network errors.
 pub async fn remove(token: &str, id: &str) -> anyhow::Result<()> {
     debrid::client()?
-        .post(format!("{API}/controlusenetdownload"))
+        .post(crate::endpoint::at(&format!("{API}/controlusenetdownload")))
         .bearer_auth(token)
         .json(&serde_json::json!({
             "operation": "delete",

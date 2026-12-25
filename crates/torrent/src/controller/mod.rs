@@ -167,8 +167,11 @@ enum CatalogReply {
         candidate: Box<crate::streams::Candidate>,
         result: anyhow::Result<Option<crate::debrid::Ready>>,
     },
-    /// The debrid account, after its token was checked.
-    DebridAccount(anyhow::Result<crate::debrid::Account>),
+    /// The debrid accounts that were checked, and what Settings says of them.
+    DebridAccount {
+        accounts: Vec<(crate::debrid::Service, String)>,
+        status: String,
+    },
     /// The viewer's folders, looked through.
     Scanned(Vec<local::Scanned>),
     /// What TMDB says a title made from files is.
@@ -1688,7 +1691,7 @@ impl Controller {
             CatalogReply::IptvLoaded(catalog, errors) => self.on_iptv_loaded(catalog, errors),
             reply @ (CatalogReply::RaceHandle { .. }
             | CatalogReply::Debrid { .. }
-            | CatalogReply::DebridAccount(_)) => self.on_race_reply(reply).await?,
+            | CatalogReply::DebridAccount { .. }) => self.on_race_reply(reply).await?,
             CatalogReply::Scanned(scanned) => self.on_scanned(scanned),
             CatalogReply::LocalMetadata(reply) => self.on_local_metadata(*reply),
             CatalogReply::PrewarmStreams {
@@ -2019,32 +2022,9 @@ impl Controller {
                 let mut titles_added = 0usize;
                 let mut progress_updated = 0usize;
                 for item in imported.titles {
-                    let is_new = self.library.title(&item.id).is_none();
-                    if is_new {
-                        self.library.titles.push(crate::library::Title {
-                            id: item.id.clone(),
-                            kind: item.kind,
-                            name: item.name,
-                            imdb_id: item.imdb_id,
-                            watchlist: true,
-                            added_at: crate::library::now_secs(),
-                            ..crate::library::Title::default()
-                        });
-                        titles_added += 1;
-                    }
-                    if let Some((key, incoming)) = item.progress
-                        && let Some(title) = self.library.title_mut(&item.id)
-                    {
-                        let before = title.progress.get(&key).cloned();
-                        title
-                            .progress
-                            .entry(key)
-                            .and_modify(|p| p.merge(incoming.clone()))
-                            .or_insert_with(|| incoming.clone());
-                        if before.is_none_or(|b| b != incoming) {
-                            progress_updated += 1;
-                        }
-                    }
+                    let (new, progressed) = merge_imported(&mut self.library, item);
+                    titles_added += usize::from(new);
+                    progress_updated += usize::from(progressed);
                 }
                 if titles_added > 0 || progress_updated > 0 {
                     self.dirty = true;
@@ -2071,6 +2051,50 @@ impl Controller {
             }
         }
     }
+}
+
+/// Merges a title from Stremio into the library, into the same title when it is
+/// there under another id. Returns whether it is new, and whether it changed
+/// what was watched.
+fn merge_imported(
+    library: &mut Library,
+    item: crate::stremio_import::ImportedTitle,
+) -> (bool, bool) {
+    let known = library
+        .titles
+        .iter()
+        .position(|t| t.id == item.id || (item.imdb_id.is_some() && t.imdb_id == item.imdb_id));
+    let is_new = known.is_none();
+    let index = known.unwrap_or_else(|| {
+        library.titles.push(crate::library::Title {
+            id: item.id,
+            kind: item.kind,
+            name: item.name.clone(),
+            imdb_id: item.imdb_id,
+            // Its page fills in the rest when it is opened.
+            metadata: item.poster.map(|poster| crate::metadata::Metadata {
+                title: item.name,
+                poster_url: Some(poster),
+                ..crate::metadata::Metadata::default()
+            }),
+            watchlist: item.in_library,
+            added_at: crate::library::now_secs(),
+            ..crate::library::Title::default()
+        });
+        library.titles.len() - 1
+    });
+    let title = &mut library.titles[index];
+    let mut progressed = false;
+    for (key, incoming) in item.progress {
+        let before = title.progress.get(&key).cloned();
+        title
+            .progress
+            .entry(key.clone())
+            .and_modify(|p| p.merge(incoming.clone()))
+            .or_insert(incoming);
+        progressed |= title.progress.get(&key) != before.as_ref();
+    }
+    (is_new, progressed)
 }
 
 /// "1 add-on", "3 add-ons".
@@ -2105,6 +2129,56 @@ mod tests {
         assert!(super::is_temp_torrent("search-abc.torrent"));
         assert!(!super::is_temp_torrent("0123abcd.torrent"));
         assert!(!super::is_temp_torrent("race-notes.txt"));
+    }
+
+    #[test]
+    fn an_import_joins_the_title_already_there() {
+        use crate::library::{Progress, Title, TitleKind};
+        let mut library = Library::default();
+        library.titles.push(Title {
+            id: "tmdb:tv:1".to_owned(),
+            imdb_id: Some("tt1".to_owned()),
+            ..Title::default()
+        });
+        let item = |id: &str, imdb: &str| crate::stremio_import::ImportedTitle {
+            id: id.to_owned(),
+            imdb_id: Some(imdb.to_owned()),
+            kind: TitleKind::Series,
+            name: "A series".to_owned(),
+            poster: Some("https://img.example/p.jpg".to_owned()),
+            progress: vec![(
+                "1:1".to_owned(),
+                Progress {
+                    watched: true,
+                    last_watched_at: 5,
+                    ..Progress::default()
+                },
+            )],
+            in_library: false,
+        };
+        assert_eq!(
+            merge_imported(&mut library, item("tt1", "tt1")),
+            (false, true)
+        );
+        assert_eq!(library.titles.len(), 1);
+        assert_eq!(library.titles[0].progress.len(), 1);
+        // Importing again changes nothing.
+        assert_eq!(
+            merge_imported(&mut library, item("tt1", "tt1")),
+            (false, false)
+        );
+        assert_eq!(
+            merge_imported(&mut library, item("tt2", "tt2")),
+            (true, true)
+        );
+        let added = &library.titles[1];
+        assert!(!added.watchlist);
+        assert!(
+            added
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.poster_url.is_some())
+        );
     }
 
     #[test]

@@ -17,6 +17,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Less memory.** Every poster was kept in memory twice; now once. On a Mac
   short of memory, those copies went to disk and helped freeze the app.
 
+### Fixed in accounts and imports
+- The loading screen picks a title's logo or its name in plain letters once,
+  and keeps it until the video plays.
+- Debrid: "Off" and a cleared token really stop Sajilo using the account. A
+  second service is asked when the first lacks the release or has a problem,
+  and clean-up goes to the service that holds the file.
+- Moving from Stremio brings every watched episode, the place in the last one,
+  posters and titles you only started. Titles already here are joined, not
+  added twice.
+
 ## [0.7.2] - 2026-12-25
 
 ### Changed

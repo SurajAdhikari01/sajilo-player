@@ -483,6 +483,10 @@ fn header(ui: &mut Ui, hero: &Hero<'_>, selected: &mut Option<String>, actions: 
     } = *hero;
     let detail = &snap.detail;
     let meta = title.metadata.clone().unwrap_or_default();
+    if let Some(logo) = meta.logo_url.as_deref() {
+        // Loaded ahead, so the loading screen has it from its first moment.
+        let _size = theme::artwork_size(ui, logo);
+    }
     let full = ui.available_width();
     let top = ui.cursor().top();
     if let Some(url) = meta.backdrop_url.as_deref() {
