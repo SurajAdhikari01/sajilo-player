@@ -227,7 +227,9 @@ pub fn poster(
             Color32::WHITE,
         );
     }
-    if response.clicked() {
+    if super::detail::peek_button(ui, &response) {
+        actions.push(Action::Peek(Box::new(card.clone())));
+    } else if response.clicked() {
         actions.push(Action::OpenTitle(Box::new(card.clone())));
     }
 }

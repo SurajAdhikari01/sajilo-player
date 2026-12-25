@@ -225,7 +225,8 @@ impl SajiloApp {
             })
         });
         // First, so its keys don't reach the player or the page.
-        let quick_open = self.palette.is_open();
+        let panel_open = self.palette.is_open() || self.peek.is_some();
+        self.show_peek(&ctx, &snap);
         self.quick_open(&ctx, &snap);
         let has_next = snap.shuffling.is_some() || next_episode(&snap).is_some();
         let drawer = drawer_episodes(&snap);
@@ -308,7 +309,7 @@ impl SajiloApp {
         }
         self.return_from_main_screen(&ctx);
         self.finish_pending_pop_out(&ctx);
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open && !quick_open {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.add_open && !panel_open {
             if self.popped.is_some() {
                 self.end_pop_out(&ctx);
             } else if self.fullscreen {

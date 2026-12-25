@@ -1,7 +1,7 @@
 //! What the app does with an `Action`, and moving between screens.
 
 use super::{
-    Action, Command, Instant, PlayerAction, SajiloApp, Screen, Snapshot, egui, launch,
+    Action, Command, Instant, PlayerAction, SajiloApp, Screen, Snapshot, detail, egui, launch,
     launch_for_show, library, local_key_matches, next_episode, player_view, playing_title_id,
     settings, sleep, subtitle_query_for, theme, watch_view,
 };
@@ -399,6 +399,12 @@ impl SajiloApp {
                 self.go(Screen::Genre(name.clone()));
                 self.send(Command::OpenGenre(name));
             }
+            Action::Peek(card) => {
+                self.remember_card(&card);
+                self.send(Command::PrewarmTitle(card.clone()));
+                self.send(Command::OpenTitle(card.clone()));
+                self.peek = Some(*card);
+            }
             Action::OpenTitle(card) => {
                 self.visit(Screen::Detail(card.id.clone()));
                 self.remember_card(&card);
@@ -623,6 +629,20 @@ impl SajiloApp {
             self.send(Command::OpenTitle(Box::new(card.clone())));
         }
         self.enter_screen(screen);
+    }
+
+    /// The details panel over the page, and what is chosen in it.
+    pub(super) fn show_peek(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let Some(card) = self.peek.take() else {
+            return;
+        };
+        let mut actions = Vec::new();
+        if detail::peek(ctx, snap, &card, &mut actions) {
+            self.peek = Some(card);
+        }
+        for action in actions {
+            self.apply(ctx, snap, action);
+        }
     }
 
     /// Keeps what opened a title, so Back can open it again.

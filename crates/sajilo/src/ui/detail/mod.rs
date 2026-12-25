@@ -20,6 +20,8 @@ mod fix_match;
 use fix_match::{fix_match_modal, open_fix_match_modal};
 mod episodes;
 use episodes::episodes;
+mod peek;
+pub use peek::{peek, peek_button};
 
 pub fn show(
     ui: &mut Ui,

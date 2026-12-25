@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - <kbd>⌘K</kbd> (<kbd>Ctrl K</kbd>) opens one box that goes to any title, page,
   setting or profile, forgives typing slips and starts with what you watched
   last. <kbd>/</kbd> still puts the cursor in the sidebar's search.
+- **Details without leaving the page.** Point at a poster and press the round
+  button, or right-click it: what it is, the trailer, Play and your lists.
 - First start: a free film (Big Buck Bunny or Sintel) in one click, before any
   set-up.
 - **An opening.** "Sajilo" writes itself and slides into the S while Home loads

@@ -104,6 +104,8 @@ pub enum Action {
     RetryLaunch,
     /// Open a title's page.
     OpenTitle(Box<torrent::discovery::TitleCard>),
+    /// Show a title's details over the page it was found on.
+    Peek(Box<torrent::discovery::TitleCard>),
     /// Open a genre's page.
     OpenGenre(String),
     QuickPlay(Box<torrent::discovery::TitleCard>),
@@ -367,6 +369,8 @@ pub struct SajiloApp {
     media: Option<crate::media_controls::MediaKeys>,
     /// What is being started, shown full screen until its video plays.
     launching: Option<launch::Launch>,
+    /// The title whose details show over the page.
+    peek: Option<torrent::discovery::TitleCard>,
     /// The ⌘K box.
     palette: palette::Palette,
     /// The Who's watching screen.
@@ -482,6 +486,7 @@ impl SajiloApp {
             inbox,
             media,
             launching: None,
+            peek: None,
             palette: palette::Palette::default(),
             profiles: profiles::Picker::default(),
             cancelled_launch: None,

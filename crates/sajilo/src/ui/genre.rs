@@ -90,7 +90,10 @@ fn row(ui: &mut Ui, heading: &str, cards: &[&TitleCard], actions: &mut Vec<Actio
     super::widgets::section_header(ui, heading, None);
     super::carousel::show(ui, ("genre", heading), 18.0, 120.0, |ui| {
         for card in cards {
-            if super::posters::sized(ui, heading, card, super::posters::WIDTH).clicked() {
+            let response = super::posters::sized(ui, heading, card, super::posters::WIDTH);
+            if super::detail::peek_button(ui, &response) {
+                actions.push(Action::Peek(Box::new((*card).clone())));
+            } else if response.clicked() {
                 actions.push(Action::OpenTitle(Box::new((*card).clone())));
             }
         }

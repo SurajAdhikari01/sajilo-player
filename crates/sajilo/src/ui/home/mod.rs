@@ -232,7 +232,10 @@ pub fn show_kind(
             widgets::section_header(ui, title, None);
             super::carousel::show(ui, ("kind-row", title), 20.0, width * 0.75, |ui| {
                 for card in matching {
-                    if super::posters::sized(ui, title, card, width).clicked() {
+                    let response = super::posters::sized(ui, title, card, width);
+                    if super::detail::peek_button(ui, &response) {
+                        actions.push(Action::Peek(Box::new(card.clone())));
+                    } else if response.clicked() {
                         actions.push(Action::OpenTitle(Box::new(card.clone())));
                     }
                 }
