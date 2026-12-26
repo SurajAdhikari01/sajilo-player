@@ -132,7 +132,15 @@ impl Controller {
             .library
             .title(&request.title.id)
             .cloned()
-            .unwrap_or(request.title);
+            .unwrap_or_else(|| {
+                // A language chosen before the title was in the library.
+                let open = self.detail.title.as_ref();
+                let chosen = open.filter(|t| t.id == request.title.id);
+                crate::library::Title {
+                    preferred_audio_lang: chosen.and_then(|t| t.preferred_audio_lang.clone()),
+                    ..request.title
+                }
+            });
         // The page's own search for this video, done or still out, serves Play
         // too: nothing is asked twice.
         let listed = self.listed_streams(&title.id, &request.video_key);
@@ -217,7 +225,7 @@ impl Controller {
     ) -> anyhow::Result<Found> {
         let loading = self.streams.loading;
         self.show_found(found);
-        if crate::streams::best(&self.streams.candidates).is_none() {
+        if self.best_stream(request, false).is_none() {
             self.streams.loading = loading;
             self.drop_adopted();
             return Ok(Found::Nothing { warm });
@@ -380,6 +388,7 @@ impl Controller {
                 .blocked(title_id, video_key, &c.key())
                 .map(|b| b.reason.clone())
         });
+        self.sort_by_audio(title_id, video_key, candidates);
         // Releases whose swarm was slow go after the rest, still ahead of blocked.
         candidates.sort_by_key(|c| {
             (
@@ -436,6 +445,7 @@ impl Controller {
                     play: true,
                     grab: false,
                     attempt: self.attempts,
+                    dropped: false,
                 };
                 self.streams.message = Some("Loading the torrent…".to_owned());
                 self.fetch_torrent(infohash, link, target).await
@@ -595,6 +605,7 @@ impl Controller {
             play: false,
             grab,
             attempt: 0,
+            dropped: false,
         };
         let tx = self.catalog_tx.clone();
         tokio::spawn(async move {
@@ -612,9 +623,11 @@ impl Controller {
         mut target: StreamTarget,
         found: crate::streams::Found,
     ) -> anyhow::Result<()> {
-        self.binge_pending
+        let wanted = self
+            .binge_pending
             .remove(&(target.title.id.clone(), target.video_key.clone()));
-        if target.binge.is_none() && !target.grab {
+        // Not wanted: its title was removed while this was searched for.
+        if !wanted || (target.binge.is_none() && !target.grab) {
             return Ok(());
         }
         // The viewer moved on to another title while this was searched for.
@@ -724,6 +737,10 @@ impl Controller {
             // Another stream was chosen (or took over) meanwhile.
             return Ok(());
         }
+        if !target.play && self.library.title(&target.title.id).is_none() {
+            // An episode ahead of a title removed meanwhile.
+            return Ok(());
+        }
         let source = match resolved {
             Ok(indexer::Resolved::Magnet(magnet)) => magnet,
             Ok(indexer::Resolved::Torrent(bytes)) => self.save_torrent(&bytes).await?,
@@ -792,7 +809,10 @@ impl Controller {
             return Ok(());
         }
         // Only once a stream fits: the other half of the search may bring one.
-        let best = crate::streams::best(&self.streams.candidates).cloned();
+        let best = self
+            .auto_play
+            .as_ref()
+            .and_then(|request| self.best_stream(request, done));
         let request = if best.is_some() {
             self.auto_play.take()
         } else {
@@ -822,6 +842,9 @@ impl Controller {
 
     pub(super) fn add_stream_source(&mut self, source: String, target: StreamTarget) {
         let known = self.show_for_source(&source).is_some();
+        if !known {
+            *self.add_totals.entry(target.title.id.clone()).or_default() += 1;
+        }
         self.stream_targets.insert(source.clone(), target);
         if !known {
             self.adding.push(source.clone());

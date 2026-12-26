@@ -18,6 +18,7 @@ use super::icons::{self, Icon};
 use super::stream_picker;
 use super::theme::{self, ACCENT, MARGIN};
 
+mod audio;
 mod fix_match;
 use fix_match::{fix_match_modal, open_fix_match_modal};
 mod episodes;
@@ -314,7 +315,7 @@ fn up_next(
         .find(|t| t.id == title.id)
         .and_then(|t| t.up_next.as_ref());
     let Some(next) = next else {
-        let key = if title.kind == TitleKind::Movie {
+        let first = if title.kind == TitleKind::Movie {
             Some(MOVIE_KEY.to_owned())
         } else {
             title.metadata.as_ref().and_then(|meta| {
@@ -325,7 +326,7 @@ fn up_next(
                     .map(|e| episode_key(e.season, e.episode))
             })
         };
-        if let Some(key) = key
+        if let Some(key) = first.clone()
             && theme::primary_button(ui, &icons::with_label(Icon::Play, t("Play")))
                 .on_hover_text(t(
                     "Play the best stream using your quality profile and settings",
@@ -335,9 +336,13 @@ fn up_next(
             *selected = Some(key.clone());
             actions.push(find(title, &key, true));
         }
+        if let Some(key) = &first {
+            audio::button(ui, snap, title, key, selected, actions);
+        }
         return None;
     };
-    let on_disk = local(snap, &next.key);
+    // A copy without the language chosen isn't the one to play.
+    let on_disk = local(snap, &next.key).filter(|_| audio::plays_here(snap, title, &next.key));
     let verb = if next.resume {
         t("Continue")
     } else {
@@ -377,6 +382,7 @@ fn up_next(
         *selected = Some(next.key.clone());
         actions.push(find(title, &next.key, false));
     }
+    audio::button(ui, snap, title, &next.key, selected, actions);
     let note = if next.resume && next.duration_secs > 0.0 {
         tf(format!(
             "{} left",
@@ -479,31 +485,6 @@ fn picker(
         actions.push(find(title, key, false));
     }
     ui.spinner();
-}
-
-/// Sub or Dub for an anime; clicking the chosen one again goes back to Settings.
-fn anime_audio_choice(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
-    use torrent::anime::AnimeAudio;
-    for (choice, label, tip) in [
-        (
-            AnimeAudio::Sub,
-            t("Sub"),
-            t("Japanese audio with subtitles"),
-        ),
-        (
-            AnimeAudio::Dub,
-            t("Dub"),
-            t("Audio in your language (Settings → Playback → Audio)"),
-        ),
-    ] {
-        let on = title.anime_audio == Some(choice);
-        if theme::pill(ui, label, on).on_hover_text(tip).clicked() {
-            actions.push(Action::Send(Command::SetAnimeAudio {
-                title: title.id.clone(),
-                audio: (!on).then_some(choice),
-            }));
-        }
-    }
 }
 
 /// What the top of a title's page needs.
@@ -1138,7 +1119,7 @@ fn related_row(ui: &mut Ui, items: &[torrent::metadata::RelatedTitle], actions: 
 
 /// The quieter row under the actions: outside ratings, Remind me for the
 /// next episode not out yet, how long it stays offline, its quality profile,
-/// Sub or Dub, and Fix match.
+/// and Fix match.
 fn extras_row(
     ui: &mut Ui,
     hero: &Hero<'_>,
@@ -1189,11 +1170,6 @@ fn extras_row(
     }
     if in_library && snap.settings.profiles.len() > 1 {
         profile_choice(ui, title, &snap.settings.profiles, actions);
-    }
-    if in_library
-        && torrent::anime::is_anime(&title.id, meta.original_language.as_deref(), &meta.genres)
-    {
-        anime_audio_choice(ui, title, actions);
     }
     if can_fix_match
         && theme::pill(ui, &icons::with_label(Icon::Search, t("Fix match")), false)

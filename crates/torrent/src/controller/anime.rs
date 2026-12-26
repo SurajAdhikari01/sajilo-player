@@ -2,7 +2,7 @@
 //! `AniSkip` times after `IntroDB`, list updates on `AniList` and
 //! `MyAnimeList`, and sign-in to both.
 
-use crate::anime::{AnimeAudio, AnimeLink, Cour, ListUpdate, MalAuth, anilist, aniskip, mal};
+use crate::anime::{AnimeLink, Cour, ListUpdate, MalAuth, anilist, aniskip, mal};
 use crate::library::{MOVIE_KEY, Title, now_secs, parse_episode_key};
 use crate::skipdb::Segments;
 
@@ -201,17 +201,6 @@ impl Controller {
         }
         self.anime_status = None;
         self.dirty = true;
-    }
-
-    pub(super) fn set_anime_audio(&mut self, title_id: &str, audio: Option<AnimeAudio>) {
-        if let Some(title) = self.library.title_mut(title_id) {
-            title.anime_audio = audio;
-            // The choice replaces a remembered audio track.
-            if audio.is_some() {
-                title.preferred_audio_lang = None;
-            }
-            self.dirty = true;
-        }
     }
 
     /// Once an anime starts: looks up its `AniList` chain unless a recent one

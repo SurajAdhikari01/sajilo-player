@@ -27,15 +27,12 @@ impl Controller {
                 title.and_then(|t| t.preferred_subtitle_lang.as_ref()),
                 &settings.subtitle_languages,
             ),
-            title.and_then(|t| t.anime_audio).map_or_else(
-                || {
-                    pick(
-                        title.and_then(|t| t.preferred_audio_lang.as_ref()),
-                        &settings.audio_languages,
-                    )
-                },
-                |audio| audio.audio_languages(&settings.audio_languages),
-            ),
+            title
+                .and_then(|t| crate::audio::chosen(t, &settings.audio_languages))
+                .map_or_else(
+                    || settings.audio_languages.clone(),
+                    |code| crate::player::language_tags(&code),
+                ),
         )
     }
 
@@ -714,6 +711,7 @@ impl Controller {
         if let Some(title) = self.library.title_mut(&id)
             && title.tracks.learn(&before, &self.file.tracks)
         {
+            Self::follow_audio(title);
             tracing::debug!(title = %id, memory = ?title.tracks, "remembered tracks");
             self.dirty = true;
         }
@@ -730,6 +728,9 @@ impl Controller {
         // Tracks of every kind are in now, so it's clear whether subtitles are missing.
         self.fetch_missing_subtitles();
         self.fetch_skip_segments();
+        if let Some((id, key)) = self.playing_key() {
+            self.on_audio_read(id, key, super::audio::heard(&self.file.tracks));
+        }
         let Some(title) = self
             .playing_title_id()
             .and_then(|id| self.library.title(&id))

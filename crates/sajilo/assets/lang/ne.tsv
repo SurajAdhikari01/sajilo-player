@@ -396,7 +396,6 @@ Buffer: {}% · {} seeders	जम्मा: {}% · {} जनाले बाँ�
 Library: {} titles · {} cached locally	लाइब्रेरी: {} शीर्षक · यहाँ {}
 {} on now	{} अहिले चल्दै
 {} watching · {} on now	{} जना हेर्दै · {} अहिले चल्दै
-Adding {}…	{} थप्दै…
 {} left	{} बाँकी
 Downloading {}%	डाउनलोड हुँदै {}%
 Episode {}	एपिसोड {}
@@ -654,10 +653,6 @@ Every aired episode of this season is here, watched or on its way.	यो सि
 Download anyway	जे भए पनि डाउनलोड गर्नुहोस्
 Continue	जारी राख्नुहोस्
 Default profile	सामान्य प्रोफाइल
-Sub	उपशीर्षक
-Japanese audio with subtitles	जापानी आवाज र उपशीर्षक
-Dub	डब
-Audio in your language (Settings → Playback → Audio)	तपाईंको भाषामा आवाज (सेटिङ → प्लेब्याक → आवाज)
 Another app may be using the network port, or the firewall blocked it.	अर्को एपले नेटवर्क पोर्ट प्रयोग गरिरहेको हुन सक्छ, वा फायरवालले रोकेको छ।
 Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg	फोनमा धेरैजसो भिडियो चलाउन ffmpeg चाहिन्छ। यसरी राख्नुहोस्: brew install ffmpeg
 Phones need ffmpeg to play most videos. Install it and restart Sajilo.	फोनमा धेरैजसो भिडियो चलाउन ffmpeg चाहिन्छ। राखेर Sajilo फेरि खोल्नुहोस्।
@@ -1403,7 +1398,6 @@ Nothing watched in this time.	यो समयमा केही हेरि�
 {} less than the {} days before	अघिल्ला {2} दिनभन्दा {1} कम
 As much as the {} days before	अघिल्ला {} दिन जत्तिकै
 Continue|watching	हेर्दै|गरेको
-Up|next	अब|आउने
 Coming up|on your shows	तपाईंका सिरिजमा|आउँदै
 Next|to air	अर्को|प्रसारण
 watching	हेर्दै
@@ -1460,3 +1454,21 @@ Back or forward {} seconds	{} सेकेन्ड पछाडि वा अ�
 Always on {}	{} मा सधैं
 For headphones or speakers that play late	ढिलो आवाज दिने हेडफोन वा स्पिकरका लागि
 Move the sound if voices and lips don't match. Kept for every video you play there.	आवाज र ओठ नमिले आवाज सार्नुहोस्। त्यहाँ चलाउने हरेक भिडियोका लागि राखिन्छ।
+Telugu	तेलुगु
+Malayalam	मलयालम
+Kannada	कन्नड
+Punjabi	पञ्जाबी
+Urdu	उर्दू
+Original	मौलिक
+Automatic	स्वचालित
+Play in	यो भाषामा चलाउनुहोस्
+{} versions	{} संस्करण
+1 version	१ संस्करण
+Follows your settings	तपाईंको सेटिङ अनुसार
+Looking for more languages…	अरू भाषा खोज्दै…
+Some versions may have it	केही संस्करणमा हुन सक्छ
+The language it plays in.	यो बज्ने भाषा।
+{} of {} episodes added	{} / {} भाग थपियो
+Looking for people who share it…	साझा गर्नेहरू खोज्दै…
+Stop adding	थप्न रोक्नुहोस्
+Up next|where you left off	अब हेर्ने|जहाँ छोड्नुभएको थियो

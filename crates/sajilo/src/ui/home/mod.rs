@@ -12,7 +12,9 @@ use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, MARGIN};
 use super::widgets;
 
+mod adding;
 mod panels;
+pub(super) use adding::adding;
 use panels::up_next_and_coming;
 
 pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
@@ -86,13 +88,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let again = watch_again(&snap.titles, torrent::library::now_secs(), offline);
     poster_row(ui, t("Watch again"), &again, actions);
 
-    for name in &snap.adding {
-        indented(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(tf(format!("Adding {name}…"))).color(theme::muted()));
-            });
-        });
+    if !snap.adding.is_empty() {
+        let width = content_width(ui);
+        indented(ui, |ui| ui.vertical(|ui| adding(ui, snap, width, actions)));
+        ui.add_space(32.0);
     }
     // Then things to browse: recommendations, trending, add-on catalogs.
     if !offline {
@@ -901,9 +900,9 @@ fn continue_card(
             egui::Button::new(
                 RichText::new(icons::icon(Icon::X))
                     .size(18.0)
-                    .color(theme::bg()),
+                    .color(theme::muted()),
             )
-            .fill(theme::text())
+            .fill(theme::sunken())
             .stroke(egui::Stroke::NONE)
             .corner_radius(theme::RADIUS_MD)
             .min_size(vec2(52.0, 52.0)),

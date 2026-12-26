@@ -139,7 +139,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                         false,
                         true,
                         0.0,
-                        theme::CONTROL_H - 6.0,
+                        theme::CONTROL_H,
                     ) {
                         *filter = Filter::ALL[i].0;
                     }

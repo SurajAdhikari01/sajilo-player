@@ -3,10 +3,11 @@ use std::{
     io::IoSlice,
     ops::{Deref, DerefMut},
     path::PathBuf,
+    sync::Arc,
 };
 
 use anyhow::Context;
-use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::RwLock;
 
 use crate::Error;
 
@@ -134,13 +135,13 @@ fn pwrite_all_unvectored(
 struct OpenedFileLocked {
     #[allow(unused)]
     path: PathBuf,
-    fd: Option<File>,
+    fd: Option<Arc<File>>,
     #[cfg(windows)]
     tried_marking_sparse: bool,
 }
 
 impl Deref for OpenedFileLocked {
-    type Target = Option<File>;
+    type Target = Option<Arc<File>>;
 
     fn deref(&self) -> &Self::Target {
         &self.fd
@@ -163,7 +164,7 @@ impl OpenedFile {
         Self {
             file: RwLock::new(OpenedFileLocked {
                 path,
-                fd: Some(f),
+                fd: Some(Arc::new(f)),
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
@@ -183,27 +184,20 @@ impl OpenedFile {
         })
     }
 
-    pub fn lock_read(&self) -> crate::Result<impl Deref<Target = File>> {
-        RwLockReadGuard::try_map(self.file.read(), |f| f.as_ref())
-            .ok()
-            .ok_or(Error::FsFileIsNone)
-    }
-
-    #[allow(dead_code)]
-    pub fn lock_write(&self) -> crate::Result<impl DerefMut<Target = File>> {
-        RwLockWriteGuard::try_map(self.file.write(), |f| f.as_mut())
-            .ok()
-            .ok_or(Error::FsFileIsNone)
+    /// The open file. Sajilo: the lock is held only to take the handle. It was
+    /// held for the whole read or write, so pausing a torrent (which takes the
+    /// file away under the torrent's own lock) waited for the disk, and everyone
+    /// asking for its stats waited with it: seconds, on a busy external drive.
+    pub fn file(&self) -> crate::Result<Arc<File>> {
+        self.file.read().clone().ok_or(Error::FsFileIsNone)
     }
 
     #[cfg(windows)]
-    pub fn try_mark_sparse(&self) -> crate::Result<impl Deref<Target = File>> {
+    pub fn try_mark_sparse(&self) -> crate::Result<Arc<File>> {
         {
             let g = self.file.read();
             if g.tried_marking_sparse {
-                return RwLockReadGuard::try_map(g, |f| f.fd.as_ref())
-                    .ok()
-                    .ok_or(Error::FsFileIsNone);
+                return g.fd.clone().ok_or(Error::FsFileIsNone);
             }
         }
         let mut g = self.file.write();
@@ -213,8 +207,7 @@ impl OpenedFile {
             let marked = super::sparse::mark_file_sparse(f);
             tracing::debug!(path=?g.path, marked, "marking sparse");
         }
-        let g = parking_lot::RwLockWriteGuard::downgrade(g);
-        Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref()).ok().unwrap())
+        g.fd.clone().ok_or(Error::FsFileIsNone)
     }
 }
 
@@ -264,6 +257,20 @@ mod tests {
                 assert_eq!(&tmp_buf[..bufsize], buf);
             }
         }
+    }
+
+    // Sajilo: a torrent is paused while a write to a slow disk is still going.
+    #[test]
+    fn taking_the_file_does_not_wait_for_a_write_in_progress() {
+        let td = TempDir::with_prefix("take").unwrap();
+        let path = td.path().join("file");
+        let opened = super::OpenedFile::new(path.clone(), std::fs::File::create(&path).unwrap());
+        let writing = opened.file().unwrap();
+        let taken = opened.take_clone().unwrap();
+        assert!(opened.file().is_err());
+        writing.pwrite_all(0, b"late").unwrap();
+        assert!(taken.file().is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"late");
     }
 
     #[test]

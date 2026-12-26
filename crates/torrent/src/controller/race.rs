@@ -378,8 +378,9 @@ impl Controller {
     }
 
     /// Those of `candidates` that may play, a release asked for by name first.
-    fn viable(&mut self, candidates: Vec<Candidate>) -> Vec<Candidate> {
-        let mut viable: Vec<Candidate> = candidates
+    fn viable(&mut self, request: &StreamRequest, candidates: Vec<Candidate>) -> Vec<Candidate> {
+        let mut viable: Vec<Candidate> = self
+            .in_chosen_audio(&request.title.id, &request.video_key, candidates, true)
             .into_iter()
             .filter(|c| c.rejected.is_none() && c.blocked.is_none())
             .collect();
@@ -396,7 +397,7 @@ impl Controller {
         candidates: Vec<Candidate>,
     ) -> anyhow::Result<()> {
         self.play_step("streams");
-        let viable = self.viable(candidates);
+        let viable = self.viable(&request, candidates);
         let Some(first) = viable.first().cloned() else {
             self.drop_adopted();
             if let Some(race) = self.loading_race.as_mut() {
@@ -535,8 +536,8 @@ impl Controller {
             return Vec::new();
         }
         let racing: Vec<String> = race.entries.iter().map(|e| e.candidate.key()).collect();
-        self.streams
-            .candidates
+        let (title, key) = (&self.streams.title_id, &self.streams.video_key);
+        self.in_chosen_audio(title, key, self.streams.candidates.clone(), true)
             .iter()
             .filter(|c| c.rejected.is_none() && c.blocked.is_none())
             .filter_map(|c| match &c.source {
@@ -893,6 +894,7 @@ impl Controller {
             play: true,
             grab: false,
             attempt: self.attempts,
+            dropped: false,
         };
         self.stream_targets.insert(source.clone(), target);
         self.streams.message = None;

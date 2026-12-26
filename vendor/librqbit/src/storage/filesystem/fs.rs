@@ -62,7 +62,7 @@ impl TorrentStorage for FilesystemStorage {
         self.opened_files
             .get(file_id)
             .context("no such file")?
-            .lock_read()?
+            .file()?
             .pread_exact(offset, buf)
     }
 
@@ -71,7 +71,7 @@ impl TorrentStorage for FilesystemStorage {
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all(offset, buf);
         #[cfg(not(windows))]
-        return of.lock_read()?.pwrite_all(offset, buf);
+        return of.file()?.pwrite_all(offset, buf);
     }
 
     fn pwrite_all_vectored(
@@ -84,7 +84,7 @@ impl TorrentStorage for FilesystemStorage {
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all_vectored(offset, bufs);
         #[cfg(not(windows))]
-        return of.lock_read()?.pwrite_all_vectored(offset, bufs);
+        return of.file()?.pwrite_all_vectored(offset, bufs);
     }
 
     fn remove_file(&self, _file_id: usize, filename: &Path) -> anyhow::Result<()> {
@@ -95,7 +95,7 @@ impl TorrentStorage for FilesystemStorage {
         let f = &self.opened_files.get(file_id).context("no such file")?;
         #[cfg(windows)]
         f.try_mark_sparse()?;
-        Ok(f.lock_read()?.set_len(len)?)
+        Ok(f.file()?.set_len(len)?)
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {

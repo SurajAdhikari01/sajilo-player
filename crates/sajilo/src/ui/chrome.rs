@@ -806,11 +806,11 @@ impl SajiloApp {
                 .color(theme::muted()),
             );
             ui.add_space(16.0);
-            for name in &snap.adding {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tf(format!("Adding {name}…")));
-                });
+            if !snap.adding.is_empty() {
+                let width = ui.available_width().min(420.0);
+                // Links only: with no library there is no title to open or stop.
+                super::home::adding(ui, snap, width, &mut Vec::new());
+                ui.add_space(16.0);
             }
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);

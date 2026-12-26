@@ -571,6 +571,106 @@ static TAGS_START: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[^a-z0-9])(?:s\d{1,2}(?:e\d{1,4})?|season|\d{3,4}p|4k|\d{1,2}x\d{2})(?:[^a-z0-9]|$)").ok()
 });
 
+/// Words in release names that say what is spoken.
+const LANGUAGE_WORDS: &[(&str, &str)] = &[
+    ("multi", "multi"),
+    ("dual", "multi"),
+    ("eng", "en"),
+    ("english", "en"),
+    ("french", "fr"),
+    ("truefrench", "fr"),
+    ("vff", "fr"),
+    ("vfq", "fr"),
+    ("vf2", "fr"),
+    ("ita", "it"),
+    ("italian", "it"),
+    ("ger", "de"),
+    ("german", "de"),
+    ("spa", "es"),
+    ("spanish", "es"),
+    ("esp", "es"),
+    ("latino", "es"),
+    ("castellano", "es"),
+    ("por", "pt"),
+    ("portuguese", "pt"),
+    ("dublado", "pt"),
+    ("rus", "ru"),
+    ("russian", "ru"),
+    ("hin", "hi"),
+    ("hindi", "hi"),
+    ("jap", "ja"),
+    ("japanese", "ja"),
+    ("kor", "ko"),
+    ("korean", "ko"),
+    ("tamil", "ta"),
+    ("telugu", "te"),
+    ("malayalam", "ml"),
+    ("bengali", "bn"),
+    ("marathi", "mr"),
+    ("urdu", "ur"),
+    ("punjabi", "pa"),
+    ("kannada", "kn"),
+    ("nepali", "ne"),
+    ("chinese", "zh"),
+    ("mandarin", "zh"),
+    ("cantonese", "zh"),
+    ("arabic", "ar"),
+    ("turkish", "tr"),
+    ("polish", "pl"),
+    ("pldub", "pl"),
+    ("ukrainian", "uk"),
+    ("ukr", "uk"),
+    ("dutch", "nl"),
+    ("swedish", "sv"),
+    ("danish", "da"),
+    ("norwegian", "no"),
+    ("finnish", "fi"),
+    ("czech", "cs"),
+    ("hungarian", "hu"),
+    ("greek", "el"),
+    ("hebrew", "he"),
+    ("persian", "fa"),
+    ("thai", "th"),
+    ("vietnamese", "vi"),
+    ("indonesian", "id"),
+];
+
+/// Flags add-ons show for what is spoken.
+const LANGUAGE_FLAGS: &[(&str, &str)] = &[
+    ("🇬🇧", "en"),
+    ("🇺🇸", "en"),
+    ("🇫🇷", "fr"),
+    ("🇮🇹", "it"),
+    ("🇩🇪", "de"),
+    ("🇪🇸", "es"),
+    ("🇲🇽", "es"),
+    ("🇵🇹", "pt"),
+    ("🇧🇷", "pt"),
+    ("🇷🇺", "ru"),
+    ("🇮🇳", "hi"),
+    ("🇯🇵", "ja"),
+    ("🇰🇷", "ko"),
+    ("🇺🇦", "uk"),
+    ("🇵🇱", "pl"),
+    ("🇹🇷", "tr"),
+    ("🇨🇳", "zh"),
+    ("🇹🇼", "zh"),
+    ("🇳🇱", "nl"),
+    ("🇸🇦", "ar"),
+    ("🇸🇪", "sv"),
+    ("🇩🇰", "da"),
+    ("🇳🇴", "no"),
+    ("🇫🇮", "fi"),
+    ("🇨🇿", "cs"),
+    ("🇭🇺", "hu"),
+    ("🇬🇷", "el"),
+    ("🇮🇱", "he"),
+    ("🇹🇭", "th"),
+    ("🇻🇳", "vi"),
+    ("🇮🇩", "id"),
+    ("🇳🇵", "ne"),
+];
+
 /// Audio languages a release is tagged with, as short codes (`it`, `fr`).
 ///
 /// `multi` stands for multi- or dual-audio releases. Only tags after the episode
@@ -578,52 +678,6 @@ static TAGS_START: LazyLock<Option<Regex>> = LazyLock::new(|| {
 /// for an untagged release, which is in the original language.
 #[must_use]
 pub fn release_languages(name: &str, detail: &str) -> Vec<String> {
-    const WORDS: &[(&str, &str)] = &[
-        ("multi", "multi"),
-        ("dual", "multi"),
-        ("eng", "en"),
-        ("english", "en"),
-        ("french", "fr"),
-        ("truefrench", "fr"),
-        ("vff", "fr"),
-        ("vfq", "fr"),
-        ("vf2", "fr"),
-        ("ita", "it"),
-        ("italian", "it"),
-        ("ger", "de"),
-        ("german", "de"),
-        ("spa", "es"),
-        ("spanish", "es"),
-        ("esp", "es"),
-        ("latino", "es"),
-        ("castellano", "es"),
-        ("por", "pt"),
-        ("portuguese", "pt"),
-        ("dublado", "pt"),
-        ("rus", "ru"),
-        ("russian", "ru"),
-        ("hin", "hi"),
-        ("hindi", "hi"),
-        ("jap", "ja"),
-        ("japanese", "ja"),
-        ("kor", "ko"),
-        ("korean", "ko"),
-    ];
-    const FLAGS: &[(&str, &str)] = &[
-        ("🇬🇧", "en"),
-        ("🇺🇸", "en"),
-        ("🇫🇷", "fr"),
-        ("🇮🇹", "it"),
-        ("🇩🇪", "de"),
-        ("🇪🇸", "es"),
-        ("🇲🇽", "es"),
-        ("🇵🇹", "pt"),
-        ("🇧🇷", "pt"),
-        ("🇷🇺", "ru"),
-        ("🇮🇳", "hi"),
-        ("🇯🇵", "ja"),
-        ("🇰🇷", "ko"),
-    ];
     let tags = TAGS_START
         .as_ref()
         .and_then(|re| re.find(name))
@@ -635,9 +689,20 @@ pub fn release_languages(name: &str, detail: &str) -> Vec<String> {
             found.push(code.to_owned());
         }
     };
-    for word in tags.split(|c: char| !c.is_ascii_alphanumeric()) {
-        let word = word.to_ascii_lowercase();
-        if let Some((_, code)) = WORDS.iter().find(|(w, _)| *w == word) {
+    let lower = tags.to_ascii_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .peekable();
+    while let Some(word) = words.next() {
+        // `Eng Subs` names its subtitles, not what is spoken.
+        if matches!(
+            words.peek(),
+            Some(&("sub" | "subs" | "subbed" | "subtitle" | "subtitles"))
+        ) {
+            continue;
+        }
+        if let Some((_, code)) = LANGUAGE_WORDS.iter().find(|(w, _)| *w == word) {
             add(code);
         }
     }
@@ -646,7 +711,7 @@ pub fn release_languages(name: &str, detail: &str) -> Vec<String> {
     {
         add("multi");
     }
-    for (flag, code) in FLAGS {
+    for (flag, code) in LANGUAGE_FLAGS {
         if detail.contains(flag) || name.contains(flag) {
             add(code);
         }
@@ -1893,6 +1958,10 @@ mod tests {
             ["fr", "it"]
         );
         assert_eq!(release_languages("Show S01E02 [Dual Audio]", ""), ["multi"]);
+        assert_eq!(
+            release_languages("Show S01E02 1080p Hindi Eng Subs", ""),
+            ["hi"]
+        );
         // The show's own name is not a language tag.
         assert_eq!(
             release_languages("Russian.Doll.S01E02.1080p.WEB", ""),

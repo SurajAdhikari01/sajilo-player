@@ -31,6 +31,8 @@ pub enum Command {
     },
     /// Drop a torrent from `Snapshot::choosing` without adding it.
     CancelAdd(String),
+    /// Give up what is still being added for a title, by its id.
+    StopAdding(String),
     /// Remember the player's volume and mute for the next start.
     SetVolume {
         /// 0–130.
@@ -262,12 +264,19 @@ pub enum Command {
     },
     /// Disconnect `MyAnimeList`.
     DisconnectMal,
-    /// Choose sub or dub for an anime title (`None` follows Settings).
-    SetAnimeAudio {
+    /// Choose the language a title plays in (`None` follows Settings).
+    SetTitleAudio {
         /// Title id.
         title: String,
-        /// The choice.
-        audio: Option<crate::anime::AnimeAudio>,
+        /// Its two-letter code.
+        language: Option<String>,
+    },
+    /// Read which languages the copy of a video on this computer has.
+    FindAudio {
+        /// Title id.
+        title: String,
+        /// Video key.
+        key: String,
     },
     /// Export library, add-ons, and settings into a `.sajilo-backup` file.
     ExportBackup {
@@ -1035,6 +1044,8 @@ pub struct DetailView {
     pub error: Option<String>,
     /// Films and episodes of this title that its torrents hold, playable from disk.
     pub local: Vec<LocalVideo>,
+    /// Languages those can be heard in, by video key, once read.
+    pub audio: Vec<(String, Vec<String>)>,
     /// Aggregated ratings from `MDBList` (cached 7 days).
     pub ratings: Vec<crate::mdblist::MdblistRating>,
 }
@@ -1419,14 +1430,27 @@ pub struct TitleView {
     pub has_local_file: bool,
     /// At least one file is available from a connected media server or `WebDAV` share.
     pub has_server: bool,
-    /// Anime: offers Sub / Dub and syncs to `AniList` / `MyAnimeList`.
+    /// Anime: syncs to `AniList` / `MyAnimeList`.
     pub is_anime: bool,
-    /// Sub or dub chosen for it.
-    pub anime_audio: Option<crate::anime::AnimeAudio>,
     /// Genres, by the names in [`crate::genres`].
     pub genres: Vec<&'static str>,
     /// What the files here offer: `4K`, `HDR`, `Atmos`.
     pub quality: Vec<&'static str>,
+}
+
+/// A title whose torrents are being added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddingView {
+    /// Its id; none for a link the viewer added.
+    pub title: Option<String>,
+    /// Its name; the release's for a link the viewer added.
+    pub name: String,
+    /// Its poster, when known.
+    pub poster_url: Option<String>,
+    /// How many of its videos are in.
+    pub ready: usize,
+    /// How many were asked for.
+    pub total: usize,
 }
 
 /// A folder of the viewer's own videos, for Settings.
@@ -1612,8 +1636,8 @@ pub struct Snapshot {
     pub upcoming: Shared<Vec<UpcomingView>>,
     /// Shows in the library.
     pub shows: Vec<ShowView>,
-    /// Links still being resolved into torrents.
-    pub adding: Vec<String>,
+    /// Links still being resolved into torrents, one entry for each title.
+    pub adding: Vec<AddingView>,
     /// Current settings.
     pub settings: std::sync::Arc<Settings>,
     /// Whether the video player started; when false, `last_error` says why.
@@ -2113,10 +2137,69 @@ impl Controller {
             .collect()
     }
 
+    /// What is being added, by title: a season is one entry, not a row for each
+    /// of its files.
+    pub(super) fn adding_views(&self) -> Vec<AddingView> {
+        let mut views: Vec<AddingView> = Vec::new();
+        for source in &self.adding {
+            let title = self.stream_targets.get(source).map(|t| &t.title);
+            if title.is_some_and(|t| self.undoing.removes(&t.id)) {
+                continue;
+            }
+            let id = title.map(|t| t.id.as_str());
+            if id.is_some() && views.iter().any(|v| v.title.as_deref() == id) {
+                continue;
+            }
+            let left = self
+                .adding
+                .iter()
+                .filter(|s| id.is_some() && self.adds_for(s) == id)
+                .count()
+                .max(1);
+            let total = id
+                .and_then(|id| self.add_totals.get(id))
+                .copied()
+                .unwrap_or(left)
+                .max(left);
+            views.push(AddingView {
+                title: title.map(|t| t.id.clone()),
+                name: title.map_or_else(
+                    || crate::webseed::percent_decode(&shorten(source)),
+                    |t| t.name.clone(),
+                ),
+                poster_url: title
+                    .and_then(|t| t.metadata.as_ref())
+                    .and_then(|m| m.poster_url.clone()),
+                ready: total - left,
+                total,
+            });
+        }
+        views
+    }
+
+    /// The title a torrent being added is for.
+    fn adds_for(&self, source: &str) -> Option<&str> {
+        self.stream_targets.get(source).map(|t| t.title.id.as_str())
+    }
+
+    /// Forgets how many were added of the titles that are done.
+    fn settle_adds(&mut self) {
+        if self.add_totals.is_empty() {
+            return;
+        }
+        let going: std::collections::HashSet<String> = self
+            .adding
+            .iter()
+            .filter_map(|s| self.adds_for(s).map(str::to_owned))
+            .collect();
+        self.add_totals.retain(|id, _| going.contains(id));
+    }
+
     pub(super) fn publish(&mut self) {
         self.last_publish = Instant::now();
+        self.settle_adds();
         let shows = self.show_views();
-        let adding = self.adding.iter().map(|s| shorten(s)).collect();
+        let adding = self.adding_views();
         let large = self.large_parts();
         let playing_title = self.playing_title_id();
         let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
@@ -2523,7 +2606,6 @@ pub fn library_title_views(
                     meta.original_language.as_deref(),
                     &meta.genres,
                 ),
-                anime_audio: title.anime_audio,
             }
         })
         .collect()

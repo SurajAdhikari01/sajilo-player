@@ -743,69 +743,89 @@ fn same_language(a: &str, b: &str) -> bool {
     language_key(a) == language_key(b)
 }
 
+/// Two-letter codes and the other ways files write each, its name last.
+const LANGUAGES: &[(&str, &[&str])] = &[
+    ("ar", &["ara", "arabic"]),
+    ("bg", &["bul", "bulgarian"]),
+    ("bn", &["ben", "bengali"]),
+    ("bs", &["bos", "bosnian"]),
+    ("ca", &["cat", "catalan"]),
+    ("cs", &["cze", "ces", "czech"]),
+    ("da", &["dan", "danish"]),
+    ("de", &["ger", "deu", "german"]),
+    ("el", &["gre", "ell", "greek"]),
+    ("en", &["eng", "english"]),
+    ("es", &["spa", "spn", "spanish"]),
+    ("et", &["est", "estonian"]),
+    ("eu", &["baq", "eus", "basque"]),
+    ("fa", &["per", "fas", "persian", "farsi"]),
+    ("fi", &["fin", "finnish"]),
+    ("fr", &["fre", "fra", "french"]),
+    ("gl", &["glg", "galician"]),
+    ("he", &["heb", "iw", "hebrew"]),
+    ("hi", &["hin", "hindi"]),
+    ("hr", &["hrv", "scr", "croatian"]),
+    ("hu", &["hun", "hungarian"]),
+    ("id", &["ind", "in", "indonesian"]),
+    ("is", &["ice", "isl", "icelandic"]),
+    ("it", &["ita", "italian"]),
+    ("ja", &["jpn", "japanese"]),
+    ("ka", &["geo", "kat", "georgian"]),
+    ("ko", &["kor", "korean"]),
+    ("lt", &["lit", "lithuanian"]),
+    ("lv", &["lav", "latvian"]),
+    ("mk", &["mac", "mkd", "macedonian"]),
+    ("ml", &["mal", "malayalam"]),
+    ("mr", &["mar", "marathi"]),
+    ("ms", &["may", "msa", "malay"]),
+    ("ne", &["nep", "nepali"]),
+    ("nl", &["dut", "nld", "dutch"]),
+    ("no", &["nor", "nob", "nb", "nn", "nno", "norwegian"]),
+    ("pl", &["pol", "polish"]),
+    ("pt", &["por", "pob", "pb", "portuguese"]),
+    ("ro", &["rum", "ron", "mo", "romanian"]),
+    ("ru", &["rus", "russian"]),
+    ("sk", &["slo", "slk", "slovak"]),
+    ("sl", &["slv", "slovenian"]),
+    ("sq", &["alb", "sqi", "albanian"]),
+    ("sr", &["srp", "scc", "serbian"]),
+    ("sv", &["swe", "swedish"]),
+    ("ta", &["tam", "tamil"]),
+    ("te", &["tel", "telugu"]),
+    ("th", &["tha", "thai"]),
+    ("tl", &["tgl", "fil", "tagalog", "filipino"]),
+    ("tr", &["tur", "turkish"]),
+    ("uk", &["ukr", "ukrainian"]),
+    ("ur", &["urd", "urdu"]),
+    ("vi", &["vie", "vietnamese"]),
+    ("zh", &["chi", "zho", "zht", "zhs", "ze", "chinese"]),
+];
+
+/// Every way files write the language `code`, as a list for mpv.
+#[must_use]
+pub(crate) fn language_tags(code: &str) -> String {
+    let code = language_key(code);
+    let others = LANGUAGES.iter().find(|(two, _)| *two == code);
+    let mut tags = vec![code.as_str()];
+    tags.extend(others.into_iter().flat_map(|(_, names)| names.iter()));
+    tags.join(",")
+}
+
+/// The English name of the language `code`, when known.
+#[must_use]
+pub fn language_name(code: &str) -> Option<&'static str> {
+    let code = language_key(code);
+    let (_, names) = LANGUAGES.iter().find(|(two, _)| *two == code)?;
+    names.last().copied()
+}
+
 /// The two-letter code of a language however it is written: `spa`, `Spanish`
 /// and `es-419` are all `es`. Unknown ones come back in lower case.
 #[must_use]
-pub(crate) fn language_key(tag: &str) -> String {
-    const OTHER_NAMES: &[(&str, &[&str])] = &[
-        ("ar", &["ara", "arabic"]),
-        ("bg", &["bul", "bulgarian"]),
-        ("bn", &["ben", "bengali"]),
-        ("bs", &["bos", "bosnian"]),
-        ("ca", &["cat", "catalan"]),
-        ("cs", &["cze", "ces", "czech"]),
-        ("da", &["dan", "danish"]),
-        ("de", &["ger", "deu", "german"]),
-        ("el", &["gre", "ell", "greek"]),
-        ("en", &["eng", "english"]),
-        ("es", &["spa", "spn", "spanish"]),
-        ("et", &["est", "estonian"]),
-        ("eu", &["baq", "eus", "basque"]),
-        ("fa", &["per", "fas", "persian", "farsi"]),
-        ("fi", &["fin", "finnish"]),
-        ("fr", &["fre", "fra", "french"]),
-        ("gl", &["glg", "galician"]),
-        ("he", &["heb", "iw", "hebrew"]),
-        ("hi", &["hin", "hindi"]),
-        ("hr", &["hrv", "scr", "croatian"]),
-        ("hu", &["hun", "hungarian"]),
-        ("id", &["ind", "in", "indonesian"]),
-        ("is", &["ice", "isl", "icelandic"]),
-        ("it", &["ita", "italian"]),
-        ("ja", &["jpn", "japanese"]),
-        ("ka", &["geo", "kat", "georgian"]),
-        ("ko", &["kor", "korean"]),
-        ("lt", &["lit", "lithuanian"]),
-        ("lv", &["lav", "latvian"]),
-        ("mk", &["mac", "mkd", "macedonian"]),
-        ("ml", &["mal", "malayalam"]),
-        ("mr", &["mar", "marathi"]),
-        ("ms", &["may", "msa", "malay"]),
-        ("ne", &["nep", "nepali"]),
-        ("nl", &["dut", "nld", "dutch"]),
-        ("no", &["nor", "nob", "nb", "nn", "nno", "norwegian"]),
-        ("pl", &["pol", "polish"]),
-        ("pt", &["por", "pob", "pb", "portuguese"]),
-        ("ro", &["rum", "ron", "mo", "romanian"]),
-        ("ru", &["rus", "russian"]),
-        ("sk", &["slo", "slk", "slovak"]),
-        ("sl", &["slv", "slovenian"]),
-        ("sq", &["alb", "sqi", "albanian"]),
-        ("sr", &["srp", "scc", "serbian"]),
-        ("sv", &["swe", "swedish"]),
-        ("ta", &["tam", "tamil"]),
-        ("te", &["tel", "telugu"]),
-        ("th", &["tha", "thai"]),
-        ("tl", &["tgl", "fil", "tagalog", "filipino"]),
-        ("tr", &["tur", "turkish"]),
-        ("uk", &["ukr", "ukrainian"]),
-        ("ur", &["urd", "urdu"]),
-        ("vi", &["vie", "vietnamese"]),
-        ("zh", &["chi", "zho", "zht", "zhs", "ze", "chinese"]),
-    ];
+pub fn language_key(tag: &str) -> String {
     let tag = tag.trim().to_ascii_lowercase();
     let base = tag.split(['-', '_', ' ']).next().unwrap_or_default();
-    OTHER_NAMES
+    LANGUAGES
         .iter()
         .find(|(_, names)| names.contains(&base))
         .map_or_else(|| base.to_owned(), |(two, _)| (*two).to_owned())

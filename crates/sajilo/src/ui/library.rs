@@ -373,6 +373,7 @@ fn show_with_default(
                     .collect();
                 let selected = shelves.iter().position(|(o, _)| *o == shelf).unwrap_or(0);
                 ui.horizontal_wrapped(|ui| {
+                    theme::control_style(ui);
                     if let Some(i) = theme::segmented_tabs(
                         ui,
                         shelf_id.with("tabs"),
@@ -381,7 +382,7 @@ fn show_with_default(
                         false,
                         true,
                         0.0,
-                        44.0,
+                        theme::CONTROL_H,
                     ) {
                         shelf = shelves[i].0;
                     }
