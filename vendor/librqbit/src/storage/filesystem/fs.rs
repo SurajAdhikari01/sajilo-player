@@ -8,7 +8,7 @@ use anyhow::Context;
 use tracing::warn;
 
 use crate::{
-    storage::{StorageFactoryExt, filesystem::opened_file::OurFileExt},
+    storage::StorageFactoryExt,
     torrent_state::{ManagedTorrentShared, TorrentMetadata},
 };
 
@@ -59,19 +59,14 @@ impl FilesystemStorage {
 
 impl TorrentStorage for FilesystemStorage {
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
-        self.opened_files
-            .get(file_id)
-            .context("no such file")?
-            .file()?
-            .pread_exact(offset, buf)
+        let of = self.opened_files.get(file_id).context("no such file")?;
+        let (file, late) = of.file_and_late()?;
+        late.read(&file, offset, buf)
     }
 
     fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
-        let of = self.opened_files.get(file_id).context("no such file")?;
-        #[cfg(windows)]
-        return of.try_mark_sparse()?.pwrite_all(offset, buf);
-        #[cfg(not(windows))]
-        return of.file()?.pwrite_all(offset, buf);
+        self.pwrite_all_vectored(file_id, offset, [IoSlice::new(buf), IoSlice::new(&[])])?;
+        Ok(())
     }
 
     fn pwrite_all_vectored(
@@ -82,12 +77,15 @@ impl TorrentStorage for FilesystemStorage {
     ) -> anyhow::Result<usize> {
         let of = self.opened_files.get(file_id).context("no such file")?;
         #[cfg(windows)]
-        return of.try_mark_sparse()?.pwrite_all_vectored(offset, bufs);
-        #[cfg(not(windows))]
-        return of.file()?.pwrite_all_vectored(offset, bufs);
+        of.try_mark_sparse()?;
+        let (file, late) = of.file_and_late()?;
+        late.write(&file, offset, bufs)
     }
 
-    fn remove_file(&self, _file_id: usize, filename: &Path) -> anyhow::Result<()> {
+    fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        if let Some(of) = self.opened_files.get(file_id) {
+            of.late().cancel();
+        }
         Ok(std::fs::remove_file(self.output_folder.join(filename))?)
     }
 

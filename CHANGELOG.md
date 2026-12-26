@@ -19,8 +19,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   beside Next 3, 5, 10, open a list of its episodes: tick a whole season or any of
   them, see what they take on the drive, and keep them once watched if you like.
 
+### Changed
+
+- Search results start near the top: the heading is one line, and titles called what
+  you typed come before the films of people with that name.
+
 ### Fixed
 
+- Videos start much sooner when downloads are kept on a USB drive in exFAT or FAT.
+  Such a drive has to fill a file with zeros up to where something is written, and
+  the first picture needs the file's end: that could take a minute. What arrives is
+  now played from memory while the file is filled in the background.
+- The bar at the bottom no longer goes on saying "Streaming" once a video has
+  finished, closed by itself or been deleted while it played, and full screen is left
+  when a video ends.
 - A language or quality profile chosen on a title's page shows at once. The choice
   was kept, but its button never changed.
 - A chosen language is no longer overruled by a track picked in the player before,

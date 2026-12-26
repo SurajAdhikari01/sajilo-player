@@ -239,6 +239,13 @@ impl Controller {
             .is_some_and(|r| !matches!(r.phase, LoadingPhase::Ready | LoadingPhase::Failed(_)))
     }
 
+    /// The video a start-up race was for has shown its first picture.
+    pub(super) fn race_shown(&self) -> bool {
+        self.loading_race
+            .as_ref()
+            .is_some_and(|r| matches!(r.phase, LoadingPhase::Ready))
+    }
+
     /// Marks the loading state as `Ready` when `libmpv` renders frame 1.
     pub(super) fn mark_loading_ready(&mut self) {
         if let Some(race) = self.loading_race.as_mut() {

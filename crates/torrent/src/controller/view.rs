@@ -2209,6 +2209,7 @@ impl Controller {
     pub(super) fn publish(&mut self) {
         self.last_publish = Instant::now();
         self.settle_adds();
+        self.settle_start();
         let shows = self.show_views();
         let adding = self.adding_views();
         let large = self.large_parts();

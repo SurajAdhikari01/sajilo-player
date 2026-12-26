@@ -66,10 +66,8 @@ impl Controller {
     /// watched of it.
     pub(super) async fn delete_download(&mut self, id: &str) -> anyhow::Result<()> {
         if self.playing.as_ref().is_some_and(|(s, _)| s == id) {
-            if let Some(player) = &self.player {
-                player.stop()?;
-            }
-            self.playing = None;
+            self.cancel_race();
+            self.stop_playing()?;
         }
         self.stop_cast_of(id);
         if let Some(loaded) = self.loaded.remove(id) {

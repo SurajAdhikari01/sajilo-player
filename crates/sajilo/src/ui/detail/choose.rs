@@ -271,14 +271,12 @@ fn footer(
         meta.episodes.iter().find_map(|e| e.runtime),
         count,
     );
-    let free = snap
-        .free_space
-        .map_or_else(String::new, theme::format_bytes);
     let fits = planner::fits_on_disk(snap.free_space, needed);
+    let takes = theme::format_bytes(if count == 0 { 0 } else { needed });
     ui.label(
-        RichText::new(tf(format!(
-            "About {} · {free} free",
-            theme::format_bytes(if count == 0 { 0 } else { needed }),
+        RichText::new(tf(snap.free_space.map_or_else(
+            || format!("About {takes}"),
+            |free| format!("About {takes} · {} free", theme::format_bytes(free)),
         )))
         .size(12.5)
         .color(if fits { theme::muted() } else { theme::warn() }),

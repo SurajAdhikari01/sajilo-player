@@ -51,6 +51,17 @@ impl Controller {
         Ok(())
     }
 
+    /// Forgets the start of a video that has ended since, however it ended:
+    /// watched to the end, closed by the player or deleted while it played.
+    /// Otherwise the app goes on saying that it streams.
+    pub(super) fn settle_start(&mut self) {
+        let nothing_plays =
+            self.playing.is_none() && self.playing_direct.is_none() && self.pending_play.is_none();
+        if nothing_plays && self.race_shown() {
+            self.cancel_race();
+        }
+    }
+
     /// Stops what plays and gives up anything on its way to play.
     ///
     /// # Errors
@@ -180,6 +191,30 @@ pub(super) mod tests {
 
         Box::pin(c.handle_command(Command::StopPlayback)).await?;
         assert!(c.playing.is_none() && c.failover.is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_video_that_ended_by_itself_is_no_longer_streaming() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = Box::pin(controller(dir.path())).await?;
+        let playing = Some(("a".repeat(40), 0));
+        c.begin_loading_state(&request());
+        c.playing.clone_from(&playing);
+        c.publish();
+        assert!(c.loading_race.is_some(), "still on its way");
+        c.mark_loading_ready();
+        c.publish();
+        assert!(c.loading_race.is_some(), "it plays");
+        c.playing = None;
+        c.publish();
+        assert!(c.loading_race.is_none(), "it finished");
+
+        // Deleted while it is still starting: nothing is left of it either.
+        c.begin_loading_state(&request());
+        c.playing = playing;
+        Box::pin(c.handle_command(Command::DeleteDownload("a".repeat(40)))).await?;
+        assert!(c.playing.is_none() && c.loading_race.is_none());
         Ok(())
     }
 }

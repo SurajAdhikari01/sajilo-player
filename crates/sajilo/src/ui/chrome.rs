@@ -615,8 +615,13 @@ impl SajiloApp {
                 return;
             }
             if let Some(ls) = snap.loading_state.as_ref().filter(|s| {
-                !matches!(s.phase, torrent::controller::LoadingPhase::Ready)
-                    || player_show.is_none()
+                use torrent::controller::LoadingPhase;
+                match s.phase {
+                    LoadingPhase::Ready => player_show.is_none(),
+                    // Nothing streams any more; the page says what went wrong.
+                    LoadingPhase::Failed(_) => false,
+                    _ => true,
+                }
             }) {
                 let left = tf(format!(
                     "Streaming · {} peers · {:.1} MiB/s",

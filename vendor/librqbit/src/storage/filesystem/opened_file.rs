@@ -9,6 +9,7 @@ use std::{
 use anyhow::Context;
 use parking_lot::RwLock;
 
+use super::late::LateWrites;
 use crate::Error;
 
 pub trait OurFileExt {
@@ -157,6 +158,7 @@ impl DerefMut for OpenedFileLocked {
 #[derive(Debug)]
 pub(crate) struct OpenedFile {
     file: RwLock<OpenedFileLocked>,
+    late: Arc<LateWrites>,
 }
 
 impl OpenedFile {
@@ -168,12 +170,14 @@ impl OpenedFile {
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
+            late: Arc::default(),
         }
     }
 
     pub fn new_dummy() -> Self {
         Self {
             file: RwLock::new(Default::default()),
+            late: Arc::default(),
         }
     }
 
@@ -181,7 +185,17 @@ impl OpenedFile {
         let f = std::mem::take(&mut *self.file.write());
         Ok(Self {
             file: RwLock::new(f),
+            late: self.late.clone(),
         })
+    }
+
+    /// The open file with its late writes.
+    pub fn file_and_late(&self) -> crate::Result<(Arc<File>, &Arc<LateWrites>)> {
+        Ok((self.file()?, &self.late))
+    }
+
+    pub fn late(&self) -> &LateWrites {
+        &self.late
     }
 
     /// The open file. Sajilo: the lock is held only to take the handle. It was

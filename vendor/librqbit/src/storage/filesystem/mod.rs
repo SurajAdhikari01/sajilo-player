@@ -1,4 +1,5 @@
 mod fs;
+pub(crate) mod late;
 mod opened_file;
 mod sparse;
 
