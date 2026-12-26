@@ -91,6 +91,7 @@ pub(super) fn episodes(
         d.insert_temp(view_id, list_view);
     });
     download_buttons(ui, snap, title, &meta, season, actions);
+    super::choose::dialog(ui, snap, title, &meta, season, actions);
     let next = snap
         .titles
         .iter()
@@ -204,6 +205,28 @@ pub(super) fn episodes(
 /// How many episodes "Download next" offers.
 pub(super) const DOWNLOAD_NEXT: [usize; 3] = [3, 5, 10];
 
+/// Sizes of a title's episodes in its torrents, to guess what others take.
+pub(super) fn known_sizes(snap: &Snapshot, title: &str) -> Vec<u64> {
+    snap.shows
+        .iter()
+        .filter(|s| s.title_id.as_deref() == Some(title))
+        .flat_map(|s| s.episodes.iter().map(|e| e.size))
+        .collect()
+}
+
+/// Whether an episode is on the computer or on its way. One that is merely
+/// listed in a season's torrent, with nothing of it fetched, is neither.
+pub(super) fn here_or_coming(snap: &Snapshot, key: &str) -> bool {
+    let videos = snap.detail.local.iter();
+    videos.filter(|v| v.key == key && !v.deleted).any(|v| {
+        let show = snap.shows.iter().find(|s| s.id == v.show && !s.loading);
+        v.file
+            || show
+                .and_then(|s| s.episodes.iter().find(|e| e.file_id == v.file_id))
+                .is_none_or(|e| e.asked || e.wanted || e.downloaded >= e.size)
+    })
+}
+
 /// Download season / Download next N, asking first when it may not fit on
 /// the drive.
 pub(super) fn download_buttons(
@@ -232,18 +255,13 @@ pub(super) fn download_buttons(
                     key,
                     aired: e.aired.as_deref().and_then(torrent::calendar::day_of),
                     watched: title.progress.get(key).is_some_and(|p| p.watched),
-                    held: local(snap, key).is_some_and(|v| !v.deleted),
+                    held: here_or_coming(snap, key),
                 },
             )
         })
         .collect();
     let today = torrent::calendar::today();
-    let known: Vec<u64> = snap
-        .shows
-        .iter()
-        .filter(|s| s.title_id.as_deref() == Some(title.id.as_str()))
-        .flat_map(|s| s.episodes.iter().map(|e| e.size))
-        .collect();
+    let known = known_sizes(snap, &title.id);
     let runtime = episodes.iter().find_map(|e| e.runtime);
     let confirm_id = ui.scope_id().with(("download-confirm", &title.id));
     let mut ask: Option<(GrabScope, usize)> = None;
@@ -281,13 +299,25 @@ pub(super) fn download_buttons(
                 .size(theme::Size::Small)
                 .enabled(count > 0)
                 .show(ui)
-                .on_hover_text(tf(format!(
-                    "Download the next {n} episodes after the last one you watched."
-                )))
+                .on_hover_text(if count == 0 {
+                    t("No more aired episodes to download.").to_owned()
+                } else {
+                    tf(format!(
+                        "Download the next {n} episodes you don't have yet."
+                    ))
+                })
                 .clicked()
             {
                 ask = Some((GrabScope::Next(n), count));
             }
+        }
+        if theme::Btn::new(t("Choose…"), theme::Kind::Secondary)
+            .size(theme::Size::Small)
+            .show(ui)
+            .on_hover_text(t("Pick the episodes to download."))
+            .clicked()
+        {
+            super::choose::open(ui, &title.id, false);
         }
     });
     // Room between the controls and the episodes they act on.
@@ -308,11 +338,13 @@ pub(super) fn download_buttons(
         return;
     };
     let mut answer = None;
-    egui::Modal::new(confirm_id.with("modal")).show(ui.ctx(), |ui| {
-        ui.set_width(380.0);
-        ui.label(RichText::new(t("Not enough space?")).size(17.0).strong());
-        ui.add_space(6.0);
-        ui.label(
+    egui::Modal::new(confirm_id.with("modal"))
+        .frame(theme::dialog_frame(ui))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(t("Not enough space?")).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(
             RichText::new(tf(format!(
                 "This needs about {}, and the drive has {} free. Downloads stop when it fills up.",
                 theme::format_bytes(needed),
@@ -320,22 +352,22 @@ pub(super) fn download_buttons(
             )))
             .color(theme::muted()),
         );
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if theme::Btn::new(t("Download anyway"), theme::Kind::Primary)
-                .show(ui)
-                .clicked()
-            {
-                answer = Some(true);
-            }
-            if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
-                .show(ui)
-                .clicked()
-            {
-                answer = Some(false);
-            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if theme::Btn::new(t("Download anyway"), theme::Kind::Primary)
+                    .show(ui)
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
+                    .show(ui)
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
         });
-    });
     if let Some(go) = answer {
         ui.data_mut(|d| d.remove::<(i64, u64)>(confirm_id));
         if go {

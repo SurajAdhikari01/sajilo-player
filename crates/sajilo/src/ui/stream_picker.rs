@@ -405,7 +405,7 @@ fn every_version(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions:
                 false,
                 false,
                 0.0,
-                30.0,
+                32.0,
             ) {
                 let option = options[index].0;
                 filter = if filter == option {
@@ -415,13 +415,16 @@ fn every_version(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions:
                 };
             }
         }
-        if theme::pill(
-            ui,
-            &icons::with_label(Icon::FileText, t("File names")),
-            show_raw,
-        )
-        .on_hover_text(t("Show each release's full file name"))
-        .clicked()
+        let kind = if show_raw {
+            theme::Kind::Primary
+        } else {
+            theme::Kind::Chip
+        };
+        if theme::Btn::new(&icons::with_label(Icon::FileText, t("File names")), kind)
+            .size(theme::Size::Small)
+            .show(ui)
+            .on_hover_text(t("Show each release's full file name"))
+            .clicked()
         {
             show_raw = !show_raw;
         }

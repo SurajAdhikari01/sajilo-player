@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use torrent::controller::{EpisodeView, ShowView};
 
+mod controls;
 mod paint;
+pub use controls::*;
 pub use paint::*;
 
 // Two palettes: Obsidian dark (#10131A canvas, #1D2027 cards) and a light one
@@ -506,6 +508,16 @@ pub fn pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     Btn::new(text, kind).size(Size::Chip).show(ui)
 }
 
+/// A [`pill`] as tall as the tabs and menus it stands beside.
+pub fn control_pill(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let kind = if selected {
+        Kind::Primary
+    } else {
+        Kind::Secondary
+    };
+    Btn::new(text, kind).size(Size::Control).show(ui)
+}
+
 /// The accent button for the main action on a page.
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     Btn::new(text, Kind::Primary)
@@ -543,6 +555,8 @@ pub enum Size {
     Small,
     /// 36 px: dialog and form actions.
     Medium,
+    /// [`CONTROL_H`]: beside the tabs and menus of a page.
+    Control,
     /// 44 px: the hero actions on a page.
     Large,
     /// 52 px: the one big action on Home.
@@ -555,6 +569,7 @@ impl Size {
             Self::Chip => 28.0,
             Self::Small => 32.0,
             Self::Medium => 36.0,
+            Self::Control => CONTROL_H,
             Self::Large => 44.0,
             Self::Hero => 52.0,
         }
@@ -565,6 +580,7 @@ impl Size {
             Self::Chip => 12.5,
             Self::Small => 13.0,
             Self::Medium => 13.5,
+            Self::Control => 14.0,
             Self::Large => 15.0,
             Self::Hero => 16.0,
         }
@@ -574,6 +590,7 @@ impl Size {
         match self {
             Self::Chip => 14,
             Self::Small | Self::Medium => RADIUS_SM,
+            Self::Control => CONTROL_RADIUS,
             Self::Large => RADIUS_MD,
             Self::Hero => 12,
         }
@@ -902,26 +919,6 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
     }
 }
 
-/// Height of every control in a page header: tabs, menus, buttons.
-pub const CONTROL_H: f32 = 40.0;
-/// Corner radius of those controls.
-pub const CONTROL_RADIUS: u8 = RADIUS_MD;
-
-/// Sizes menus and buttons in `ui` to the header controls' height and corners.
-pub fn control_style(ui: &mut egui::Ui) {
-    ui.spacing_mut().interact_size.y = CONTROL_H;
-    ui.spacing_mut().button_padding = vec2(14.0, 6.0);
-    let widgets = &mut ui.visuals_mut().widgets;
-    for w in [
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
-        &mut widgets.open,
-    ] {
-        w.corner_radius = CornerRadius::same(CONTROL_RADIUS);
-    }
-}
-
 /// Reserves the next grid row, `height` tall and as wide as `ui`, and says
 /// whether it's near the screen. A row far off screen keeps its place, so
 /// the scroll bar and position stay right, but nothing in it is laid out or
@@ -944,134 +941,9 @@ pub fn note(ui: &mut egui::Ui, inset: i8, text: egui::RichText) {
         .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
 }
 
-/// A page header: the heading on the left and the controls in one row on the
-/// right, centred on the heading. Narrower than `wide_from`, the controls wrap
-/// under the heading.
-pub fn header_row(
-    ui: &mut egui::Ui,
-    wide_from: f32,
-    heading: impl FnOnce(&mut egui::Ui),
-    controls: impl FnOnce(&mut egui::Ui),
-) {
-    if ui.available_width() < wide_from {
-        heading(ui);
-        ui.add_space(16.0);
-        ui.horizontal_wrapped(|ui| {
-            control_style(ui);
-            ui.spacing_mut().item_spacing.x = 8.0;
-            controls(ui);
-        });
-        return;
-    }
-    ui.horizontal_top(|ui| {
-        let heading_h = ui.scope(heading).response.rect.height();
-        // Pushed to the right edge by last frame's width, in a row exactly as tall
-        // as the controls: a taller row stretched the tabs' box with it.
-        let width_id = ui.scope_id().with("header-controls-width");
-        let controls_w: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(420.0);
-        ui.add_space((ui.available_width() - controls_w).max(0.0));
-        ui.vertical(|ui| {
-            ui.add_space(((heading_h - CONTROL_H) / 2.0).max(0.0));
-            let row = ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), CONTROL_H),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    control_style(ui);
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    controls(ui);
-                    ui.min_rect().width()
-                },
-            );
-            ui.data_mut(|d| d.insert_temp(width_id, row.inner));
-        });
-    });
-}
-
-/// A tab's name in the language chosen; a count after two spaces stays.
-fn tab_name(label: &str) -> String {
-    label.rsplit_once("  ").map_or_else(
-        || t(label).to_owned(),
-        |(name, count)| format!("{}  {count}", t(name)),
-    )
-}
-
-/// Renders a segmented tab bar with a smooth sliding active pill, returning the
-/// newly clicked index if the user switched tabs.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared segmented tab styling parameters"
-)]
-pub fn segmented_tabs(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    labels: &[String],
-    selected: usize,
-    accent: bool,
-    border: bool,
-    min_tab_width: f32,
-    height: f32,
-) -> Option<usize> {
-    let mut clicked = None;
-    let mut frame = egui::Frame::new()
-        .fill(surface())
-        .corner_radius(if height >= 32.0 { CONTROL_RADIUS } else { 8 })
-        .inner_margin(vec2(3.0, 3.0));
-    if border {
-        frame = frame.stroke(egui::Stroke::new(1.0, self::border()));
-    }
-    frame.show(ui, |ui| {
-        let origin_x = ui.cursor().min.x;
-        let pill_slot = ui.painter().add(egui::Shape::Noop);
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let mut target_rect = None;
-        for (idx, label) in labels.iter().enumerate() {
-            let active = idx == selected;
-            let t = ui
-                .ctx()
-                .animate_bool_with_time(id.with(("tab-text", idx)), active, 0.14);
-            let active_color = if accent { Color32::WHITE } else { text() };
-            let color = muted().lerp_to_gamma(active_color, t);
-            let resp = ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new(tab_name(label))
-                            .size(if height >= 32.0 { 14.0 } else { 12.5 })
-                            .color(color),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(if height >= 32.0 { 8 } else { 6 })
-                    .min_size(vec2(min_tab_width, height)),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if active {
-                target_rect = Some(resp.rect);
-            }
-            if resp.clicked() && !active {
-                clicked = Some(idx);
-            }
-        }
-        if let Some(target) = target_rect {
-            let rel_x = ui.ctx().animate_value_with_time(
-                id.with("pill-rel-x"),
-                target.min.x - origin_x,
-                0.16,
-            );
-            let w = ui
-                .ctx()
-                .animate_value_with_time(id.with("pill-w"), target.width(), 0.16);
-            let sliding = Rect::from_min_size(
-                pos2(origin_x + rel_x, target.min.y),
-                vec2(w, target.height()),
-            );
-            let fill = if accent { ACCENT } else { surface_highest() };
-            ui.painter().set(
-                pill_slot,
-                egui::Shape::rect_filled(sliding, if height >= 32.0 { 8.0 } else { 6.0 }, fill),
-            );
-        }
-    });
-    clicked
+/// The frame of a small dialog in the middle of the window.
+pub fn dialog_frame(ui: &Ui) -> egui::Frame {
+    egui::Frame::popup(ui.style()).inner_margin(22.0)
 }
 
 /// An animated on/off switch; returns whether it was flipped this frame.

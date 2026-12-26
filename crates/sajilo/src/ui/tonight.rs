@@ -128,12 +128,16 @@ pub fn show(
                     ) {
                         *asked = Tonight { time, turn: 0 };
                     }
-                    if theme::secondary_button(ui, &icons::with_label(Icon::Shuffle, t("Others")))
-                        .clicked()
+                    if theme::control_pill(
+                        ui,
+                        &icons::with_label(Icon::Shuffle, t("Others")),
+                        false,
+                    )
+                    .clicked()
                     {
                         asked.turn += 1;
                     }
-                    if theme::secondary_button(ui, &icons::with_label(Icon::X, t("Close")))
+                    if theme::control_pill(ui, &icons::with_label(Icon::X, t("Close")), false)
                         .clicked()
                     {
                         open = false;

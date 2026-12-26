@@ -307,7 +307,9 @@ pub(super) fn up_next_panel(
     width: f32,
     actions: &mut Vec<Action>,
 ) {
-    let grid = auto_fill(PANEL_PAD.mul_add(-2.0, width), 360.0, PANEL_COL_GAP, 3);
+    // One or two titles share the whole width rather than leave it empty.
+    let most = titles.len().clamp(1, 3);
+    let grid = auto_fill(PANEL_PAD.mul_add(-2.0, width), 360.0, PANEL_COL_GAP, most);
     let rows = titles.len().div_ceil(grid.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, panel_height(rows)), Sense::hover());
     up_next_into(ui, titles, rect, grid, actions);
@@ -324,7 +326,14 @@ pub(super) fn up_next_into(
     theme::rose_panel(ui, rect, CARD_RADIUS);
     let inner = rect.shrink(PANEL_PAD);
     let ink = (theme::text(), theme::muted());
-    paint_two_tone(ui, inner.min, ("Up", "next"), 22.0, ink, inner.width());
+    paint_two_tone(
+        ui,
+        inner.min,
+        ("Up next", "where you left off"),
+        22.0,
+        ink,
+        inner.width(),
+    );
     let top = inner.top() + PANEL_HEAD;
     for (i, title) in titles.iter().enumerate() {
         let (col, row) = (i % columns, i / columns);

@@ -70,8 +70,15 @@ impl DiskBackedBitV {
                     let Some(mut req) = rx.recv().await else {
                         break;
                     };
-                    while let Ok(r) = rx.try_recv() {
-                        req = r;
+                    // Sajilo: a piece that is only in memory isn't recorded as here.
+                    loop {
+                        while let Ok(r) = rx.try_recv() {
+                            req = r;
+                        }
+                        if !crate::storage::filesystem::late::unsaved() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     }
 
                     if let Err(e) = spawner

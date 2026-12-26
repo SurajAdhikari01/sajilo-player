@@ -197,7 +197,7 @@ fn header(
             false,
             true,
             0.0,
-            theme::CONTROL_H - 6.0,
+            theme::CONTROL_H,
         ) {
             let next = [
                 CalendarMode::Agenda,
@@ -245,7 +245,7 @@ fn header(
     });
 }
 
-/// A 44 px square icon button; `dark` fills it with the text colour.
+/// A square icon button as tall as the tabs; `dark` fills it with the text colour.
 pub(super) fn square(ui: &mut Ui, icon: Icon, dark: bool) -> egui::Response {
     let (fill, ink) = if dark {
         (theme::text(), theme::bg())

@@ -7,6 +7,7 @@
 
 mod addons;
 mod anime;
+mod audio;
 mod auto_subtitles;
 mod backup;
 mod browse;
@@ -63,8 +64,8 @@ use crate::subtitles::{self, SubtitleHit};
 
 pub use sync::SoundOutput;
 pub use view::{
-    AddonView, AddonsView, CastControlAction, CastDeviceView, CastSubtitles, CastView, ChoiceFile,
-    Command, DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView,
+    AddingView, AddonView, AddonsView, CastControlAction, CastDeviceView, CastSubtitles, CastView,
+    ChoiceFile, Command, DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView,
     HISTORY_SECS, HomeView, KnockView, KnownDeviceView, LabView, LoadingPhase, LoadingSnapshot,
     LocalVideo, Notice, PaceChoice, PaceView, PartyMemberView, PartyPickView, PartyView, PlayHere,
     ProfileView, ServerStatus, Shared, ShowView, Snapshot, StreamRequest, StreamsView,
@@ -89,6 +90,8 @@ struct StreamTarget {
     /// Which `play_stream` call it is from; a stream to play is dropped once a
     /// later one replaced it.
     attempt: u64,
+    /// Its title was removed while it loaded: what arrives is thrown away.
+    dropped: bool,
 }
 
 /// A stream just chosen, watched for stalling so another can take over.
@@ -135,6 +138,8 @@ enum CatalogReply {
     PlexAuthed(Result<Vec<crate::mediaserver::MediaServer>, String>),
     Tracker(trackers::TrackerReply),
     Anime(anime::AnimeReply),
+    /// The languages of a video on this computer: title id, video key, codes.
+    Audio(String, String, Vec<String>),
     Whisper(whisper::WhisperReply),
     /// A word of a line, and what was found for it.
     Word(String, String, anyhow::Result<crate::words::Found>),
@@ -392,6 +397,7 @@ async fn build(
         loading: HashSet::new(),
         load_errors: HashMap::new(),
         adding: Vec::new(),
+        add_totals: HashMap::new(),
         last_error: player
             .as_ref()
             .err()
@@ -533,6 +539,7 @@ async fn build(
         tracker_status: None,
         tracker_desk: trackers::Desk::new(),
         mdblist_cache: HashMap::new(),
+        audio_known: HashMap::new(),
         mdblist_read: None,
         server: None,
         server_config: watch::Sender::new(crate::torznab_server::Config::default()),
@@ -760,6 +767,8 @@ struct Controller {
     tracker_status: Option<String>,
     tracker_desk: trackers::Desk,
     mdblist_cache: HashMap<String, crate::mdblist::MdblistCacheEntry>,
+    /// Languages of the videos on this computer, by title id and video key.
+    audio_known: HashMap<(String, String), Vec<String>>,
     /// The lists last read for Home, and when.
     mdblist_read: Option<(Vec<crate::mdblist::MdblistList>, Instant)>,
     sync_status: Option<String>,
@@ -791,6 +800,8 @@ struct Controller {
     load_errors: HashMap<String, String>,
     /// New links being resolved; not in the library yet.
     adding: Vec<String>,
+    /// How many videos were asked for of each title being added.
+    add_totals: HashMap<String, usize>,
     player: Option<Player>,
     playing: Option<(String, usize)>,
     /// What is being watched, here and on a TV.
@@ -1039,6 +1050,7 @@ impl Controller {
                     self.drop_unused(&handle).await?;
                 }
             }
+            Command::StopAdding(title) => self.stop_adding(&title).await?,
             Command::Play { show, file_id } => {
                 self.last_error = None;
                 if self
@@ -1111,6 +1123,10 @@ impl Controller {
             Command::SetReminder { title, video, on } => self.set_reminder(&title, &video, on),
             Command::DownloadEpisodes { title, scope } => {
                 self.download_episodes(&title, scope);
+                self.last_space_check = None;
+            }
+            Command::DownloadChosen { title, keys, keep } => {
+                self.download_chosen(&title, keys, keep);
                 self.last_space_check = None;
             }
             Command::StopPlayback => self.stop_all().await?,
@@ -1373,7 +1389,10 @@ impl Controller {
             Command::StartMalAuth { client_id } => self.start_mal_auth(&client_id),
             Command::FinishMalAuth { pasted } => self.finish_mal_auth(&pasted),
             Command::DisconnectMal => self.disconnect_anime(false),
-            Command::SetAnimeAudio { title, audio } => self.set_anime_audio(&title, audio),
+            Command::SetTitleAudio { title, language } => {
+                self.set_title_audio(&title, language.as_deref());
+            }
+            Command::FindAudio { title, key } => self.find_audio(title, key),
             Command::PlayFile { title, key } => self.play_file(&title, &key)?,
             Command::StopShuffle => self.shuffling = None,
             Command::HideFromContinue(id) => {
@@ -1897,6 +1916,9 @@ impl Controller {
             CatalogReply::Anime(reply) => {
                 self.handle_anime_reply(reply);
             }
+            CatalogReply::Audio(title, key, languages) => {
+                self.on_audio_read(title, key, languages);
+            }
             CatalogReply::Whisper(reply) => {
                 self.handle_whisper_reply(reply);
             }
@@ -2002,6 +2024,7 @@ impl Controller {
             | CatalogReply::PlexAuthed(..)
             | CatalogReply::Tracker(..)
             | CatalogReply::Anime(..)
+            | CatalogReply::Audio(..)
             | CatalogReply::Whisper(..)
             | CatalogReply::Word(..)
             | CatalogReply::MdblistRatings(..)

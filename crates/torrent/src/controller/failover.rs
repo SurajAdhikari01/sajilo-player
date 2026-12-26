@@ -350,8 +350,8 @@ impl Controller {
         self.remark_streams(title_id);
     }
 
-    /// Ranks the picker's streams again after the blocklist changed.
-    fn remark_streams(&mut self, title_id: &str) {
+    /// Ranks the picker's streams again after the blocklist or language changed.
+    pub(super) fn remark_streams(&mut self, title_id: &str) {
         if self.streams.title_id != title_id {
             return;
         }

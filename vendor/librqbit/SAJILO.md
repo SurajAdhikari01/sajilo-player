@@ -33,6 +33,12 @@ Sajilo's own changes on top, in the spirit of libtorrent's piece deadlines:
 - **Pausing** (`TorrentStateLive::spawn`): peers' tasks that end because the
   torrent was paused no longer log an error each.
 
+- **Late writes** (`storage/filesystem/late.rs`): on exFAT and FAT, which fill
+  gaps with zeros, a piece far into a file is kept in memory and saved by a
+  thread that fills the file in steps. Before, the first pieces of a large video
+  waited 10 to 50 seconds. The piece map isn't written while any piece is only
+  in memory (`bitv.rs`).
+
 The test helper in `src/tests/e2e_stream.rs` merges #777 and #693 by hand.
 The web UI is left out: Sajilo doesn't enable the `webui` feature.
 

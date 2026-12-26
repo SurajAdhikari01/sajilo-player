@@ -589,7 +589,7 @@ pub fn season_header(
         let needed = labels.iter().fold(6.0, |sum, label| {
             let galley = child.painter().layout_no_wrap(
                 label.clone(),
-                egui::FontId::proportional(12.5),
+                egui::FontId::proportional(14.0),
                 theme::text(),
             );
             sum + galley.size().x + pad
@@ -604,14 +604,15 @@ pub fn season_header(
                 false,
                 false,
                 0.0,
-                34.0,
+                theme::CONTROL_H,
             ) {
                 picked = Some(seasons[idx]);
             }
         } else {
             // Too many seasons for pills: one picker, as Netflix and Plex do.
+            theme::control_style(&mut child);
             egui::ComboBox::from_id_salt(child.scope_id().with("season-pick"))
-                .selected_text(RichText::new(tf(format!("Season {current}"))).size(13.0))
+                .selected_text(RichText::new(tf(format!("Season {current}"))).size(14.0))
                 .height(420.0)
                 .show_ui(&mut child, |ui| {
                     for &number in seasons {
@@ -637,7 +638,7 @@ pub fn season_header(
                 false,
                 false,
                 34.0,
-                34.0,
+                theme::CONTROL_H,
             ) {
                 *is_list = idx == 0;
             }

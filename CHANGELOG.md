@@ -5,6 +5,64 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-26
+
+### Added
+
+- **Pick the language you watch in.** An Audio button beside Play lists every
+  language found, the original first: those of the copy on your computer and
+  those of the versions online. Picking one plays it in that language, and
+  Sajilo keeps to it for that film or series. It takes the place of Sub and Dub,
+  which only anime had, and works for every title.
+
+- **Pick what to download for offline.** The offline button of a series, and Choose…
+  beside Next 3, 5, 10, open a list of its episodes: tick a whole season or any of
+  them, see what they take on the drive, and keep them once watched if you like.
+
+### Changed
+
+- Search results start near the top: the heading is one line, and titles called what
+  you typed come before the films of people with that name.
+
+### Fixed
+
+- Videos start much sooner when downloads are kept on a USB drive in exFAT or FAT.
+  Such a drive has to fill a file with zeros up to where something is written, and
+  the first picture needs the file's end: that could take a minute. What arrives is
+  now played from memory while the file is filled in the background.
+- The bar at the bottom no longer goes on saying "Streaming" once a video has
+  finished, closed by itself or been deleted while it played, and full screen is left
+  when a video ends.
+- A language or quality profile chosen on a title's page shows at once. The choice
+  was kept, but its button never changed.
+- A chosen language is no longer overruled by a track picked in the player before,
+  and a version without it no longer plays while another has it.
+- Home no longer fills with a row of raw file names while a season is added: each
+  title is one small card with its poster, how many episodes are in, and a button
+  to stop.
+- Removing a title also stops the episodes still being added for it. They stayed on
+  Home as "Adding …", and one that finished later put the title back in the library.
+- Up next on Home uses its whole width, so names and minutes left aren't cut off,
+  and the button that removes a title is no longer the brightest one there.
+- Messages in the corner ("Removed …", errors) are one plain card, with a sign that
+  fits what happened, no orange frame and no bar running along the edge.
+- Tabs, menus and buttons in one row are the same height on every page: Library,
+  Search, Live TV, Calendar, Following, Settings, Year in review and a series'
+  seasons.
+- A Live TV channel that was closed, or that took too long to start, no longer plays
+  on as sound with nothing on screen. A channel with a single stream also gets longer
+  to start before Sajilo says it isn't working.
+- Starting a video while others download no longer holds the app up for seconds when
+  the downloads are on a slow or external drive.
+- Download "Season 1" and "Next 3, 5, 10" work when the season's torrent is already
+  added. Episodes in it that were never fetched counted as downloaded, so the
+  buttons were greyed out. Next now also passes over the episodes you have.
+- A title you keep says "Kept", not "Offline", which read as if a whole season were
+  downloaded; its card in Downloads says how many of the season's episodes are here.
+- On Windows, times are in the computer's own time zone again: "Ends at" in the player,
+  the Calendar, Following, the TV guide and the hours set for downloads were in UTC.
+- "Eng Subs" in a version's name no longer counts as English audio.
+
 ## [0.8.1] - 2026-12-26
 
 ### Fixed
@@ -1170,7 +1228,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.1...v0.7.2

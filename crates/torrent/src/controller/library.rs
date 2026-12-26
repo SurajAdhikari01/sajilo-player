@@ -84,7 +84,10 @@ impl Controller {
                     self.loading.remove(&id);
                     self.load_errors.insert(id, crate::plain::why(&e));
                 }
-                self.stream_targets.remove(&added.source);
+                let target = self.stream_targets.remove(&added.source);
+                if target.is_some_and(|t| t.dropped) {
+                    return Ok(());
+                }
                 return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
             }
         };
@@ -144,11 +147,12 @@ impl Controller {
         let mut stream_target = self.stream_targets.remove(source);
         if stream_target
             .as_ref()
-            .is_some_and(|t| t.play && t.attempt != self.attempts)
+            .is_some_and(|t| t.dropped || (t.play && t.attempt != self.attempts))
         {
-            // Another stream was chosen, or took over from this stalled one.
+            // Another stream was chosen, or took over from this stalled one, or
+            // its title was removed.
             if self.library.download(&id).is_none() {
-                tracing::info!(torrent = %id, "dropping a stream replaced while it loaded");
+                tracing::info!(torrent = %id, "dropping a stream no longer wanted");
                 let engine = self.engine.clone();
                 tokio::spawn(async move {
                     if let Err(e) = engine.remove(&handle, true).await {
@@ -318,6 +322,18 @@ impl Controller {
                 .is_some_and(|d| d.files.is_none())
     }
 
+    /// Adds what the viewer asked to download of `show_id` to its plan.
+    fn plan_asked(
+        &self,
+        show_id: &str,
+        states: &[planner::EpisodeState],
+        plan: &mut planner::Plan,
+    ) {
+        if let Some(download) = self.library.download(show_id) {
+            planner::add_asked(plan, states, &download.asked);
+        }
+    }
+
     /// Selects the files the planner wants and deletes the ones it is done with.
     pub(super) fn apply_plan(&mut self, show_id: &str) {
         let (Some(loaded), Some(title)) =
@@ -362,10 +378,11 @@ impl Controller {
                 delete_watched: settings.delete_watched && !title.keep_downloaded,
             },
         );
-        if let Some(cast) = cast {
-            plan.delete.remove(&cast);
-            plan.download.insert(cast);
+        if !yielding && !watched_first {
+            self.plan_asked(show_id, &states, &mut plan);
         }
+        plan.delete.retain(|f| Some(*f) != cast);
+        plan.download.extend(cast);
         let handle = loaded.handle.clone();
 
         // A cleaned-up episode only comes back when the viewer plays it (see `play`);
@@ -662,6 +679,7 @@ impl Controller {
             self.cancel_race();
             self.stop_playing()?;
         }
+        self.stop_adding(title_id).await?;
         let ids: Vec<String> = self
             .library
             .downloads_of(title_id)
@@ -673,6 +691,27 @@ impl Controller {
         self.library.note_unlisted(title_id);
         self.library.remove_title(title_id);
         self.dirty = true;
+        Ok(())
+    }
+
+    /// Gives up what is still being searched for or added for a title: arriving
+    /// after the title went, it would put the title back in the library.
+    pub(super) async fn stop_adding(&mut self, title_id: &str) -> anyhow::Result<()> {
+        let starting = |t: &super::StreamTarget| t.play && t.attempt == self.attempts;
+        if self
+            .stream_targets
+            .values()
+            .any(|t| t.title.id == title_id && starting(t))
+        {
+            self.give_up_start().await?;
+        }
+        self.binge_pending.retain(|(title, _)| title != title_id);
+        for (source, target) in &mut self.stream_targets {
+            if target.title.id == title_id {
+                target.dropped = true;
+                self.adding.retain(|s| s != source);
+            }
+        }
         Ok(())
     }
 

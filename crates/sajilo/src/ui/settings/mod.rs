@@ -119,7 +119,8 @@ fn search_field(ui: &mut Ui, query: &mut String) {
         .corner_radius(theme::RADIUS_MD)
         .inner_margin(egui::Margin::symmetric(14, 6))
         .show(ui, |ui| {
-            ui.set_height(28.0);
+            ui.set_height(theme::CONTROL_H - 14.0);
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal_centered(|ui| {
                 ui.label(icons::sized(Icon::Search, 15.0).color(theme::muted()));
                 let clear_w = if query.is_empty() { 0.0 } else { 30.0 };
@@ -175,9 +176,16 @@ fn tabs(ui: &mut Ui, width: f32, page: &mut Page<'_>) {
             tab = *picked;
         }
         let selected = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
-        if let Some(idx) =
-            theme::segmented_tabs(ui, tab_id, &labels, selected, false, true, 0.0, 28.0)
-            && let Some(picked) = Tab::ALL.get(idx)
+        if let Some(idx) = theme::segmented_tabs(
+            ui,
+            tab_id,
+            &labels,
+            selected,
+            false,
+            true,
+            0.0,
+            theme::CONTROL_H,
+        ) && let Some(picked) = Tab::ALL.get(idx)
         {
             tab = *picked;
         }
@@ -305,7 +313,7 @@ fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
             &icons::with_label(Icon::Undo2, t("Undo")),
             theme::Kind::Secondary,
         )
-        .size(theme::Size::Small)
+        .size(theme::Size::Control)
         .show(ui)
         .clicked()
         {
@@ -328,7 +336,7 @@ fn reset_tab(ui: &mut Ui, tab: Tab, draft: &mut Settings) {
         &icons::with_label(Icon::RotateCcw, t("Reset")),
         theme::Kind::Secondary,
     )
-    .size(theme::Size::Small)
+    .size(theme::Size::Control)
     .show(ui)
     .on_hover_text(tf(format!(
         "Puts the {} choices back as they were when Sajilo was installed. Your sources, accounts and download folder stay.",

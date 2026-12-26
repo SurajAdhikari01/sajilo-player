@@ -217,6 +217,7 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
         .position(|(w, _)| *w == filter.what)
         .unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
+        theme::control_style(ui);
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
         if let Some(i) = theme::segmented_tabs(
             ui,
@@ -226,7 +227,7 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
             false,
             true,
             0.0,
-            44.0,
+            theme::CONTROL_H,
         ) {
             filter.what = kinds[i].0;
         }
@@ -271,12 +272,13 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
             },
         );
         if (filter.mine || hits.iter().any(|h| h.mine))
-            && theme::pill(ui, t("In my library"), filter.mine).clicked()
+            && theme::control_pill(ui, t("In my library"), filter.mine).clicked()
         {
             filter.mine = !filter.mine;
         }
         if filter.narrowed()
-            && theme::pill(ui, &icons::with_label(Icon::X, t("Clear filters")), false).clicked()
+            && theme::control_pill(ui, &icons::with_label(Icon::X, t("Clear filters")), false)
+                .clicked()
         {
             *filter = filter.cleared();
         }

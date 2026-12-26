@@ -322,6 +322,7 @@ fn filter_bar(
     let line = ui.available_rect_before_wrap().shrink2(vec2(MARGIN, 0.0));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(line));
     inner.horizontal_wrapped(|ui| {
+        theme::control_style(ui);
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 
         // Search input, the same height as the tabs beside it.
@@ -337,10 +338,11 @@ fn filter_bar(
                     theme::border()
                 },
             ))
-            .corner_radius(theme::RADIUS_SM)
+            .corner_radius(theme::CONTROL_RADIUS)
             .inner_margin(vec2(10.0, 3.0))
             .show(ui, |ui| {
-                ui.set_height(26.0);
+                ui.set_height(theme::CONTROL_H - 8.0);
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.set_width(180.0);
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(icons::icon(Icon::Search)).size(13.5).color(
@@ -397,7 +399,7 @@ fn filter_bar(
             true,
             true,
             72.0,
-            26.0,
+            theme::CONTROL_H,
         ) {
             filter.tab = Tab::ALL[idx].0;
         }
@@ -414,7 +416,7 @@ fn filter_bar(
             .unwrap_or_else(|| t("All countries").to_owned());
 
         egui::ComboBox::from_id_salt("tv-country-filter")
-            .selected_text(selected_country)
+            .selected_text(RichText::new(selected_country).size(14.0))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut filter.country, None, t("All countries"));
                 for (code, name) in countries {
@@ -433,7 +435,7 @@ fn filter_bar(
             .to_owned();
 
         egui::ComboBox::from_id_salt("tv-category-filter")
-            .selected_text(selected_category)
+            .selected_text(RichText::new(selected_category).size(14.0))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut filter.category, None, t("All categories"));
                 for category in categories {
@@ -453,7 +455,7 @@ fn filter_bar(
             (Icon::Eye, t("Showing offline"), theme::Kind::Secondary)
         };
         if theme::Btn::new(&icons::with_label(offline_icon, offline_text), offline_kind)
-            .size(theme::Size::Small)
+            .size(theme::Size::Control)
             .show(ui)
             .clicked()
         {
@@ -464,7 +466,7 @@ fn filter_bar(
             &icons::with_label(Icon::Zap, t("Check playable")),
             theme::Kind::Chip,
         )
-        .size(theme::Size::Small)
+        .size(theme::Size::Control)
         .enabled(!snap.tv.probing && !filtered.is_empty())
         .show(ui)
         .on_hover_text(t(
@@ -485,7 +487,7 @@ fn filter_bar(
                 &icons::with_label(Icon::RotateCcw, t("Retry offline")),
                 theme::Kind::Chip,
             )
-            .size(theme::Size::Small)
+            .size(theme::Size::Control)
             .show(ui)
             .on_hover_text(t(
                 "Clear offline marks so previously failed channels can be retried",
@@ -496,7 +498,7 @@ fn filter_bar(
         }
 
         if theme::Btn::new(&icons::icon(Icon::RefreshCw), theme::Kind::Chip)
-            .size(theme::Size::Small)
+            .size(theme::Size::Control)
             .enabled(!snap.tv.loading)
             .min_width(32.0)
             .show(ui)

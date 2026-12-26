@@ -27,15 +27,12 @@ impl Controller {
                 title.and_then(|t| t.preferred_subtitle_lang.as_ref()),
                 &settings.subtitle_languages,
             ),
-            title.and_then(|t| t.anime_audio).map_or_else(
-                || {
-                    pick(
-                        title.and_then(|t| t.preferred_audio_lang.as_ref()),
-                        &settings.audio_languages,
-                    )
-                },
-                |audio| audio.audio_languages(&settings.audio_languages),
-            ),
+            title
+                .and_then(|t| crate::audio::chosen(t, &settings.audio_languages))
+                .map_or_else(
+                    || settings.audio_languages.clone(),
+                    |code| crate::player::language_tags(&code),
+                ),
         )
     }
 
@@ -155,6 +152,34 @@ impl Controller {
         }
     }
 
+    /// What the player reports while no torrent plays: a channel, a direct
+    /// stream or one of the viewer's own files.
+    fn handle_without_torrent(&mut self, event: &PlayerEvent) -> anyhow::Result<()> {
+        // Closed while it was still opening: it must not play unseen.
+        if matches!(*event, PlayerEvent::Started)
+            && self.playing_live.is_none()
+            && self.playing_direct.is_none()
+        {
+            self.silence_player();
+            return Ok(());
+        }
+        let ended = self
+            .playing_direct
+            .clone()
+            .filter(|_| matches!(*event, PlayerEvent::Finished));
+        if !self.handle_live_player(event) {
+            self.handle_direct_player(event);
+        }
+        // One of the viewer's own episodes ended: the next one plays too.
+        if let Some((title, key)) = ended
+            && self.library.settings.autoplay_next
+            && let Some(next) = self.next_file(&title, &key)
+        {
+            self.play_file(&title, &next)?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
         let event = match event {
             PlayerEvent::Tracks(tracks) => {
@@ -191,21 +216,7 @@ impl Controller {
             self.leave_playing();
         }
         let Some((show, file_id)) = self.playing.clone() else {
-            let ended = self
-                .playing_direct
-                .clone()
-                .filter(|_| matches!(event, PlayerEvent::Finished));
-            if !self.handle_live_player(&event) {
-                self.handle_direct_player(&event);
-            }
-            // One of the viewer's own episodes ended: the next one plays too.
-            if let Some((title, key)) = ended
-                && self.library.settings.autoplay_next
-                && let Some(next) = self.next_file(&title, &key)
-            {
-                self.play_file(&title, &next)?;
-            }
-            return Ok(());
+            return self.handle_without_torrent(&event);
         };
         self.update_measurement(&show, file_id, &event);
         match event {
@@ -714,6 +725,7 @@ impl Controller {
         if let Some(title) = self.library.title_mut(&id)
             && title.tracks.learn(&before, &self.file.tracks)
         {
+            Self::follow_audio(title);
             tracing::debug!(title = %id, memory = ?title.tracks, "remembered tracks");
             self.dirty = true;
         }
@@ -730,6 +742,9 @@ impl Controller {
         // Tracks of every kind are in now, so it's clear whether subtitles are missing.
         self.fetch_missing_subtitles();
         self.fetch_skip_segments();
+        if let Some((id, key)) = self.playing_key() {
+            self.on_audio_read(id, key, super::audio::heard(&self.file.tracks));
+        }
         let Some(title) = self
             .playing_title_id()
             .and_then(|id| self.library.title(&id))

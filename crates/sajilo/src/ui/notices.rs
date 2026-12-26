@@ -194,95 +194,38 @@ impl SajiloApp {
             .notice_seen
             .map_or(0.0, |(_, at)| at.elapsed().as_secs_f32());
         let slide = ease((age / 0.2).clamp(0.0, 1.0));
-        let remaining = (1.0 - age / 20.0).clamp(0.0, 1.0);
         let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
-        egui::Area::new(egui::Id::NULL.with("sajilo-notice"))
-            .anchor(Align2::RIGHT_TOP, [offset_x, top_y])
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.multiply_opacity(slide);
-                let resp = Frame::new()
-                    .fill(theme::surface_highest())
-                    .corner_radius(theme::RADIUS_LG)
-                    .inner_margin(vec2(14.0, 11.0))
-                    .stroke((1.0, theme::border().lerp_to_gamma(theme::warn(), 0.28)))
-                    .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_max_width(400.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            let (badge, _) =
-                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter().rect_filled(
-                                badge,
-                                theme::RADIUS_SM,
-                                theme::warn().gamma_multiply(0.16),
-                            );
-                            ui.painter().text(
-                                badge.center(),
-                                Align2::CENTER_CENTER,
-                                icons::icon(Icon::RefreshCw),
-                                egui::FontId::proportional(14.0),
-                                theme::warn(),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(tf(notice.text.clone()))
-                                        .size(13.0)
-                                        .color(theme::text()),
-                                )
-                                .wrap(),
-                            );
-                            if let Some(undo) = &notice.undo
-                                && theme::pill(
-                                    ui,
-                                    &icons::with_label(Icon::Undo2, t("Undo")),
-                                    false,
-                                )
-                                .clicked()
-                            {
-                                self.notice_dismissed = Some(notice.id);
-                                command = Some(match undo {
-                                    Undo::Block(title, key) => Command::Unblock {
-                                        title: title.clone(),
-                                        key: key.clone(),
-                                    },
-                                    Undo::Last => Command::UndoLast,
-                                });
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::icon(Icon::X))
-                                            .size(13.0)
-                                            .color(theme::muted()),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.notice_dismissed = Some(notice.id);
-                                command = Some(Command::DismissNotice);
-                            }
-                        });
-                    })
-                    .response;
-                let bar_w = (resp.rect.width() - 24.0).max(0.0) * remaining;
-                if bar_w > 1.0 {
-                    let bar = egui::Rect::from_min_size(
-                        egui::pos2(resp.rect.left() + 12.0, resp.rect.bottom() - 2.0),
-                        vec2(bar_w, 2.0),
-                    );
-                    ui.painter()
-                        .rect_filled(bar, 1.0, theme::warn().gamma_multiply(0.7));
-                }
-            });
+        let icon = match &notice.undo {
+            Some(Undo::Last) if notice.text.starts_with("Removed") => Icon::Trash2,
+            Some(Undo::Last) => Icon::CircleCheck,
+            Some(Undo::Block(..)) => Icon::RefreshCw,
+            None => Icon::Info,
+        };
+        let text = tf(notice.text.clone());
+        let undo = icons::with_label(Icon::Undo2, t("Undo"));
+        let card = NoteCard {
+            id: "sajilo-notice",
+            icon: (icon, theme::text_soft()),
+            text: &text,
+            action: notice.undo.as_ref().map(|_| undo.as_str()),
+        };
+        match card.show(ctx, vec2(offset_x, top_y), slide) {
+            Some(NoteClick::Action) => {
+                self.notice_dismissed = Some(notice.id);
+                command = notice.undo.as_ref().map(|undo| match undo {
+                    Undo::Block(title, key) => Command::Unblock {
+                        title: title.clone(),
+                        key: key.clone(),
+                    },
+                    Undo::Last => Command::UndoLast,
+                });
+            }
+            Some(NoteClick::Close) => {
+                self.notice_dismissed = Some(notice.id);
+                command = Some(Command::DismissNotice);
+            }
+            None => {}
+        }
         if let Some(command) = command {
             self.send(command);
         }
@@ -327,96 +270,30 @@ impl SajiloApp {
             .as_ref()
             .map_or(1.0, |(_, at)| at.elapsed().as_secs_f32());
         let slide = ease((age / 0.2).clamp(0.0, 1.0));
-        let remaining = (1.0 - age / 8.0).clamp(0.0, 1.0);
         let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
         let is_error = snap.last_error.as_deref() == Some(message) || mpv_warning == Some(message);
-        let accent = if is_error { theme::error() } else { ACCENT };
+        let accent = if is_error {
+            theme::error()
+        } else {
+            theme::text_soft()
+        };
         let icon = if is_error {
             Icon::CircleAlert
         } else {
             Icon::Info
         };
-        egui::Area::new(egui::Id::NULL.with("sajilo-toast"))
-            .anchor(Align2::RIGHT_TOP, [offset_x, top_y])
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.multiply_opacity(slide);
-                let resp = Frame::new()
-                    .fill(theme::surface_highest())
-                    .corner_radius(theme::RADIUS_LG)
-                    .inner_margin(vec2(14.0, 11.0))
-                    .stroke((1.0, theme::border().lerp_to_gamma(accent, 0.30)))
-                    .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_black_alpha(110),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_max_width(380.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            let (badge, _) =
-                                ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter().rect_filled(
-                                badge,
-                                theme::RADIUS_SM,
-                                accent.gamma_multiply(0.16),
-                            );
-                            ui.painter().text(
-                                badge.center(),
-                                Align2::CENTER_CENTER,
-                                icons::icon(icon),
-                                egui::FontId::proportional(14.0),
-                                accent,
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(message).size(13.0).color(theme::text()),
-                                )
-                                .wrap(),
-                            );
-                            if is_error && let Some((label, fix)) = error_fix::for_message(message)
-                            {
-                                ui.add_space(4.0);
-                                if theme::Btn::new(label, theme::Kind::Secondary)
-                                    .size(theme::Size::Chip)
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    fix_clicked = Some(fix);
-                                }
-                            }
-                            ui.add_space(4.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::icon(Icon::X))
-                                            .size(13.0)
-                                            .color(theme::muted()),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                dismiss = true;
-                            }
-                        });
-                    })
-                    .response;
-                if toast.is_some() {
-                    let bar_w = (resp.rect.width() - 24.0).max(0.0) * remaining;
-                    if bar_w > 1.0 {
-                        let bar = egui::Rect::from_min_size(
-                            egui::pos2(resp.rect.left() + 12.0, resp.rect.bottom() - 2.0),
-                            vec2(bar_w, 2.0),
-                        );
-                        ui.painter()
-                            .rect_filled(bar, 1.0, accent.gamma_multiply(0.7));
-                    }
-                }
-            });
+        let fix = is_error.then(|| error_fix::for_message(message)).flatten();
+        let card = NoteCard {
+            id: "sajilo-toast",
+            icon: (icon, accent),
+            text: message,
+            action: fix.as_ref().map(|(label, _)| *label),
+        };
+        match card.show(ctx, vec2(offset_x, top_y), slide) {
+            Some(NoteClick::Action) => fix_clicked = fix.map(|(_, fix)| fix),
+            Some(NoteClick::Close) => dismiss = true,
+            None => {}
+        }
         if dismiss || fix_clicked.is_some() {
             if toast.is_none() && mpv_warning.is_some() {
                 self.mpv_warning_dismissed = true;
@@ -430,5 +307,98 @@ impl SajiloApp {
             Some(error_fix::Fix::Go(screen)) => self.apply(ctx, snap, Action::Go(screen)),
             None => {}
         }
+    }
+}
+
+/// What was pressed on a [`NoteCard`].
+pub(super) enum NoteClick {
+    /// Its action: Undo, or a fix.
+    Action,
+    /// Its cross.
+    Close,
+}
+
+/// A short message in the top right corner: a sign, what happened, and at most
+/// one thing to do about it.
+pub(super) struct NoteCard<'a> {
+    pub id: &'static str,
+    /// The sign and its colour, the only colour on the card.
+    pub icon: (Icon, Color32),
+    pub text: &'a str,
+    pub action: Option<&'a str>,
+}
+
+impl NoteCard<'_> {
+    /// Draws it `offset` from the corner, faded in by `opacity`.
+    pub(super) fn show(
+        &self,
+        ctx: &egui::Context,
+        offset: egui::Vec2,
+        opacity: f32,
+    ) -> Option<NoteClick> {
+        let mut clicked = None;
+        egui::Area::new(egui::Id::NULL.with(self.id))
+            .anchor(Align2::RIGHT_TOP, offset)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
+                Frame::new()
+                    .fill(if theme::is_light() {
+                        // The highest surface is a pink tint there.
+                        theme::surface()
+                    } else {
+                        theme::surface_highest()
+                    })
+                    .corner_radius(theme::RADIUS_MD)
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 8,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .stroke((1.0, theme::border()))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(90),
+                    })
+                    .show(ui, |ui| clicked = self.row(ui));
+            });
+        clicked
+    }
+
+    fn row(&self, ui: &mut egui::Ui) -> Option<NoteClick> {
+        let mut clicked = None;
+        ui.set_max_width(420.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (icon, color) = self.icon;
+            ui.label(RichText::new(icons::icon(icon)).size(16.0).color(color));
+            // Room for the action and the cross, however long the text is.
+            let room = if self.action.is_some() { 160.0 } else { 44.0 };
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - room).max(120.0));
+                let text = RichText::new(self.text).size(14.0).color(theme::text());
+                ui.add(egui::Label::new(text).wrap());
+            });
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if let Some(action) = self.action
+                && theme::Btn::new(action, theme::Kind::Quiet)
+                    .size(theme::Size::Small)
+                    .show(ui)
+                    .clicked()
+            {
+                clicked = Some(NoteClick::Action);
+            }
+            let cross = theme::Btn::new(&icons::icon(Icon::X), theme::Kind::Quiet)
+                .size(theme::Size::Small)
+                .show(ui);
+            if super::access::button(cross, t("Close")).clicked() {
+                clicked = Some(NoteClick::Close);
+            }
+        });
+        clicked
     }
 }

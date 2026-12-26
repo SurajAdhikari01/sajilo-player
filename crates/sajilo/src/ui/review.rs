@@ -83,15 +83,19 @@ fn header(ui: &mut Ui, review: &Review, actions: &mut Vec<Action>) -> bool {
     let mut pills = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for period in choices.clone() {
-            if theme::pill(ui, &period_name(period), period == review.period).clicked() {
+            if theme::control_pill(ui, &period_name(period), period == review.period).clicked() {
                 actions.push(Action::Send(Command::Review(Some(period))));
             }
         }
     };
     let save = |ui: &mut Ui| {
         review.secs > 0
-            && theme::secondary_button(ui, &icons::with_label(Icon::Download, t("Save as picture")))
-                .clicked()
+            && theme::control_pill(
+                ui,
+                &icons::with_label(Icon::Download, t("Save as picture")),
+                false,
+            )
+            .clicked()
     };
     if ui.available_width() < 700.0 {
         ui.horizontal_wrapped(&mut pills);

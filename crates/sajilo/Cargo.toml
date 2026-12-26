@@ -39,7 +39,9 @@ gilrs = "0.11"
 egui_extras = { version = "0.38", features = ["file", "http", "image"] }
 # Already in the workspace through `torrent`; used to cache artwork on disk with OS TLS/proxy support.
 reqwest = "0.13"
-jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# Windows has no time zone files: `tzdb-bundle-platform` brings them, there only.
+# Without them every local time is in UTC.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 qrcode = { version = "0.14", default-features = false }
 rfd = "0.18"

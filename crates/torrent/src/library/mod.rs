@@ -860,6 +860,10 @@ pub struct Download {
     pub overrides: BTreeMap<usize, String>,
     /// Files removed from disk after watching.
     pub deleted: BTreeSet<usize>,
+    /// Files the viewer asked to download, beyond the next few that come by
+    /// themselves.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub asked: BTreeSet<usize>,
     /// Progress carried over from an older library by file index, waiting for the
     /// file list to know which episode each file is.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

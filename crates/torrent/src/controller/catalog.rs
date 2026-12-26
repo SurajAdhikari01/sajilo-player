@@ -255,8 +255,15 @@ impl Controller {
             title.watchlist = saved.watchlist;
             title.favorite = saved.favorite;
             title.follow = saved.follow;
+            title.profile.clone_from(&saved.profile);
+            title.offline_until = saved.offline_until;
+            title
+                .preferred_audio_lang
+                .clone_from(&saved.preferred_audio_lang);
+            title.anime_audio = saved.anime_audio;
             view.in_library = true;
         }
+        view.audio = self.audio_of(&view.id);
         // Newest torrent first, so its copy of an episode wins.
         let mut downloads: Vec<_> = self.library.downloads_of(&view.id).collect();
         downloads.sort_by_key(|d| std::cmp::Reverse(d.added_at));

@@ -57,103 +57,105 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
             .unwrap_or_default()
     });
     let mut close = false;
-    let modal = egui::Modal::new(fix_match_open_id(&title.id).with("modal")).show(&ctx, |ui| {
-        ui.set_min_width(440.0);
-        ui.set_max_width(520.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(t("Fix match"))
-                    .size(18.0)
-                    .strong()
-                    .color(theme::text()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(icons::icon(Icon::X))
-                                .size(14.0)
-                                .color(theme::muted()),
-                        )
-                        .frame(false),
-                    )
-                    .clicked()
-                {
-                    close = true;
-                }
-            });
-        });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(tf(format!("Choose the TMDB entry for \"{}\".", title.name)))
-                .size(13.0)
-                .color(theme::muted()),
-        );
-        ui.add_space(10.0);
-
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut state.query)
-                .hint_text(t("Search TMDB by title…"))
-                .desired_width(f32::INFINITY),
-        );
-        if field.changed() {
-            state.typed();
-        }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if let Some(query) = state.due(entered) {
-            actions.push(Action::Send(Command::SearchTitles(query)));
-        } else if state.waiting() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        }
-        ui.add_space(10.0);
-
-        let matches: Vec<&torrent::discovery::TitleCard> = snap
-            .title_search
-            .results
-            .iter()
-            .filter(|c| c.id.starts_with("tmdb:"))
-            .collect();
-
-        if snap.title_search.loading && matches.is_empty() {
+    let modal = egui::Modal::new(fix_match_open_id(&title.id).with("modal"))
+        .frame(theme::dialog_frame(ui))
+        .show(&ctx, |ui| {
+            ui.set_min_width(440.0);
+            ui.set_max_width(520.0);
             ui.horizontal(|ui| {
-                ui.spinner();
                 ui.label(
-                    RichText::new(t("Searching…"))
-                        .size(13.0)
-                        .color(theme::muted()),
+                    RichText::new(t("Fix match"))
+                        .size(18.0)
+                        .strong()
+                        .color(theme::text()),
                 );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(icons::icon(Icon::X))
+                                    .size(14.0)
+                                    .color(theme::muted()),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
             });
-        } else if matches.is_empty() {
+            ui.add_space(4.0);
             ui.label(
-                RichText::new(t("No matches. Try another name, or add the year."))
+                RichText::new(tf(format!("Choose the TMDB entry for \"{}\".", title.name)))
                     .size(13.0)
                     .color(theme::muted()),
             );
-        } else {
-            egui::ScrollArea::vertical()
-                .max_height(340.0)
-                .show(ui, |ui| {
-                    for card in matches {
-                        if fix_match_row(ui, card).clicked() {
-                            actions.push(Action::Send(Command::FixMatch {
-                                title: title.id.clone(),
-                                to: card.id.clone(),
-                                name: card.name.clone(),
-                                year: card.year,
-                            }));
-                            if snap.titles.iter().any(|t| t.id == card.id) {
-                                actions.push(Action::OpenLibraryTitle(card.id.clone()));
-                                close = true;
-                            } else {
-                                ctx.data_mut(|d| {
-                                    d.insert_temp(fix_match_pending_id(), card.id.clone());
-                                });
+            ui.add_space(10.0);
+
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut state.query)
+                    .hint_text(t("Search TMDB by title…"))
+                    .desired_width(f32::INFINITY),
+            );
+            if field.changed() {
+                state.typed();
+            }
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(query) = state.due(entered) {
+                actions.push(Action::Send(Command::SearchTitles(query)));
+            } else if state.waiting() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            }
+            ui.add_space(10.0);
+
+            let matches: Vec<&torrent::discovery::TitleCard> = snap
+                .title_search
+                .results
+                .iter()
+                .filter(|c| c.id.starts_with("tmdb:"))
+                .collect();
+
+            if snap.title_search.loading && matches.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(t("Searching…"))
+                            .size(13.0)
+                            .color(theme::muted()),
+                    );
+                });
+            } else if matches.is_empty() {
+                ui.label(
+                    RichText::new(t("No matches. Try another name, or add the year."))
+                        .size(13.0)
+                        .color(theme::muted()),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        for card in matches {
+                            if fix_match_row(ui, card).clicked() {
+                                actions.push(Action::Send(Command::FixMatch {
+                                    title: title.id.clone(),
+                                    to: card.id.clone(),
+                                    name: card.name.clone(),
+                                    year: card.year,
+                                }));
+                                if snap.titles.iter().any(|t| t.id == card.id) {
+                                    actions.push(Action::OpenLibraryTitle(card.id.clone()));
+                                    close = true;
+                                } else {
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(fix_match_pending_id(), card.id.clone());
+                                    });
+                                }
                             }
                         }
-                    }
-                });
-        }
-    });
+                    });
+            }
+        });
 
     if modal.should_close() || close {
         ctx.data_mut(|d| d.insert_temp(fix_match_open_id(&title.id), false));

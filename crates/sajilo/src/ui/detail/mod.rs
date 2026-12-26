@@ -18,6 +18,8 @@ use super::icons::{self, Icon};
 use super::stream_picker;
 use super::theme::{self, ACCENT, MARGIN};
 
+mod audio;
+mod choose;
 mod fix_match;
 use fix_match::{fix_match_modal, open_fix_match_modal};
 mod episodes;
@@ -314,7 +316,7 @@ fn up_next(
         .find(|t| t.id == title.id)
         .and_then(|t| t.up_next.as_ref());
     let Some(next) = next else {
-        let key = if title.kind == TitleKind::Movie {
+        let first = if title.kind == TitleKind::Movie {
             Some(MOVIE_KEY.to_owned())
         } else {
             title.metadata.as_ref().and_then(|meta| {
@@ -325,7 +327,7 @@ fn up_next(
                     .map(|e| episode_key(e.season, e.episode))
             })
         };
-        if let Some(key) = key
+        if let Some(key) = first.clone()
             && theme::primary_button(ui, &icons::with_label(Icon::Play, t("Play")))
                 .on_hover_text(t(
                     "Play the best stream using your quality profile and settings",
@@ -335,9 +337,13 @@ fn up_next(
             *selected = Some(key.clone());
             actions.push(find(title, &key, true));
         }
+        if let Some(key) = &first {
+            audio::button(ui, snap, title, key, selected, actions);
+        }
         return None;
     };
-    let on_disk = local(snap, &next.key);
+    // A copy without the language chosen isn't the one to play.
+    let on_disk = local(snap, &next.key).filter(|_| audio::plays_here(snap, title, &next.key));
     let verb = if next.resume {
         t("Continue")
     } else {
@@ -377,6 +383,7 @@ fn up_next(
         *selected = Some(next.key.clone());
         actions.push(find(title, &next.key, false));
     }
+    audio::button(ui, snap, title, &next.key, selected, actions);
     let note = if next.resume && next.duration_secs > 0.0 {
         tf(format!(
             "{} left",
@@ -479,31 +486,6 @@ fn picker(
         actions.push(find(title, key, false));
     }
     ui.spinner();
-}
-
-/// Sub or Dub for an anime; clicking the chosen one again goes back to Settings.
-fn anime_audio_choice(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
-    use torrent::anime::AnimeAudio;
-    for (choice, label, tip) in [
-        (
-            AnimeAudio::Sub,
-            t("Sub"),
-            t("Japanese audio with subtitles"),
-        ),
-        (
-            AnimeAudio::Dub,
-            t("Dub"),
-            t("Audio in your language (Settings → Playback → Audio)"),
-        ),
-    ] {
-        let on = title.anime_audio == Some(choice);
-        if theme::pill(ui, label, on).on_hover_text(tip).clicked() {
-            actions.push(Action::Send(Command::SetAnimeAudio {
-                title: title.id.clone(),
-                audio: (!on).then_some(choice),
-            }));
-        }
-    }
 }
 
 /// What the top of a title's page needs.
@@ -901,17 +883,26 @@ fn title_actions(
     }
     if in_library {
         let saved = title.keep_downloaded;
-        let tip = if saved {
-            t("Saved offline: kept on this device. Click to stop keeping it.")
+        let choosing =
+            !saved && title.kind == TitleKind::Series && meta.episodes.iter().any(|e| e.season > 0);
+        let tip = if choosing {
+            t("Download for offline: a whole season, or the episodes you pick.")
+        } else if saved {
+            t(
+                "What is downloaded stays on this device, even once watched. Click to stop keeping it.",
+            )
         } else {
-            "Download for offline: keep its files on this device (30 days)"
+            t("Keep what is downloaded for 30 days, even once watched. This downloads nothing new.")
         };
         let icon = if saved {
             Icon::HardDrive
         } else {
             Icon::HardDriveDownload
         };
-        if action_icon(ui, icon, saved, tip).clicked() {
+        let clicked = action_icon(ui, icon, saved, tip).clicked();
+        if clicked && choosing {
+            choose::open(ui, &title.id, true);
+        } else if clicked {
             actions.push(Action::Send(Command::SetOffline {
                 title: title.id.clone(),
                 expiry: (!saved).then_some(torrent::planner::OfflineExpiry::Days(30)),
@@ -996,13 +987,13 @@ fn action_icon(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
 fn offline_expiry(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
     use torrent::planner::OfflineExpiry;
     let until = title.offline_until.map_or_else(
-        || "until removed".to_owned(),
+        || t("until removed").to_owned(),
         |until| torrent::planner::expires_label(until, torrent::library::now_secs()),
     );
     egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
         .selected_text(icons::with_label(
             Icon::HardDrive,
-            &tf(format!("Offline · {until}")),
+            &tf(format!("Kept · {until}")),
         ))
         .show_ui(ui, |ui| {
             for (label, expiry) in [
@@ -1138,7 +1129,7 @@ fn related_row(ui: &mut Ui, items: &[torrent::metadata::RelatedTitle], actions: 
 
 /// The quieter row under the actions: outside ratings, Remind me for the
 /// next episode not out yet, how long it stays offline, its quality profile,
-/// Sub or Dub, and Fix match.
+/// and Fix match.
 fn extras_row(
     ui: &mut Ui,
     hero: &Hero<'_>,
@@ -1189,11 +1180,6 @@ fn extras_row(
     }
     if in_library && snap.settings.profiles.len() > 1 {
         profile_choice(ui, title, &snap.settings.profiles, actions);
-    }
-    if in_library
-        && torrent::anime::is_anime(&title.id, meta.original_language.as_deref(), &meta.genres)
-    {
-        anime_audio_choice(ui, title, actions);
     }
     if can_fix_match
         && theme::pill(ui, &icons::with_label(Icon::Search, t("Fix match")), false)
@@ -1248,8 +1234,45 @@ mod share_tests {
 
 #[cfg(test)]
 mod download_tests {
-    use super::episodes::{scope_code, scope_of};
+    use super::episodes::{here_or_coming, scope_code, scope_of};
+    use torrent::controller::{EpisodeView, LocalVideo, ShowView, Snapshot};
     use torrent::planner::GrabScope;
+
+    /// A season's torrent lists all its episodes but fetches only the next few.
+    #[test]
+    fn an_episode_only_listed_in_a_torrent_can_be_downloaded() {
+        let mut snap = Snapshot::default();
+        let file = |file_id, downloaded, wanted, asked| EpisodeView {
+            file_id,
+            size: 10,
+            downloaded,
+            wanted,
+            asked,
+            ..EpisodeView::default()
+        };
+        snap.shows.push(ShowView {
+            id: "pack".to_owned(),
+            episodes: vec![
+                file(0, 10, false, false),
+                file(1, 2, true, false),
+                file(2, 1, false, false),
+                file(3, 0, false, true),
+            ],
+            ..ShowView::default()
+        });
+        snap.detail.local = (0..4)
+            .map(|file_id| LocalVideo {
+                key: format!("1:{}", file_id + 1),
+                show: "pack".to_owned(),
+                file_id,
+                deleted: false,
+                file: false,
+            })
+            .collect();
+        let held = |key: &str| here_or_coming(&snap, key);
+        assert!(held("1:1") && held("1:2") && held("1:4"));
+        assert!(!held("1:3") && !held("1:5"));
+    }
 
     #[test]
     fn scopes_survive_egui_memory() {

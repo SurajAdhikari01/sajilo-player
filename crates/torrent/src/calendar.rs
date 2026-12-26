@@ -114,6 +114,16 @@ pub fn label(day: i64, today: i64) -> String {
 mod tests {
     use super::*;
 
+    /// Windows has no time zone files of its own; without any, times are UTC.
+    #[test]
+    fn time_zones_are_known() -> Result<(), jiff::Error> {
+        jiff::tz::TimeZone::try_system()?;
+        let nepal = jiff::tz::TimeZone::get("Asia/Kathmandu")?;
+        let noon = jiff::Timestamp::from_second(1_766_750_400)?.to_zoned_datetime(nepal);
+        assert_eq!(noon.strftime("%-I:%M %p").to_string(), "5:45 PM");
+        Ok(())
+    }
+
     #[test]
     fn tells_the_local_clock_time() {
         let (day, time) = local_time(1_752_195_600).unwrap_or_default();

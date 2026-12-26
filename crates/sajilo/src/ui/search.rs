@@ -9,7 +9,7 @@ use crate::ui::i18n::{t, tf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::{Label, RichText, Ui};
 use torrent::controller::Snapshot;
 use torrent::discovery::TitleCard;
 use torrent::search::Ask;
@@ -62,7 +62,7 @@ impl State {
 pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Action>) {
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).min(MAX_WIDTH);
     let indent = ((ui.available_width() - width) / 2.0).max(MARGIN);
-    ui.add_space(28.0);
+    ui.add_space(20.0);
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.vertical(|ui| {
@@ -91,8 +91,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, state: &State, actions: &mut Vec<Actio
                     }
                 });
             } else {
-                theme::two_tone(ui, t("Results"), &tf(format!("for \u{201C}{query}\u{201D}")), 40.0);
-                ui.add_space(20.0);
+                heading(ui, t("Results"), &tf(format!("for \u{201C}{query}\u{201D}")));
+                ui.add_space(14.0);
                 settings_found(ui, query, actions);
                 titles(ui, snap, state, width, actions);
             }
@@ -265,27 +265,22 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     let found = found(ui, snap, &state.query);
     let cards = &found.titles;
     let busy = search.loading || state.waiting();
-    ui.horizontal_wrapped(|ui| {
-        let n = cards.len();
-        if n > 0 || !busy {
-            ui.label(
-                RichText::new(tf(format!("{n} title{}", plural(n))))
+    if !search.failures.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (name, why) in &search.failures {
+                ui.label(
+                    RichText::new(icons::with_label(
+                        Icon::TriangleAlert,
+                        &tf(format!("{name} failed")),
+                    ))
                     .size(13.0)
-                    .color(theme::muted()),
-            );
-        }
-        for (name, why) in &search.failures {
-            ui.label(
-                RichText::new(icons::with_label(
-                    Icon::TriangleAlert,
-                    &tf(format!("{name} failed")),
-                ))
-                .size(13.0)
-                .color(theme::error()),
-            )
-            .on_hover_text(why);
-        }
-    });
+                    .color(theme::error()),
+                )
+                .on_hover_text(why);
+            }
+        });
+        ui.add_space(12.0);
+    }
     let phase_id = eframe::egui::Id::NULL.with("search-bar-phase");
     let (mut phase, was_busy, prev_query): (f32, bool, String) = ui
         .ctx()
@@ -300,7 +295,6 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
             phase = dt.mul_add(0.85, phase).fract();
         }
-        ui.add_space(6.0);
         let (bar, _) =
             ui.allocate_exact_size(eframe::egui::vec2(width, 2.5), eframe::egui::Sense::hover());
         ui.painter().rect_filled(bar, 1.5, theme::border());
@@ -314,6 +308,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             1.5,
             theme::ACCENT,
         );
+        ui.add_space(10.0);
         ui.ctx().request_repaint();
     }
     ui.ctx()
@@ -334,7 +329,6 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         );
     }
     if let Some(genre) = &search.genre {
-        ui.add_space(10.0);
         if theme::pill(
             ui,
             &icons::with_label(Icon::Tags, &tf(format!("Browse {genre}"))),
@@ -345,60 +339,21 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         {
             actions.push(Action::OpenGenre(genre.clone()));
         }
+        ui.add_space(10.0);
     }
     let filter_id = filter_id();
     let mut filter: Filter = ui.ctx().data(|d| d.get_temp(filter_id).unwrap_or_default());
     let any = !cards.is_empty() || !search.people.is_empty() || !found.channels.is_empty();
     if any {
-        ui.add_space(12.0);
         filters::bar(ui, filter_id, cards, found.channels.len(), &mut filter);
     }
     if !found.channels.is_empty() && matches!(filter.what, What::All | What::Live) {
         channel_row(ui, &found.channels, filter.what == What::Live, actions);
     }
     let cards = filter.apply(cards);
-    let mut people_shown = false;
-    for person in &search.people {
-        let hits: Vec<Hit> = person
-            .titles
-            .iter()
-            .map(|card| Hit {
-                mine: snap.titles.iter().any(|t| t.id == card.id),
-                card: card.clone(),
-            })
-            .collect();
-        let person_titles: Vec<&TitleCard> =
-            filter.apply(&hits).into_iter().map(|h| &h.card).collect();
-        if person_titles.is_empty() {
-            continue;
-        }
-        people_shown = true;
-        ui.add_space(18.0);
-        theme::two_tone(
-            ui,
-            if person.known_for == "Acting" || person.known_for.is_empty() {
-                t("With")
-            } else {
-                t("By")
-            },
-            &person.name,
-            22.0,
-        );
-        ui.add_space(12.0);
-        super::carousel::show_from(
-            ui,
-            ("search-person", &person.name),
-            18.0,
-            120.0,
-            0.0,
-            |ui| {
-                for card in &person_titles {
-                    let response = super::posters::sized(ui, "person", card, super::posters::WIDTH);
-                    super::detail::card_clicks(ui, &response, card, actions);
-                }
-            },
-        );
-    }
+    // Someone's films come first only when no title is called what was typed.
+    let people_first = !cards.iter().any(|h| is_called(&h.card.name, cur_query));
+    let mut people_shown = people_first && people(ui, snap, &filter, actions);
     ui.add_space(14.0);
     let gap = 18.0;
     let per_row = super::posters::per_row(width, gap);
@@ -550,6 +505,9 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         });
         ui.add_space(gap);
     }
+    if !people_first {
+        people_shown = people(ui, snap, &filter, actions);
+    }
 
     if busy && cards.is_empty() {
         theme::skeleton_poster_row(ui, per_row.min(5), gap, 0);
@@ -570,8 +528,69 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
     ui.data_mut(|d| d.insert_temp(filter_id, filter));
 }
 
-const fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
+/// Whether a title's name has what was typed in it, whatever the capitals.
+fn is_called(name: &str, query: &str) -> bool {
+    !query.is_empty() && name.to_lowercase().contains(&query.to_lowercase())
+}
+
+/// The films and series of the people found, a row each. Whether any show.
+fn people(ui: &mut Ui, snap: &Snapshot, filter: &Filter, actions: &mut Vec<Action>) -> bool {
+    let mut shown = false;
+    for person in &snap.title_search.people {
+        let hits: Vec<Hit> = person
+            .titles
+            .iter()
+            .map(|card| Hit {
+                mine: snap.titles.iter().any(|t| t.id == card.id),
+                card: card.clone(),
+            })
+            .collect();
+        let titles: Vec<&TitleCard> = filter.apply(&hits).into_iter().map(|h| &h.card).collect();
+        if titles.is_empty() {
+            continue;
+        }
+        shown = true;
+        ui.add_space(18.0);
+        let role = if person.known_for == "Acting" || person.known_for.is_empty() {
+            t("With")
+        } else {
+            t("By")
+        };
+        heading(ui, role, &person.name);
+        ui.add_space(12.0);
+        super::carousel::show_from(
+            ui,
+            ("search-person", &person.name),
+            18.0,
+            120.0,
+            0.0,
+            |ui| {
+                for card in &titles {
+                    let response = super::posters::sized(ui, "person", card, super::posters::WIDTH);
+                    super::detail::card_clicks(ui, &response, card, actions);
+                }
+            },
+        );
+    }
+    shown
+}
+
+/// A heading on one line, so that the posters start near the top.
+fn heading(ui: &mut Ui, strong: &str, soft: &str) {
+    const SIZE: f32 = 22.0;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let part = |text: &str, family, color| {
+            RichText::new(text)
+                .size(SIZE)
+                .family(family)
+                .extra_letter_spacing(-0.02 * SIZE)
+                .color(color)
+        };
+        ui.label(part(strong, theme::bold(), theme::text()));
+        ui.add(Label::new(part(soft, theme::semibold(), theme::muted())).truncate());
+    });
 }
 
 #[cfg(test)]
@@ -588,6 +607,13 @@ mod tests {
             popularity,
             ..TitleCard::default()
         }
+    }
+
+    #[test]
+    fn a_title_called_what_was_typed_comes_before_people() {
+        assert!(is_called("Dexter: Resurrection", "dexter"));
+        assert!(!is_called("Forrest Gump", "tom hanks"));
+        assert!(!is_called("Dexter", ""));
     }
 
     #[test]

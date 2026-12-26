@@ -179,15 +179,19 @@ fn runs(numbers: &BTreeSet<u32>) -> String {
     runs.join(", ")
 }
 
-/// The episodes on this device, a line for each season: "Season 1 · Episodes 1–10".
+/// The episodes on this device, a line for each season: "Season 1 · Episodes 1–10",
+/// or "Season 1 · Episodes 1, 2 (of 10)" when its torrent has more.
 fn held_lines(held: &[&ShowView]) -> Vec<String> {
     let mut seasons: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut listed: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut others = 0;
-    for episode in held
-        .iter()
-        .flat_map(|s| &s.episodes)
-        .filter(|e| !e.deleted && e.size > 0 && e.downloaded >= e.size)
-    {
+    for episode in held.iter().flat_map(|s| &s.episodes) {
+        if let (Some(season), Some(number)) = (episode.season, episode.episode) {
+            listed.entry(season).or_default().insert(number);
+        }
+        if episode.deleted || episode.size == 0 || episode.downloaded < episode.size {
+            continue;
+        }
         match (episode.season, episode.episode) {
             (Some(season), Some(number)) => {
                 seasons.entry(season).or_default().insert(number);
@@ -198,7 +202,11 @@ fn held_lines(held: &[&ShowView]) -> Vec<String> {
     let mut lines: Vec<String> = seasons
         .iter()
         .map(|(season, numbers)| {
-            let runs = runs(numbers);
+            let all = listed.get(season).map_or(0, BTreeSet::len);
+            let mut runs = runs(numbers);
+            if all > numbers.len() {
+                runs = tf(format!("{runs} (of {all})"));
+            }
             if numbers.len() == 1 {
                 tf(format!("Season {season} · Episode {runs}"))
             } else {
@@ -480,7 +488,7 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
     let t = title.filter(|t| t.keep_downloaded)?;
     let now = torrent::library::now_secs();
     Some(t.offline_until.map_or_else(
-        || (crate::ui::i18n::t("Kept offline").to_owned(), false),
+        || (crate::ui::i18n::t("Kept until removed").to_owned(), false),
         |until| {
             let soon = matches!(
                 torrent::planner::offline_state(Some(until), now),
@@ -489,7 +497,7 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
             );
             (
                 tf(format!(
-                    "Offline · {}",
+                    "Kept · {}",
                     torrent::planner::expires_label(until, now)
                 )),
                 soon,
@@ -675,53 +683,55 @@ fn confirm_delete(ui: &Ui, held: &[&ShowView], question: &str, actions: &mut Vec
         return;
     }
     let mut delete: Option<Vec<&str>> = None;
-    let modal = egui::Modal::new(id.with("modal")).show(ui.ctx(), |ui| {
-        ui.set_width(400.0);
-        ui.label(RichText::new(question).size(17.0).strong());
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(tf(format!(
-                "{} is deleted from this device. What you watched is kept.",
-                show.title
-            )))
-            .color(theme::muted()),
-        );
-        ui.add_space(14.0);
-        if held.len() > 1 {
-            egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    for part in held {
-                        if part_row(ui, part) {
-                            delete = Some(vec![&part.id]);
-                        }
-                    }
-                });
+    let modal = egui::Modal::new(id.with("modal"))
+        .frame(theme::dialog_frame(ui))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(question).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tf(format!(
+                    "{} is deleted from this device. What you watched is kept.",
+                    show.title
+                )))
+                .color(theme::muted()),
+            );
             ui.add_space(14.0);
-        }
-        ui.horizontal(|ui| {
-            let all = if held.len() > 1 {
-                tf(format!(
-                    "Delete all {}",
-                    theme::format_bytes(bytes_of(held))
-                ))
-            } else {
-                t("Delete").to_owned()
-            };
-            if theme::Btn::new(&all, theme::Kind::Danger)
-                .show(ui)
-                .clicked()
-            {
-                delete = Some(held.iter().map(|s| s.id.as_str()).collect());
+            if held.len() > 1 {
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for part in held {
+                            if part_row(ui, part) {
+                                delete = Some(vec![&part.id]);
+                            }
+                        }
+                    });
+                ui.add_space(14.0);
             }
-            if theme::Btn::new(t("Keep"), theme::Kind::Secondary)
-                .show(ui)
-                .clicked()
-            {
-                delete = Some(Vec::new());
-            }
+            ui.horizontal(|ui| {
+                let all = if held.len() > 1 {
+                    tf(format!(
+                        "Delete all {}",
+                        theme::format_bytes(bytes_of(held))
+                    ))
+                } else {
+                    t("Delete").to_owned()
+                };
+                if theme::Btn::new(&all, theme::Kind::Danger)
+                    .show(ui)
+                    .clicked()
+                {
+                    delete = Some(held.iter().map(|s| s.id.as_str()).collect());
+                }
+                if theme::Btn::new(t("Keep"), theme::Kind::Secondary)
+                    .show(ui)
+                    .clicked()
+                {
+                    delete = Some(Vec::new());
+                }
+            });
         });
-    });
     if modal.should_close() {
         delete.get_or_insert_default();
     }
@@ -803,6 +813,9 @@ mod tests {
             held_lines(&titles[0]),
             ["Season 1 · Episodes 1–4", "Season 2 · Episodes 7, 8"]
         );
+        let mut pack = episodes("d", "dexter", 1, &[1, 2, 3]);
+        pack.episodes[2].downloaded = 1;
+        assert_eq!(held_lines(&[&pack]), ["Season 1 · Episodes 1, 2 (of 3)"]);
         assert_eq!(held_lines(&[&seventh]), ["Season 2 · Episode 7"]);
         assert_eq!(runs(&BTreeSet::from([1, 2, 3, 7, 9, 10])), "1–3, 7, 9, 10");
     }

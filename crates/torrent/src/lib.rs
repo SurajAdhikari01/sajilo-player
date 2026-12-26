@@ -16,6 +16,7 @@
 
 pub mod addon;
 pub mod anime;
+pub mod audio;
 pub mod calendar;
 pub mod cast;
 pub mod clip;
