@@ -1125,6 +1125,10 @@ impl Controller {
                 self.download_episodes(&title, scope);
                 self.last_space_check = None;
             }
+            Command::DownloadChosen { title, keys, keep } => {
+                self.download_chosen(&title, keys, keep);
+                self.last_space_check = None;
+            }
             Command::StopPlayback => self.stop_all().await?,
             Command::SetShowLookahead { show, lookahead } => {
                 if let Some(title) = self.library.title_of_mut(&show) {

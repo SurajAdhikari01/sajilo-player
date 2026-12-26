@@ -402,14 +402,14 @@ Episode {}	एपिसोड {}
 Season {}	सिजन {}
 Fetch the {} aired episodes you haven't got or watched.	तपाईंसँग नभएका वा नहेरिएका, प्रसारण भइसकेका {} एपिसोड ल्याउनुहोस्।
 Next {}	अर्को {}
-Download the next {} episodes after the last one you watched.	पछिल्लो हेरेकोपछिका {} एपिसोड डाउनलोड गर्नुहोस्।
+Download the next {} episodes you don't have yet.	तपाईंसँग नभएका अर्का {} एपिसोड डाउनलोड गर्नुहोस्।
+No more aired episodes to download.	डाउनलोड गर्न बाँकी प्रसारण भएका एपिसोड छैनन्।
 This needs about {}, and the drive has {} free. Downloads stop when it fills up.	यसलाई करिब {} चाहिन्छ, र डिस्कमा {} खाली छ। भरिएपछि डाउनलोड रोकिन्छ।
 Choose the TMDB entry for "{}".	"{}" का लागि TMDB को सही शीर्षक छान्नुहोस्।
 Couldn't load all details: {}	सबै विवरण लोड भएन: {}
 Where to watch S{} · E{}	S{} · E{} कहाँ हेर्ने
 Your copy is in {}	तपाईंको प्रति {} मा छ
 Browse {}	{} हेर्नुहोस्
-Offline · {}	अफलाइन · {}
 Reminding you · {} {}	सम्झाइनेछ · {} {}
 Remind me · {} {}	सम्झाउनुहोस् · {} {}
 Scan with a phone's camera to watch as {}.	{} का रूपमा हेर्न फोनको क्यामेराले स्क्यान गर्नुहोस्।
@@ -682,7 +682,10 @@ Pause	रोक्नुहोस्
 Move down	तल सार्नुहोस्
 Move up	माथि सार्नुहोस्
 Cancel this download?	यो डाउनलोड रद्द गर्ने?
-Kept offline	अफलाइन राखिएको
+Kept until removed	नहटाएसम्म राखिएको
+Kept · {}	राखिएको · {}
+until removed	नहटाएसम्म
+{} (of {})	{} (जम्मा {})
 Delete these files?	यी फाइल मेटाउने?
 Season {} · Episode {}	सिजन {} · एपिसोड {}
 Season {} · Episodes {}	सिजन {} · एपिसोड {}
@@ -1236,7 +1239,8 @@ A favorite. Click to remove.	मनपर्नेमा छ। हटाउन 
 Following: new episodes show up in Following and the calendar. Click to stop.	पछ्याइएको छ: नयाँ एपिसोड पछ्याइएका र पात्रोमा देखिन्छन्। रोक्न थिच्नुहोस्।
 Shuffling: episodes play in random order. Click to play them in order again.	मिसाइएको छ: एपिसोड जथाभाबी क्रममा चल्छन्। फेरि क्रमैसँग चलाउन थिच्नुहोस्।
 Shuffle: play a random episode, then keep picking at random	मिसाउनुहोस्: जुनसुकै एपिसोड चलाउँछ, अनि त्यसै गरी छान्दै जान्छ
-Saved offline: kept on this device. Click to stop keeping it.	अफलाइन राखिएको छ: यही यन्त्रमा। राख्न छोड्न थिच्नुहोस्।
+What is downloaded stays on this device, even once watched. Click to stop keeping it.	डाउनलोड भएको कुरा हेरिसकेपछि पनि यही यन्त्रमा रहन्छ। राख्न छोड्न थिच्नुहोस्।
+Keep what is downloaded for 30 days, even once watched. This downloads nothing new.	डाउनलोड भएको कुरा हेरिसकेपछि पनि ३० दिन राख्नुहोस्। यसले नयाँ केही डाउनलोड गर्दैन।
 Until removed	नहटाएसम्म
 Remove, keep files	हटाउनुहोस्, फाइल राख्नुहोस्
 A lighter sharpen for older computers	पुराना कम्प्युटरका लागि हल्का तिखार्ने
@@ -1472,3 +1476,14 @@ The language it plays in.	यो बज्ने भाषा।
 Looking for people who share it…	साझा गर्नेहरू खोज्दै…
 Stop adding	थप्न रोक्नुहोस्
 Up next|where you left off	अब हेर्ने|जहाँ छोड्नुभएको थियो
+Whole season	पूरै सिजन
+Choose…	छान्नुहोस्…
+Pick the episodes to download.	डाउनलोड गर्ने एपिसोड छान्नुहोस्।
+Download for offline	अफलाइनका लागि डाउनलोड
+Download for offline: a whole season, or the episodes you pick.	अफलाइनका लागि डाउनलोड: पूरै सिजन, वा तपाईंले छानेका एपिसोड।
+Mark it as unwatched to download it again.	फेरि डाउनलोड गर्न यसलाई नहेरेको चिन्ह लगाउनुहोस्।
+Keep for 30 days, even once watched	हेरिसकेपछि पनि ३० दिन राख्नुहोस्
+About {} · {} free	करिब {} · {} खाली
+Keep what is here	यहाँ भएको राख्नुहोस्
+Download 1 episode	१ एपिसोड डाउनलोड गर्नुहोस्
+Download {} episodes	{} एपिसोड डाउनलोड गर्नुहोस्

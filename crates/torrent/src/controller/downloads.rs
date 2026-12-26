@@ -1,11 +1,14 @@
 //! The Downloads page: the queue's order, pausing, deleting, downloading a
 //! season or the next few episodes, free disk space, and offline expiry.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::library::{TitleKind, now_secs};
 use crate::planner::{self, Airing, GrabScope, OfflineState, Queued};
+
+use crate::engine::Engine;
 
 use super::{CatalogReply, Controller};
 
@@ -83,29 +86,57 @@ impl Controller {
         Ok(())
     }
 
-    /// Looks for the episodes of a series the viewer asked to download.
-    pub(super) fn download_episodes(&mut self, title_id: &str, scope: GrabScope) {
-        if self.library.title(title_id).is_none()
-            && let Some(title) = self
-                .detail
-                .title
-                .as_ref()
-                .filter(|_| self.detail.id == title_id)
-        {
-            let mut title = title.clone();
-            title.added_at = now_secs();
-            self.library.add_title(title);
-            self.dirty = true;
+    /// Episodes of `title_id` that are in a torrent already added but neither
+    /// downloaded nor on their way, as video key → (torrent, file). A season's
+    /// torrent only fetches the next few episodes by itself.
+    pub(super) fn not_coming(&self, title_id: &str) -> BTreeMap<String, (String, usize)> {
+        let mut missing = BTreeMap::new();
+        let mut coming = Vec::new();
+        for download in self.library.downloads_of(title_id) {
+            let loaded = self.loaded.get(&download.id);
+            let progress = loaded.map(|l| Engine::stats(&l.handle).file_progress);
+            let wanted = loaded.and_then(|l| l.handle.only_files());
+            for (file, key) in download.kept_videos() {
+                let have = progress.as_ref().and_then(|p| p.get(file)).copied();
+                let len = loaded
+                    .and_then(|l| l.videos.iter().find(|v| v.file_id == file))
+                    .map(|v| v.len);
+                let absent = have.zip(len).is_some_and(|(have, len)| have < len)
+                    && !download.asked.contains(&file)
+                    && wanted.as_ref().is_some_and(|w| !w.contains(&file));
+                if absent {
+                    missing.insert(key, (download.id.clone(), file));
+                } else {
+                    coming.push(key);
+                }
+            }
         }
-        let Some(title) = self
-            .library
-            .title(title_id)
-            .filter(|t| t.kind == TitleKind::Series)
-            .cloned()
-        else {
+        missing.retain(|key, _| !coming.contains(key));
+        missing
+    }
+
+    /// Has torrents already added download these files too, going on with one
+    /// that was paused.
+    pub(super) fn ask_for(&mut self, files: &[(String, usize)]) {
+        for (id, file) in files {
+            if let Some(download) = self.library.download_mut(id) {
+                download.asked.insert(*file);
+                download.paused = false;
+                self.dirty = true;
+            }
+        }
+        self.apply_all_plans();
+    }
+
+    /// Downloads the episodes of a series the viewer asked for: from a torrent
+    /// already added when it has them, else from one it looks for.
+    pub(super) fn download_episodes(&mut self, title_id: &str, scope: GrabScope) {
+        let Some(title) = self.series_in_library(title_id) else {
             return;
         };
-        let held = self.held_keys(title_id);
+        let missing = self.not_coming(title_id);
+        let mut held = self.held_keys(title_id);
+        held.retain(|key| !missing.contains_key(key));
         let mut episodes: Vec<(u32, u32, Option<i64>)> = title
             .metadata
             .iter()
@@ -150,24 +181,89 @@ impl Controller {
             );
             return;
         }
+        self.fetch_episodes(&title, &wanted);
+    }
+
+    /// Downloads the episodes of a series the viewer ticked, less those here or
+    /// on their way, and keeps its files once watched if asked to.
+    pub(super) fn download_chosen(&mut self, title_id: &str, keys: Vec<String>, keep: bool) {
+        let Some(title) = self.series_in_library(title_id) else {
+            return;
+        };
+        if keep && let Some(title) = self.library.title_mut(title_id) {
+            title.keep_downloaded = true;
+            title.offline_until = planner::OfflineExpiry::Days(30).until_secs(now_secs());
+            self.dirty = true;
+        }
+        let missing = self.not_coming(title_id);
+        let held = self.held_keys(title_id);
+        let wanted: Vec<String> = keys
+            .into_iter()
+            .filter(|key| missing.contains_key(key) || !held.contains(key))
+            .collect();
+        if wanted.is_empty() {
+            self.apply_all_plans();
+        } else {
+            self.fetch_episodes(&title, &wanted);
+        }
+    }
+
+    /// The series, put in the library first when only its page is open.
+    fn series_in_library(&mut self, title_id: &str) -> Option<crate::library::Title> {
+        if self.library.title(title_id).is_none()
+            && let Some(title) = self
+                .detail
+                .title
+                .as_ref()
+                .filter(|_| self.detail.id == title_id)
+        {
+            let mut title = title.clone();
+            title.added_at = now_secs();
+            self.library.add_title(title);
+            self.dirty = true;
+        }
+        self.library
+            .title(title_id)
+            .filter(|t| t.kind == TitleKind::Series)
+            .cloned()
+    }
+
+    /// Fetches these episodes: from a torrent already added when it has them,
+    /// else from one it looks for.
+    fn fetch_episodes(&mut self, title: &crate::library::Title, wanted: &[String]) {
+        let mut missing = self.not_coming(&title.id);
+        let mut here = Vec::new();
+        let mut to_find = Vec::new();
+        for key in wanted {
+            match missing.remove(key) {
+                Some(at) => here.push(at),
+                None => to_find.push(key.clone()),
+            }
+        }
         let binge = self
             .library
-            .downloads_of(title_id)
+            .downloads_of(&title.id)
             .filter(|d| d.binge.is_some())
             .max_by_key(|d| d.added_at)
             .and_then(|d| d.binge.clone());
         tracing::info!(title = %title.name, episodes = wanted.len(), "downloading episodes the viewer asked for");
         self.set_notice(
             format!(
-                "Looking for {} episode{} of {}.",
+                "{} {} episode{} of {}.",
+                if to_find.is_empty() {
+                    "Downloading"
+                } else {
+                    "Looking for"
+                },
                 wanted.len(),
                 if wanted.len() == 1 { "" } else { "s" },
                 title.name
             ),
             None,
         );
-        for key in wanted {
-            self.fetch_ahead(&title, key, binge.clone(), true);
+        self.ask_for(&here);
+        for key in to_find {
+            self.fetch_ahead(title, key, binge.clone(), true);
         }
     }
 
@@ -298,4 +394,41 @@ fn is_connection_metered() -> bool {
 #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
 const fn is_connection_metered() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::leave::tests::controller;
+    use super::*;
+    use anyhow::Context as _;
+
+    #[tokio::test]
+    async fn ticked_episodes_are_looked_for_once_and_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = controller(dir.path()).await?;
+        c.library.add_title(crate::library::Title {
+            id: "show".to_owned(),
+            name: "A show".to_owned(),
+            kind: TitleKind::Series,
+            ..crate::library::Title::default()
+        });
+        c.binge_pending
+            .insert(("show".to_owned(), "1:1".to_owned()));
+        let keys = ["1:1", "1:4", "2:2"].map(str::to_owned).to_vec();
+        c.download_chosen("show", keys, true);
+        let looked_for: Vec<&str> = c
+            .binge_pending
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect();
+        assert_eq!(looked_for.len(), 3);
+        assert!(looked_for.contains(&"1:4") && looked_for.contains(&"2:2"));
+        let title = c.library.title("show").context("the show")?;
+        assert!(title.keep_downloaded && title.offline_until.is_some());
+
+        // Nothing ticked and not to be kept: it stays as it was.
+        c.download_chosen("show", Vec::new(), false);
+        assert_eq!(c.binge_pending.len(), 3);
+        Ok(())
+    }
 }

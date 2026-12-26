@@ -19,6 +19,7 @@ use super::stream_picker;
 use super::theme::{self, ACCENT, MARGIN};
 
 mod audio;
+mod choose;
 mod fix_match;
 use fix_match::{fix_match_modal, open_fix_match_modal};
 mod episodes;
@@ -882,17 +883,26 @@ fn title_actions(
     }
     if in_library {
         let saved = title.keep_downloaded;
-        let tip = if saved {
-            t("Saved offline: kept on this device. Click to stop keeping it.")
+        let choosing =
+            !saved && title.kind == TitleKind::Series && meta.episodes.iter().any(|e| e.season > 0);
+        let tip = if choosing {
+            t("Download for offline: a whole season, or the episodes you pick.")
+        } else if saved {
+            t(
+                "What is downloaded stays on this device, even once watched. Click to stop keeping it.",
+            )
         } else {
-            "Download for offline: keep its files on this device (30 days)"
+            t("Keep what is downloaded for 30 days, even once watched. This downloads nothing new.")
         };
         let icon = if saved {
             Icon::HardDrive
         } else {
             Icon::HardDriveDownload
         };
-        if action_icon(ui, icon, saved, tip).clicked() {
+        let clicked = action_icon(ui, icon, saved, tip).clicked();
+        if clicked && choosing {
+            choose::open(ui, &title.id, true);
+        } else if clicked {
             actions.push(Action::Send(Command::SetOffline {
                 title: title.id.clone(),
                 expiry: (!saved).then_some(torrent::planner::OfflineExpiry::Days(30)),
@@ -977,13 +987,13 @@ fn action_icon(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
 fn offline_expiry(ui: &mut Ui, title: &Title, actions: &mut Vec<Action>) {
     use torrent::planner::OfflineExpiry;
     let until = title.offline_until.map_or_else(
-        || "until removed".to_owned(),
+        || t("until removed").to_owned(),
         |until| torrent::planner::expires_label(until, torrent::library::now_secs()),
     );
     egui::ComboBox::from_id_salt(("offline-expiry", &title.id))
         .selected_text(icons::with_label(
             Icon::HardDrive,
-            &tf(format!("Offline · {until}")),
+            &tf(format!("Kept · {until}")),
         ))
         .show_ui(ui, |ui| {
             for (label, expiry) in [
@@ -1224,8 +1234,45 @@ mod share_tests {
 
 #[cfg(test)]
 mod download_tests {
-    use super::episodes::{scope_code, scope_of};
+    use super::episodes::{here_or_coming, scope_code, scope_of};
+    use torrent::controller::{EpisodeView, LocalVideo, ShowView, Snapshot};
     use torrent::planner::GrabScope;
+
+    /// A season's torrent lists all its episodes but fetches only the next few.
+    #[test]
+    fn an_episode_only_listed_in_a_torrent_can_be_downloaded() {
+        let mut snap = Snapshot::default();
+        let file = |file_id, downloaded, wanted, asked| EpisodeView {
+            file_id,
+            size: 10,
+            downloaded,
+            wanted,
+            asked,
+            ..EpisodeView::default()
+        };
+        snap.shows.push(ShowView {
+            id: "pack".to_owned(),
+            episodes: vec![
+                file(0, 10, false, false),
+                file(1, 2, true, false),
+                file(2, 1, false, false),
+                file(3, 0, false, true),
+            ],
+            ..ShowView::default()
+        });
+        snap.detail.local = (0..4)
+            .map(|file_id| LocalVideo {
+                key: format!("1:{}", file_id + 1),
+                show: "pack".to_owned(),
+                file_id,
+                deleted: false,
+                file: false,
+            })
+            .collect();
+        let held = |key: &str| here_or_coming(&snap, key);
+        assert!(held("1:1") && held("1:2") && held("1:4"));
+        assert!(!held("1:3") && !held("1:5"));
+    }
 
     #[test]
     fn scopes_survive_egui_memory() {

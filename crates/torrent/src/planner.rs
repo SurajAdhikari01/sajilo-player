@@ -112,6 +112,17 @@ pub fn plan(episodes: &[EpisodeState], playing: Option<usize>, policy: Policy) -
     Plan { download, delete }
 }
 
+/// Adds the episodes the viewer asked for by name to what is downloaded, however
+/// far ahead they are. A watched one, or one cleaned up since, doesn't come back.
+pub fn add_asked(plan: &mut Plan, episodes: &[EpisodeState], asked: &BTreeSet<usize>) {
+    plan.download.extend(
+        episodes
+            .iter()
+            .filter(|e| asked.contains(&e.file_id) && !e.watched && !e.deleted)
+            .map(|e| e.file_id),
+    );
+}
+
 /// What to plan of a film's torrent: the film first, then what is playing or was
 /// watched. Its extras are fetched only when the viewer opens one.
 #[must_use]
@@ -469,7 +480,8 @@ pub fn to_grab(episodes: &[Airing<'_>], today: i64, followed_on: i64, ahead: usi
 pub enum GrabScope {
     /// Every aired, unwatched episode of this season.
     Season(u32),
-    /// The next this many episodes after the last one watched.
+    /// The next this many episodes the viewer hasn't got, after the last one
+    /// watched.
     Next(usize),
 }
 
@@ -477,15 +489,15 @@ pub enum GrabScope {
 ///
 /// `episodes` are `(season, airing)` in air order. Episodes not aired yet are
 /// left out (those with no known air date are kept: many add-ons give none),
-/// and so are watched ones. [`GrabScope::Next`] counts episodes already held
-/// among the next `n`, so asking twice fetches nothing new.
+/// and so are watched ones and those held already, which [`GrabScope::Next`]
+/// passes over: with the next ten here, it goes on after them.
 #[must_use]
 pub fn to_download(episodes: &[(u32, Airing<'_>)], today: i64, scope: GrabScope) -> Vec<String> {
     let aired = |e: &Airing<'_>| e.aired.is_none_or(|d| d <= today);
     let picked: Vec<&Airing<'_>> = match scope {
         GrabScope::Season(season) => episodes
             .iter()
-            .filter(|(s, e)| *s == season && !e.watched && aired(e))
+            .filter(|(s, e)| *s == season && !e.watched && !e.held && aired(e))
             .map(|(_, e)| e)
             .collect(),
         GrabScope::Next(n) => {
@@ -497,16 +509,12 @@ pub fn to_download(episodes: &[(u32, Airing<'_>)], today: i64, scope: GrabScope)
                 .iter()
                 .skip(start)
                 .map(|(_, e)| e)
-                .filter(|e| !e.watched && aired(e))
+                .filter(|e| !e.watched && !e.held && aired(e))
                 .take(n)
                 .collect()
         }
     };
-    picked
-        .into_iter()
-        .filter(|e| !e.held)
-        .map(|e| e.key.to_owned())
-        .collect()
+    picked.into_iter().map(|e| e.key.to_owned()).collect()
 }
 
 /// Bytes per minute of video assumed when nothing of a title is on disk yet:
@@ -3028,7 +3036,7 @@ mod download_tests {
     }
 
     #[test]
-    fn next_n_counts_from_the_last_watched_and_counts_held_ones() {
+    fn next_n_counts_from_the_last_watched_and_passes_over_held_ones() {
         let episodes = [
             (1, ep("1:1", Some(1), true, false)),
             (1, ep("1:2", Some(2), false, true)),
@@ -3036,7 +3044,7 @@ mod download_tests {
             (1, ep("1:4", Some(4), false, false)),
             (1, ep("1:5", Some(99), false, false)),
         ];
-        assert_eq!(to_download(&episodes, 10, GrabScope::Next(2)), ["1:3"]);
+        assert_eq!(to_download(&episodes, 10, GrabScope::Next(1)), ["1:3"]);
         assert_eq!(
             to_download(&episodes, 10, GrabScope::Next(9)),
             ["1:3", "1:4"]
@@ -3044,6 +3052,26 @@ mod download_tests {
         // Nothing watched: from the first.
         let fresh = [(1, ep("1:1", Some(1), false, false))];
         assert_eq!(to_download(&fresh, 10, GrabScope::Next(1)), ["1:1"]);
+    }
+
+    #[test]
+    fn an_episode_asked_for_is_fetched_however_far_ahead() {
+        let states: Vec<EpisodeState> = (0..10)
+            .map(|file_id| EpisodeState {
+                file_id,
+                watched: file_id == 8,
+                deleted: file_id == 7,
+                pieces: (0, 0),
+            })
+            .collect();
+        let policy = Policy {
+            lookahead: 3,
+            delete_watched: true,
+        };
+        let mut p = plan(&states, None, policy);
+        assert_eq!(p.download, BTreeSet::from([0, 1, 2, 3]));
+        add_asked(&mut p, &states, &BTreeSet::from([5, 7, 8, 9]));
+        assert_eq!(p.download, BTreeSet::from([0, 1, 2, 3, 5, 9]));
     }
 
     #[test]

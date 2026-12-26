@@ -322,6 +322,18 @@ impl Controller {
                 .is_some_and(|d| d.files.is_none())
     }
 
+    /// Adds what the viewer asked to download of `show_id` to its plan.
+    fn plan_asked(
+        &self,
+        show_id: &str,
+        states: &[planner::EpisodeState],
+        plan: &mut planner::Plan,
+    ) {
+        if let Some(download) = self.library.download(show_id) {
+            planner::add_asked(plan, states, &download.asked);
+        }
+    }
+
     /// Selects the files the planner wants and deletes the ones it is done with.
     pub(super) fn apply_plan(&mut self, show_id: &str) {
         let (Some(loaded), Some(title)) =
@@ -366,10 +378,11 @@ impl Controller {
                 delete_watched: settings.delete_watched && !title.keep_downloaded,
             },
         );
-        if let Some(cast) = cast {
-            plan.delete.remove(&cast);
-            plan.download.insert(cast);
+        if !yielding && !watched_first {
+            self.plan_asked(show_id, &states, &mut plan);
         }
+        plan.delete.retain(|f| Some(*f) != cast);
+        plan.download.extend(cast);
         let handle = loaded.handle.clone();
 
         // A cleaned-up episode only comes back when the viewer plays it (see `play`);

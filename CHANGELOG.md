@@ -15,6 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Sajilo keeps to it for that film or series. It takes the place of Sub and Dub,
   which only anime had, and works for every title.
 
+- **Pick what to download for offline.** The offline button of a series, and Choose…
+  beside Next 3, 5, 10, open a list of its episodes: tick a whole season or any of
+  them, see what they take on the drive, and keep them once watched if you like.
+
 ### Fixed
 
 - A language or quality profile chosen on a title's page shows at once. The choice
@@ -38,6 +42,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to start before Sajilo says it isn't working.
 - Starting a video while others download no longer holds the app up for seconds when
   the downloads are on a slow or external drive.
+- Download "Season 1" and "Next 3, 5, 10" work when the season's torrent is already
+  added. Episodes in it that were never fetched counted as downloaded, so the
+  buttons were greyed out. Next now also passes over the episodes you have.
+- A title you keep says "Kept", not "Offline", which read as if a whole season were
+  downloaded; its card in Downloads says how many of the season's episodes are here.
 - On Windows, times are in the computer's own time zone again: "Ends at" in the player,
   the Calendar, Following, the TV guide and the hours set for downloads were in UTC.
 - "Eng Subs" in a version's name no longer counts as English audio.

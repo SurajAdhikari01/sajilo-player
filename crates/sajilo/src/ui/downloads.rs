@@ -179,15 +179,19 @@ fn runs(numbers: &BTreeSet<u32>) -> String {
     runs.join(", ")
 }
 
-/// The episodes on this device, a line for each season: "Season 1 · Episodes 1–10".
+/// The episodes on this device, a line for each season: "Season 1 · Episodes 1–10",
+/// or "Season 1 · Episodes 1, 2 (of 10)" when its torrent has more.
 fn held_lines(held: &[&ShowView]) -> Vec<String> {
     let mut seasons: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut listed: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut others = 0;
-    for episode in held
-        .iter()
-        .flat_map(|s| &s.episodes)
-        .filter(|e| !e.deleted && e.size > 0 && e.downloaded >= e.size)
-    {
+    for episode in held.iter().flat_map(|s| &s.episodes) {
+        if let (Some(season), Some(number)) = (episode.season, episode.episode) {
+            listed.entry(season).or_default().insert(number);
+        }
+        if episode.deleted || episode.size == 0 || episode.downloaded < episode.size {
+            continue;
+        }
         match (episode.season, episode.episode) {
             (Some(season), Some(number)) => {
                 seasons.entry(season).or_default().insert(number);
@@ -198,7 +202,11 @@ fn held_lines(held: &[&ShowView]) -> Vec<String> {
     let mut lines: Vec<String> = seasons
         .iter()
         .map(|(season, numbers)| {
-            let runs = runs(numbers);
+            let all = listed.get(season).map_or(0, BTreeSet::len);
+            let mut runs = runs(numbers);
+            if all > numbers.len() {
+                runs = tf(format!("{runs} (of {all})"));
+            }
             if numbers.len() == 1 {
                 tf(format!("Season {season} · Episode {runs}"))
             } else {
@@ -480,7 +488,7 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
     let t = title.filter(|t| t.keep_downloaded)?;
     let now = torrent::library::now_secs();
     Some(t.offline_until.map_or_else(
-        || (crate::ui::i18n::t("Kept offline").to_owned(), false),
+        || (crate::ui::i18n::t("Kept until removed").to_owned(), false),
         |until| {
             let soon = matches!(
                 torrent::planner::offline_state(Some(until), now),
@@ -489,7 +497,7 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
             );
             (
                 tf(format!(
-                    "Offline · {}",
+                    "Kept · {}",
                     torrent::planner::expires_label(until, now)
                 )),
                 soon,
@@ -803,6 +811,9 @@ mod tests {
             held_lines(&titles[0]),
             ["Season 1 · Episodes 1–4", "Season 2 · Episodes 7, 8"]
         );
+        let mut pack = episodes("d", "dexter", 1, &[1, 2, 3]);
+        pack.episodes[2].downloaded = 1;
+        assert_eq!(held_lines(&[&pack]), ["Season 1 · Episodes 1, 2 (of 3)"]);
         assert_eq!(held_lines(&[&seventh]), ["Season 2 · Episode 7"]);
         assert_eq!(runs(&BTreeSet::from([1, 2, 3, 7, 9, 10])), "1–3, 7, 9, 10");
     }

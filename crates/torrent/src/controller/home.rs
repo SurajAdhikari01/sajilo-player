@@ -422,6 +422,10 @@ impl Controller {
         let Some(title) = self.library.title(&title.id).cloned() else {
             return;
         };
+        if let Some(at) = self.not_coming(&title.id).remove(&video_key) {
+            self.ask_for(&[at]);
+            return;
+        }
         if self.held_keys(&title.id).contains(&video_key) {
             return;
         }

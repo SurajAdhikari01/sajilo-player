@@ -369,6 +369,15 @@ pub enum Command {
         /// Which episodes.
         scope: crate::planner::GrabScope,
     },
+    /// Download the episodes of a series the viewer picked.
+    DownloadChosen {
+        /// Title id.
+        title: String,
+        /// Their video keys, such as `1:4`.
+        keys: Vec<String>,
+        /// Keep the title's files for 30 days, even once watched.
+        keep: bool,
+    },
     /// Mark one video of a title watched or unwatched; `None` marks every known one.
     SetVideoWatched {
         /// Title id.
@@ -1197,6 +1206,8 @@ pub struct EpisodeView {
     pub downloaded: u64,
     /// Selected for download right now.
     pub wanted: bool,
+    /// The viewer asked to download it.
+    pub asked: bool,
     /// Watched, or marked watched.
     pub watched: bool,
     /// File was removed after watching.
@@ -2393,6 +2404,7 @@ impl Controller {
                         stats.file_progress.get(v.file_id).copied().unwrap_or(0)
                     },
                     wanted: wanted.contains(&v.file_id) && !loaded.handle.is_paused(),
+                    asked: show.asked.contains(&v.file_id),
                     watched: p.watched,
                     deleted,
                     playing: playing == Some(v.file_id),
