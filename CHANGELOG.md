@@ -38,6 +38,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to start before Sajilo says it isn't working.
 - Starting a video while others download no longer holds the app up for seconds when
   the downloads are on a slow or external drive.
+- On Windows, times are in the computer's own time zone again: "Ends at" in the player,
+  the Calendar, Following, the TV guide and the hours set for downloads were in UTC.
 - "Eng Subs" in a version's name no longer counts as English audio.
 
 ## [0.8.1] - 2026-12-26

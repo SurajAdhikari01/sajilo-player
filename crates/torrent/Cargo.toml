@@ -37,7 +37,9 @@ ring = "0.17"
 # Already in the tree via mdns-sd/librqbit; enumerates network interfaces for VPN Guard (C2).
 if-addrs = "0.15"
 # Already in the tree via sajilo; used for local-time download schedule windows (C3).
-jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# Windows has no time zone files: `tzdb-bundle-platform` brings them, there only.
+# Without them every local time is in UTC.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # MIT OR Apache-2.0; pure-Rust minGRU voice-activity detector for subtitle auto-sync (E4).
 earshot = "1.2"
 # MIT OR Apache-2.0; pure-Rust FFT for audio-to-subtitle cross-correlation (E4).
