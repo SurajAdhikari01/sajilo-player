@@ -313,7 +313,7 @@ pub enum Screen {
     Genre(String),
     /// Watch parties and the phones that are on.
     Together,
-    /// Year in review.
+    /// Stats: the last days, a year or everything watched.
     Review,
 }
 
@@ -383,6 +383,8 @@ pub struct SajiloApp {
     launching: Option<launch::Launch>,
     /// The title whose details show over the page.
     peek: Option<torrent::discovery::TitleCard>,
+    /// The title whose page is open, since when, and when it was last kept warm.
+    warming: Option<(String, Instant, Instant)>,
     /// The ⌘K box.
     palette: palette::Palette,
     /// The Who's watching screen.
@@ -501,6 +503,7 @@ impl SajiloApp {
             media,
             launching: None,
             peek: None,
+            warming: None,
             palette: palette::Palette::default(),
             profiles: profiles::Picker::default(),
             cancelled_launch: None,

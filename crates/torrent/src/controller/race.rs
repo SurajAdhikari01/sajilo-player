@@ -28,6 +28,34 @@ pub(super) struct RaceEntry {
     /// from `resume_start` in the file.
     pub resume_bytes: u64,
     pub resume_start: u64,
+    /// When it joined.
+    pub since: Instant,
+}
+
+impl RaceEntry {
+    fn new(candidate: Candidate, link: &str) -> Self {
+        Self {
+            candidate,
+            source: link.starts_with("magnet:").then(|| link.to_owned()),
+            handle: None,
+            file_id: None,
+            file_len: 0,
+            head_bytes: 0,
+            primed: false,
+            dropped: false,
+            resume_bytes: 0,
+            resume_start: 0,
+            since: Instant::now(),
+        }
+    }
+
+    /// Still in the race, but without its file list for so long that another
+    /// source may join beside it.
+    fn silent(&self) -> bool {
+        !self.dropped
+            && self.file_id.is_none()
+            && self.since.elapsed().as_secs_f32() >= planner::RACE_SILENT_SECS
+    }
 }
 
 /// Active click-to-play startup race state on [`Controller`].
@@ -323,18 +351,7 @@ impl Controller {
                 Source::Torrent { link, .. } => link.clone(),
                 Source::Http { .. } | Source::Usenet { .. } => continue,
             };
-            entries.push(RaceEntry {
-                candidate,
-                source: link.starts_with("magnet:").then(|| link.clone()),
-                handle: None,
-                file_id: None,
-                file_len: 0,
-                head_bytes: 0,
-                primed: false,
-                dropped: false,
-                resume_bytes: 0,
-                resume_start: 0,
-            });
+            entries.push(RaceEntry::new(candidate, &link));
             let task = self.spawn_race_add(race_id, index, link);
             tasks.push(task);
         }
@@ -375,6 +392,86 @@ impl Controller {
             metadata_ms: None,
         });
         Ok(())
+    }
+
+    /// The next torrents worth racing that are not in the race yet, from every
+    /// search reply so far, best first.
+    fn next_to_race(&self, race: &LoadingRace) -> Vec<(Candidate, String)> {
+        if self.streams.title_id != race.request.title.id
+            || self.streams.video_key != race.request.video_key
+        {
+            return Vec::new();
+        }
+        let racing: Vec<String> = race.entries.iter().map(|e| e.candidate.key()).collect();
+        self.streams
+            .candidates
+            .iter()
+            .filter(|c| c.rejected.is_none() && c.blocked.is_none())
+            .filter_map(|c| match &c.source {
+                Source::Torrent { link, .. } => Some((c, link)),
+                Source::Http { .. } | Source::Usenet { .. } => None,
+            })
+            .filter(|(c, _)| !racing.contains(&c.key()))
+            .take(planner::RACE_MOST)
+            .map(|(c, link)| (c.clone(), link.clone()))
+            .collect()
+    }
+
+    /// Lets more sources join where one fell out or stays silent, and ends a
+    /// race that can't be won. Returns whether it goes on.
+    fn refill_race(&mut self) -> bool {
+        let Some(race) = self.loading_race.as_ref() else {
+            return false;
+        };
+        let running = race.entries.iter().filter(|e| !e.dropped).count();
+        let silent = race.entries.iter().filter(|e| e.silent()).count();
+        let next = self.next_to_race(race);
+        let room = planner::race_room(running, silent);
+        if room > 0 && !next.is_empty() {
+            let (id, first) = (race.id, race.entries.len());
+            let joining: Vec<_> = next.into_iter().take(room).collect();
+            tracing::info!(
+                running,
+                silent,
+                joining = joining.len(),
+                "more sources race"
+            );
+            let mut entries = Vec::new();
+            let mut tasks = Vec::new();
+            for (index, (candidate, link)) in joining.into_iter().enumerate() {
+                entries.push(RaceEntry::new(candidate, &link));
+                tasks.push(self.spawn_race_add(id, first + index, link));
+            }
+            if let Some(race) = self.loading_race.as_mut() {
+                race.entries.append(&mut entries);
+                race.tasks.append(&mut tasks);
+            }
+            return true;
+        }
+        let searching = self.streams_pending > 0 && self.streams.title_id == race.request.title.id;
+        let listed = race
+            .entries
+            .iter()
+            .any(|e| !e.dropped && e.file_id.is_some());
+        let newest = race
+            .entries
+            .iter()
+            .filter(|e| !e.dropped)
+            .map(|e| e.since.elapsed().as_secs_f32())
+            .reduce(f32::min);
+        let more = searching || race.service_pending || !next.is_empty();
+        if !planner::race_lost(running, newest.filter(|_| !listed), more) {
+            return true;
+        }
+        let text = if running == 0 {
+            "This one isn't available right now. Try another version."
+        } else {
+            "Nobody is sharing this right now. Try again later, or another version."
+        };
+        if let Some(race) = self.loading_race.as_mut() {
+            race.phase = LoadingPhase::Failed(text.to_owned());
+        }
+        false
     }
 
     /// Resolves a race candidate's link and adds its torrent in the background,
@@ -462,6 +559,12 @@ impl Controller {
             return Ok(());
         }
 
+        if !self.refill_race() {
+            return Ok(());
+        }
+        let Some(race) = self.loading_race.as_mut() else {
+            return Ok(());
+        };
         let elapsed = race.started.elapsed().as_secs_f32();
         let video_key = race.request.video_key.clone();
         let title_id = race.request.title.id.clone();
@@ -470,9 +573,9 @@ impl Controller {
             return Ok(());
         };
 
-        // Keep all top 3 candidates alive in parallel. Once one holds its opening
+        // All stay in the race, silent ones too. Once one holds its opening
         // without a gap, the others get a moment to show they're faster, then the
-        // best of those ready wins. The UI shows "Try Another Stream" after 12 s.
+        // best of those ready wins. The UI offers another version after 12 s.
         let mut best_peers = 0_usize;
         let mut best_speed = 0.0_f64;
         let mut best_buf_pct = 0.0_f32;
@@ -521,19 +624,12 @@ impl Controller {
             }
         }
 
-        let all_dropped = race.entries.iter().all(|e| e.dropped) && !race.service_pending;
         for handle in discard {
             self.discard_handle(handle);
         }
         let Some(race) = self.loading_race.as_mut() else {
             return Ok(());
         };
-        if all_dropped {
-            race.phase = LoadingPhase::Failed(
-                "This one isn't available right now. Try another version.".to_owned(),
-            );
-            return Ok(());
-        }
 
         race.peers = best_peers;
         race.speed_mibps = best_speed;

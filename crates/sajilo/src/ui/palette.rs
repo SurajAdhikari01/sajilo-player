@@ -53,8 +53,8 @@ const PAGES: &[(Icon, &str, &str, Screen)] = &[
     ),
     (
         Icon::ChartColumn,
-        "Year in review",
-        "stats statistics hours watched wrapped",
+        "Stats",
+        "year in review statistics hours watched wrapped",
         Screen::Review,
     ),
     (

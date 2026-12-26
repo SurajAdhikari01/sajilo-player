@@ -451,7 +451,9 @@ impl SajiloApp {
             Action::CheckIpLeak => self.send(Command::CheckIpLeak),
             Action::RetryLaunch => self.retry_launch(snap),
             Action::ClearLaunch => {
-                self.launching = None;
+                if let Some(l) = self.launching.take() {
+                    super::stats::record_first_frame(ctx, l.waited());
+                }
                 self.quick_play = None;
             }
         }
@@ -677,7 +679,7 @@ impl SajiloApp {
         } else if screen == Screen::Tv {
             self.send(Command::LoadIptv { refresh: false });
         } else if screen == Screen::Review {
-            self.send(Command::ReviewYear(None));
+            self.send(Command::Review(None));
         }
         // Settings edits a copy that is sent on every change, and dropped on leaving.
         self.settings_draft =

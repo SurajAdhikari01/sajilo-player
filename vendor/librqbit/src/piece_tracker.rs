@@ -145,6 +145,10 @@ impl PieceTracker {
         for piece in self.inflight.into_keys() {
             self.chunks.mark_piece_broken_if_not_have(piece);
         }
+        // A piece whose hash was being checked is no longer in-flight, and its result
+        // comes too late to be noted: without this nobody would ask for it again
+        // (rqbit #773).
+        self.chunks.requeue_missing();
         self.chunks
     }
 
@@ -717,6 +721,22 @@ mod tests {
             AcquireResult::Reserved(p) => assert_eq!(p.get(), 0),
             _ => panic!("Expected to reserve piece 0 after into_chunks"),
         }
+    }
+
+    #[test]
+    fn a_piece_being_checked_when_paused_is_asked_for_again() {
+        let mut tracker = PieceTracker::new(make_test_chunk_tracker(3));
+        let piece = index(0);
+        tracker.chunks.reserve_needed_piece(piece);
+        assert!(tracker.take_inflight(piece).is_none());
+        let file_infos = make_test_file_infos(3);
+        let priorities = make_default_file_priorities(&file_infos);
+        let chunks = tracker.into_chunks();
+        let queued: Vec<u32> = chunks
+            .iter_queued_pieces(&priorities, &file_infos)
+            .map(|p| p.get())
+            .collect();
+        assert!(queued.contains(&0), "{queued:?}");
     }
 
     #[test]

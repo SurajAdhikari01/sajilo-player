@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   button, or right-click it: what it is, the trailer, Play and your lists.
 - **A TV guide.** What is on now and next on each channel, and a grid of the day.
   It comes from the playlist, or from an XMLTV address you add in Settings.
-- **Your year in review**: hours, films, episodes, favourite titles and genres,
+- **Stats of what you watch**, a year in review included: hours, films, episodes, favourite titles and genres,
   the busiest day and the longest streak, to save as a picture. It is made on
   this computer from your own history.
 - **Make a clip.** The last 10, 30 or 60 seconds as a video, or 6 as a GIF, with
@@ -65,6 +65,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Filters** for type, genre, years, rating and "In my library" in search and
   on genre pages, and for type and genre in the Library. Matching Live TV
   channels show in search once the channel list has loaded.
+- **Undo.** Removing a title, or marking a whole one watched, can be taken back
+  for 20 seconds. Files are only deleted after that.
 
 ### Changed
 
@@ -106,7 +108,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   short of memory, those copies went to disk and helped freeze the app.
 
 ### Fixed when moving around
-- In the light look, the player's menus were white on white. Everything over the
+-- The window no longer waits for mpv while drawing a picture, which could hold it
+  up when the computer was busy.
+- What was made ready on a title's page is kept while you read it, instead of
+  for 20 seconds.
+- Home no longer shows the picture of an episode you haven't begun when spoilers
+  are hidden.
+- The last video's picture gives its memory back when you close it.
+- Words on Home, Library and the tabs that stayed English in Nepali.
+ In the light look, the player's menus were white on white. Everything over the
   video is dark now, in either look.
 - Buttons in the Live TV toolbar keep their margin when they wrap to a second line.
 - Screen readers hear the name of every switch, card and slider.
@@ -127,8 +137,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Choosing a version of a film shows a few plain choices, with what each means
   and how soon it starts. The full list, filters and file names are one click
   away. File sizes show for more add-ons.
-- Year in review is redrawn, and counts everything watched here. It missed what
-  was watched before the history began, and counted hours spent on pause.
+- Year in review is now **Stats**: the last 7 or 30 days, any year or all time.
+  It counts everything watched here. It missed what was watched before the
+  history began, and counted hours spent on pause.
 - Resuming a video brings back the subtitles it had, without searching for them
   or announcing them again.
 - Notes under the player's menus no longer have a crooked first line.

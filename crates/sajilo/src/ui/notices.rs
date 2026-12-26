@@ -5,6 +5,7 @@ use super::{
     Snapshot, ViewportCommand, ease, egui, error_fix, icons, theme, vec2,
 };
 use crate::ui::i18n::{t, tf};
+use torrent::controller::Undo;
 
 fn said() -> egui::Id {
     egui::Id::NULL.with("notices::said")
@@ -231,22 +232,27 @@ impl SajiloApp {
                             );
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&notice.text).size(13.0).color(theme::text()),
+                                    RichText::new(tf(notice.text.clone()))
+                                        .size(13.0)
+                                        .color(theme::text()),
                                 )
                                 .wrap(),
                             );
-                            if let Some((title, key)) = &notice.undo_block
+                            if let Some(undo) = &notice.undo
                                 && theme::pill(
                                     ui,
                                     &icons::with_label(Icon::Undo2, t("Undo")),
                                     false,
                                 )
-                                .on_hover_text(t("Unblock the stalled release."))
                                 .clicked()
                             {
-                                command = Some(Command::Unblock {
-                                    title: title.clone(),
-                                    key: key.clone(),
+                                self.notice_dismissed = Some(notice.id);
+                                command = Some(match undo {
+                                    Undo::Block(title, key) => Command::Unblock {
+                                        title: title.clone(),
+                                        key: key.clone(),
+                                    },
+                                    Undo::Last => Command::UndoLast,
                                 });
                             }
                             if ui

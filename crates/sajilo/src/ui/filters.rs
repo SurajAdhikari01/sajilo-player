@@ -263,7 +263,7 @@ pub fn bar(ui: &mut Ui, id: egui::Id, hits: &[Hit], channels: usize, filter: &mu
         combo(
             ui,
             id.with("order"),
-            &tf(format!("Sort: {}", filter.order.label())),
+            &tf(format!("Sort: {}", t(filter.order.label()))),
             |ui| {
                 for (option, name) in Order::ALL {
                     ui.selectable_value(&mut filter.order, option, t(name));

@@ -622,6 +622,9 @@ fn paint_two_tone(
     width: f32,
 ) -> f32 {
     let line = size * 1.15;
+    // Said as one, since another language may put the words the other way round.
+    let both = format!("{top}|{bottom}");
+    let (top, bottom) = t(&both).split_once('|').unwrap_or((top, bottom));
     if let Some(g) = fit(ui, top, FontId::new(size, theme::bold()), ink.0, width) {
         ui.painter().galley(at, g, ink.0);
     }
@@ -783,7 +786,7 @@ fn continue_card(
     paint_two_tone(
         ui,
         text.min,
-        (t("Continue"), "watching"),
+        ("Continue", "watching"),
         22.0,
         soft,
         text.width(),
@@ -848,12 +851,8 @@ fn continue_card(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 8.0;
-    let label = if next.resume {
-        "▶  Resume"
-    } else {
-        "▶  Play"
-    };
-    if theme::Btn::new(label, theme::Kind::Primary)
+    let label = format!("▶  {}", t(if next.resume { "Resume" } else { "Play" }));
+    if theme::Btn::new(&label, theme::Kind::Primary)
         .size(theme::Size::Hero)
         .min_width(140.0)
         .show(&mut row)
@@ -864,7 +863,7 @@ fn continue_card(
     if row
         .add(
             egui::Button::new(
-                RichText::new(more_label(title.kind))
+                RichText::new(t(more_label(title.kind)))
                     .size(15.0)
                     .family(theme::semibold())
                     .color(theme::text()),
@@ -944,7 +943,7 @@ fn next_card(
     paint_two_tone(
         ui,
         inner.min,
-        (t("Next"), "to air"),
+        ("Next", "to air"),
         22.0,
         (white, soft),
         inner.width() - 60.0,

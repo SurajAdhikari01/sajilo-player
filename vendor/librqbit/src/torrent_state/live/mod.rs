@@ -1046,18 +1046,54 @@ impl TorrentStateLive {
 
 const DEFAULT_PEER_REQUEST_WINDOW: usize = 128;
 
+/// Sajilo: the fewest chunks asked of a peer at once, and what it starts with.
+const MIN_PEER_REQUEST_WINDOW: usize = 32;
+/// Sajilo: how often a peer's request window is sized again.
+const REQUEST_WINDOW_EVERY: Duration = Duration::from_millis(500);
+
 struct PeerFlowControl {
     i_am_choked: bool,
     request_window: usize,
+    max_request_window: usize,
+    /// Chunks received since `counted_from`.
+    received: u32,
+    counted_from: Instant,
 }
 
 impl PeerFlowControl {
     fn new(max_request_window: usize) -> Self {
         Self {
             i_am_choked: true,
-            request_window: max_request_window,
+            request_window: request_window(0.0, max_request_window),
+            max_request_window,
+            received: 0,
+            counted_from: Instant::now(),
         }
     }
+
+    /// Counts a chunk; returns whether the peer may be asked for more at once now.
+    fn on_chunk(&mut self, now: Instant) -> bool {
+        self.received += 1;
+        let took = now.duration_since(self.counted_from);
+        if took < REQUEST_WINDOW_EVERY {
+            return false;
+        }
+        let per_second = f64::from(self.received) / took.as_secs_f64();
+        let before = self.request_window;
+        self.request_window = request_window(per_second, self.max_request_window);
+        self.received = 0;
+        self.counted_from = now;
+        self.request_window > before
+    }
+}
+
+/// Sajilo: how many chunks to have asked of a peer that sends `per_second`: about
+/// a second's worth. An urgent piece waits behind all of them, so a slow peer gets
+/// few; a fast or distant one gets enough to be kept busy.
+fn request_window(per_second: f64, max: usize) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let second = per_second.ceil() as usize;
+    second.max(MIN_PEER_REQUEST_WINDOW).min(max)
 }
 
 // All peer state that would never be used by other actors should pe put here.
@@ -1216,16 +1252,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if let Some(reqq) = hs.reqq.and_then(|reqq| usize::try_from(reqq).ok())
             && reqq > 0
         {
-            let request_window = reqq.min(self.state.max_request_window());
+            let max = reqq.min(self.state.max_request_window());
             let mut flow = self.lock_flow_control("update request window");
-            if flow.request_window != request_window {
-                debug!(
-                    reqq,
-                    request_window, "updated peer request window from extended handshake"
-                );
-                flow.request_window = request_window;
-                self.notify_request_slots_changed();
-            }
+            debug!(reqq, max, "peer's own limit on requests");
+            flow.max_request_window = max;
+            flow.request_window = flow.request_window.min(max);
         }
 
         if !self.state.metadata.info.info().private && hs.m.ut_pex.is_some() {
@@ -1883,6 +1914,11 @@ impl PeerHandler {
             return Ok(());
         }
 
+        let more_at_once = self.lock_flow_control("on_chunk").on_chunk(Instant::now());
+        if more_at_once {
+            self.notify_request_slots_changed();
+        }
+
         // This one is used to calculate download speed.
         self.state
             .stats
@@ -2167,6 +2203,35 @@ fn format_peer_client_name(value: &ByteBuf<'_>) -> Option<String> {
     }
 
     Some(client_name)
+}
+
+#[cfg(test)]
+mod request_window_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{PeerFlowControl, request_window};
+
+    #[test]
+    fn a_peer_is_asked_for_about_a_second_of_its_speed() {
+        assert_eq!(request_window(0.0, 128), 32);
+        assert_eq!(request_window(70.2, 128), 71);
+        assert_eq!(request_window(9000.0, 128), 128);
+        assert_eq!(request_window(9000.0, 20), 20);
+    }
+
+    #[test]
+    fn the_window_grows_with_a_fast_peer_and_shrinks_with_a_slow_one() {
+        let mut flow = PeerFlowControl::new(128);
+        let start = Instant::now();
+        flow.counted_from = start;
+        for _ in 0..99 {
+            assert!(!flow.on_chunk(start + Duration::from_millis(400)));
+        }
+        assert!(flow.on_chunk(start + Duration::from_millis(500)));
+        assert_eq!(flow.request_window, 128);
+        assert!(!flow.on_chunk(start + Duration::from_millis(2500)));
+        assert_eq!(flow.request_window, 32);
+    }
 }
 
 /// Sajilo: with fewer connected peers than this, a stream can't wait for one

@@ -35,6 +35,32 @@ impl SajiloApp {
             || self.sleep != super::sleep::SleepTimer::default()
     }
 
+    /// Keeps the stream of the title being looked at warmed up, for as long as
+    /// someone might be reading about it.
+    fn keep_warm(&mut self) {
+        const EVERY: Duration = Duration::from_secs(8);
+        const AT_MOST: Duration = Duration::from_secs(300);
+        let open = match (&self.peek, &self.screen) {
+            (Some(card), _) => &card.id,
+            (None, Screen::Detail(id)) => id,
+            _ => {
+                self.warming = None;
+                return;
+            }
+        };
+        let now = Instant::now();
+        match &mut self.warming {
+            Some((id, since, last)) if id == open => {
+                if last.elapsed() >= EVERY && since.elapsed() < AT_MOST {
+                    *last = now;
+                    let id = id.clone();
+                    self.send(Command::KeepWarm(id));
+                }
+            }
+            other => *other = Some((open.clone(), now, now)),
+        }
+    }
+
     pub(super) fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // On macOS, closing an NSWindow while in native full screen can glitch the
@@ -79,6 +105,7 @@ impl SajiloApp {
         if let Some(card) = posters::take_warm(&ctx) {
             self.send(Command::PrewarmTitle(Box::new(card)));
         }
+        self.keep_warm();
         if self
             .quick_play
             .as_ref()
@@ -863,6 +890,13 @@ impl SajiloApp {
                     player_view::show(ui, &mut video, rect.size(), place)
                 });
             actions.extend(shown.inner.into_iter().map(Action::Video));
+        }
+        if nothing_playing
+            && self.launching.is_none()
+            && self.motion.closing(now).is_none()
+            && let Some(video) = &mut self.video
+        {
+            video.shrink(frame);
         }
         // A closed video shrinks and fades out from where it was.
         if let (Some((rect, t)), Some(texture)) = (

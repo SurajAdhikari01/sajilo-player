@@ -197,10 +197,11 @@ impl SajiloApp {
                     snap.home.connected(),
                     Screen::Together,
                 ),
-                (Icon::ChartColumn, t("Year in review"), 0, Screen::Review),
+                (Icon::ChartColumn, t("Stats"), 0, Screen::Review),
             ] {
                 let active = self.screen == screen;
-                if sidebar_nav_item(ui, icon, label, Some(count), active).clicked() {
+                if sidebar_nav_item(ui, icon, label, (count > 0).then_some(count), active).clicked()
+                {
                     self.go(screen);
                 }
             }
@@ -429,7 +430,7 @@ impl SajiloApp {
                         Screen::Settings => t("Settings"),
                         Screen::Genre(_) => t("Genre"),
                         Screen::Together => t("Watch together"),
-                        Screen::Review => t("Year in review"),
+                        Screen::Review => t("Stats"),
                         Screen::Detail(_) | Screen::Title(_) => "",
                     };
                     if !own_heading {

@@ -269,6 +269,13 @@ impl Controller {
         }
     }
 
+    /// Someone is still on the page of `title`: what was warmed up stays.
+    pub(super) fn keep_warm(&mut self, title: &str) {
+        if let Some(entry) = self.prewarms.iter_mut().find(|p| p.title_id == title) {
+            entry.last_touched = Instant::now();
+        }
+    }
+
     /// Drives pre-warm priming, picks the fastest winner among the top 2,
     /// pauses once ~5s + headers (~15 MB max) are buffered, and expires idle
     /// entries after 20 seconds.

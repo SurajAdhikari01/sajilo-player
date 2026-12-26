@@ -84,7 +84,7 @@ pub(super) fn paired(
     let head = paint_two_tone(
         ui,
         inner.min,
-        (t("Coming up"), "on your shows"),
+        ("Coming up", "on your shows"),
         22.0,
         ink,
         inner.width() - 150.0,
@@ -462,7 +462,7 @@ pub(super) fn coming_up_body(
         paint_two_tone(
             ui,
             head.min,
-            (t("Coming up"), "on your shows"),
+            ("Coming up", "on your shows"),
             22.0,
             (theme::text(), theme::muted()),
             width - 160.0,

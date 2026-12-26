@@ -1,4 +1,4 @@
-//! A year of watching, summed up from the watch history.
+//! The last days, a year or all of watching, summed up from the watch history.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -7,15 +7,43 @@ use crate::library::{Library, MOVIE_KEY, WatchEvent};
 /// Titles and genres named.
 const TOP: usize = 5;
 
-/// What a profile watched in a year.
+/// Less than this was a look, not watching: it isn't among the titles named.
+const LOOK_SECS: u64 = 5 * 60;
+
+/// The time summed up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Period {
+    /// This many days, today the last.
+    Days(u16),
+    /// A year.
+    Year(i64),
+    /// Everything there is.
+    #[default]
+    All,
+}
+
+/// A bar of the chart over time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// A day (since 1970).
+    Day(i64),
+    /// A month (1 to 12).
+    Month(u32),
+    /// A year.
+    Year(i64),
+}
+
+/// What a profile watched in a period.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Review {
-    /// The year.
-    pub year: i64,
+    /// What is summed up.
+    pub period: Period,
     /// Years there is something to say about, newest first.
     pub years: Vec<i64>,
     /// Seconds watched.
     pub secs: u64,
+    /// Seconds watched in as many days just before, if anything was.
+    pub before: Option<u64>,
     /// Films finished, each once.
     pub films: usize,
     /// Episodes finished, each once.
@@ -28,8 +56,8 @@ pub struct Review {
     pub top: Vec<TopTitle>,
     /// Genres by time, with their share of it (0 to 1).
     pub genres: Vec<(String, f32)>,
-    /// Seconds in each month.
-    pub months: [u64; 12],
+    /// Seconds in each day, month or year of the period, in order.
+    pub steps: Vec<(Step, u64)>,
     /// Seconds in each hour of the day.
     pub hours: [u64; 24],
     /// The day with the most watched (days since 1970), and its seconds.
@@ -53,10 +81,26 @@ pub struct TopTitle {
     pub secs: u64,
 }
 
-/// Sums up `year` (the newest there is when `None`) of `library`'s history,
-/// where `when` gives the day and hour of a time where the viewer is.
+impl Period {
+    /// Whether `day` is in it, when it is `today`.
+    fn has(self, day: i64, today: i64) -> bool {
+        match self {
+            Self::Days(n) => day <= today && day > today - i64::from(n),
+            Self::Year(year) => crate::calendar::ymd(day).0 == year,
+            Self::All => true,
+        }
+    }
+}
+
+/// Sums up `period` (the newest year there is when `None`) of `library`'s
+/// history, where `when` gives the day and hour of a time where the viewer is.
 #[must_use]
-pub fn of(library: &Library, year: Option<i64>, when: impl Fn(u64) -> (i64, usize)) -> Review {
+pub fn of(
+    library: &Library,
+    period: Option<Period>,
+    today: i64,
+    when: impl Fn(u64) -> (i64, usize),
+) -> Review {
     let history = whole_history(library);
     let events: Vec<(&WatchEvent, i64, usize)> = history
         .iter()
@@ -76,12 +120,14 @@ pub fn of(library: &Library, year: Option<i64>, when: impl Fn(u64) -> (i64, usiz
         .map(|(_, day, _)| crate::calendar::ymd(*day).0)
         .collect();
     let years: Vec<i64> = years.into_iter().rev().collect();
-    let Some(year) = year.or_else(|| years.first().copied()) else {
+    let Some(newest) = years.first().copied() else {
         return Review::default();
     };
+    let period = period.unwrap_or(Period::Year(newest));
     let mut review = Review {
-        year,
+        period,
         years,
+        before: before(&events, period, today),
         ..Review::default()
     };
     let mut by_title: HashMap<&str, u64> = HashMap::new();
@@ -89,19 +135,12 @@ pub fn of(library: &Library, year: Option<i64>, when: impl Fn(u64) -> (i64, usiz
     let mut finished: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut binges: BTreeMap<(i64, &str), BTreeSet<&str>> = BTreeMap::new();
     for (event, day, hour) in &events {
-        let (in_year, month, _) = crate::calendar::ymd(*day);
-        if in_year != year {
+        if !period.has(*day, today) {
             continue;
         }
         review.secs += event.secs_watched;
         *by_title.entry(&event.title).or_default() += event.secs_watched;
         *by_day.entry(*day).or_default() += event.secs_watched;
-        if let Some(secs) = usize::try_from(month)
-            .ok()
-            .and_then(|m| review.months.get_mut(m.checked_sub(1)?))
-        {
-            *secs += event.secs_watched;
-        }
         if let Some(secs) = review.hours.get_mut(*hour) {
             *secs += event.secs_watched;
         }
@@ -130,9 +169,54 @@ pub fn of(library: &Library, year: Option<i64>, when: impl Fn(u64) -> (i64, usiz
         .max_by_key(|((day, _), keys)| (keys.len(), std::cmp::Reverse(*day)))
         .filter(|(_, keys)| keys.len() > 1)
         .and_then(|((_, title), keys)| Some((name(library, title)?, keys.len())));
+    review.steps = steps(period, &review.years, today, &by_day);
     review.genres = genres(library, &by_title);
     review.top = top(library, by_title);
     review
+}
+
+/// Seconds watched in as many days as `period` has, just before it.
+fn before(events: &[(&WatchEvent, i64, usize)], period: Period, today: i64) -> Option<u64> {
+    let Period::Days(n) = period else {
+        return None;
+    };
+    let then = today - i64::from(n);
+    let secs: u64 = events
+        .iter()
+        .filter(|(_, day, _)| period.has(*day, then))
+        .map(|(event, ..)| event.secs_watched)
+        .sum();
+    (secs > 0).then_some(secs)
+}
+
+/// The bars of the chart: days for a few days, months for a year, and years
+/// for everything once there are several.
+fn steps(
+    period: Period,
+    years: &[i64],
+    today: i64,
+    by_day: &BTreeMap<i64, u64>,
+) -> Vec<(Step, u64)> {
+    let of = |step: Step| {
+        by_day
+            .iter()
+            .filter(|(day, _)| {
+                let (year, month, _) = crate::calendar::ymd(**day);
+                match step {
+                    Step::Day(d) => d == **day,
+                    Step::Month(m) => m == month,
+                    Step::Year(y) => y == year,
+                }
+            })
+            .map(|(_, secs)| *secs)
+            .sum::<u64>()
+    };
+    let steps: Vec<Step> = match (period, years) {
+        (Period::Days(n), _) => (today - i64::from(n) + 1..=today).map(Step::Day).collect(),
+        (Period::All, [newest, .., oldest]) => (*oldest..=*newest).map(Step::Year).collect(),
+        _ => (1..=12).map(Step::Month).collect(),
+    };
+    steps.into_iter().map(|step| (step, of(step))).collect()
 }
 
 /// The watch history, completed from the places saved with each video: those go
@@ -215,7 +299,7 @@ fn top(library: &Library, by_title: HashMap<&str, u64>) -> Vec<TopTitle> {
     // A title taken out of the library has no name left to show.
     let mut top: Vec<TopTitle> = by_title
         .into_iter()
-        .filter(|(_, secs)| *secs > 0)
+        .filter(|(_, secs)| *secs >= LOOK_SECS)
         .filter_map(|(id, secs)| {
             Some(TopTitle {
                 id: id.to_owned(),
@@ -295,6 +379,8 @@ mod tests {
         )
     }
 
+    const TODAY: i64 = 20_600;
+
     /// 1 January 2026 is day 20454.
     fn library() -> Library {
         Library {
@@ -318,10 +404,10 @@ mod tests {
 
     #[test]
     fn sums_up_one_year() {
-        let review = of(&library(), None, utc);
+        let review = of(&library(), None, TODAY, utc);
         assert_eq!(
-            (review.year, review.years.as_slice()),
-            (2026, &[2026, 2025][..])
+            (review.period, review.years.as_slice()),
+            (Period::Year(2026), &[2026, 2025][..])
         );
         assert_eq!(review.secs, 7 * HOUR);
         assert_eq!((review.films, review.episodes), (1, 3));
@@ -329,8 +415,9 @@ mod tests {
         assert_eq!(review.streak, 3);
         assert_eq!(review.busiest, Some((20_456, 3 * HOUR)));
         assert_eq!(review.binge, Some(("SHOW".to_owned(), 2)));
-        assert_eq!(review.months[0], 6 * HOUR);
-        assert_eq!(review.months[1], HOUR);
+        assert_eq!(review.steps.len(), 12);
+        assert_eq!(review.steps[0], (Step::Month(1), 6 * HOUR));
+        assert_eq!(review.steps[1], (Step::Month(2), HOUR));
         assert_eq!(review.hours[21], 3 * HOUR);
         let names: Vec<&str> = review.top.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
@@ -340,6 +427,37 @@ mod tests {
         );
         assert_eq!(review.genres[0].0, "Drama");
         assert!((review.genres[0].1 - 6.0 / 7.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn sums_up_the_last_days_and_everything() {
+        let few = of(&library(), Some(Period::Days(2)), 20_456, utc);
+        assert_eq!((few.secs, few.before), (4 * HOUR, Some(2 * HOUR)));
+        assert_eq!(
+            few.steps,
+            [(Step::Day(20_455), HOUR), (Step::Day(20_456), 3 * HOUR)]
+        );
+        let none = of(&library(), Some(Period::Days(7)), TODAY, utc);
+        assert_eq!((none.secs, none.before, none.steps.len()), (0, None, 7));
+        let all = of(&library(), Some(Period::All), TODAY, utc);
+        assert_eq!((all.secs, all.days), (9 * HOUR, 5));
+        assert_eq!(
+            all.steps,
+            [(Step::Year(2025), 2 * HOUR), (Step::Year(2026), 7 * HOUR)]
+        );
+    }
+
+    #[test]
+    fn a_short_look_is_not_among_the_titles() {
+        let mut library = library();
+        for event in &mut library.history {
+            if event.title == "show" {
+                event.secs_watched = 60;
+            }
+        }
+        let review = of(&library, None, TODAY, utc);
+        assert_eq!(review.top.len(), 1);
+        assert_eq!(review.top[0].name, "FILM");
     }
 
     #[test]
@@ -369,21 +487,21 @@ mod tests {
             history: vec![seen("show", "1:1", 20_456, 22, 10)],
             ..Library::default()
         };
-        let review = of(&library, None, utc);
+        let review = of(&library, None, TODAY, utc);
         assert_eq!(review.episodes, 2);
         assert_eq!(review.secs, 3600 + 3600 + 600);
     }
 
     #[test]
     fn an_older_year_or_none_at_all() {
-        let old = of(&library(), Some(2025), utc);
+        let old = of(&library(), Some(Period::Year(2025)), TODAY, utc);
         assert_eq!((old.films, old.secs, old.streak), (1, 2 * HOUR, 1));
         assert_eq!(old.binge, None);
-        assert_eq!(of(&Library::default(), None, utc), Review::default());
+        assert_eq!(of(&Library::default(), None, TODAY, utc), Review::default());
         let mut other = library();
         other.active_profile = "someone else".to_owned();
-        assert_eq!(of(&other, None, utc), Review::default());
-        let empty = of(&library(), Some(1999), utc);
+        assert_eq!(of(&other, None, TODAY, utc), Review::default());
+        let empty = of(&library(), Some(Period::Year(1999)), TODAY, utc);
         assert_eq!((empty.secs, empty.busiest), (0, None));
         assert_eq!(empty.years.len(), 2);
     }

@@ -1479,6 +1479,34 @@ pub fn race_candidate_count(available: usize) -> usize {
     available.min(MAX_RACE_CANDIDATES)
 }
 
+/// Seconds without a file list after which a racing source no longer counts
+/// against [`MAX_RACE_CANDIDATES`]: another joins, and it may still win.
+pub const RACE_SILENT_SECS: f32 = 10.0;
+
+/// The most sources racing at once, silent ones included.
+pub const RACE_MOST: usize = 8;
+
+/// Seconds a race goes on when none of its sources has sent a file list and
+/// there is nothing else to try.
+pub const RACE_GIVE_UP_SECS: f32 = 90.0;
+
+/// How many more sources may join a race where `running` are in it, `silent` of
+/// them without a file list for [`RACE_SILENT_SECS`].
+#[must_use]
+pub const fn race_room(running: usize, silent: usize) -> usize {
+    let talking = running.saturating_sub(silent);
+    let free = MAX_RACE_CANDIDATES.saturating_sub(talking);
+    let most = RACE_MOST.saturating_sub(running);
+    if free < most { free } else { most }
+}
+
+/// Whether a race is lost: nothing left to try or wait for, and either every
+/// source fell out or none has sent a file list for [`RACE_GIVE_UP_SECS`].
+#[must_use]
+pub fn race_lost(running: usize, silent_secs: Option<f32>, more_may_come: bool) -> bool {
+    !more_may_come && (running == 0 || silent_secs.is_some_and(|s| s >= RACE_GIVE_UP_SECS))
+}
+
 /// The video in a torrent to play for `video_key`.
 ///
 /// That is the file the source named, else the one numbered as that episode, else
@@ -2818,6 +2846,20 @@ mod tests {
             Some(1)
         );
         assert_eq!(race_winner(&[(0, 2.0), (1, 2.0)], 2.0, false), Some(0));
+    }
+
+    #[test]
+    fn silent_sources_make_room_and_a_race_always_ends() {
+        assert_eq!(race_room(3, 0), 0);
+        assert_eq!(race_room(1, 0), 2, "a later search reply fills the rest");
+        assert_eq!(race_room(3, 3), 3);
+        assert_eq!(race_room(6, 6), 2, "never more than eight at once");
+        assert_eq!(race_room(8, 8), 0);
+        assert!(!race_lost(0, None, true), "a search is still running");
+        assert!(race_lost(0, None, false));
+        assert!(!race_lost(3, Some(30.0), false), "slow ones get their time");
+        assert!(race_lost(3, Some(RACE_GIVE_UP_SECS), false));
+        assert!(!race_lost(3, None, false), "one of them has its file list");
     }
 
     #[test]

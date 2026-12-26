@@ -10,7 +10,6 @@ Favorites	मनपर्ने
 Following	पछ्याइएका
 Calendar	पात्रो
 Watch together	सँगै हेर्नुहोस्
-Year in review	वर्षको समीक्षा
 Settings	सेटिङ
 Search	खोज
 COLLECTIONS	सङ्ग्रह
@@ -137,7 +136,6 @@ Remove from Continue watching (comes back when you play it)	हेर्दै �
 Open this episode	यो एपिसोड खोल्नुहोस्
 Open the calendar	पात्रो खोल्नुहोस्
 Try another version	अर्को संस्करण प्रयास गर्नुहोस्
-Try Another Stream	अर्को स्ट्रिम प्रयास गर्नुहोस्
 Switch Source	स्रोत बदल्नुहोस्
 Surprise me	चकित पार्नुहोस्
 Pick something you haven't finished	तपाईंले नसकेको केही छान्नुहोस्
@@ -973,7 +971,6 @@ Wrong PIN. Try again.	PIN मिलेन। फेरि प्रयास ग
 Add a profile	प्रोफाइल थप्नुहोस्
 Private session: nothing you watch is remembered	निजी सत्र: हेरेको केही सम्झिँदैन
 Switch or manage profiles	प्रोफाइल फेर्नुहोस् वा मिलाउनुहोस्
-Your year	तपाईंको वर्ष
 Make the window taller so the whole card fits, then save it.	पूरा कार्ड अट्ने गरी विन्डो अग्लो बनाएर सेभ गर्नुहोस्।
 Results	नतिजा
 Acting	अभिनय
@@ -1393,3 +1390,34 @@ day in a row at most	दिन लगातार, सबैभन्दा ध�
 days in a row at most	दिन लगातार, सबैभन्दा धेरै
 {} h	{} घण्टा
 {} on {} {}, your longest day	{2} {3} मा {1}, सबैभन्दा लामो दिन
+Stats	तथ्याङ्क
+Your stats	तपाईंको तथ्याङ्क
+All time	सबै समय
+Last {} days	पछिल्ला {} दिन
+Day by day	दिन अनुसार
+Year by year	वर्ष अनुसार
+Nothing watched in this time.	यो समयमा केही हेरिएको छैन।
+{} more than the {} days before	अघिल्ला {2} दिनभन्दा {1} बढी
+{} less than the {} days before	अघिल्ला {2} दिनभन्दा {1} कम
+As much as the {} days before	अघिल्ला {} दिन जत्तिकै
+Continue|watching	हेर्दै|गरेको
+Up|next	अब|आउने
+Coming up|on your shows	तपाईंका सिरिजमा|आउँदै
+Next|to air	अर्को|प्रसारण
+watching	हेर्दै
+connected	जोडिएका
+party	पार्टी
+parties	पार्टी
+new	नयाँ
+airing this week	यो हप्ता आउने
+offline	अफलाइन
+free	खाली
+new episodes	नयाँ एपिसोड
+still airing	अझै आउँदै
+on this computer	यो कम्प्युटरमा
+in progress	हेर्दै गरेका
+Play again	फेरि चलाउनुहोस्
+Ended	सकिएका
+Removed {}.	{} हटाइयो।
+Marked {} watched.	{} हेरिसकेको भनियो।
+Marked {} unwatched.	{} नहेरेको भनियो।

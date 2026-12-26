@@ -5399,6 +5399,7 @@ dependencies = [
  "jiff 1.1.1",
  "keepawake",
  "libmpv2",
+ "libmpv2-sys",
  "lucide-icons",
  "muda",
  "objc2 0.6.5",

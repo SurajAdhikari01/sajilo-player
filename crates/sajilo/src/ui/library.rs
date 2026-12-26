@@ -212,7 +212,7 @@ fn kind_and_genre(
                     .iter()
                     .any(|t| what.keeps(t.kind) && t.genres.contains(&g.name));
                 if there || *genre == Some(g.name) {
-                    ui.selectable_value(genre, Some(g.name), g.name);
+                    ui.selectable_value(genre, Some(g.name), t(g.name));
                 }
             }
         });
@@ -275,7 +275,7 @@ fn show_with_default(
     let heading = if forced_sort == Some(Sort::OnDisk) {
         t("Downloaded")
     } else if dedicated {
-        shelf.label()
+        t(shelf.label())
     } else {
         t("Library")
     };
@@ -300,7 +300,7 @@ fn show_with_default(
             ui.set_width(width);
             let numbers = |ui: &mut Ui| {
                 let word = if titles.len() == 1 { "title" } else { "titles" };
-                theme::two_tone(ui, heading, &format!("{} {word}", titles.len()), 40.0);
+                theme::two_tone(ui, heading, &tf(format!("{} {word}", titles.len())), 40.0);
             };
             let tools = |ui: &mut Ui,
                          sort: &mut Sort,
@@ -308,20 +308,20 @@ fn show_with_default(
                          pick: &mut Option<String>| {
                 if !dedicated {
                     egui::ComboBox::from_id_salt(src_id.with("combo"))
-                        .selected_text(RichText::new(source.label()).size(14.0))
+                        .selected_text(RichText::new(t(source.label())).size(14.0))
                         .height(400.0)
                         .show_ui(ui, |ui| {
                             for (option, name) in SourceFilter::ALL {
-                                ui.selectable_value(source, option, name);
+                                ui.selectable_value(source, option, t(name));
                             }
                         });
                     egui::ComboBox::from_id_salt(id.with("combo"))
                         .selected_text(
-                            RichText::new(tf(format!("Sort: {}", sort.label()))).size(14.0),
+                            RichText::new(tf(format!("Sort: {}", t(sort.label())))).size(14.0),
                         )
                         .show_ui(ui, |ui| {
                             for (option, name) in Sort::ALL {
-                                ui.selectable_value(sort, option, name);
+                                ui.selectable_value(sort, option, t(name));
                             }
                         });
                 }

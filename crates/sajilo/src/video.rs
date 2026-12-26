@@ -4,10 +4,10 @@
 //! is registered with egui once, so the video can be placed anywhere in the layout.
 #![expect(
     unsafe_code,
-    reason = "creating and resizing the OpenGL framebuffer goes through glow, whose calls are unsafe FFI; nothing else in the app needs unsafe"
+    reason = "creating and resizing the OpenGL framebuffer goes through glow, whose calls are unsafe FFI; mpv's drawing calls are C"
 )]
 
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -16,16 +16,122 @@ use anyhow::Context as _;
 use eframe::egui;
 use glow::HasContext as _;
 use libmpv2::Mpv;
-use libmpv2::render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType};
+use libmpv2_sys as sys;
 
 type ProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
 
 /// Hands eframe's GL function loader to mpv.
 struct GlLoader(ProcAddress);
 
-fn get_proc_address(loader: &GlLoader, name: &str) -> *mut c_void {
-    CString::new(name).map_or(std::ptr::null_mut(), |name| (loader.0)(&name).cast_mut())
+/// mpv asking for one OpenGL function by name.
+unsafe extern "C" fn gl_function(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    // SAFETY: mpv passes back the `GlLoader` given to `Painter::new`, alive until
+    // that returns, and a C string.
+    let (loader, name) = unsafe { (&*ctx.cast::<GlLoader>(), CStr::from_ptr(name)) };
+    (loader.0)(name).cast_mut()
 }
+
+type Callback = Box<dyn Fn() + Send + Sync>;
+
+/// mpv saying there is a new picture.
+unsafe extern "C" fn new_picture(ctx: *mut c_void) {
+    // SAFETY: the callback given to `Painter::new`, freed only after mpv let go of it.
+    unsafe { (*ctx.cast::<Callback>())() }
+}
+
+/// mpv's drawing half. `libmpv2` has one too, but its `render` always waits for
+/// mpv's own video thread, with no limit: when that is held up, so is the window.
+struct Painter {
+    ctx: *mut sys::mpv_render_context,
+    callback: *mut Callback,
+}
+
+impl Painter {
+    fn new(mpv: &'static Mpv, mut loader: GlLoader, on_new: Callback) -> anyhow::Result<Self> {
+        let mut gl = sys::mpv_opengl_init_params {
+            get_proc_address: Some(gl_function),
+            get_proc_address_ctx: (&raw mut loader).cast(),
+        };
+        let mut params = [
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
+                sys::MPV_RENDER_API_TYPE_OPENGL.as_ptr().cast_mut().cast(),
+            ),
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                (&raw mut gl).cast(),
+            ),
+            END,
+        ];
+        let mut ctx = std::ptr::null_mut();
+        // SAFETY: `params` and what it points to live until the call returns, and
+        // `mpv` lives as long as the app.
+        let code = unsafe {
+            sys::mpv_render_context_create(&raw mut ctx, mpv.ctx.as_ptr(), params.as_mut_ptr())
+        };
+        anyhow::ensure!(
+            code >= 0 && !ctx.is_null(),
+            "connecting mpv to OpenGL: error {code}"
+        );
+        let callback = Box::into_raw(Box::new(on_new));
+        // SAFETY: `callback` is freed in `drop`, after the context.
+        unsafe {
+            sys::mpv_render_context_set_update_callback(ctx, Some(new_picture), callback.cast());
+        }
+        Ok(Self { ctx, callback })
+    }
+
+    /// Draws the newest picture into `fbo`, without waiting for its time or for
+    /// mpv. Returns mpv's error code when it can't.
+    fn draw(&self, fbo: i32, [w, h]: [i32; 2]) -> Result<(), i32> {
+        let mut target = sys::mpv_opengl_fbo {
+            fbo,
+            w,
+            h,
+            internal_format: 0,
+        };
+        let mut wait: c_int = 0;
+        let mut params = [
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,
+                (&raw mut target).cast(),
+            ),
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                (&raw mut wait).cast(),
+            ),
+            END,
+        ];
+        // SAFETY: the context is alive, OpenGL is current on this thread, and
+        // `params` lives until the call returns.
+        let code = unsafe { sys::mpv_render_context_render(self.ctx, params.as_mut_ptr()) };
+        if code < 0 { Err(code) } else { Ok(()) }
+    }
+
+    /// Tells mpv the picture has been handed over.
+    fn shown(&self) {
+        // SAFETY: the context is alive.
+        unsafe { sys::mpv_render_context_report_swap(self.ctx) }
+    }
+}
+
+impl Drop for Painter {
+    fn drop(&mut self) {
+        // SAFETY: made in `new` and not used after this; mpv stops calling the
+        // callback before `free` returns.
+        unsafe {
+            sys::mpv_render_context_free(self.ctx);
+            drop(Box::from_raw(self.callback));
+        }
+    }
+}
+
+const fn param(type_: sys::mpv_render_param_type, data: *mut c_void) -> sys::mpv_render_param {
+    sys::mpv_render_param { type_, data }
+}
+
+/// Ends a list of parameters.
+const END: sys::mpv_render_param = param(0, std::ptr::null_mut());
 
 struct Target {
     framebuffer: glow::Framebuffer,
@@ -150,7 +256,7 @@ struct AmbientTargets {
 /// mpv's render context plus the texture it draws into.
 pub struct VideoSurface {
     gl: Arc<glow::Context>,
-    render: RenderContext<'static>,
+    render: Painter,
     new_frame: Arc<AtomicBool>,
     target: Option<Target>,
     has_fresh_frame: bool,
@@ -200,21 +306,13 @@ impl VideoSurface {
             .get_proc_address
             .clone()
             .context("no OpenGL function loader")?;
-        let mut render = mpv
-            .create_render_context(vec![
-                RenderParam::ApiType(RenderParamApiType::OpenGl),
-                RenderParam::InitParams(OpenGLInitParams {
-                    get_proc_address,
-                    ctx: GlLoader(loader),
-                }),
-            ])
-            .map_err(|e| anyhow::anyhow!("connecting mpv to OpenGL: {e}"))?;
         let new_frame = Arc::new(AtomicBool::new(true));
         let (flag, ctx) = (new_frame.clone(), cc.egui_ctx.clone());
-        render.set_update_callback(move || {
+        let on_new = Box::new(move || {
             flag.store(true, Ordering::Release);
             ctx.request_repaint();
         });
+        let render = Painter::new(mpv, GlLoader(loader), on_new)?;
         Ok(Self {
             gl,
             render,
@@ -242,6 +340,17 @@ impl VideoSurface {
                     .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
                 self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+        }
+    }
+
+    /// Gives back the memory of the last video's picture, once nothing shows it.
+    pub fn shrink(&mut self, frame: &mut eframe::Frame) {
+        const LEAST: [i32; 2] = [16, 16];
+        if self.target.as_ref().is_some_and(|t| t.size != LEAST) {
+            self.has_fresh_frame = false;
+            if let Err(e) = self.ensure_target(frame, LEAST) {
+                tracing::warn!(error = %e, "video texture");
             }
         }
     }
@@ -284,8 +393,8 @@ impl VideoSurface {
             // viewport, scissor, blend, and active texture unit on drop.
             unsafe {
                 let _guard = GlStateGuard::save(&self.gl);
-                if let Err(e) = self.render.render::<GlLoader>(fbo, size[0], size[1], false) {
-                    tracing::warn!(error = %e, "mpv render");
+                if let Err(e) = self.render.draw(fbo, size) {
+                    tracing::warn!(error = e, "mpv render");
                 }
                 // mpv's subtitle blending also writes the alpha channel, leaving text partly
                 // transparent; egui would then blend the dark page through it, so the text
@@ -297,7 +406,7 @@ impl VideoSurface {
                 self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
             }
-            self.render.report_swap();
+            self.render.shown();
             self.drawing.note(started.elapsed());
         }
         self.has_fresh_frame.then_some(target.id)

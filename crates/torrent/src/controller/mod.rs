@@ -32,6 +32,7 @@ mod streams;
 mod subsync;
 mod sync;
 mod trackers;
+mod undo;
 mod view;
 mod vpn;
 mod whisper;
@@ -62,7 +63,8 @@ pub use view::{
     LocalVideo, Notice, PaceChoice, PaceView, PartyMemberView, PartyPickView, PartyView, PlayHere,
     ProfileView, ServerStatus, Shared, ShowView, Snapshot, StreamRequest, StreamsView,
     StremioImportView, SubtitleSearchView, SwarmSample, TitleList, TitleSearchView, TitleView,
-    TrackersView, TvChannelView, TvView, UpcomingView, VideoRef, WhisperModelView, WhisperView,
+    TrackersView, TvChannelView, TvView, Undo, UpcomingView, VideoRef, WhisperModelView,
+    WhisperView,
 };
 
 /// A stream being added: which title and episode it is for.
@@ -506,6 +508,7 @@ pub async fn run(
         stall_cleared_at: None,
         prefetch_yield: false,
         prewarms: Vec::new(),
+        undoing: undo::Undoing::default(),
     };
     controller.sync_server().await;
     controller.load_saved();
@@ -807,6 +810,7 @@ struct Controller {
     /// Downloads ahead are paused so the playing episode gets the bandwidth.
     prefetch_yield: bool,
     prewarms: Vec<prewarm::PrewarmEntry>,
+    undoing: undo::Undoing,
     vpn_state: crate::planner::VpnState,
     vpn_paused_ids: Vec<usize>,
     last_vpn_poll: Instant,
@@ -861,10 +865,12 @@ impl Controller {
         self.publish();
         loop {
             let result = tokio::select! {
-                command = commands.recv() => match command {
-                    Some(command) => self.handle_command(command).await,
-                    None => break,
-                },
+                command = commands.recv() => {
+                    let Some(command) = command else {
+                        break;
+                    };
+                    self.handle_command(command).await
+                }
                 Some(event) = player_rx.recv() => self.handle_player(event).await,
                 Some(added) = added_rx.recv() => self.handle_added(added).await,
                 Some((id, found)) = meta_rx.recv() => self.handle_metadata(&id, found),
@@ -892,6 +898,9 @@ impl Controller {
             if self.last_publish.elapsed() >= Duration::from_millis(250) {
                 self.publish();
             }
+        }
+        if let Err(e) = self.finish_removal().await {
+            tracing::warn!(error = format!("{e:#}"), "removing a title");
         }
     }
 
@@ -1063,6 +1072,7 @@ impl Controller {
             }
             Command::PrewarmTitle(card) => self.prewarm_title(&card),
             Command::ClearPrewarms => self.clear_prewarms(),
+            Command::KeepWarm(title) => self.keep_warm(&title),
             Command::ChooseStream => {
                 self.auto_play = None;
                 self.streams.auto_play = false;
@@ -1304,13 +1314,16 @@ impl Controller {
                 video_key,
                 watched,
             } => {
+                if video_key.is_none() {
+                    self.remember_places(&title, watched);
+                }
                 self.set_video_watched(&title, video_key.as_deref(), watched)
                     .await?;
             }
             Command::RemoveTitle {
                 title,
                 delete_files,
-            } => self.remove_title(&title, delete_files).await?,
+            } => self.remove_title_soon(&title, delete_files).await?,
             Command::SetTitleList { title, list, on } => self.set_title_list(&title, list, on),
             Command::OpenTitle(card) => self.open_title(&card),
             Command::PlayStream { request, candidate } => {
@@ -1326,7 +1339,11 @@ impl Controller {
                 self.block_stream(&request, &candidate, "Blocked by you", None);
             }
             Command::Unblock { title, key } => self.unblock_stream(&title, &key),
-            Command::DismissNotice => self.notice = None,
+            Command::DismissNotice => {
+                self.notice = None;
+                self.finish_removal().await?;
+            }
+            Command::UndoLast => self.undo_last(),
             Command::SetSubtitleStyle { title, style } => {
                 match title {
                     Some(id) => {
@@ -1373,10 +1390,14 @@ impl Controller {
                     self.save_addons();
                 }
             }
-            Command::ReviewYear(year) => {
-                self.review =
-                    crate::review::of(&self.library, year, crate::calendar::local_day_and_hour)
-                        .into();
+            Command::Review(period) => {
+                self.review = crate::review::of(
+                    &self.library,
+                    period,
+                    crate::calendar::today(),
+                    crate::calendar::local_day_and_hour,
+                )
+                .into();
             }
             Command::LoadIptv { refresh } => self.load_iptv(refresh),
             Command::ProbeIptv(ids) => self.probe_iptv(&ids),
@@ -1887,6 +1908,7 @@ impl Controller {
         self.tick_home();
         self.follow_party();
         self.tick_prewarms().await;
+        self.tick_undo().await?;
         self.check_failover().await?;
         self.update_pace().await?;
         self.check_standby().await;

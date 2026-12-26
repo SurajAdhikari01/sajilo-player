@@ -6,7 +6,7 @@ use crate::library::{Blocked, now_secs};
 use crate::planner::{Freeze, Stall, StreamWatch};
 use crate::streams::Candidate;
 
-use super::{Controller, Failover, Notice, StreamRequest};
+use super::{Controller, Failover, Notice, StreamRequest, Undo};
 
 /// How long a stream runs before its download rate counts as the link's.
 const LINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
@@ -224,12 +224,15 @@ impl Controller {
             }
         }
 
-        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
+        let undo = Some(Undo::Block(
+            failed.request.title.id.clone(),
+            failed.candidate.key(),
+        ));
         let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
         let switching = |this: &mut Self| {
             this.set_notice(
                 crate::planner::switch_notice(stall, failed.peers).to_owned(),
-                undo_block.clone(),
+                undo.clone(),
             );
             this.begin_loading_state(&failed.request);
             if let Some(race) = this.loading_race.as_mut() {
@@ -264,7 +267,7 @@ impl Controller {
             {
                 race.phase = super::view::LoadingPhase::Failed(text.clone());
             }
-            self.set_notice(text, undo_block);
+            self.set_notice(text, undo);
             return Ok(());
         };
         switching(self);
@@ -281,13 +284,9 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
+    pub(super) fn set_notice(&mut self, text: String, undo: Option<Undo>) {
         let id = self.notice.as_ref().map_or(1, |n| n.id + 1);
-        self.notice = Some(Notice {
-            id,
-            text,
-            undo_block,
-        });
+        self.notice = Some(Notice { id, text, undo });
     }
 
     /// Blocks `candidate` for the request's video (for the whole title when it
@@ -331,8 +330,8 @@ impl Controller {
         if self
             .notice
             .as_ref()
-            .and_then(|n| n.undo_block.as_ref())
-            .is_some_and(|(t, k)| t == title_id && k == key)
+            .and_then(|n| n.undo.as_ref())
+            .is_some_and(|u| matches!(u, Undo::Block(t, k) if t == title_id && k == key))
         {
             self.notice = None;
         }

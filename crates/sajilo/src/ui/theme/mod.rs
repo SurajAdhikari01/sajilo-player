@@ -788,7 +788,7 @@ pub fn next_episode(show: &ShowView) -> Option<&EpisodeView> {
 pub fn play_label(show: &ShowView) -> String {
     let play = char::from(lucide_icons::Icon::Play);
     let Some(ep) = next_episode(show) else {
-        return format!("{play}  Play again");
+        return format!("{play}  {}", t("Play again"));
     };
     let verb = if ep.position_secs > 15.0 && !ep.watched {
         t("Resume")
@@ -987,6 +987,14 @@ pub fn header_row(
     });
 }
 
+/// A tab's name in the language chosen; a count after two spaces stays.
+fn tab_name(label: &str) -> String {
+    label.rsplit_once("  ").map_or_else(
+        || t(label).to_owned(),
+        |(name, count)| format!("{}  {count}", t(name)),
+    )
+}
+
 /// Renders a segmented tab bar with a smooth sliding active pill, returning the
 /// newly clicked index if the user switched tabs.
 #[expect(
@@ -1026,7 +1034,7 @@ pub fn segmented_tabs(
             let resp = ui
                 .add(
                     egui::Button::new(
-                        egui::RichText::new(crate::ui::i18n::t(label))
+                        egui::RichText::new(tab_name(label))
                             .size(if height >= 32.0 { 14.0 } else { 12.5 })
                             .color(color),
                     )
@@ -1209,9 +1217,9 @@ pub fn bar_stats(ui: &mut Ui, reserve: f32) {
         let number =
             ui.painter()
                 .layout_no_wrap(number.clone(), FontId::new(14.0, semibold()), text());
-        let label = ui
-            .painter()
-            .layout_no_wrap(label.clone(), FontId::proportional(13.0), muted());
+        let label =
+            ui.painter()
+                .layout_no_wrap(t(label).to_owned(), FontId::proportional(13.0), muted());
         let lead = if i == 0 { 8.0 } else { 33.0 };
         let width = lead + number.size().x + 6.0 + label.size().x;
         if width > room {

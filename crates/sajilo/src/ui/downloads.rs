@@ -100,7 +100,11 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     }
     if !active.is_empty() {
         let word = if active.len() == 1 { "title" } else { "titles" };
-        section(ui, t("Downloading"), &format!("{} {word}", active.len()));
+        section(
+            ui,
+            t("Downloading"),
+            &tf(format!("{} {word}", active.len())),
+        );
         for (n, (_, show)) in active.iter().enumerate() {
             // Places in the whole queue, finished downloads included.
             let neighbours = (
@@ -119,8 +123,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             ui,
             t("On this device"),
             &format!(
-                "{} {word} · {}",
-                stored.len(),
+                "{} · {}",
+                tf(format!("{} {word}", stored.len())),
                 theme::format_bytes(stored_bytes)
             ),
         );

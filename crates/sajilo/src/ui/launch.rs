@@ -474,7 +474,7 @@ pub fn show_in_video_rect(
                 ui.add_space(12.0);
                 if theme::pill(
                     ui,
-                    &icons::with_label(Icon::ListVideo, t("Try Another Stream")),
+                    &icons::with_label(Icon::ListVideo, t("Try another version")),
                     false,
                 )
                 .clicked()

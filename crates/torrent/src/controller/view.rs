@@ -393,6 +393,8 @@ pub enum Command {
     PrewarmTitle(Box<crate::discovery::TitleCard>),
     /// Cancel and delete all unused speculative pre-warm handles.
     ClearPrewarms,
+    /// The page of this title is still open: keep what was warmed up for it.
+    KeepWarm(String),
     /// Play one of the found streams.
     PlayStream {
         /// The film or episode.
@@ -417,6 +419,8 @@ pub enum Command {
     },
     /// Hide the notice.
     DismissNotice,
+    /// Take back the last removal, or marking a whole title watched.
+    UndoLast,
     /// Change how subtitles look: the default style (`title` `None`), or one
     /// title's own (`style` `None` drops it, so the default applies again).
     SetSubtitleStyle {
@@ -461,8 +465,8 @@ pub enum Command {
     DownloadSubtitle(SubtitleHit),
     /// Delete all unpinned cached downloads from disk while keeping watch progress.
     ClearWatchCache,
-    /// Sum up a year of watching (the newest when `None`).
-    ReviewYear(Option<i64>),
+    /// Sum up what was watched (in the newest year when `None`).
+    Review(Option<crate::review::Period>),
     /// Load or refresh the Live TV catalog.
     LoadIptv {
         /// Ignore the 24h disk cache and fetch fresh playlists.
@@ -1857,8 +1861,17 @@ pub struct Notice {
     pub id: u64,
     /// What happened.
     pub text: String,
-    /// The block to lift on Undo: title id and release key.
-    pub undo_block: Option<(String, String)>,
+    /// What its Undo button takes back.
+    pub undo: Option<Undo>,
+}
+
+/// What a notice's Undo button takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undo {
+    /// The block of a release: title id and release key.
+    Block(String, String),
+    /// The last removal of a title, or marking all of it watched.
+    Last,
 }
 
 struct LargeParts {
@@ -1911,7 +1924,9 @@ impl Controller {
 
     /// Library titles for Home and the Library page.
     pub(super) fn title_views(&self) -> Vec<TitleView> {
-        library_title_views(&self.library, |id| self.bytes_on_disk(id))
+        let mut views = library_title_views(&self.library, |id| self.bytes_on_disk(id));
+        views.retain(|t| !self.undoing.removes(&t.id));
+        views
     }
 
     /// The active household profile and all of them, as the UI shows them.
@@ -2063,14 +2078,19 @@ impl Controller {
         });
     }
 
-    pub(super) fn publish(&mut self) {
-        self.last_publish = Instant::now();
-        let shows = self
-            .library
+    /// Every download, but those of a title on its way out.
+    fn show_views(&self) -> Vec<ShowView> {
+        self.library
             .downloads
             .iter()
+            .filter(|d| !self.undoing.removes(&d.title_id))
             .map(|show| self.show_view(show))
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn publish(&mut self) {
+        self.last_publish = Instant::now();
+        let shows = self.show_views();
         let adding = self.adding.iter().map(|s| shorten(s)).collect();
         let large = self.large_parts();
         let playing_title = self.playing_title_id();
@@ -2339,6 +2359,37 @@ pub fn visible_titles(mut titles: Vec<TitleView>, kids_profile: bool) -> Vec<Tit
     titles
 }
 
+/// The video a title picks up at. With spoilers hidden, an episode not begun
+/// keeps its picture to itself, and its name when names are hidden too.
+fn next_view(
+    title: &crate::library::Title,
+    meta: &crate::metadata::Metadata,
+    next: &titles::UpNext,
+    settings: &crate::library::Settings,
+) -> VideoRef {
+    let key = next.key().to_owned();
+    let progress = title.progress.get(&key).cloned().unwrap_or_default();
+    let episode = crate::library::parse_episode_key(&key).and_then(|(s, e)| meta.episode(s, e));
+    let resume = matches!(next, titles::UpNext::Resume(_));
+    let hide = settings.spoiler_shield && !resume;
+    VideoRef {
+        label: if title.kind == crate::library::TitleKind::Movie {
+            String::new()
+        } else {
+            episode_label(&key)
+        },
+        name: episode
+            .map(|e| e.name.clone())
+            .filter(|n| !n.is_empty() && !is_placeholder_name(n))
+            .filter(|_| !(hide && settings.spoiler_hide_titles)),
+        still_url: episode.and_then(|e| e.still_url.clone()).filter(|_| !hide),
+        position_secs: progress.position_secs,
+        duration_secs: progress.duration_secs,
+        resume,
+        key,
+    }
+}
+
 /// Library titles for Home and the Library page, from the saved library
 /// alone; `bytes_on_disk` adds what the engine has downloaded so far.
 pub fn library_title_views(
@@ -2365,27 +2416,8 @@ pub fn library_title_views(
             let files = files_of.remove(title.id.as_str()).unwrap_or_default();
             let order = titles::watch_order(title, downloads.iter().copied());
             let meta = title.metadata.clone().unwrap_or_default();
-            let up_next = titles::up_next(title, &order).map(|next| {
-                let key = next.key().to_owned();
-                let progress = title.progress.get(&key).cloned().unwrap_or_default();
-                let episode =
-                    crate::library::parse_episode_key(&key).and_then(|(s, e)| meta.episode(s, e));
-                VideoRef {
-                    label: if title.kind == crate::library::TitleKind::Movie {
-                        String::new()
-                    } else {
-                        episode_label(&key)
-                    },
-                    name: episode
-                        .map(|e| e.name.clone())
-                        .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
-                    still_url: episode.and_then(|e| e.still_url.clone()),
-                    position_secs: progress.position_secs,
-                    duration_secs: progress.duration_secs,
-                    resume: matches!(next, titles::UpNext::Resume(_)),
-                    key,
-                }
-            });
+            let up_next = titles::up_next(title, &order)
+                .map(|next| next_view(title, &meta, &next, &library.settings));
             TitleView {
                 id: title.id.clone(),
                 kind: title.kind,
@@ -2477,6 +2509,58 @@ mod visible_titles_tests {
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].id, "tt0903747");
         assert_eq!(views[0].bytes_on_disk, 0);
+    }
+
+    #[test]
+    fn an_episode_not_begun_keeps_its_picture_and_name_to_itself() {
+        use crate::library::{Progress, Title, TitleKind};
+        use crate::metadata::{EpisodeMeta, Metadata};
+        let episode = |number| EpisodeMeta {
+            season: 1,
+            episode: number,
+            name: "The Pager".to_owned(),
+            still_url: Some("https://example.com/still.jpg".to_owned()),
+            ..EpisodeMeta::default()
+        };
+        let mut library = crate::library::Library::default();
+        let place = |watched, position_secs| Progress {
+            watched,
+            position_secs,
+            duration_secs: 3000.0,
+            last_watched_at: 5,
+            ..Progress::default()
+        };
+        library.add_title(Title {
+            id: "tt0306414".to_owned(),
+            kind: TitleKind::Series,
+            metadata: Some(Metadata {
+                episodes: vec![episode(1), episode(2)],
+                ..Metadata::default()
+            }),
+            progress: [("1:1".to_owned(), place(true, 0.0))].into(),
+            ..Title::default()
+        });
+        library.settings.spoiler_hide_titles = true;
+        let next = |library: &crate::library::Library| {
+            super::library_title_views(library, |_| 0)
+                .remove(0)
+                .up_next
+                .unwrap_or_default()
+        };
+        assert_eq!(next(&library).key, "1:2");
+        assert_eq!(
+            (next(&library).still_url, next(&library).name),
+            (None, None)
+        );
+        library.titles[0]
+            .progress
+            .insert("1:1".to_owned(), place(false, 900.0));
+        assert!(next(&library).still_url.is_some(), "it was begun");
+        library.titles[0]
+            .progress
+            .insert("1:1".to_owned(), place(true, 0.0));
+        library.settings.spoiler_shield = false;
+        assert!(next(&library).still_url.is_some());
     }
 }
 

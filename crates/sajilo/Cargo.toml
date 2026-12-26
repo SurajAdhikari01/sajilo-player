@@ -30,6 +30,8 @@ keepawake = "0.6"
 # Media keys and the OS now-playing controls (SMTC, MPNowPlayingInfoCenter, MPRIS).
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 libmpv2 = "7"
+# The C calls under it, for drawing without waiting (video.rs).
+libmpv2-sys = "4"
 lucide-icons = "1.83"
 # Game controllers, for big-screen mode (MIT/Apache-2.0). No other maintained
 # crate covers all three systems.

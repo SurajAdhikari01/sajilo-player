@@ -269,6 +269,22 @@ impl ChunkTracker {
         }
     }
 
+    /// Queues every piece that is wanted, not here, and not queued yet.
+    pub(crate) fn requeue_missing(&mut self) {
+        let have = self.have.as_slice();
+        let missing: Vec<usize> = self
+            .selected
+            .iter_ones()
+            .filter(|id| !have[*id] && !self.queue_pieces[*id])
+            .collect();
+        for id in missing {
+            #[allow(clippy::cast_possible_truncation)]
+            if let Some(piece) = self.lengths.validate_piece_index(id as u32) {
+                self.mark_piece_broken_if_not_have(piece);
+            }
+        }
+    }
+
     pub fn mark_piece_downloaded(&mut self, idx: ValidPieceIndex) {
         let id = idx.get() as usize;
         // While its hash was being checked the piece was neither in-flight nor have, and
