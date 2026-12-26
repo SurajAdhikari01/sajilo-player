@@ -217,6 +217,17 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
   in the background, and `controller/slow.rs` logs any step over 400 ms
   ("a slow step held up the app"). Search the log for it before guessing.
   The loading screen now goes by the player's own word (`PlayerState::shown`).
+- **Choosing subtitles never stops the video** (2026-12-26). Choosing a track
+  inside the file makes mpv seek and read it again, which emptied its cache.
+  `subtitle_switch.rs` opens the same address a second time in the background
+  (`sub-add <path> auto`) and shows that copy's track instead. The copies are
+  folded away in `PlayerState::take_tracks` (`copies` maps own id to copy id),
+  so the rest of the app only sees the file's own ids; never write `sid` or
+  `secondary-sid` to mpv anywhere else.
+- **The watched episode comes first** (2026-12-26). `planner::watched_comes_first`
+  makes the title's other episodes wait ("Waiting its turn") until all of the
+  one on screen is here, or it is 85% seen. Other titles only pause while the
+  video starts, stalls or falls behind (`yield_prefetch`).
 - Done for 0.7: phone app (`crates/torrent/src/home/`, web files in
   `home/web/`; set `SAJILO_WEB_DIR` to that folder to edit them live),
   profiles and guests, watch parties (sync rules in `app.js` `SYNC`), device

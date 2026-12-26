@@ -691,6 +691,13 @@ Move up	माथि सार्नुहोस्
 Cancel this download?	यो डाउनलोड रद्द गर्ने?
 Kept offline	अफलाइन राखिएको
 Delete these files?	यी फाइल मेटाउने?
+Season {} · Episode {}	सिजन {} · एपिसोड {}
+Season {} · Episodes {}	सिजन {} · एपिसोड {}
+1 more video	थप १ भिडियो
+{} more videos	थप {} भिडियो
+and {} more seasons	र थप {} सिजन
+Delete all {}	सबै मेटाउनुहोस् ({})
+Delete {}	{} मेटाउनुहोस्
 Delete	मेटाउनुहोस्
 Keep	राख्नुहोस्
 Mark as not watched	नहेरेको चिन्ह लगाउनुहोस्

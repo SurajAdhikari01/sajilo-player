@@ -11,6 +11,9 @@ use super::{Controller, Failover, Notice, StreamRequest, Undo};
 /// How long a stream runs before its download rate counts as the link's.
 const LINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// The watched video receiving nothing this long is worth a line in the log.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl super::Failover {
     /// Takes in the `bytes` on disk at `now`: the smoothed rate, and when they
     /// last grew.
@@ -23,6 +26,15 @@ impl super::Failover {
         }
         self.checked_at = now;
         if bytes > self.bytes {
+            let quiet = now.duration_since(self.grew_at);
+            if self.loaded.is_some() && quiet >= QUIET {
+                tracing::info!(
+                    secs = quiet.as_secs(),
+                    peers = self.peers_now,
+                    have = self.bytes,
+                    "the video got nothing for a while"
+                );
+            }
             self.bytes = bytes;
             self.grew_at = now;
         }

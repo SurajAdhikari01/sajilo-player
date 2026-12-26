@@ -556,6 +556,8 @@ async fn build(
         false_end: None,
         stall_cleared_at: None,
         prefetch_yield: false,
+        last_watched: None,
+        comes_first: None,
         prewarms: Vec::new(),
         adopted: prewarm::Adopted::default(),
         streams_at: None,
@@ -866,6 +868,11 @@ struct Controller {
     stall_cleared_at: Option<Instant>,
     /// Downloads ahead are paused so the playing episode gets the bandwidth.
     prefetch_yield: bool,
+    /// The torrent and file watched last, here or on a TV.
+    last_watched: Option<(String, usize)>,
+    /// The title and torrent of the video whose title waits for it (see
+    /// `planner::watched_comes_first`).
+    comes_first: Option<(String, String)>,
     prewarms: Vec<prewarm::PrewarmEntry>,
     /// Torrents a warm-up began, on their way into the race.
     adopted: prewarm::Adopted,
@@ -969,7 +976,7 @@ impl Controller {
                 }
                 _ = tick.tick() => {
                     let _step = slow::Step::named("tick");
-                    self.on_tick().await
+                    Box::pin(self.on_tick()).await
                 }
                 _ = race_tick.tick(), if self.loading_race.is_some() || !self.prewarms.is_empty() => {
                     let _step = slow::Step::named("race tick");
@@ -2012,19 +2019,22 @@ impl Controller {
     }
 
     async fn on_tick(&mut self) -> anyhow::Result<()> {
-        self.sample_swarms();
+        {
+            let _step = slow::Step::named("tick: swarms");
+            self.sample_swarms();
+        }
         self.check_live_timeout();
         self.poll_cast_position();
         self.tick_trackers();
         self.tick_servers();
         self.tick_home();
         self.follow_party();
-        self.tick_prewarms().await;
-        self.tick_undo().await?;
-        self.check_failover().await?;
+        slow::watch("tick: prewarms", self.tick_prewarms()).await;
+        slow::watch("tick: undo", self.tick_undo()).await?;
+        Box::pin(slow::watch("tick: failover", self.check_failover())).await?;
         self.check_direct().await?;
         self.update_pace().await?;
-        self.check_standby().await;
+        self.check_standby();
         self.warm_next_episode();
         self.check_follows();
         self.rescan_when_due();
@@ -2032,14 +2042,16 @@ impl Controller {
         self.maybe_check_metered();
         self.ask_output(false);
         self.update_prefetch_yield();
+        self.update_comes_first();
         // One torrent that can't be planned mustn't hold up the rest of the tick.
-        self.revive_failed(false).await;
+        slow::watch("tick: revive", self.revive_failed(false)).await;
         // A finished torrent has nothing to choose until something is watched or
         // changed, and that plans it at once.
         let due = self
             .planned_at
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(10));
         if due || self.busy() {
+            let _step = slow::Step::named("tick: plans");
             self.apply_all_plans();
         }
         self.check_free_space();

@@ -30,6 +30,12 @@ impl Step {
     }
 }
 
+/// Awaits part of a step, naming it when that part is what took long.
+pub(super) async fn watch<T>(name: &str, part: impl Future<Output = T>) -> T {
+    let _step = Step::named(name);
+    part.await
+}
+
 impl Drop for Step {
     fn drop(&mut self) {
         let took = self.began.elapsed();

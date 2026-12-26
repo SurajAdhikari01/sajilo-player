@@ -340,6 +340,37 @@ pub fn yield_prefetch(
     starting || stalled || behind || since_recovered.is_some_and(|s| s < PREFETCH_RECOVER_SECS)
 }
 
+/// How far the video being watched has come, and what it still lacks.
+#[derive(Debug, Clone, Copy)]
+pub struct Watched {
+    /// Bytes of it still to fetch.
+    pub left: u64,
+    /// It plays or is about to, here or on a TV; else it was left unfinished.
+    pub on_screen: bool,
+    /// How much of it was seen, 0 to 1.
+    pub seen: f64,
+    /// It downloads slower than it plays (see [`falls_behind`]).
+    pub behind: bool,
+    /// People it is being fetched from.
+    pub peers: u32,
+}
+
+/// Whether the rest of its title waits for the video being watched.
+///
+/// It does until all of that video is here. One that only just keeps up lets the
+/// next one begin near its end, so that has its opening in time; one left on a
+/// torrent with nobody there holds nothing up.
+#[must_use]
+pub fn watched_comes_first(video: &Watched) -> bool {
+    if video.left == 0 {
+        false
+    } else if video.on_screen {
+        video.behind || video.seen < NEXT_WARM_SHARE
+    } else {
+        video.peers > 0
+    }
+}
+
 /// Which videos of a torrent to keep once one of them is streamed.
 ///
 /// A pack (more than one numbered episode) keeps every numbered episode, so the
@@ -2290,6 +2321,37 @@ mod tests {
         assert!(!languages_match(&v(&["it"]), &v(&[])));
         assert!(languages_match(&v(&["it"]), &v(&["multi"])));
         assert!(languages_match(&v(&["multi"]), &v(&[])));
+    }
+
+    #[test]
+    fn the_next_episode_waits_for_all_of_the_one_being_watched() {
+        let watching = Watched {
+            left: 360_000_000,
+            on_screen: true,
+            seen: 0.02,
+            behind: false,
+            peers: 25,
+        };
+        assert!(watched_comes_first(&watching));
+        assert!(!watched_comes_first(&Watched {
+            left: 0,
+            ..watching
+        }));
+        let ending = Watched {
+            seen: 0.9,
+            ..watching
+        };
+        assert!(!watched_comes_first(&ending), "time for the next opening");
+        assert!(watched_comes_first(&Watched {
+            behind: true,
+            ..ending
+        }));
+        let left = Watched {
+            on_screen: false,
+            ..watching
+        };
+        assert!(watched_comes_first(&left), "left halfway");
+        assert!(!watched_comes_first(&Watched { peers: 0, ..left }));
     }
 
     #[test]

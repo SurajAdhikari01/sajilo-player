@@ -8,9 +8,12 @@ use anyhow::Context as _;
 use libmpv2::Format;
 use libmpv2::events::{Event, PropertyData};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 pub use libmpv2::Mpv;
+
+use crate::subtitle_switch::{Show, SubtitleLine, fold_copy};
 
 /// Live playback properties published by `mpv-events` so the UI never blocks
 /// on synchronous `get_property` calls.
@@ -60,6 +63,9 @@ pub struct PlayerState {
     pub secondary_sid: Option<i64>,
     /// Tracks reported by `mpv` for the current file.
     pub tracks: Vec<Track>,
+    /// The file's own subtitle tracks and their ids in the copy opened for them
+    /// (see `subtitle_switch`).
+    pub copies: Vec<(i64, i64)>,
     /// Chapters reported by `mpv` for the current file.
     pub chapters: Vec<Chapter>,
     /// Currently loaded media path/URL, if any.
@@ -229,6 +235,7 @@ impl Default for PlayerState {
             sid: None,
             secondary_sid: None,
             tracks: Vec::new(),
+            copies: Vec::new(),
             chapters: Vec::new(),
             path: None,
             hdr: HdrKind::None,
@@ -238,6 +245,15 @@ impl Default for PlayerState {
             aspect: 0.0,
             sub_text: String::new(),
         }
+    }
+}
+
+impl PlayerState {
+    /// The subtitle track mpv names, as the file's own when it is the copy's.
+    fn own_subtitle(&self, id: &str) -> Option<i64> {
+        let id = id.parse::<i64>().ok()?;
+        let own = self.copies.iter().find(|(_, copy)| *copy == id);
+        Some(own.map_or(id, |(own, _)| *own))
     }
 }
 
@@ -1019,7 +1035,28 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("video-params/aspect", Format::Double, 24),
     ("sub-text", Format::String, 25),
     ("audio-device-list", Format::String, 26),
+    ("cache-pause", Format::Flag, 27),
 ];
+
+/// Keeps the video going through a track switch.
+///
+/// mpv then reads the file again from a little earlier and takes its cache for
+/// empty, so it would stop, though what was loaded is still there.
+/// `forward_events` undoes this afterwards.
+pub fn hold_on(mpv: &Mpv) {
+    if let Err(e) = mpv.set_property("cache-pause", false) {
+        tracing::debug!(error = %e, "cache-pause");
+    }
+}
+
+/// Whether mpv may stop for an empty cache again, `off` after a track switch: once
+/// it has caught up, or in any case after a while.
+fn may_pause_again(off: Duration, state: &PlayerState) -> bool {
+    let to_the_end = state.duration - state.position;
+    off >= Duration::from_secs(20)
+        || (off >= Duration::from_secs(1)
+            && (state.cached_secs >= 5.0 || state.cached_secs + 1.0 >= to_the_end))
+}
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
 pub struct Languages<'a> {
@@ -1033,6 +1070,7 @@ pub struct Languages<'a> {
 pub struct Player {
     mpv: &'static Mpv,
     state_rx: watch::Receiver<PlayerState>,
+    subtitles: SubtitleLine,
 }
 
 impl Player {
@@ -1071,7 +1109,17 @@ impl Player {
             .name("mpv-events".into())
             .spawn(move || forward_events(&client, &events, &state_tx))
             .context("starting mpv event thread")?;
-        Ok(Self { mpv, state_rx })
+        Ok(Self {
+            mpv,
+            state_rx,
+            subtitles: SubtitleLine::new(mpv)?,
+        })
+    }
+
+    /// Where every choice of subtitles goes.
+    #[must_use]
+    pub const fn subtitles(&self) -> &SubtitleLine {
+        &self.subtitles
     }
 
     /// The mpv handle, for the window's renderer and transport controls.
@@ -1190,31 +1238,22 @@ impl Player {
     /// Fails when mpv rejects a track.
     pub fn select(&self, selection: Selection) -> anyhow::Result<()> {
         if let Some(id) = selection.audio {
+            hold_on(self.mpv);
             self.mpv
                 .set_property("aid", id)
                 .map_err(|e| anyhow::anyhow!("choosing audio track {id}: {e}"))?;
         }
-        match selection.subtitle {
-            None => {}
-            Some(SubtitleSwitch::Off) => self
-                .mpv
-                .set_property("sid", "no")
-                .map_err(|e| anyhow::anyhow!("turning subtitles off: {e}"))?,
-            Some(SubtitleSwitch::To(id)) => self
-                .mpv
-                .set_property("sid", id)
-                .map_err(|e| anyhow::anyhow!("choosing subtitle track {id}: {e}"))?,
-        }
-        match selection.second {
-            None => {}
-            Some(SubtitleSwitch::Off) => self
-                .mpv
-                .set_property("secondary-sid", "no")
-                .map_err(|e| anyhow::anyhow!("turning the second subtitle off: {e}"))?,
-            Some(SubtitleSwitch::To(id)) => self
-                .mpv
-                .set_property("secondary-sid", id)
-                .map_err(|e| anyhow::anyhow!("choosing second subtitle track {id}: {e}"))?,
+        for (property, switch) in [
+            ("sid", selection.subtitle),
+            ("secondary-sid", selection.second),
+        ] {
+            match switch {
+                None => {}
+                Some(SubtitleSwitch::Off) => {
+                    self.subtitles.set(property, Show::Word("no".to_owned()));
+                }
+                Some(SubtitleSwitch::To(id)) => self.subtitles.set(property, Show::Track(id)),
+            }
         }
         Ok(())
     }
@@ -1392,10 +1431,25 @@ fn forward_events(
     events: &mpsc::Sender<PlayerEvent>,
     state: &watch::Sender<PlayerState>,
 ) {
+    let mut pause_off: Option<Instant> = None;
     loop {
+        if pause_off.is_some_and(|at| may_pause_again(at.elapsed(), &state.borrow())) {
+            pause_off = None;
+            if let Err(e) = client.set_property("cache-pause", true) {
+                tracing::debug!(error = %e, "cache-pause");
+            }
+        }
         let Some(result) = client.wait_event(1.0) else {
             continue;
         };
+        if let Ok(Event::PropertyChange {
+            name: "cache-pause",
+            change: PropertyData::Flag(on),
+            ..
+        }) = &result
+        {
+            pause_off = (!on).then(Instant::now);
+        }
         let event = match result {
             Ok(Event::Shutdown) => {
                 let _closed_receiver_is_fine = events.blocking_send(PlayerEvent::Closed);
@@ -1403,7 +1457,13 @@ fn forward_events(
             }
             Ok(event) => {
                 state.send_modify(|s| apply_state_event(s, &event));
-                map_event(&event)
+                match map_event(&event) {
+                    // As the viewer sees them: without the subtitles' copy.
+                    Some(PlayerEvent::Tracks(_)) => {
+                        Some(PlayerEvent::Tracks(state.borrow().tracks.clone()))
+                    }
+                    other => other,
+                }
             }
             Err(e) => {
                 tracing::debug!(error = %e, "mpv event");
@@ -1415,6 +1475,26 @@ fn forward_events(
         {
             return;
         }
+    }
+}
+
+impl PlayerState {
+    /// Takes the player's list of tracks, those of the second open of the file
+    /// standing for its own.
+    fn take_tracks(&mut self, listed: Vec<Track>) {
+        let (tracks, copies) = fold_copy(listed, self.path.as_deref());
+        if !copies.is_empty() {
+            let showing = |on: fn(&Track) -> bool| {
+                tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Subtitle && on(t))
+                    .map(|t| t.id)
+            };
+            self.sid = showing(|t| t.selected);
+            self.secondary_sid = showing(|t| t.secondary);
+        }
+        self.tracks = tracks;
+        self.copies = copies;
     }
 }
 
@@ -1470,11 +1550,13 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
             ("sub-delay", PropertyData::Double(secs)) => state.sub_delay = *secs,
             ("audio-delay", PropertyData::Double(secs)) => state.audio_delay = *secs,
             ("aid", PropertyData::Str(val)) => state.aid = val.parse::<i64>().ok(),
-            ("sid", PropertyData::Str(val)) => state.sid = val.parse::<i64>().ok(),
+            ("sid", PropertyData::Str(val)) => state.sid = state.own_subtitle(val),
             ("secondary-sid", PropertyData::Str(val)) => {
-                state.secondary_sid = val.parse::<i64>().ok();
+                state.secondary_sid = state.own_subtitle(val);
             }
-            ("track-list", PropertyData::Str(json)) => state.tracks = parse_tracks(json),
+            ("track-list", PropertyData::Str(json)) => {
+                state.take_tracks(parse_tracks(json));
+            }
             ("chapter-list", PropertyData::Str(json)) => state.chapters = parse_chapters(json),
             ("path", PropertyData::Str(path)) => {
                 state.path = (!path.is_empty()).then(|| (*path).to_owned());
@@ -1558,6 +1640,24 @@ mod tests {
             change,
             reply_userdata: 0,
         }
+    }
+
+    #[test]
+    fn a_track_switch_never_stops_the_video_and_a_real_wait_still_does() {
+        let caught_up = |secs, cached_secs, position| {
+            let state = PlayerState {
+                cached_secs,
+                position,
+                duration: 100.0,
+                ..PlayerState::default()
+            };
+            may_pause_again(Duration::from_secs(secs), &state)
+        };
+        assert!(!caught_up(0, 30.0, 10.0), "mpv hasn't begun reading again");
+        assert!(!caught_up(2, 0.3, 10.0), "still reading again");
+        assert!(caught_up(2, 5.0, 10.0));
+        assert!(caught_up(2, 3.0, 97.0), "nothing more to load");
+        assert!(caught_up(20, 0.0, 10.0), "a real wait after all");
     }
 
     #[test]

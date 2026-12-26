@@ -82,6 +82,8 @@ pub(super) struct LoadingRace {
     pub service_pending: bool,
     /// When the first source was ready to play; the others get a moment more.
     pub ready_at: Option<Instant>,
+    /// How many times the log said what a slow start waits for.
+    pub told: u32,
     /// Milliseconds until the first source sent its file list.
     pub metadata_ms: Option<u64>,
 }
@@ -132,6 +134,31 @@ impl LoadingRace {
                 .then_some(self.wait_secs)
                 .flatten(),
         }
+    }
+
+    /// The source that leads, if any does yet.
+    fn name_source(&mut self, best: String) {
+        if !best.is_empty() {
+            self.source_name = best;
+        }
+    }
+
+    /// Every 15 seconds nothing is ready, says in the log what it waits for.
+    fn tell_of_a_long_wait(&mut self) {
+        let elapsed = self.started.elapsed().as_secs();
+        if elapsed < u64::from(self.told + 1) * 15 {
+            return;
+        }
+        self.told += 1;
+        tracing::info!(
+            elapsed,
+            peers = self.peers,
+            mibps = self.speed_mibps,
+            opening = self.buffer_pct,
+            needs = ?self.wait_secs,
+            sources = self.entries.iter().filter(|e| !e.dropped).count(),
+            "still waiting for the opening"
+        );
     }
 
     /// The source is chosen and the player waits for its first frame: `watched`,
@@ -185,6 +212,7 @@ impl Controller {
             wait_secs: None,
             service_pending: false,
             ready_at: None,
+            told: 0,
             metadata_ms: None,
         });
     }
@@ -300,6 +328,53 @@ impl Controller {
             );
             self.prefetch_yield = wanted;
         }
+    }
+
+    /// Works out whether the other episodes wait for the one being watched.
+    pub(super) fn update_comes_first(&mut self) {
+        let on_screen = self
+            .playing
+            .clone()
+            .or_else(|| self.pending_play.clone())
+            .or_else(|| {
+                let show = self.cast_show()?;
+                Some((show.to_owned(), self.cast_file(show)?))
+            });
+        if on_screen.is_some() {
+            self.last_watched.clone_from(&on_screen);
+        }
+        let first = self.last_watched.as_ref().and_then(|(show, file)| {
+            let title = self.library.title_of(show)?.id.clone();
+            let paused = self.library.download(show).is_none_or(|d| d.paused);
+            let seen = self.library.progress(show, *file);
+            if on_screen.is_none() && (paused || seen.is_some_and(|p| p.watched)) {
+                return None;
+            }
+            let loaded = self.loaded.get(show)?;
+            let len = loaded.videos.iter().find(|v| v.file_id == *file)?.len;
+            let stats = Engine::stats(&loaded.handle);
+            let have = stats.file_progress.get(*file).copied().unwrap_or(0);
+            let video = planner::Watched {
+                left: len.saturating_sub(have),
+                on_screen: on_screen.is_some(),
+                seen: seen.map_or(0.0, |p| p.position_secs / p.duration_secs.max(1.0)),
+                behind: self.failover.as_ref().is_some_and(|f| f.behind),
+                peers: stats.peers,
+            };
+            planner::watched_comes_first(&video).then(|| (title, show.clone()))
+        });
+        if first != self.comes_first {
+            tracing::info!(waiting = first.is_some(), "the other episodes");
+            self.comes_first = first;
+        }
+    }
+
+    /// Whether `show` holds another episode of the title being watched, whose
+    /// turn comes once that one is here.
+    pub(super) fn waits_for_watched(&self, show: &str) -> bool {
+        self.comes_first.as_ref().is_some_and(|(title, first)| {
+            first != show && self.library.title_of(show).is_some_and(|t| t.id == *title)
+        })
     }
 
     /// Those of `candidates` that may play, a release asked for by name first.
@@ -419,6 +494,7 @@ impl Controller {
             wait_secs: None,
             service_pending,
             ready_at: None,
+            told: 0,
             metadata_ms: None,
         });
         if let Some((candidate, ready)) = warm {
@@ -695,9 +771,7 @@ impl Controller {
         race.speed_mibps = best_speed;
         race.buffer_pct = best_buf_pct;
         race.wait_secs = wait;
-        if !best_name.is_empty() {
-            race.source_name = best_name;
-        }
+        race.name_source(best_name);
         if any_has_metadata {
             race.on_metadata();
         }
@@ -709,6 +783,9 @@ impl Controller {
             race.ready_at = Some(Instant::now());
         }
         let waited = race.ready_at.map_or(0.0, |at| at.elapsed().as_secs_f32());
+        if ready.is_empty() {
+            race.tell_of_a_long_wait();
+        }
         self.time_race(any_has_metadata, !ready.is_empty());
         if let Some(win) = planner::race_winner(&ready, waited, loading) {
             self.crown_race_winner(win).await?;
@@ -825,7 +902,7 @@ impl Controller {
 
     /// Pauses the standby once the winner is well ahead, and lets it go after a
     /// minute or once the winner is no longer watched.
-    pub(super) async fn check_standby(&mut self) {
+    pub(super) fn check_standby(&mut self) {
         let Some(standby) = self.standby.as_ref() else {
             return;
         };
@@ -845,9 +922,13 @@ impl Controller {
             planner::StandbyAction::Keep => {}
             planner::StandbyAction::Pause => {
                 if !standby.paused {
-                    if let Err(e) = self.engine.pause(&standby.handle).await {
-                        tracing::debug!(error = %e, "pausing the standby");
-                    }
+                    let (engine, handle) = (self.engine.clone(), standby.handle.clone());
+                    // Waits for what it is writing to the drive.
+                    tokio::spawn(async move {
+                        if let Err(e) = engine.pause(&handle).await {
+                            tracing::debug!(error = %e, "pausing the standby");
+                        }
+                    });
                     if let Some(standby) = self.standby.as_mut() {
                         standby.paused = true;
                     }

@@ -338,15 +338,17 @@ impl Controller {
             .map(|(_, f)| *f)
             .or(cast);
         let settings = &self.library.settings;
-        let lookahead = title.lookahead.unwrap_or(if settings.prefetch_whole_show {
-            usize::MAX
-        } else {
-            settings.lookahead
-        });
         // While the episode on screen starts or stalls, it gets all the bandwidth:
         // nothing ahead of it, and no other show, downloads meanwhile.
         let yielding = self.prefetch_yield;
-        let lookahead = if yielding { 0 } else { lookahead };
+        // So does the rest of its title until all of it is here.
+        let first = self.comes_first.as_ref();
+        let watched_first = playing.is_some() && first.is_some_and(|(_, first)| first == show_id);
+        let lookahead = if yielding || watched_first {
+            0
+        } else {
+            self.wanted_ahead(title)
+        };
         let states = if self.fetches_only_the_film(show_id, title.kind) {
             planner::film_only(&states, crate::library::film_file(&loaded.videos), playing)
         } else {

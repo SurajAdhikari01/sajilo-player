@@ -166,8 +166,9 @@ defaults you can change in Settings.
 3. **It streams while downloading.** A small local server feeds mpv; the
    pieces the player needs next are fetched first, from several peers at once
    when one is slow, and the next 30 seconds or so are read ahead.
-4. **The next episode is ready early.** Near the end of an episode Sajilo
-   starts the next one in the background, so **Next** plays at once.
+4. **The next episode is ready early.** Once all of the one you watch is here,
+   or you near its end, Sajilo fetches the next in the background, so **Next**
+   plays at once.
 5. **Watched episodes clean themselves up**, within the space limit you set.
    Progress, history and your lists are kept.
 

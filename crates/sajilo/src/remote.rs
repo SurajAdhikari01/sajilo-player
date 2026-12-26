@@ -7,6 +7,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use libmpv2::Mpv;
+use torrent::subtitle_switch::{Show, SubtitleLine};
 
 /// A property's new value.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +85,7 @@ fn without_replaced(orders: Vec<Order>) -> Vec<Order> {
 pub struct Remote {
     mpv: &'static Mpv,
     orders: Sender<Order>,
+    subtitles: SubtitleLine,
 }
 
 impl Remote {
@@ -92,17 +94,30 @@ impl Remote {
     /// # Errors
     ///
     /// Fails when the system can't start a thread.
-    pub fn new(mpv: &'static Mpv) -> std::io::Result<Self> {
+    pub fn new(mpv: &'static Mpv, subtitles: SubtitleLine) -> std::io::Result<Self> {
         let (orders, inbox) = channel();
         std::thread::Builder::new()
             .name("mpv-orders".to_owned())
             .spawn(move || pass_on(mpv, &inbox))?;
-        Ok(Self { mpv, orders })
+        Ok(Self {
+            mpv,
+            orders,
+            subtitles,
+        })
     }
 
     /// Sets a property. mpv reports the change through `PlayerState`.
     pub fn set_property(&self, name: &str, value: impl Into<Value>) {
-        self.send(Order::Set(name.to_owned(), value.into()));
+        let value = value.into();
+        if SubtitleLine::handles(name) {
+            match value {
+                Value::Int(id) => self.subtitles.set(name, Show::Track(id)),
+                Value::Text(word) => self.subtitles.set(name, Show::Word(word)),
+                Value::Flag(_) | Value::Number(_) => {}
+            }
+            return;
+        }
+        self.send(Order::Set(name.to_owned(), value));
     }
 
     /// Runs a command.
@@ -128,6 +143,9 @@ fn pass_on(mpv: &Mpv, inbox: &Receiver<Order>) {
     while let Ok(first) = inbox.recv() {
         let waiting = std::iter::once(first).chain(inbox.try_iter()).collect();
         for order in without_replaced(waiting) {
+            if matches!(&order, Order::Set(name, _) if name == "aid") {
+                torrent::player::hold_on(mpv);
+            }
             let done = match &order {
                 Order::Set(name, Value::Flag(v)) => mpv.set_property(name, *v),
                 Order::Set(name, Value::Int(v)) => mpv.set_property(name, *v),

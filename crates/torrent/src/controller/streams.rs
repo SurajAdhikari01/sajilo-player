@@ -556,17 +556,20 @@ impl Controller {
         held
     }
 
+    /// How many episodes ahead the viewer wants of `title`: its own number, else
+    /// that in Settings.
+    pub(super) fn wanted_ahead(&self, title: &crate::library::Title) -> usize {
+        let settings = &self.library.settings;
+        title.lookahead.unwrap_or(if settings.prefetch_whole_show {
+            usize::MAX
+        } else {
+            settings.lookahead
+        })
+    }
+
     /// How many episodes to fetch ahead for `title`, capped for background fetches.
     pub(super) fn lookahead_for(&self, title: &crate::library::Title) -> usize {
-        let settings = &self.library.settings;
-        title
-            .lookahead
-            .unwrap_or(if settings.prefetch_whole_show {
-                usize::MAX
-            } else {
-                settings.lookahead
-            })
-            .min(MAX_BINGE_AHEAD)
+        self.wanted_ahead(title).min(MAX_BINGE_AHEAD)
     }
 
     /// Looks for streams of episode `key` to fetch in the background: the same

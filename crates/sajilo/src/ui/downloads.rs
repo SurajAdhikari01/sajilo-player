@@ -2,6 +2,8 @@
 //! resume, reorder and cancel; then what is on this device, with how long
 //! offline titles stay; and the drive's free space.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align, Layout, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, ShowView, Snapshot, TitleView};
@@ -53,7 +55,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .iter()
         .filter(|s| state(s) == State::Done && s.planned.1 > 0)
         .collect();
-    let stored_bytes: u64 = stored.iter().map(|s| s.planned.1).sum();
+    let stored_bytes = bytes_of(&stored);
+    let stored = by_title(&stored);
     let mut bar = Vec::new();
     if !active.is_empty() {
         bar.push((active.len().to_string(), "downloading".to_owned()));
@@ -133,6 +136,84 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.add_space(30.0);
 }
 
+/// One title's downloads on this device: a film, or a series' episodes, which
+/// may have come in any number of parts.
+type Held<'a> = Vec<&'a ShowView>;
+
+fn bytes_of(shows: &[&ShowView]) -> u64 {
+    shows.iter().map(|s| s.planned.1).sum()
+}
+
+/// Downloads gathered by the title they belong to, in the order they came.
+fn by_title<'a>(stored: &[&'a ShowView]) -> Vec<Held<'a>> {
+    let mut titles: Vec<Held<'a>> = Vec::new();
+    for &show in stored {
+        let same = titles.iter_mut().find(|held| {
+            show.title_id.is_some() && held.first().is_some_and(|h| h.title_id == show.title_id)
+        });
+        match same {
+            Some(held) => held.push(show),
+            None => titles.push(vec![show]),
+        }
+    }
+    titles
+}
+
+/// Numbers in order as runs: "1–10", "1–3, 7".
+fn runs(numbers: &BTreeSet<u32>) -> String {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &n in numbers {
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == n => *last = n,
+            _ => runs.push((n, n)),
+        }
+    }
+    let runs: Vec<String> = runs
+        .into_iter()
+        .map(|(first, last)| match last - first {
+            0 => first.to_string(),
+            1 => format!("{first}, {last}"),
+            _ => format!("{first}–{last}"),
+        })
+        .collect();
+    runs.join(", ")
+}
+
+/// The episodes on this device, a line for each season: "Season 1 · Episodes 1–10".
+fn held_lines(held: &[&ShowView]) -> Vec<String> {
+    let mut seasons: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut others = 0;
+    for episode in held
+        .iter()
+        .flat_map(|s| &s.episodes)
+        .filter(|e| !e.deleted && e.size > 0 && e.downloaded >= e.size)
+    {
+        match (episode.season, episode.episode) {
+            (Some(season), Some(number)) => {
+                seasons.entry(season).or_default().insert(number);
+            }
+            _ => others += 1,
+        }
+    }
+    let mut lines: Vec<String> = seasons
+        .iter()
+        .map(|(season, numbers)| {
+            let runs = runs(numbers);
+            if numbers.len() == 1 {
+                tf(format!("Season {season} · Episode {runs}"))
+            } else {
+                tf(format!("Season {season} · Episodes {runs}"))
+            }
+        })
+        .collect();
+    match others {
+        0 => {}
+        1 => lines.push(t("1 more video").to_owned()),
+        n => lines.push(tf(format!("{n} more videos"))),
+    }
+    lines
+}
+
 fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
@@ -182,16 +263,16 @@ fn section(ui: &mut Ui, heading: &str, detail: &str) {
     ui.add_space(14.0);
 }
 
-/// The episodes a download is fetching or holds, for its row.
-fn episodes_line(show: &ShowView, done: bool) -> String {
+/// The episodes a download is fetching, for its row.
+fn episodes_line(show: &ShowView) -> String {
     if !show.is_series {
         return show.quality.clone().unwrap_or_default();
     }
     let labels: Vec<&str> = show
         .episodes
         .iter()
-        .filter(|e| !e.deleted && (done || e.downloaded < e.size))
-        .filter(|e| done || e.wanted || show.paused || show.queued)
+        .filter(|e| !e.deleted && e.downloaded < e.size)
+        .filter(|e| e.wanted || show.paused || show.queued)
         .map(|e| e.label.as_str())
         .collect();
     match labels.as_slice() {
@@ -356,7 +437,7 @@ fn download_row(
         ui,
         show,
         show.poster_url.as_deref(),
-        (&episodes_line(show, false), status),
+        (&episodes_line(show), status),
         Some((fraction, color)),
         |ui| {
             if icon_button(ui, Icon::X, t("Cancel and delete what it downloaded"), true) {
@@ -395,7 +476,7 @@ fn download_row(
     if response.clicked() {
         open_title(snap, show, actions);
     }
-    confirm_delete(ui, show, t("Cancel this download?"), actions);
+    confirm_delete(ui, &[show], t("Cancel this download?"), actions);
 }
 
 /// How long a title stays offline, and whether that's running out.
@@ -422,7 +503,7 @@ fn offline_line(title: Option<&TitleView>) -> Option<(String, bool)> {
 }
 
 /// What's on this device as cards in a grid, as many across as fit.
-fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut Vec<Action>) {
+fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[Held<'_>], actions: &mut Vec<Action>) {
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
     let gap: f32 = 16.0;
     let columns = super::home::columns_for(width, 360.0, 4);
@@ -436,17 +517,20 @@ fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spacing_mut().item_spacing.x = gap;
-            for show in row {
+            for held in row {
+                let Some(&show) = held.first() else {
+                    continue;
+                };
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(card_w, STORED_CARD_H), Sense::click());
                 let response = crate::ui::access::button(response, &show.title);
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if stored_card(ui, snap, show, rect, &response) {
+                if stored_card(ui, snap, held, rect, &response) {
                     ui.data_mut(|d| d.insert_temp(confirm_id(&show.id), true));
                 } else if response.clicked() {
                     open_title(snap, show, actions);
                 }
-                confirm_delete(ui, show, t("Delete these files?"), actions);
+                confirm_delete(ui, held, t("Delete these files?"), actions);
             }
         });
         ui.add_space(gap);
@@ -459,10 +543,13 @@ fn stored_grid(ui: &mut Ui, snap: &Snapshot, stored: &[&ShowView], actions: &mut
 fn stored_card(
     ui: &Ui,
     snap: &Snapshot,
-    show: &ShowView,
+    held: &[&ShowView],
     rect: Rect,
     response: &egui::Response,
 ) -> bool {
+    let Some(&show) = held.first() else {
+        return false;
+    };
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
@@ -519,22 +606,33 @@ fn stored_card(
     ) {
         painter.galley(pos2(left, poster.top() + 4.0), name, theme::text());
     }
-    let episodes = episodes_line(show, true);
-    let episodes = if show.is_series {
-        episodes
-    } else if episodes.is_empty() {
-        t("Movie").to_owned()
+    let lines = if show.is_series {
+        let mut lines = held_lines(held);
+        // Two fit above the size.
+        if lines.len() > 2 {
+            let more = lines.len() - 1;
+            lines.truncate(1);
+            lines.push(tf(format!("and {more} more seasons")));
+        }
+        lines
     } else {
-        tf(format!("Movie · {episodes}"))
+        vec![show.quality.as_ref().map_or_else(
+            || t("Movie").to_owned(),
+            |quality| tf(format!("Movie · {quality}")),
+        )]
     };
-    if let Some(line) = super::home::fit(
-        ui,
-        &episodes,
-        egui::FontId::proportional(13.0),
-        theme::muted(),
-        rect.right() - 16.0 - left,
-    ) {
-        painter.galley(pos2(left, poster.top() + 28.0), line, theme::muted());
+    let mut top = poster.top() + 28.0;
+    for line in &lines {
+        if let Some(line) = super::home::fit(
+            ui,
+            line,
+            egui::FontId::proportional(13.0),
+            theme::muted(),
+            rect.right() - 16.0 - left,
+        ) {
+            painter.galley(pos2(left, top), line, theme::muted());
+        }
+        top += 19.0;
     }
     // Chips along the bottom: size, then how long it's kept.
     let chip_y = poster.bottom() - 24.0;
@@ -555,7 +653,7 @@ fn stored_card(
         x = r.right() + 8.0;
     };
     chip(
-        theme::format_bytes(show.planned.1),
+        theme::format_bytes(bytes_of(held)),
         theme::text_soft(),
         theme::wash(14),
     );
@@ -570,15 +668,19 @@ fn confirm_id(id: &str) -> egui::Id {
     egui::Id::NULL.with(("confirm-delete-download", id))
 }
 
-/// Asks before deleting; what was watched stays either way.
-fn confirm_delete(ui: &Ui, show: &ShowView, question: &str, actions: &mut Vec<Action>) {
+/// Asks before deleting; what was watched stays either way. A title that came in
+/// parts can lose just one of them.
+fn confirm_delete(ui: &Ui, held: &[&ShowView], question: &str, actions: &mut Vec<Action>) {
+    let Some(&show) = held.first() else {
+        return;
+    };
     let id = confirm_id(&show.id);
     if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
         return;
     }
-    let mut answer = None;
-    egui::Modal::new(id.with("modal")).show(ui.ctx(), |ui| {
-        ui.set_width(360.0);
+    let mut delete: Option<Vec<&str>> = None;
+    let modal = egui::Modal::new(id.with("modal")).show(ui.ctx(), |ui| {
+        ui.set_width(400.0);
         ui.label(RichText::new(question).size(17.0).strong());
         ui.add_space(6.0);
         ui.label(
@@ -589,27 +691,70 @@ fn confirm_delete(ui: &Ui, show: &ShowView, question: &str, actions: &mut Vec<Ac
             .color(theme::muted()),
         );
         ui.add_space(14.0);
+        if held.len() > 1 {
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for part in held {
+                        if part_row(ui, part) {
+                            delete = Some(vec![&part.id]);
+                        }
+                    }
+                });
+            ui.add_space(14.0);
+        }
         ui.horizontal(|ui| {
-            if theme::Btn::new(t("Delete"), theme::Kind::Danger)
+            let all = if held.len() > 1 {
+                tf(format!(
+                    "Delete all {}",
+                    theme::format_bytes(bytes_of(held))
+                ))
+            } else {
+                t("Delete").to_owned()
+            };
+            if theme::Btn::new(&all, theme::Kind::Danger)
                 .show(ui)
                 .clicked()
             {
-                answer = Some(true);
+                delete = Some(held.iter().map(|s| s.id.as_str()).collect());
             }
             if theme::Btn::new(t("Keep"), theme::Kind::Secondary)
                 .show(ui)
                 .clicked()
             {
-                answer = Some(false);
+                delete = Some(Vec::new());
             }
         });
     });
-    if let Some(delete) = answer {
-        ui.data_mut(|d| d.remove::<bool>(id));
-        if delete {
-            actions.push(Action::Send(Command::DeleteDownload(show.id.clone())));
-        }
+    if modal.should_close() {
+        delete.get_or_insert_default();
     }
+    if let Some(ids) = delete {
+        ui.data_mut(|d| d.remove::<bool>(id));
+        actions.extend(
+            ids.into_iter()
+                .map(|id| Action::Send(Command::DeleteDownload(id.to_owned()))),
+        );
+    }
+}
+
+/// One part of a title in the question above: its episodes, size and a button to
+/// delete just it. True when that was clicked.
+fn part_row(ui: &mut Ui, part: &ShowView) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
+        let name = held_lines(&[part]).join(", ");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let tip = tf(format!("Delete {name}"));
+            clicked = icon_button(ui, Icon::Trash2, &tip, true);
+            ui.label(RichText::new(theme::format_bytes(part.planned.1)).color(theme::muted()));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(&name).color(theme::text())).truncate());
+            });
+        });
+    });
+    clicked
 }
 
 #[cfg(test)]
@@ -622,6 +767,48 @@ mod tests {
             loading: false,
             ..ShowView::default()
         }
+    }
+
+    fn episodes(id: &str, title: &str, season: u32, numbers: &[u32]) -> ShowView {
+        ShowView {
+            id: id.to_owned(),
+            title_id: Some(title.to_owned()),
+            is_series: true,
+            episodes: numbers
+                .iter()
+                .map(|&n| torrent::controller::EpisodeView {
+                    season: Some(season),
+                    episode: Some(n),
+                    size: 10,
+                    downloaded: 10,
+                    ..torrent::controller::EpisodeView::default()
+                })
+                .collect(),
+            ..show((10, 10))
+        }
+    }
+
+    #[test]
+    fn a_title_in_parts_is_one_card_with_a_line_for_each_season() {
+        let first = episodes("a", "dexter", 1, &[1, 2, 3, 4]);
+        let film = show((10, 10));
+        let (seventh, eighth) = (
+            episodes("b", "dexter", 2, &[7]),
+            episodes("c", "dexter", 2, &[8]),
+        );
+        let titles = by_title(&[&first, &film, &seventh, &eighth, &film]);
+        assert_eq!(
+            titles.iter().map(Vec::len).collect::<Vec<_>>(),
+            [3, 1, 1],
+            "downloads that belong to no title stay apart"
+        );
+        assert_eq!(bytes_of(&titles[0]), 30);
+        assert_eq!(
+            held_lines(&titles[0]),
+            ["Season 1 · Episodes 1–4", "Season 2 · Episodes 7, 8"]
+        );
+        assert_eq!(held_lines(&[&seventh]), ["Season 2 · Episode 7"]);
+        assert_eq!(runs(&BTreeSet::from([1, 2, 3, 7, 9, 10])), "1–3, 7, 9, 10");
     }
 
     #[test]

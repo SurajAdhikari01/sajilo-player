@@ -130,6 +130,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A slow download drive no longer holds up the rest of the app.
 - A download that has shared as much as you chose stays stopped; it started
   sharing again within seconds.
+- **Switching subtitles or sound no longer stops the video.** It said
+  "Buffering" for a moment each time, though the video was already loaded.
+- **The episode you watch downloads first.** The next one waits until all of it is
+  here, or until you near its end, so the two no longer share the connection.
+- Downloads shows one card for each title, with its episodes by season, however
+  many parts they came in. Deleting asks which part, or all of it.
 - The window no longer waits for mpv while drawing a picture, which could hold it
   up when the computer was busy.
 - What was made ready on a title's page is kept while you read it, instead of

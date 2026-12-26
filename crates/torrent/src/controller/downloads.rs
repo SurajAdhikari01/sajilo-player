@@ -23,6 +23,9 @@ impl Controller {
             .map(|(s, _)| s.as_str())
             .chain(self.cast_show())
             .collect();
+        if !busy.contains(&show_id) && self.waits_for_watched(show_id) {
+            return false;
+        }
         let queue: Vec<Queued<'_>> = self
             .library
             .downloads

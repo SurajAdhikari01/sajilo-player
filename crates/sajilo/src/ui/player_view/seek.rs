@@ -319,7 +319,9 @@ pub(super) fn catch_up_subtitles(ctx: &egui::Context, video: &VideoFrame<'_>) {
         .data(|d| d.get_temp::<SkipFlash>(flash_id()))
         .filter(|f| !f.forward && f.total <= CATCH_UP_MOST && now - f.last < 0.3);
     if let Some((track, until)) = on {
-        if video.state.sid != Some(track) && now > until - CATCH_UP_SECS + 1.0 {
+        if video.state.sid.is_some_and(|showing| showing != track)
+            && now > until - CATCH_UP_SECS + 1.0
+        {
             // The viewer chose something else meanwhile.
             ctx.data_mut(|d| d.remove::<(i64, f64)>(id));
         } else if jump.is_some() {
