@@ -129,6 +129,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are hidden.
 - The last video's picture gives its memory back when you close it.
 - Words on Home, Library and the tabs that stayed English in Nepali.
+- The keyboard shortcuts are in Nepali too, and scroll in a small window.
 - In the light look, the player's menus were white on white. Everything over the
   video is dark now, in either look.
 - Buttons in the Live TV toolbar keep their margin when they wrap to a second line.

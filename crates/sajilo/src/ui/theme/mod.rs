@@ -270,7 +270,7 @@ fn color(v: &mut egui::Visuals) {
     v.window_fill = surface();
     v.extreme_bg_color = sunken();
     v.faint_bg_color = surface();
-    v.code_bg_color = sunken();
+    v.code.bg_color = sunken();
     v.override_text_color = Some(text());
     v.window_corner_radius = CornerRadius::same(RADIUS_LG);
     v.menu_corner_radius = CornerRadius::same(RADIUS_MD);

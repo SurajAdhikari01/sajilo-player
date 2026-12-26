@@ -177,6 +177,7 @@ pub(super) fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
             let fields = &mut api.fields;
             egui::Grid::new(id.with("fields"))
                 .num_columns(4)
+                .striped(false)
                 .spacing(vec2(10.0, 6.0))
                 .show(ui, |ui| {
                     let rows: [(&str, &mut String); 10] = [

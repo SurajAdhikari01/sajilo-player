@@ -644,7 +644,7 @@ pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fil
     let mut right = right;
     for key in keys.iter().rev() {
         let galley = painter.layout_no_wrap(
-            (*key).to_owned(),
+            t(key).to_owned(),
             FontId::proportional(12.0),
             Color32::WHITE,
         );

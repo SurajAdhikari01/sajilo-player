@@ -5,7 +5,7 @@ use super::{
     egui, icon_button, note_skip, player_menu, pos2, seek_relative, tell, theme, toggle_pause,
     toggle_shortcuts, undo_jump, vec2,
 };
-use crate::ui::i18n::t;
+use crate::ui::i18n::{t, tf};
 
 /// Keyboard shortcuts while a video is playing. Returns true when F was pressed.
 /// Result of handling player keyboard shortcuts for one frame.
@@ -390,7 +390,8 @@ pub(super) fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
         let height = ROW.mul_add(rows as f32, GROUP * groups.len() as f32);
         height
     };
-    let height = 2.0f32.mul_add(PAD, HEADER + 6.0) + column_height(left).max(column_height(right));
+    let rows_height = column_height(left).max(column_height(right));
+    let height = 2.0f32.mul_add(PAD, HEADER + 6.0) + rows_height;
     let width = if two {
         2.0f32.mul_add(COLUMN, 2.0f32.mul_add(PAD, GAP))
     } else {
@@ -434,11 +435,21 @@ pub(super) fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     } else {
         inner.width()
     };
+    // A list taller than the window scrolls under its heading.
+    let rows_rect = Rect::from_min_max(pos2(box_rect.left(), inner.top() + HEADER), box_rect.max);
+    let most = (rows_height + PAD - rows_rect.height()).max(0.0);
+    let moved = ui.input(|i| i.smooth_scroll_delta().y);
+    let scrolled = ui.ctx().data_mut(|d| {
+        let at = d.get_temp_mut_or_default::<f32>(help_id.with("scrolled"));
+        *at = (*at - moved).clamp(0.0, most);
+        *at
+    });
+    let painter = painter.with_clip_rect(rows_rect.shrink(1.0));
     for (index, groups) in [left, right].into_iter().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "column 0 or 1")]
         let x = (column_width + GAP).mul_add(index as f32, inner.left());
         let column = Rect::from_min_size(
-            pos2(x, inner.top() + HEADER),
+            pos2(x, inner.top() + HEADER - scrolled),
             vec2(column_width, inner.height() - HEADER),
         );
         shortcut_column(&painter, column, groups, GROUP, ROW);
@@ -459,7 +470,7 @@ pub(super) fn shortcut_column(
         painter.text(
             pos2(column.left(), y),
             Align2::LEFT_CENTER,
-            group.to_uppercase(),
+            t(group).to_uppercase(),
             FontId::proportional(11.0),
             ACCENT,
         );
@@ -467,9 +478,12 @@ pub(super) fn shortcut_column(
         for (what, keys) in rows {
             let mid = y + row / 2.0;
             let what = if *what == JUMP_ROW {
-                format!("Back or forward {} seconds", jump_secs(painter.ctx()))
+                tf(format!(
+                    "Back or forward {} seconds",
+                    jump_secs(painter.ctx())
+                ))
             } else {
-                (*what).to_owned()
+                t(what).to_owned()
             };
             painter.text(
                 pos2(column.left(), mid),

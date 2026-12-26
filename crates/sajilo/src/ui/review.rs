@@ -781,9 +781,9 @@ fn picture(ui: &Ui, card: Rect, period: Period, save: bool) {
 
 fn write_png(picture: &egui::ColorImage, path: &std::path::Path) -> anyhow::Result<()> {
     use anyhow::Context as _;
-    let [width, height] = picture.size;
+    let [width, height] = picture.resolution();
     let pixels: Vec<u8> = picture
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|p| [p.r(), p.g(), p.b()])
         .collect();
