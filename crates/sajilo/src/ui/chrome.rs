@@ -66,7 +66,7 @@ impl SajiloApp {
             egui::Frame::new()
                 .fill(theme::surface())
                 .stroke(stroke)
-                .corner_radius(8)
+                .corner_radius(theme::RADIUS_SM)
                 .inner_margin(vec2(10.0, 4.0))
                 .show(ui, |ui| {
                     ui.set_height(26.0);
@@ -93,7 +93,7 @@ impl SajiloApp {
                             if self.title_search.query.is_empty() {
                                 egui::Frame::new()
                                     .fill(theme::surface_highest())
-                                    .corner_radius(4)
+                                    .corner_radius(theme::RADIUS_XS)
                                     .inner_margin(vec2(5.0, 2.0))
                                     .show(ui, |ui| {
                                         ui.label(
@@ -254,7 +254,7 @@ impl SajiloApp {
                 )
                 .fill(theme::surface())
                 .stroke(egui::Stroke::new(1.0, theme::border()))
-                .corner_radius(8)
+                .corner_radius(theme::RADIUS_SM)
                 .min_size(vec2(32.0, 32.0)),
             )
             .on_hover_text(tip)
@@ -502,7 +502,7 @@ impl SajiloApp {
                                 theme::border()
                             },
                         ))
-                        .corner_radius(8)
+                        .corner_radius(theme::RADIUS_SM)
                         .min_size(vec2(0.0, 30.0))
                     };
                     if show.is_series {
@@ -694,7 +694,7 @@ impl SajiloApp {
                 .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
         ui.painter().rect_filled(
             rect,
-            8,
+            theme::RADIUS_SM,
             theme::surface().lerp_to_gamma(theme::border(), hover),
         );
         ui.painter().text(
@@ -769,7 +769,7 @@ impl SajiloApp {
         } else {
             theme::surface().lerp_to_gamma(theme::border(), hover)
         };
-        ui.painter().rect_filled(rect, 8, fill);
+        ui.painter().rect_filled(rect, theme::RADIUS_SM, fill);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -856,10 +856,14 @@ pub(super) fn sidebar_nav_item(
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if active {
-        ui.painter().rect_filled(rect, 8, theme::surface_highest());
-    } else if hover > 0.0 {
         ui.painter()
-            .rect_filled(rect, 8, theme::surface().gamma_multiply(hover));
+            .rect_filled(rect, theme::RADIUS_SM, theme::surface_highest());
+    } else if hover > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            theme::RADIUS_SM,
+            theme::surface().gamma_multiply(hover),
+        );
     }
     let color = if active {
         theme::text()
@@ -915,8 +919,11 @@ pub(super) fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str
         theme::HOVER_SECS,
     );
     if hover > 0.0 {
-        ui.painter()
-            .rect_filled(rect, 8, theme::wash(14).gamma_multiply(hover));
+        ui.painter().rect_filled(
+            rect,
+            theme::RADIUS_SM,
+            theme::wash(14).gamma_multiply(hover),
+        );
     }
     let ink = if enabled {
         theme::text()

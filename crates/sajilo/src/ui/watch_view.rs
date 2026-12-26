@@ -257,7 +257,7 @@ pub(super) fn details_bar(
                     if show.is_series {
                         egui::Frame::new()
                             .fill(theme::surface())
-                            .corner_radius(5)
+                            .corner_radius(theme::RADIUS_XS)
                             .inner_margin(vec2(7.0, 2.0))
                             .show(ui, |ui| {
                                 ui.label(
@@ -588,9 +588,13 @@ fn drawer_row(
     let painter = ui.painter();
 
     if ep.playing {
-        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
+        painter.rect_filled(rect, theme::RADIUS_MD, ACCENT.gamma_multiply(0.12));
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, theme::surface_hover().gamma_multiply(hover));
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_MD,
+            theme::surface_hover().gamma_multiply(hover),
+        );
     }
     let faded = ep.watched && !ep.playing;
 
@@ -600,7 +604,7 @@ fn drawer_row(
         vec2(THUMB_W, THUMB_H),
     );
     let (top, bottom) = theme::title_colors(&format!("{}{}", show.title, ep.label));
-    painter.rect_filled(thumb, 6, bottom);
+    painter.rect_filled(thumb, theme::RADIUS_XS, bottom);
     match &ep.still_url {
         Some(url) => theme::paint_cover(ui, url, thumb, 16.0 / 9.0, 6),
         None => theme::vertical_gradient(ui, thumb.shrink(6.0), top, bottom),
@@ -613,7 +617,7 @@ fn drawer_row(
         0
     };
     if shade > 0 {
-        painter.rect_filled(thumb, 6, Color32::from_black_alpha(shade));
+        painter.rect_filled(thumb, theme::RADIUS_XS, Color32::from_black_alpha(shade));
     }
     let middle_icon = if ep.playing {
         Some((Icon::AudioLines, ACCENT))

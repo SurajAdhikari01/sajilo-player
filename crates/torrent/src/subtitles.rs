@@ -487,6 +487,62 @@ pub fn parse_subdl_results(body: &Value) -> Vec<SubtitleHit> {
         .collect()
 }
 
+/// Where the subtitles found for a video stay, so that resuming it brings the
+/// same ones back without asking for them again.
+fn kept_dir(dir: &Path) -> PathBuf {
+    dir.join("kept")
+}
+
+/// `video` (a name for one file, the same each time) as the start of a file name.
+fn kept_stem(video: &str) -> String {
+    video
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(120)
+        .collect()
+}
+
+/// The subtitles last kept for `video`; only in `language` when one is given.
+#[must_use]
+pub fn kept(dir: &Path, video: &str, language: Option<&str>) -> Option<PathBuf> {
+    let stem = kept_stem(video);
+    std::fs::read_dir(kept_dir(dir))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let mut parts = name.to_str().unwrap_or_default().split('.');
+            parts.next() == Some(stem.as_str())
+                && parts
+                    .next()
+                    .is_some_and(|lang| language.is_none_or(|wanted| wanted_language(lang, wanted)))
+        })
+        .max_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok())
+        .map(|entry| entry.path())
+}
+
+/// Keeps the subtitle file at `path` for `video`, in place of the one before.
+///
+/// # Errors
+/// Fails when the file can't be copied.
+pub fn keep(dir: &Path, video: &str, language: &str, path: &Path) -> anyhow::Result<()> {
+    let language: String = language
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let language = if language.is_empty() {
+        "und".to_owned()
+    } else {
+        language
+    };
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("srt");
+    let to = kept_dir(dir).join(format!("{}.{language}.{extension}", kept_stem(video)));
+    std::fs::create_dir_all(kept_dir(dir))?;
+    // Read and written rather than copied: the newest file is the one chosen
+    // last, and a copy keeps the old date.
+    std::fs::write(&to, std::fs::read(path)?).with_context(|| format!("saving {}", to.display()))
+}
+
 /// Downloads a subtitle from `hit.url`, taking the right file out of a ZIP.
 ///
 /// # Errors
@@ -701,6 +757,22 @@ fn safe_file_name(name: &str, language: &str, file_id: i64) -> String {
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "test assertions")]
 mod tests {
+    #[test]
+    fn a_video_gets_its_subtitles_back() {
+        let dir = std::env::temp_dir().join(format!("sajilo-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let from = dir.join("found.srt");
+        std::fs::write(&from, "one").expect("write");
+        assert_eq!(kept(&dir, "tmdb:tv:1#1:2", None), None);
+        keep(&dir, "tmdb:tv:1#1:2", "en", &from).expect("keep");
+        let back = kept(&dir, "tmdb:tv:1#1:2", None).expect("kept");
+        assert_eq!(std::fs::read_to_string(back).expect("read"), "one");
+        assert_eq!(kept(&dir, "tmdb:tv:1#1:3", None), None);
+        assert!(kept(&dir, "tmdb:tv:1#1:2", Some("en")).is_some());
+        assert_eq!(kept(&dir, "tmdb:tv:1#1:2", Some("fr")), None);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
     #[test]
     fn ranks_bundled_subtitles_by_the_viewers_languages() {
         let wanted = "en,eng,english";

@@ -156,7 +156,7 @@ impl Controller {
         tokio::spawn(async move {
             let res = plex::start_pin_auth("sajilo-desktop")
                 .await
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|e| crate::plain::why(&e));
             let _ = tx.send(CatalogReply::PlexPin(res)).await;
         });
     }
@@ -179,7 +179,7 @@ impl Controller {
                 plex::discover_servers("sajilo-desktop", &token).await
             }
             .await
-            .map_err(|e| format!("{e:#}"));
+            .map_err(|e| crate::plain::why(&e));
             let _ = tx.send(CatalogReply::PlexAuthed(res)).await;
         });
     }
@@ -194,7 +194,7 @@ impl Controller {
                 ));
                 self.plex_pending = Some(pin);
             }
-            Err(e) => self.servers_message = Some(format!("Plex auth failed: {e}")),
+            Err(e) => self.servers_message = Some(format!("Plex sign-in failed: {e}")),
         }
     }
 
@@ -217,7 +217,7 @@ impl Controller {
                 self.servers_message = Some(format!("Connected {count} Plex server(s); syncing…"));
                 self.sync_media_servers(true);
             }
-            Err(e) => self.servers_message = Some(format!("Plex auth failed: {e}")),
+            Err(e) => self.servers_message = Some(format!("Plex sign-in failed: {e}")),
         }
     }
 

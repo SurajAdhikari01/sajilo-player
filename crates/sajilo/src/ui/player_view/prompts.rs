@@ -110,7 +110,11 @@ pub(super) fn next_episode_prompt(
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
-    painter.rect_filled(button, 12, theme::OVER_VIDEO.gamma_multiply(0.92 * shown));
+    painter.rect_filled(
+        button,
+        theme::RADIUS_MD,
+        theme::OVER_VIDEO.gamma_multiply(0.92 * shown),
+    );
     let span = if seconds_left.is_some() {
         f64::from(prompt.countdown)
     } else {
@@ -127,12 +131,12 @@ pub(super) fn next_episode_prompt(
     );
     painter.rect_filled(
         fill,
-        12,
+        theme::RADIUS_MD,
         ACCENT.gamma_multiply(0.25f32.mul_add(hover, 0.45) * shown),
     );
     painter.rect_stroke(
         button,
-        12,
+        theme::RADIUS_MD,
         Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.25 * shown)),
         egui::StrokeKind::Inside,
     );
@@ -229,12 +233,12 @@ pub(super) fn skip_prompt(
     let painter = ui.painter();
     painter.rect_filled(
         button,
-        12,
+        theme::RADIUS_MD,
         theme::OVER_VIDEO.gamma_multiply((0.08f32.mul_add(hover, 0.92)) * t),
     );
     painter.rect_stroke(
         button,
-        12,
+        theme::RADIUS_MD,
         Stroke::new(
             1.0,
             Color32::WHITE.gamma_multiply(0.25f32.mul_add(hover, 0.25) * t),

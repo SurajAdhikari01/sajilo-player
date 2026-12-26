@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, Id, Key, LayerId, Order, Rect, Response, Role, Stroke, StrokeKind, Ui};
 
-use super::theme::ACCENT;
+use super::theme::{self, ACCENT};
 
 /// What a screen reader should say for a label: icon glyphs (from the icon
 /// font's private-use area) left out and spaces tidied.
@@ -125,7 +125,7 @@ pub fn paint_focus_ring(ctx: &egui::Context) {
     ))
     .rect_stroke(
         rect.expand(2.0),
-        8,
+        theme::RADIUS_SM,
         Stroke::new(if is_big(ctx) { 4.0 } else { 2.0 }, ACCENT),
         StrokeKind::Outside,
     );
@@ -185,12 +185,43 @@ fn first_of(rects: impl Iterator<Item = (Id, Rect)>, page: Rect) -> Option<Id> {
         .map(|(id, _)| id)
 }
 
+/// Notes that float over the page. They are not something the arrow keys should
+/// go into when a menu or dialog is open.
+const NOTES: [&str; 5] = [
+    "sajilo-toast",
+    "sajilo-notice",
+    "sajilo-update",
+    "sajilo-vpn-banner",
+    "knock-card",
+];
+
+/// The menu or dialog on top of the page, if one is open.
+fn on_top(ctx: &egui::Context) -> Option<LayerId> {
+    let menu = egui::Popup::is_any_open(ctx);
+    ctx.memory(|m| {
+        let dialog = !m.is_above_modal_layer(LayerId::background());
+        if !(menu || dialog) {
+            return None;
+        }
+        m.layer_ids()
+            .filter(|l| l.order == Order::Foreground && m.areas().is_visible(l))
+            .filter(|l| !dialog || m.is_above_modal_layer(*l))
+            .filter(|l| !NOTES.iter().any(|name| l.id == Id::NULL.with(name)))
+            .last()
+    })
+}
+
 /// Gives the arrow keys somewhere to start from when nothing is chosen: egui
-/// only moves on from a control that is. Call once a frame, before the UI,
-/// and not while the arrows belong to the player.
+/// only moves on from a control that is. In an open menu or dialog they start
+/// there, not on the page behind it. Call once a frame, before the UI, and not
+/// while the arrows belong to the player.
 pub fn start_somewhere(ctx: &egui::Context) {
-    if ctx.memory(|m| m.focused().is_some()) {
-        return;
+    let top = on_top(ctx);
+    if let Some(focused) = ctx.memory(egui::Memory::focused) {
+        let layer = ctx.viewport(|v| v.prev_pass.widgets.get(focused).map(|w| w.layer_id));
+        if top.is_none() || layer.is_none() || layer == top {
+            return;
+        }
     }
     let arrow = ctx.input(|i| {
         [
@@ -206,7 +237,12 @@ pub fn start_somewhere(ctx: &egui::Context) {
     if !(arrow || (is_big(ctx) && by_keys(ctx))) {
         return;
     }
-    let Some(page) = ctx.data(|d| d.get_temp::<Rect>(content_id())) else {
+    let window = ctx.content_rect();
+    let page = if top.is_some() {
+        window
+    } else if let Some(page) = ctx.data(|d| d.get_temp::<Rect>(content_id())) {
+        page
+    } else {
         return;
     };
     let first = ctx.viewport(|v| {
@@ -214,14 +250,22 @@ pub fn start_somewhere(ctx: &egui::Context) {
             .prev_pass
             .widgets
             .layers()
-            .filter(|(layer, _)| layer.order == Order::Background)
+            .filter(|(layer, _)| top.map_or(layer.order == Order::Background, |top| **layer == top))
             .flat_map(|(_, widgets)| widgets)
-            .filter(|w| w.enabled && w.visible && w.sense.senses_click())
+            // A dialog's own panel takes clicks too, but can't be chosen.
+            .filter(|w| w.enabled && w.visible && w.sense.is_focusable())
+            .filter(|w| w.sense.senses_click())
+            // Behind a dialog the whole window takes clicks, to close it.
+            .filter(|w| top.is_none() || !w.rect.contains_rect(window))
             .map(|w| (w.id, w.interact_rect));
         first_of(controls, page)
     });
     if let Some(first) = first {
-        ctx.memory_mut(|m| m.request_focus(first));
+        ctx.memory_mut(|m| {
+            m.request_focus(first);
+            // This press chose it; the next one moves on from it.
+            m.move_focus(egui::FocusDirection::None);
+        });
     }
 }
 
@@ -267,6 +311,48 @@ mod tests {
         ];
         assert_eq!(first_of(controls.into_iter(), page), Some(c));
         assert_eq!(first_of(std::iter::empty(), page), None);
+    }
+
+    #[test]
+    fn arrows_go_into_an_open_dialog() {
+        let ctx = egui::Context::default();
+        let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |events: Vec<egui::Event>| {
+            let mut ids = None;
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                start_somewhere(ui.ctx());
+                content_area(ui.ctx(), window);
+                let behind = ui.button("Behind").id;
+                egui::Modal::new(Id::unique("dialog")).show(ui.ctx(), |ui| {
+                    let first = ui.button("First").id;
+                    let second = ui.button("Second").id;
+                    ids = Some((behind, first, second));
+                });
+            });
+            output.textures_delta.clear();
+            ids.unwrap_or((Id::NULL, Id::NULL, Id::NULL))
+        };
+        let down = |pressed| egui::Event::Key {
+            key: Key::ArrowDown,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let (behind, first, second) = frame(vec![down(true), down(false)]);
+        let chosen = || ctx.memory(egui::Memory::focused);
+        assert_ne!(chosen(), Some(behind));
+        assert_eq!(chosen(), Some(first));
+        frame(vec![down(true), down(false)]);
+        assert_eq!(chosen(), Some(second));
     }
 
     #[test]

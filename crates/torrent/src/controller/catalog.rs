@@ -110,7 +110,7 @@ impl Controller {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "title details");
-                self.detail.error = Some(format!("{e:#}"));
+                self.detail.error = Some(crate::plain::why(&e));
             }
         }
     }

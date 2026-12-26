@@ -320,11 +320,7 @@ pub fn show_in_video_rect(
         if launch.backdrop_aspect < 1.0 {
             // Portrait poster fallback: keep true 2:3 aspect-fill + stronger dark scrim.
             theme::paint_cover(&ui, url, rect, launch.backdrop_aspect, 0);
-            ui.painter().rect_filled(
-                rect,
-                0,
-                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 208),
-            );
+            ui.painter().rect_filled(rect, 0, theme::scrim(208));
         } else {
             // A Ken Burns push-in and drift, dark enough at the bottom to read on.
             let (zoom, drift) = ken_burns(elapsed_all);
@@ -333,19 +329,10 @@ pub fn show_in_video_rect(
                 rect.size() * zoom,
             );
             theme::paint_cover(&ui, url, bg_rect, launch.backdrop_aspect, 0);
-            theme::vertical_gradient(
-                &ui,
-                rect,
-                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 130),
-                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 205),
-            );
+            theme::vertical_gradient(&ui, rect, theme::scrim(130), theme::scrim(205));
         }
     } else {
-        ui.painter().rect_filled(
-            rect,
-            0,
-            Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 196),
-        );
+        ui.painter().rect_filled(rect, 0, theme::scrim(196));
     }
 
     // Smoothly lerp progress toward the backend target.
@@ -622,7 +609,7 @@ fn something_to_read(ui: &Ui, rect: Rect, clear_from: f32, about: &About, secs: 
 pub fn paint_stats_for_nerds(ui: &Ui, rect: Rect, state: &torrent::controller::LoadingSnapshot) {
     let box_rect = Rect::from_min_size(rect.left_top() + vec2(16.0, 16.0), vec2(320.0, 66.0));
     ui.painter()
-        .rect_filled(box_rect, 8, Color32::from_black_alpha(180));
+        .rect_filled(box_rect, theme::RADIUS_SM, Color32::from_black_alpha(180));
     let text = format!(
         "Source: {}\nPeers: {} · Speed: {:.1} MB/s · Buffer: {:.0}%",
         if state.source_name.is_empty() {

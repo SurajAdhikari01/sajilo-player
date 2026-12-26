@@ -206,6 +206,14 @@ pub fn sanitize_secrets(input: &str) -> String {
         "Authorization: Basic ",
         "Authorization: MediaBrowser ",
         "Bearer ",
+        // Add-on addresses hold debrid keys in their path.
+        "realdebrid=",
+        "alldebrid=",
+        "premiumize=",
+        "debridlink=",
+        "torbox=",
+        "offcloud=",
+        "putio=",
     ] {
         out = redact_after_prefix(&out, prefix);
     }
@@ -466,6 +474,14 @@ mod tests {
         assert!(cleaned.contains("https://[REDACTED]@nas.local:5006/media/Movie.mkv"));
         assert!(cleaned.contains("authKey=[REDACTED]"));
         assert!(cleaned.contains("token=[REDACTED]"));
+    }
+
+    #[test]
+    fn sanitize_secrets_hides_debrid_keys_in_addon_addresses() {
+        let raw = "https://addon.example/sort=size|realdebrid=ABC123KEY/manifest.json failed";
+        let cleaned = sanitize_secrets(raw);
+        assert!(!cleaned.contains("ABC123KEY"), "{cleaned}");
+        assert!(cleaned.contains("addon.example"));
     }
 
     #[test]

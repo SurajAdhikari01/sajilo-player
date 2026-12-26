@@ -214,6 +214,16 @@ pub fn info() -> Color32 {
     )
 }
 
+/// Darkens artwork that text sits on, `alpha` of 255.
+pub fn scrim(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, alpha)
+}
+/// The see-through pill behind controls over a video, `alpha` of 255.
+pub fn glass(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(28, 28, 32, alpha)
+}
+/// The fill of every player panel.
+pub const PLAYER_PANEL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246);
 /// Buttons laid over the video, which is dark in either look.
 pub const OVER_VIDEO: Color32 = Color32::from_rgb(20, 20, 24);
 /// Text on a white chip, in either look.
@@ -232,6 +242,11 @@ pub const PROFILE_COLORS: [Color32; 8] = [
 
 /// Page side margin.
 pub const MARGIN: f32 = 28.0;
+/// Corner radius of Home's, Following's and Library's wide panels: nearly
+/// square, as in the design.
+pub const RADIUS_PANEL: u8 = 4;
+/// Corner radius for the smallest things: tags, key caps, small pictures.
+pub const RADIUS_XS: u8 = 6;
 /// Corner radius for small controls: chips, inputs, compact buttons.
 pub const RADIUS_SM: u8 = 8;
 /// Behind the TV remote, which is dark in either theme like the video it
@@ -241,8 +256,10 @@ pub const REMOTE_BG: Color32 = Color32::from_rgb(16, 18, 22);
 pub const REMOTE_MUTED: Color32 = Color32::from_rgb(168, 172, 180);
 /// Corner radius for large buttons and panels.
 pub const RADIUS_MD: u8 = 10;
-/// Corner radius for cards and dialogs.
+/// Corner radius for cards.
 pub const RADIUS_LG: u8 = 14;
+/// Corner radius for dialogs and other windows inside the window.
+pub const RADIUS_XL: u8 = 18;
 /// How long hover and press feedback takes to settle, in seconds.
 pub const HOVER_SECS: f32 = 0.14;
 
@@ -888,7 +905,7 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
 /// Height of every control in a page header: tabs, menus, buttons.
 pub const CONTROL_H: f32 = 40.0;
 /// Corner radius of those controls.
-pub const CONTROL_RADIUS: u8 = 10;
+pub const CONTROL_RADIUS: u8 = RADIUS_MD;
 
 /// Sizes menus and buttons in `ui` to the header controls' height and corners.
 pub fn control_style(ui: &mut egui::Ui) {
@@ -917,6 +934,14 @@ pub fn row_on_screen(ui: &mut Ui, height: f32) -> bool {
     }
     ui.allocate_space(rect.size());
     false
+}
+
+/// A paragraph set in from both sides by `inset`, every line alike. Space added
+/// inside a wrapping row would move the first line only.
+pub fn note(ui: &mut egui::Ui, inset: i8, text: egui::RichText) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(inset, 0))
+        .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
 }
 
 /// A page header: the heading on the left and the controls in one row on the

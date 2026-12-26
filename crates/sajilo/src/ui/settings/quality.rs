@@ -139,7 +139,7 @@ pub(super) fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
                         ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                     ui.painter().rect_filled(
                         badge,
-                        8,
+                        theme::RADIUS_SM,
                         if on { theme::ACCENT } else { theme::wash(14) },
                     );
                     ui.painter().text(
@@ -170,7 +170,7 @@ pub(super) fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
                                 index + 1 < count,
                                 egui::Button::new(icons::icon(Icon::ChevronDown))
                                     .min_size(egui::vec2(32.0, 32.0))
-                                    .corner_radius(8),
+                                    .corner_radius(theme::RADIUS_SM),
                             );
                             if down.on_hover_text(t("Lower")).clicked() {
                                 edit = Some(ResolutionEdit::Down(index));
@@ -179,7 +179,7 @@ pub(super) fn resolution_list(ui: &mut Ui, chosen: &mut Vec<String>) {
                                 index > 0,
                                 egui::Button::new(icons::icon(Icon::ChevronUp))
                                     .min_size(egui::vec2(32.0, 32.0))
-                                    .corner_radius(8),
+                                    .corner_radius(theme::RADIUS_SM),
                             );
                             if up.on_hover_text(t("Prefer it")).clicked() {
                                 edit = Some(ResolutionEdit::Up(index));

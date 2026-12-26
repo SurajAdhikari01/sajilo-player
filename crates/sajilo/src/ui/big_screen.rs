@@ -10,6 +10,9 @@ use crate::gamepad::{Gamepads, Press, player_key};
 const LARGER: f32 = 1.4;
 /// The narrowest page that still fits its cards, in points.
 const NARROWEST: f32 = 1080.0;
+/// The narrowest window, in points, that a larger size may leave: the sidebar
+/// takes 248 of them.
+const LEAST_WINDOW: f32 = 800.0;
 
 /// The pages the buttons above the triggers step through.
 const PAGES: [Screen; 7] = [
@@ -23,11 +26,13 @@ const PAGES: [Screen; 7] = [
 ];
 
 /// The interface size for a window `width` points wide at 100%: larger in
-/// big-screen mode, as far as the pages still fit.
+/// big-screen mode, as far as the pages still fit. In a small window a large
+/// size is held back, or the sidebar would leave no room for the page.
 pub fn zoom(size: f32, big: bool, width: f32) -> f32 {
     let size = size.clamp(0.75, 1.75);
     if !big {
-        return size;
+        let most = ((width / LEAST_WINDOW) * 20.0).floor() / 20.0;
+        return size.min(most.max(1.0));
     }
     let fits = (width / NARROWEST).max(size);
     // In steps, so resizing the window doesn't lay everything out anew for
@@ -138,6 +143,10 @@ mod tests {
         assert!(near(zoom(1.0, true, 900.0), 1.0));
         assert!(near(zoom(1.0, true, 1300.0), 1.2));
         assert!(near(zoom(9.0, false, 1920.0), 1.75));
+        // A large size waits for a window with room for it.
+        assert!(near(zoom(1.75, false, 900.0), 1.1));
+        assert!(near(zoom(1.75, false, 1440.0), 1.75));
+        assert!(near(zoom(0.75, false, 900.0), 0.75));
     }
 
     #[test]

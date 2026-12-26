@@ -39,6 +39,7 @@ pub mod mediaserver;
 pub mod metadata;
 pub mod notify;
 pub mod outside;
+pub mod plain;
 pub mod planner;
 pub mod player;
 pub mod rar;

@@ -780,7 +780,10 @@ impl Controller {
         measurement.on_stream_peaks(peaks.open, peaks.wait_ms);
         let record = measurement.finish(Instant::now());
         if let Err(e) = lab::append(&self.lab_path, &record) {
-            self.last_error = Some(format!("couldn't save lab record: {e:#}"));
+            self.last_error = Some(format!(
+                "couldn't save lab record: {}",
+                crate::plain::why(&e)
+            ));
         }
         self.lab_records.push(record);
     }

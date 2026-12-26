@@ -82,10 +82,11 @@ pub(super) fn cast_menu(
     });
     if let Some(err) = &cast.error {
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(err).size(12.0).color(theme::error()));
-        });
+        theme::note(
+            ui,
+            8,
+            egui::RichText::new(err).size(12.0).color(theme::error()),
+        );
     }
     if let Some(url) = phone_link.filter(|_| with_phone) {
         let handoff = phone_handoff_url(url, position_secs);
@@ -197,7 +198,8 @@ pub(in crate::ui) fn qr_code(ui: &mut Ui, url: &str, max_side: f32) {
     #[expect(clippy::cast_precision_loss, reason = "QR matrix side is small")]
     let px = (side as f32).mul_add(cell, quiet * 2.0);
     let (qr_rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
-    ui.painter().rect_filled(qr_rect, 6.0, Color32::WHITE);
+    ui.painter()
+        .rect_filled(qr_rect, theme::RADIUS_XS, Color32::WHITE);
     let origin = qr_rect.min + vec2(quiet, quiet);
     for y in 0..side {
         for x in 0..side {

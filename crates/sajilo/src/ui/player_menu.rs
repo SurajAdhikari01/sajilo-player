@@ -631,10 +631,10 @@ pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fil
             pos2(right - (galley.size().x + 14.0).max(24.0), mid - 11.0),
             pos2(right, mid + 11.0),
         );
-        painter.rect_filled(cap, 6, fill);
+        painter.rect_filled(cap, theme::RADIUS_XS, fill);
         painter.rect_stroke(
             cap,
-            6,
+            theme::RADIUS_XS,
             Stroke::new(1.0, Color32::from_white_alpha(40)),
             egui::StrokeKind::Inside,
         );
@@ -676,10 +676,11 @@ fn scope_switch(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAct
 fn hint(ui: &mut Ui, text: &str) {
     let text = crate::ui::i18n::t(text);
     ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(text).size(12.0).color(theme::muted()));
-    });
+    theme::note(
+        ui,
+        8,
+        egui::RichText::new(text).size(12.0).color(theme::muted()),
+    );
 }
 
 /// Every popup's frame, shared with the keyboard shortcuts sheet.
@@ -698,7 +699,7 @@ pub fn panel_frame() -> egui::Frame {
 }
 
 /// The fill of every player panel.
-pub const PANEL_FILL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246);
+pub const PANEL_FILL: Color32 = theme::PLAYER_PANEL;
 
 // ---------------------------------------------------------------- labels (pure)
 

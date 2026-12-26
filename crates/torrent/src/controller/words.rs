@@ -39,7 +39,7 @@ impl Controller {
             }
             Err(e) => {
                 tracing::info!(error = format!("{e:#}"), "looking up a word");
-                lookup.problem = Some(format!("Nothing found: {e}."));
+                lookup.problem = Some(format!("Nothing found: {}.", crate::plain::why(&e)));
             }
         }
         self.publish();

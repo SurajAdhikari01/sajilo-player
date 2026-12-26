@@ -73,7 +73,7 @@ impl Controller {
                 .map(|folder| {
                     let groups = local::scan(&folder.path)
                         .map(|files| local::group(folder.kind, &files))
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| crate::plain::why(&anyhow::Error::from(e)));
                     Scanned { folder, groups }
                 })
                 .collect();

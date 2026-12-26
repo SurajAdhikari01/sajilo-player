@@ -7,7 +7,7 @@ use crate::ui::i18n::{t, tf};
 use std::collections::HashSet;
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, vec2};
-use torrent::controller::{Snapshot, TitleView};
+use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
 use torrent::library::TitleKind;
@@ -101,7 +101,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let count = prefs.hidden.len();
             ui.label(
                 RichText::new(if count == 1 {
-                    "1 row hidden.".to_owned()
+                    t("1 row hidden.").to_owned()
                 } else {
                     tf(format!("{count} rows hidden."))
                 })
@@ -121,6 +121,9 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
     if let Some(error) = &snap.discover.error {
         note(ui, error);
+        if noted_button(ui, t("Try again"), theme::secondary_button) {
+            actions.push(Action::Send(Command::LoadDiscover));
+        }
     }
     if snap.discover.loading {
         ui.horizontal(|ui| {
@@ -140,6 +143,9 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 "Nothing to browse yet. Add a TMDB key or a Stremio add-on with a catalog in Settings.",
             ),
         );
+        if noted_button(ui, t("Add a TMDB key"), theme::primary_button) {
+            actions.push(Action::OpenSettings("TMDB".to_owned()));
+        }
     }
 }
 
@@ -235,6 +241,19 @@ pub fn poster(
     } else if response.clicked() {
         actions.push(Action::OpenTitle(Box::new(card.clone())));
     }
+}
+
+/// The one thing to do about a note, under it; returns whether it was pressed.
+fn noted_button(ui: &mut Ui, label: &str, button: fn(&mut Ui, &str) -> egui::Response) -> bool {
+    ui.add_space(10.0);
+    let pressed = ui
+        .horizontal(|ui| {
+            ui.add_space(MARGIN);
+            button(ui, label).clicked()
+        })
+        .inner;
+    ui.add_space(10.0);
+    pressed
 }
 
 fn note(ui: &mut Ui, text: &str) {

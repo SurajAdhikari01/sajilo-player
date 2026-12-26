@@ -639,7 +639,10 @@ impl Controller {
                 return Ok(());
             }
             Err(e) => {
-                self.streams.message = Some(format!("Couldn't load that stream: {e:#}"));
+                self.streams.message = Some(format!(
+                    "Couldn't load that stream: {}",
+                    crate::plain::why(&e)
+                ));
                 return Ok(());
             }
         };

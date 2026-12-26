@@ -36,7 +36,7 @@ impl Controller {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "Torznab server");
-                self.server_status.error = Some(format!("{e:#}"));
+                self.server_status.error = Some(crate::plain::why(&e));
             }
         }
     }
@@ -110,7 +110,10 @@ impl Controller {
 
     pub(super) fn save_addons(&mut self) {
         if let Err(e) = self.addons.save(&self.addons_path) {
-            self.last_error = Some(format!("couldn't save the add-on list: {e:#}"));
+            self.last_error = Some(format!(
+                "couldn't save the add-on list: {}",
+                crate::plain::why(&e)
+            ));
         }
     }
 

@@ -124,6 +124,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Level loudness, Smooth motion and Blend frames in the player are switches, as
   they turn on and off. The round dots are kept for choosing one of several.
 - Progress lines in Live TV and Downloads can be seen in the light look.
+- Choosing a version of a film shows a few plain choices, with what each means
+  and how soon it starts. The full list, filters and file names are one click
+  away. File sizes show for more add-ons.
+- Year in review is redrawn, and counts everything watched here. It missed what
+  was watched before the history began, and counted hours spent on pause.
+- Resuming a video brings back the subtitles it had, without searching for them
+  or announcing them again.
+- Notes under the player's menus no longer have a crooked first line.
+- The small play sign on Home's Up next and Coming up cards no longer runs into
+  the text beside it.
+- A thin line no longer shows where a picture meets its card on Home.
+- A large interface size is held back in a small window, where the sidebar left
+  almost no room for the page.
+- Errors say what went wrong and what to do. They used to show technical text
+  and web addresses, which could hold a key.
+- Arrow keys go into an open dialog or menu. They used to stay on the page behind.
+- Empty pages offer the next step: Home, Library, Following, Live TV and Watch
+  together.
 
 ### Fixed for movies, series and Live TV
 - **A movie is never treated as a series.** A movie with a bonus clip counted as

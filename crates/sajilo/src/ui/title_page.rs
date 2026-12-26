@@ -169,7 +169,7 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
             let painter = ui.painter();
             painter.rect_filled(
                 rect,
-                14,
+                theme::RADIUS_LG,
                 theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
             );
             painter.text(
@@ -318,7 +318,7 @@ fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
     let padding = 18.0;
     egui::Frame::new()
         .fill(theme::surface())
-        .corner_radius(14)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(padding)
         .show(ui, |ui| {
             let inner = 2.0f32.mul_add(-padding, width);
@@ -331,7 +331,7 @@ fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
 fn stat_tile(ui: &mut Ui, width: f32, caption: &str, value: &str, note: &str, accent: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 86.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 14, theme::surface());
+    painter.rect_filled(rect, theme::RADIUS_LG, theme::surface());
     painter.circle_filled(pos2(rect.left() + 20.0, rect.top() + 22.0), 3.5, accent);
     painter.text(
         pos2(rect.left() + 30.0, rect.top() + 22.0),

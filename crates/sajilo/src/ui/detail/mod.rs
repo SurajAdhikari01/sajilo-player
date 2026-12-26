@@ -625,7 +625,7 @@ fn quality_badge(ui: &mut Ui, text: &str) {
     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(12.0, 6.0), Sense::hover());
     ui.painter().rect_stroke(
         rect,
-        4,
+        theme::RADIUS_XS,
         egui::Stroke::new(1.0, theme::muted()),
         egui::StrokeKind::Inside,
     );
@@ -1010,7 +1010,8 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
             if let Some(url) = &member.profile_url {
                 theme::paint_cover(ui, url, img_rect, 2.0 / 3.0, 10);
             } else {
-                ui.painter().rect_filled(img_rect, 12, theme::surface());
+                ui.painter()
+                    .rect_filled(img_rect, theme::RADIUS_MD, theme::surface());
                 let initials: String = member
                     .name
                     .split_whitespace()
@@ -1028,7 +1029,7 @@ fn cast_row(ui: &mut Ui, cast: &[torrent::metadata::CastMember], actions: &mut V
             if response.hovered() {
                 ui.painter().rect_stroke(
                     img_rect,
-                    12,
+                    theme::RADIUS_MD,
                     egui::Stroke::new(1.5, ACCENT),
                     egui::StrokeKind::Inside,
                 );

@@ -116,7 +116,7 @@ fn search_field(ui: &mut Ui, query: &mut String) {
             1.0,
             if focused { ACCENT } else { theme::border() },
         ))
-        .corner_radius(10)
+        .corner_radius(theme::RADIUS_MD)
         .inner_margin(egui::Margin::symmetric(14, 6))
         .show(ui, |ui| {
             ui.set_height(28.0);
@@ -512,7 +512,7 @@ fn source_card(
     } else {
         theme::muted()
     };
-    painter.rect_filled(disc, 10, tint.gamma_multiply(0.14));
+    painter.rect_filled(disc, theme::RADIUS_MD, tint.gamma_multiply(0.14));
     painter.text(
         disc.center(),
         egui::Align2::CENTER_CENTER,
@@ -608,7 +608,7 @@ fn results(ui: &mut Ui, width: f32, query: &str, page: &mut Page<'_>) {
 fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::sidebar_bg())
-        .corner_radius(12)
+        .corner_radius(theme::RADIUS_LG)
         .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(20, 6))
         .show(ui, |ui| {
@@ -991,7 +991,7 @@ fn subtitle_style(ui: &mut Ui, style: &mut torrent::player::SubtitleStyle) {
     row(
         ui,
         t("Position"),
-        "100% sits at the bottom of the picture; lower raises the text.",
+        t("100% sits at the bottom of the picture; lower raises the text."),
         |ui| {
             percent(ui, &mut style.position, 50..=100);
         },
@@ -1118,7 +1118,7 @@ fn section(ui: &mut Ui, width: f32, icon: Icon, title: &str, add: impl FnOnce(&m
     ui.add_space(8.0);
     egui::Frame::new()
         .fill(theme::sidebar_bg())
-        .corner_radius(12)
+        .corner_radius(theme::RADIUS_LG)
         .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(20, 6))
         .show(ui, |ui| {
@@ -1189,7 +1189,7 @@ pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
     let enabled = ui.is_enabled();
     egui::Frame::new()
         .fill(theme::wash(8))
-        .corner_radius(10)
+        .corner_radius(theme::RADIUS_MD)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let size = vec2(152.0, 34.0);
@@ -1240,7 +1240,8 @@ fn step_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
     );
     let active = enabled && ui.is_enabled();
     if active && response.hovered() {
-        ui.painter().rect_filled(rect, 10, theme::wash(14));
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_MD, theme::wash(14));
     }
     let color = if active {
         theme::text()
@@ -1284,7 +1285,7 @@ fn labeled_field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
 fn field_box(ui: &mut Ui, text: &mut String, hint: &str, secret: bool) {
     egui::Frame::new()
         .fill(theme::surface())
-        .corner_radius(8)
+        .corner_radius(theme::RADIUS_SM)
         .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {

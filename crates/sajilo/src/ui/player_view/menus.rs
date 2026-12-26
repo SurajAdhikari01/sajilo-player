@@ -65,11 +65,8 @@ pub(in crate::ui) fn format_minutes(secs: f64) -> String {
 
 /// The dark translucent pill behind a group of controls.
 pub(super) fn capsule(ui: &Ui, rect: Rect) {
-    ui.painter().rect_filled(
-        rect,
-        rect.height() / 2.0,
-        Color32::from_rgba_unmultiplied(28, 28, 32, 170),
-    );
+    ui.painter()
+        .rect_filled(rect, rect.height() / 2.0, theme::glass(170));
 }
 
 /// A rounded card that groups a menu's rows, as Settings groups its own.

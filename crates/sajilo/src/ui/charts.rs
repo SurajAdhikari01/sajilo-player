@@ -32,7 +32,7 @@ pub fn line_chart(
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 14.0, theme::surface());
+    painter.rect_filled(rect, theme::RADIUS_LG, theme::surface());
     let pad = 18.0;
 
     // Header: title on the left, latest values as dot + name + value on the right.

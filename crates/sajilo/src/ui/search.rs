@@ -269,7 +269,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
         let n = cards.len();
         if n > 0 || !busy {
             ui.label(
-                RichText::new(format!("{n} title{}", plural(n)))
+                RichText::new(tf(format!("{n} title{}", plural(n))))
                     .size(13.0)
                     .color(theme::muted()),
             );
@@ -482,8 +482,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
                         theme::HOVER_SECS,
                     );
 
-                    let base_fill =
-                        eframe::egui::Color32::from_rgba_unmultiplied(0x14, 0x18, 0x21, 217);
+                    let base_fill = theme::scrim(217);
                     let base_border = eframe::egui::Color32::from_white_alpha(55);
 
                     let info_fill = base_fill

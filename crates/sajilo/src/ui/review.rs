@@ -10,9 +10,10 @@ use super::Action;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, MARGIN};
 
-const CARD_W: f32 = 940.0;
-const GAP: f32 = 18.0;
-const RADIUS: u8 = 14;
+const CARD_W: f32 = 1160.0;
+const GAP: f32 = 16.0;
+const PAD: f32 = 20.0;
+const RADIUS: u8 = theme::RADIUS_LG;
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -46,6 +47,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             ui.add_space(20.0);
             let card = card(ui, review, &snap.active_profile.name, width);
             picture(ui, card, review.year, save);
+            ui.add_space(30.0);
+            rest(ui, review, width);
         });
     });
     ui.add_space(48.0);
@@ -90,63 +93,125 @@ fn hours(secs: u64) -> String {
     if secs < 3600 {
         tf(format!("{} min", secs / 60))
     } else {
-        format!("{} h", (secs + 1800) / 3600)
+        tf(format!("{} h", (secs + 1800) / 3600))
     }
 }
 
+/// The part that is saved as a picture: the headline over the art of the title
+/// watched most, and the numbers.
 fn card(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
-    egui::Frame::new()
-        .fill(theme::surface())
-        .corner_radius(RADIUS)
-        .inner_margin(26.0)
-        .show(ui, |ui| {
-            let inner = width - 52.0;
-            ui.set_width(inner);
-            let whose = if name.is_empty() {
-                "in films and series".to_owned()
+    let top = hero(ui, review, name, width);
+    ui.add_space(GAP);
+    let tiles = tiles(ui, review, width);
+    top.union(tiles)
+}
+
+/// Lays `parts` side by side when there is room, else under each other.
+fn beside(ui: &mut Ui, width: f32, height: f32, parts: [&mut dyn FnMut(&mut Ui, Rect); 2]) {
+    let wide = width >= 760.0;
+    let each = if wide { (width - GAP) / 2.0 } else { width };
+    if wide {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        for (i, part) in parts.into_iter().enumerate() {
+            let left = if i == 0 {
+                rect.left()
             } else {
-                tf(format!("in films and series, for {name}"))
+                rect.right() - each
             };
-            theme::two_tone(ui, &tf(format!("Your {}", review.year)), &whose, 30.0);
-            ui.add_space(20.0);
-            tiles(ui, review, inner);
-            ui.add_space(24.0);
-            let half = (inner - GAP) / 2.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                ui.vertical(|ui| {
-                    ui.set_width(half);
-                    title(ui, t("Hours by month"));
-                    months(ui, &review.months, half);
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(half);
-                    title(ui, t("Watched most"));
-                    top(ui, &review.top, half);
-                });
+            panel(
+                ui,
+                Rect::from_min_size(pos2(left, rect.top()), vec2(each, height)),
+                part,
+            );
+        }
+    } else {
+        for part in parts {
+            let (rect, _) = ui.allocate_exact_size(vec2(each, height), Sense::hover());
+            panel(ui, rect, part);
+            ui.add_space(GAP);
+        }
+    }
+    ui.add_space(GAP);
+}
+
+/// A card with `add` in it, given the room inside.
+fn panel(ui: &mut Ui, rect: Rect, add: &mut dyn FnMut(&mut Ui, Rect)) {
+    ui.painter().rect_filled(rect, RADIUS, theme::surface());
+    let inner = rect.shrink(PAD);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("review-panel", rect.left().to_bits(), rect.top().to_bits()))
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    add(&mut child, inner);
+}
+
+/// Everything under the picture part.
+fn rest(ui: &mut Ui, review: &Review, width: f32) {
+    if !review.top.is_empty() {
+        section(ui, t("Watched most"));
+        top(ui, &review.top, width);
+        ui.add_space(26.0);
+    }
+    section(ui, t("Your habits"));
+    let mut by_hour = |ui: &mut Ui, room: Rect| {
+        title(ui, t("When you watch"));
+        let name = |hour: usize| o_clock(hour);
+        let label = |hour: usize| hour.is_multiple_of(6).then(|| o_clock(hour));
+        bars(ui, "review-hour", &review.hours, room, &name, &label);
+    };
+    let mut kinds = |ui: &mut Ui, room: Rect| {
+        title(ui, t("Genres"));
+        genres(ui, review, room.width());
+    };
+    beside(ui, width, 230.0, [&mut by_hour, &mut kinds]);
+    // One month has nothing to be compared with.
+    let several = review.months.iter().filter(|secs| **secs > 0).count() > 1;
+    let mut by_month = |ui: &mut Ui, room: Rect| {
+        title(ui, t("Month by month"));
+        let name = |month: usize| {
+            MONTHS
+                .get(month)
+                .map_or_else(String::new, |m| t(m).to_owned())
+        };
+        let label = |month: usize| MONTHS.get(month).map(|m| m[..1].to_owned());
+        bars(ui, "review-month", &review.months, room, &name, &label);
+    };
+    let mut moments = |ui: &mut Ui, _: Rect| {
+        title(ui, t("Worth a mention"));
+        for (icon, line) in mentions(review) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (tile, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(tile, theme::RADIUS_SM, ACCENT.gamma_multiply(0.14));
+                ui.painter().text(
+                    tile.center(),
+                    Align2::CENTER_CENTER,
+                    icons::icon(icon),
+                    FontId::proportional(15.0),
+                    ACCENT,
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(line).size(14.0).color(theme::text_soft()))
+                        .truncate(),
+                );
             });
-            ui.add_space(20.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                ui.vertical(|ui| {
-                    ui.set_width(half);
-                    title(ui, t("Genres"));
-                    genres(ui, &review.genres, half);
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(half);
-                    title(ui, t("Worth a mention"));
-                    for line in mentions(review) {
-                        ui.label(RichText::new(line).size(14.0).color(theme::text_soft()));
-                        ui.add_space(4.0);
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            ui.label(RichText::new(t("Sajilo")).size(12.0).color(theme::muted()));
-        })
-        .response
-        .rect
+            ui.add_space(6.0);
+        }
+    };
+    if several {
+        beside(ui, width, 230.0, [&mut moments, &mut by_month]);
+    } else if !mentions(review).is_empty() {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 210.0), Sense::hover());
+        panel(ui, rect, &mut moments);
+    }
+}
+
+fn section(ui: &mut Ui, text: &str) {
+    ui.label(theme::display(text, 22.0, theme::semibold()).color(theme::text()));
+    ui.add_space(12.0);
 }
 
 fn title(ui: &mut Ui, text: &str) {
@@ -156,46 +221,211 @@ fn title(ui: &mut Ui, text: &str) {
             .family(theme::semibold())
             .color(theme::text()),
     );
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 }
 
-fn tiles(ui: &mut Ui, review: &Review, width: f32) {
-    let tiles = [
-        (hours(review.secs), "watched"),
-        (review.films.to_string(), one(review.films, "film", "films")),
-        (
-            review.episodes.to_string(),
-            one(review.episodes, "episode", "episodes"),
-        ),
-        (review.days.to_string(), one(review.days, "day", "days")),
-    ];
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        let each = GAP.mul_add(-3.0, width) / 4.0;
-        for (value, label) in tiles {
-            ui.vertical(|ui| {
-                ui.set_width(each);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(theme::display(value, 34.0, theme::semibold()).color(theme::text()));
-                ui.label(RichText::new(label).size(13.0).color(theme::muted()));
-            });
-        }
+/// The hours, large, over the darkened art of the title watched most, with its
+/// poster beside them.
+fn hero(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
+    const HEIGHT: f32 = 300.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+    let first = review.top.first();
+    let (light, dark) = theme::title_colors(first.map_or("Sajilo", |f| f.name.as_str()));
+    theme::rounded_gradient(ui, rect, RADIUS, light, dark);
+    if let Some(url) = first.and_then(|f| f.poster_url.as_deref()) {
+        theme::paint_cover(ui, url, rect, 2.0 / 3.0, RADIUS);
+    }
+    // Dark in either look, so the white text reads over any poster.
+    ui.painter().rect_filled(rect, RADIUS, theme::scrim(110));
+    theme::rounded_sideways(ui, rect, RADIUS, theme::scrim(235), theme::scrim(60));
+    let white = egui::Color32::WHITE;
+    let soft = egui::Color32::from_white_alpha(190);
+    let inner = rect.shrink(32.0);
+    let poster_w = 157.0;
+    let beside = width >= 640.0 && first.is_some();
+    let text_w = if beside {
+        inner.width() - poster_w - 32.0
+    } else {
+        inner.width()
+    };
+    let line = |text: String, font: FontId, color| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+        ui.painter().layout_job(job)
+    };
+    let whose = if name.is_empty() || name == "Default" {
+        tf(format!("Your {}", review.year))
+    } else {
+        format!("{name} · {}", review.year)
+    };
+    let whose = line(whose, FontId::new(20.0, theme::semibold()), white);
+    let (amount, unit) = if review.secs < 3600 {
+        (review.secs / 60, t("minutes watched"))
+    } else if review.secs < 5400 {
+        (1, t("hour watched"))
+    } else {
+        ((review.secs + 1800) / 3600, t("hours watched"))
+    };
+    let amount = line(
+        amount.to_string(),
+        FontId::new(92.0, theme::semibold()),
+        white,
+    );
+    let unit = line(unit.to_owned(), FontId::new(22.0, theme::semibold()), white);
+    // Two hours is a film's length.
+    let films = review.secs / 7200;
+    let in_films = (films > 1).then(|| {
+        line(
+            tf(format!("Like {films} films back to back")),
+            FontId::proportional(15.0),
+            soft,
+        )
     });
+    let painter = ui.painter();
+    painter.galley(inner.min, whose, white);
+    let mut y = inner.bottom();
+    if let Some(like) = in_films {
+        y -= like.size().y;
+        painter.galley(pos2(inner.left(), y), like, soft);
+        y -= 4.0;
+    }
+    y -= unit.size().y;
+    painter.galley(pos2(inner.left(), y), unit, white);
+    y -= amount.size().y - 8.0;
+    painter.galley(pos2(inner.left() - 4.0, y), amount, white);
+    if let Some(first) = first.filter(|_| beside) {
+        let poster = Rect::from_min_size(
+            pos2(inner.right() - poster_w, inner.top()),
+            vec2(poster_w, inner.height()),
+        );
+        theme::cover_or_colors(
+            ui,
+            first.poster_url.as_deref(),
+            poster,
+            2.0 / 3.0,
+            theme::RADIUS_MD,
+            (light, dark),
+        );
+        rank(ui, poster, 1);
+    }
+    rect
+}
+
+/// A title's place in the list, on its poster's corner.
+fn rank(ui: &Ui, poster: Rect, place: usize) {
+    let at = poster.min + vec2(20.0, 20.0);
+    let fill = if place == 1 {
+        ACCENT
+    } else {
+        egui::Color32::from_black_alpha(190)
+    };
+    ui.painter().circle_filled(at, 13.0, fill);
+    ui.painter().text(
+        at,
+        Align2::CENTER_CENTER,
+        place,
+        FontId::new(13.0, theme::semibold()),
+        egui::Color32::WHITE,
+    );
+}
+
+/// Films, episodes, days and the longest run, each on its own card.
+fn tiles(ui: &mut Ui, review: &Review, width: f32) -> Rect {
+    const HEIGHT: f32 = 92.0;
+    let tiles = [
+        (
+            Icon::Film,
+            review.films,
+            one(review.films, "film finished", "films finished"),
+        ),
+        (
+            Icon::Tv,
+            review.episodes,
+            one(review.episodes, "episode finished", "episodes finished"),
+        ),
+        (
+            Icon::Calendar,
+            review.days,
+            one(
+                review.days,
+                "day with something on",
+                "days with something on",
+            ),
+        ),
+        (
+            Icon::Flame,
+            review.streak,
+            one(
+                review.streak,
+                "day in a row at most",
+                "days in a row at most",
+            ),
+        ),
+    ];
+    let columns = if width >= 760.0 { 4 } else { 2 };
+    let rows = tiles.len().div_ceil(columns);
+    #[expect(clippy::cast_precision_loss, reason = "a few tiles")]
+    let (across, down) = (columns as f32, rows as f32);
+    let each = GAP.mul_add(-(across - 1.0), width) / across;
+    let (area, _) = ui.allocate_exact_size(
+        vec2(width, GAP.mul_add(down - 1.0, HEIGHT * down)),
+        Sense::hover(),
+    );
+    for (i, (icon, value, label)) in tiles.into_iter().enumerate() {
+        #[expect(clippy::cast_precision_loss, reason = "a few tiles")]
+        let (col, row) = ((i % columns) as f32, (i / columns) as f32);
+        let rect = Rect::from_min_size(
+            area.min + vec2((each + GAP) * col, (HEIGHT + GAP) * row),
+            vec2(each, HEIGHT),
+        );
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        painter.rect_filled(rect, RADIUS, theme::surface());
+        let inner = rect.shrink2(vec2(18.0, 16.0));
+        painter.text(
+            inner.left_top(),
+            Align2::LEFT_TOP,
+            value,
+            FontId::new(32.0, theme::semibold()),
+            theme::text(),
+        );
+        painter.text(
+            inner.left_bottom(),
+            Align2::LEFT_BOTTOM,
+            t(label),
+            FontId::proportional(13.0),
+            theme::muted(),
+        );
+        painter.text(
+            inner.right_top() + vec2(0.0, 4.0),
+            Align2::RIGHT_TOP,
+            icons::icon(icon),
+            FontId::proportional(18.0),
+            theme::muted(),
+        );
+    }
+    area
 }
 
 const fn one(n: usize, single: &'static str, many: &'static str) -> &'static str {
     if n == 1 { single } else { many }
 }
 
-/// A bar for each month; the longest carries its value, the others tell it
-/// under the pointer.
-fn months(ui: &mut Ui, months: &[u64; 12], width: f32) {
-    const HEIGHT: f32 = 150.0;
-    let (area, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+/// A bar for each of `values` in what is left of `room`; the longest carries its
+/// value, the others tell it under the pointer.
+fn bars(
+    ui: &Ui,
+    id: &str,
+    values: &[u64],
+    room: Rect,
+    name: &dyn Fn(usize) -> String,
+    label: &dyn Fn(usize) -> Option<String>,
+) {
+    let area = Rect::from_min_max(pos2(room.left(), ui.cursor().top()), room.max);
     let base = area.bottom() - 20.0;
-    let most = months.iter().copied().max().unwrap_or(0);
-    let step = width / 12.0;
-    let bar = (step * 0.6).min(24.0);
+    let most = values.iter().copied().max().unwrap_or(0);
+    #[expect(clippy::cast_precision_loss, reason = "12 or 24 bars")]
+    let step = area.width() / values.len().max(1) as f32;
+    let bar = (step * 0.62).min(24.0);
     ui.painter().hline(
         area.x_range(),
         base,
@@ -203,135 +433,151 @@ fn months(ui: &mut Ui, months: &[u64; 12], width: f32) {
     );
     let mut labelled = false;
     let mut x = step.mul_add(0.5, area.left());
-    for (name, secs) in MONTHS.iter().zip(months) {
+    for (i, secs) in values.iter().enumerate() {
+        let said = format!("{}: {}", name(i), hours(*secs));
         let hit = Rect::from_x_y_ranges(x - step / 2.0..=x + step / 2.0, area.y_range());
         let response = super::access::name(
-            ui.interact(
-                hit,
-                ui.scope_id().with(("review-month", name)),
-                Sense::hover(),
-            ),
+            ui.interact(hit, ui.scope_id().with((id, i)), Sense::hover()),
             egui::Role::Label,
-            &format!("{name}, {}", hours(*secs)),
+            &said,
         );
-        let height = theme::ratio(*secs, most) * (HEIGHT - 44.0);
+        let height = theme::ratio(*secs, most) * (base - area.top() - 22.0);
         let mark = Rect::from_min_max(
-            pos2(x - bar / 2.0, base - height.max(2.0)),
+            pos2(x - bar / 2.0, base - height.max(3.0)),
             pos2(x + bar / 2.0, base),
         );
-        if *secs > 0 {
-            let top = egui::CornerRadius {
-                nw: 4,
-                ne: 4,
-                sw: 0,
-                se: 0,
-            };
-            let color = if response.hovered() {
-                ACCENT.gamma_multiply(0.8)
-            } else {
-                ACCENT
-            };
-            ui.painter().rect_filled(mark, top, color);
-        }
-        if *secs == most && most > 0 && !labelled {
+        let round = egui::CornerRadius {
+            nw: 4,
+            ne: 4,
+            sw: 0,
+            se: 0,
+        };
+        let top = *secs == most && most > 0 && !labelled;
+        let color = if *secs == 0 {
+            theme::border()
+        } else if top || response.hovered() {
+            ACCENT
+        } else {
+            ACCENT.gamma_multiply(0.55)
+        };
+        ui.painter().rect_filled(mark, round, color);
+        if top {
             labelled = true;
             ui.painter().text(
                 mark.center_top() - vec2(0.0, 4.0),
                 Align2::CENTER_BOTTOM,
                 hours(*secs),
-                FontId::proportional(12.0),
+                FontId::new(12.0, theme::semibold()),
                 theme::text(),
             );
         }
-        ui.painter().text(
-            pos2(x, area.bottom()),
-            Align2::CENTER_BOTTOM,
-            &name[..1],
-            FontId::proportional(12.0),
-            theme::muted(),
-        );
-        response.on_hover_text(format!("{name}: {}", hours(*secs)));
+        if let Some(label) = label(i) {
+            // The first of the day starts at the edge, not half outside it.
+            let (at, align) = if i == 0 && values.len() > 12 {
+                (area.left(), Align2::LEFT_BOTTOM)
+            } else {
+                (x, Align2::CENTER_BOTTOM)
+            };
+            ui.painter().text(
+                pos2(at, area.bottom()),
+                align,
+                label,
+                FontId::proportional(12.0),
+                theme::muted(),
+            );
+        }
+        response.on_hover_text(said);
         x += step;
     }
 }
 
+/// The titles watched most, as ranked posters.
 fn top(ui: &mut Ui, top: &[TopTitle], width: f32) {
-    let gap = 10.0_f32;
-    let each = gap.mul_add(-4.0, width) / 5.0;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for entry in top {
-            ui.vertical(|ui| {
-                ui.set_width(each);
-                ui.spacing_mut().item_spacing.y = 3.0;
-                let (poster, response) =
-                    ui.allocate_exact_size(vec2(each, each * 1.5), Sense::hover());
-                let colors = theme::title_colors(&entry.name);
-                theme::cover_or_colors(
-                    ui,
-                    entry.poster_url.as_deref(),
-                    poster,
-                    2.0 / 3.0,
-                    6,
-                    colors,
+    let gap = 16.0_f32;
+    let each = (gap.mul_add(-4.0, width) / 5.0).clamp(96.0, 190.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for (i, entry) in top.iter().enumerate() {
+            let (cell, response) =
+                ui.allocate_exact_size(vec2(each, each.mul_add(1.5, 46.0)), Sense::hover());
+            let poster = Rect::from_min_size(cell.min, vec2(each, each * 1.5));
+            theme::cover_or_colors(
+                ui,
+                entry.poster_url.as_deref(),
+                poster,
+                2.0 / 3.0,
+                theme::RADIUS_MD,
+                theme::title_colors(&entry.name),
+            );
+            rank(ui, poster, i + 1);
+            let said = format!("{}: {}", entry.name, hours(entry.secs));
+            let lines = [
+                (entry.name.clone(), 14.0, theme::text(), 8.0),
+                (hours(entry.secs), 13.0, theme::muted(), 28.0),
+            ];
+            for (text, size, color, below) in lines {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text,
+                    FontId::proportional(size),
+                    color,
                 );
-                response.on_hover_text(format!("{}: {}", entry.name, hours(entry.secs)));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&entry.name)
-                            .size(12.0)
-                            .color(theme::text_soft()),
-                    )
-                    .truncate(),
-                );
-                ui.label(
-                    RichText::new(hours(entry.secs))
-                        .size(12.0)
-                        .color(theme::muted()),
-                );
-            });
+                job.wrap = egui::text::TextWrapping::truncate_at_width(each);
+                let galley = ui.painter().layout_job(job);
+                ui.painter()
+                    .galley(pos2(cell.left(), poster.bottom() + below), galley, color);
+            }
+            super::access::name(response, egui::Role::Label, &said).on_hover_text(said);
         }
     });
 }
 
-fn genres(ui: &mut Ui, genres: &[(String, f32)], width: f32) {
-    for (name, share) in genres {
-        let (row, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+/// The genres by time. In hours: a title has several genres, so shares of the
+/// whole would add up to more than all of it.
+fn genres(ui: &mut Ui, review: &Review, width: f32) {
+    let most = review
+        .genres
+        .first()
+        .map_or(1.0, |(_, share)| share.max(0.01));
+    for (name, share) in &review.genres {
+        let (row, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
         ui.painter().text(
             row.left_center(),
             Align2::LEFT_CENTER,
-            name,
-            FontId::proportional(13.5),
+            t(name),
+            FontId::proportional(14.0),
             theme::text_soft(),
         );
         ui.painter().text(
             row.right_center(),
             Align2::RIGHT_CENTER,
-            format!("{:.0}%", share * 100.0),
+            hours(part_of(review.secs, *share)),
             FontId::proportional(13.0),
             theme::muted(),
         );
         let track = Rect::from_min_max(
-            pos2(row.left() + 150.0, row.center().y - 3.0),
-            pos2(row.right() - 48.0, row.center().y + 3.0),
+            pos2(row.left() + 130.0, row.center().y - 4.0),
+            pos2(row.right() - 60.0, row.center().y + 4.0),
         );
-        ui.painter().rect_filled(track, 3, theme::sunken());
         let mut bar = track;
-        bar.set_width((track.width() * share).max(4.0));
-        ui.painter().rect_filled(bar, 3, ACCENT);
+        bar.set_width((track.width() * share / most).max(8.0));
+        ui.painter().rect_filled(bar, 4, ACCENT);
     }
 }
 
-/// The streak, the longest day, the binge and the usual hour, where there is
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a share of a year's seconds, shown in whole hours"
+)]
+fn part_of(secs: u64, share: f32) -> u64 {
+    (secs as f64 * f64::from(share)) as u64
+}
+
+/// The longest day, the binge and the usual hour, where there is
 /// something to say.
-fn mentions(review: &Review) -> Vec<String> {
+fn mentions(review: &Review) -> Vec<(Icon, String)> {
     let mut lines = Vec::new();
-    if review.streak > 1 {
-        lines.push(tf(format!(
-            "{} days in a row, your longest run",
-            review.streak
-        )));
-    }
     if let Some((day, secs)) = review.busiest {
         let (_, month, day) = torrent::calendar::ymd(day);
         let month = usize::try_from(month)
@@ -339,13 +585,20 @@ fn mentions(review: &Review) -> Vec<String> {
             .and_then(|m| MONTHS.get(m.checked_sub(1)?))
             .copied()
             .unwrap_or_default();
-        lines.push(format!(
-            "{} on {day} {month}, your longest day",
-            hours(secs)
+        lines.push((
+            Icon::Trophy,
+            tf(format!(
+                "{} on {day} {}, your longest day",
+                hours(secs),
+                t(month)
+            )),
         ));
     }
     if let Some((title, count)) = &review.binge {
-        lines.push(tf(format!("{count} episodes of {title} in one day")));
+        lines.push((
+            Icon::Zap,
+            tf(format!("{count} episodes of {title} in one day")),
+        ));
     }
     if let Some((hour, _)) = review
         .hours
@@ -354,7 +607,12 @@ fn mentions(review: &Review) -> Vec<String> {
         .max_by_key(|(hour, secs)| (**secs, std::cmp::Reverse(*hour)))
         .filter(|(_, secs)| **secs > 0)
     {
-        lines.push(tf(format!("Mostly around {}", o_clock(hour))));
+        let icon = if (6..18).contains(&hour) {
+            Icon::Sun
+        } else {
+            Icon::Moon
+        };
+        lines.push((icon, tf(format!("Mostly around {}", o_clock(hour)))));
     }
     lines
 }
@@ -435,18 +693,20 @@ mod tests {
 
     #[test]
     fn mentions_only_what_there_is() {
-        assert_eq!(mentions(&Review::default()), Vec::<String>::new());
+        assert!(mentions(&Review::default()).is_empty());
         let mut review = Review {
-            streak: 4,
             busiest: Some((20_456, 3 * 3600)),
             binge: Some(("Caminandes".to_owned(), 3)),
             ..Review::default()
         };
         review.hours[21] = 60;
+        let lines: Vec<String> = mentions(&review)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
         assert_eq!(
-            mentions(&review),
+            lines,
             [
-                "4 days in a row, your longest run",
                 "3 h on 3 January, your longest day",
                 "3 episodes of Caminandes in one day",
                 "Mostly around 9 PM",

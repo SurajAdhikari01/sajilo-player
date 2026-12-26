@@ -11,7 +11,7 @@ use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, MARGIN};
 
 const ROW_HEIGHT: f32 = 112.0;
-const CARD_RADIUS: u8 = 12;
+const CARD_RADIUS: u8 = theme::RADIUS_LG;
 const STORED_CARD_H: f32 = 132.0;
 const THUMB: egui::Vec2 = vec2(48.0, 72.0);
 
@@ -491,7 +491,7 @@ fn stored_card(
         .on_hover_text(t("Delete from this device"));
     let bin_response = super::access::button(bin_response, t("Delete from this device"));
     if bin_response.hovered() {
-        painter.rect_filled(bin, 8, theme::error().gamma_multiply(0.15));
+        painter.rect_filled(bin, theme::RADIUS_SM, theme::error().gamma_multiply(0.15));
     }
     painter.text(
         bin.center(),
@@ -542,7 +542,7 @@ fn stored_card(
         if r.right() > rect.right() - 12.0 {
             return;
         }
-        painter.rect_filled(r, 6, fill);
+        painter.rect_filled(r, theme::RADIUS_XS, fill);
         painter.galley(
             pos2(r.left() + 8.0, r.center().y - galley.size().y / 2.0),
             galley,

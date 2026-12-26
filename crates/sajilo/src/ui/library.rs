@@ -259,6 +259,7 @@ fn show_with_default(
             shelf,
             forced_sort == Some(Sort::OnDisk),
             snap.titles.is_empty(),
+            actions,
         );
         return;
     }
@@ -420,7 +421,7 @@ fn show_with_default(
         return;
     }
     if titles.is_empty() {
-        empty_state(ui, shelf, false, snap.titles.is_empty());
+        empty_state(ui, shelf, false, snap.titles.is_empty(), actions);
         return;
     }
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
@@ -493,13 +494,13 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
         );
         let size = galley.size() + vec2(14.0, 8.0);
         let rect = Rect::from_min_size(pos2(image.right() - 8.0 - size.x, image.top() + 8.0), size);
-        painter.rect_filled(rect, 8, Color32::from_black_alpha(190));
+        painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_black_alpha(190));
         painter.galley(rect.min + vec2(7.0, 4.0), galley, theme::text());
     }
     if let Some((text, color)) = chip {
         let galley = painter.layout_no_wrap(text, FontId::proportional(11.5), color);
         let rect = Rect::from_min_size(image.min + vec2(8.0, 8.0), galley.size() + vec2(14.0, 8.0));
-        painter.rect_filled(rect, 8, Color32::from_black_alpha(190));
+        painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_black_alpha(190));
         painter.galley(rect.min + vec2(7.0, 4.0), galley, color);
     }
 }
@@ -568,7 +569,13 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
 }
 
 /// Centered blank state for empty collections or library views.
-fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: bool) {
+fn empty_state(
+    ui: &mut Ui,
+    shelf: Shelf,
+    downloads_only: bool,
+    library_empty: bool,
+    actions: &mut Vec<Action>,
+) {
     let (icon, title, subtitle) = match (downloads_only, library_empty, shelf) {
         (true, _, _) => (
             Icon::Download,
@@ -634,6 +641,14 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
         );
         ui.add_space(6.0);
         ui.label(RichText::new(subtitle).size(13.5).color(theme::muted()));
+        // Matched folders are good news: nothing to do.
+        if shelf == Shelf::NeedsMatch && !downloads_only {
+            return;
+        }
+        ui.add_space(16.0);
+        if theme::primary_button(ui, t("Find something to watch")).clicked() {
+            actions.push(Action::Home);
+        }
     });
 }
 
@@ -650,7 +665,7 @@ fn pick_banner(
     let mut open = true;
     egui::Frame::new()
         .fill(ACCENT)
-        .corner_radius(4.0)
+        .corner_radius(theme::RADIUS_PANEL)
         .inner_margin(vec2(24.0, 20.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -686,7 +701,7 @@ fn pick_banner(
                             )
                             .fill(Color32::from_white_alpha(40))
                             .stroke(egui::Stroke::NONE)
-                            .corner_radius(12)
+                            .corner_radius(theme::RADIUS_MD)
                             .min_size(vec2(48.0, 48.0)),
                         )
                         .on_hover_text(t("Close"))
@@ -704,7 +719,7 @@ fn pick_banner(
                                 )
                                 .fill(Color32::from_white_alpha(40))
                                 .stroke(egui::Stroke::NONE)
-                                .corner_radius(12)
+                                .corner_radius(theme::RADIUS_MD)
                                 .min_size(vec2(48.0, 48.0)),
                             )
                             .on_hover_text(t("Pick another"))
@@ -728,7 +743,7 @@ fn pick_banner(
                             )
                             .fill(white)
                             .stroke(egui::Stroke::NONE)
-                            .corner_radius(12)
+                            .corner_radius(theme::RADIUS_MD)
                             .min_size(vec2(110.0, 48.0)),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)

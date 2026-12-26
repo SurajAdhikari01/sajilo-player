@@ -49,7 +49,7 @@ impl SajiloApp {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(theme::surface())
-                    .corner_radius(16)
+                    .corner_radius(theme::RADIUS_XL)
                     .inner_margin(18)
                     .stroke((1.0, theme::wash(18)))
                     .shadow(egui::Shadow {
@@ -154,7 +154,7 @@ impl SajiloApp {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(theme::surface())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_LG)
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .stroke((1.0, theme::error().linear_multiply(0.55)))
                     .show(ui, |ui| {
@@ -202,7 +202,7 @@ impl SajiloApp {
                 ui.multiply_opacity(slide);
                 let resp = Frame::new()
                     .fill(theme::surface_highest())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_LG)
                     .inner_margin(vec2(14.0, 11.0))
                     .stroke((1.0, theme::border().lerp_to_gamma(theme::warn(), 0.28)))
                     .shadow(egui::Shadow {
@@ -217,8 +217,11 @@ impl SajiloApp {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             let (badge, _) =
                                 ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(badge, 8, theme::warn().gamma_multiply(0.16));
+                            ui.painter().rect_filled(
+                                badge,
+                                theme::RADIUS_SM,
+                                theme::warn().gamma_multiply(0.16),
+                            );
                             ui.painter().text(
                                 badge.center(),
                                 Align2::CENTER_CENTER,
@@ -334,7 +337,7 @@ impl SajiloApp {
                 ui.multiply_opacity(slide);
                 let resp = Frame::new()
                     .fill(theme::surface_highest())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_LG)
                     .inner_margin(vec2(14.0, 11.0))
                     .stroke((1.0, theme::border().lerp_to_gamma(accent, 0.30)))
                     .shadow(egui::Shadow {
@@ -349,8 +352,11 @@ impl SajiloApp {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             let (badge, _) =
                                 ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(badge, 8, accent.gamma_multiply(0.16));
+                            ui.painter().rect_filled(
+                                badge,
+                                theme::RADIUS_SM,
+                                accent.gamma_multiply(0.16),
+                            );
                             ui.painter().text(
                                 badge.center(),
                                 Align2::CENTER_CENTER,

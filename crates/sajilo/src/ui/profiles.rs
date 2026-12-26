@@ -130,11 +130,7 @@ impl Picker {
             .show(ctx, |ui| {
                 // Takes every click, so nothing behind it reacts.
                 ui.allocate_rect(screen, Sense::click());
-                ui.painter().rect_filled(
-                    screen,
-                    0,
-                    Color32::from_rgba_unmultiplied(10, 12, 15, 250),
-                );
+                ui.painter().rect_filled(screen, 0, theme::scrim(250));
                 let width = (screen.width() - 96.0).min(1000.0);
                 let column = Rect::from_center_size(screen.center(), vec2(width, screen.height()));
                 let mut ui = ui.new_child(
@@ -260,7 +256,7 @@ impl Picker {
         egui::Frame::new()
             .fill(theme::sidebar_bg())
             .stroke(Stroke::new(1.0, theme::border()))
-            .corner_radius(16)
+            .corner_radius(theme::RADIUS_XL)
             .inner_margin(vec2(28.0, 24.0))
             .show(ui, |ui| {
                 ui.set_width(card_w - 56.0);
@@ -283,7 +279,7 @@ impl Picker {
                             )
                             .fill(theme::surface())
                             .stroke(Stroke::NONE)
-                            .corner_radius(6)
+                            .corner_radius(theme::RADIUS_XS)
                             .min_size(vec2(28.0, 28.0)),
                         );
                         if close
@@ -350,7 +346,7 @@ impl Picker {
                 egui::Frame::new()
                     .fill(theme::surface())
                     .stroke(Stroke::new(1.0, theme::border()))
-                    .corner_radius(8)
+                    .corner_radius(theme::RADIUS_SM)
                     .inner_margin(vec2(12.0, 9.0))
                     .show(ui, |ui| {
                         ui.add(
@@ -368,7 +364,7 @@ impl Picker {
                 egui::Frame::new()
                     .fill(theme::surface())
                     .stroke(Stroke::new(1.0, theme::border()))
-                    .corner_radius(10)
+                    .corner_radius(theme::RADIUS_MD)
                     .inner_margin(vec2(14.0, 12.0))
                     .show(ui, |ui| {
                         ui.set_width(inner_w - 28.0);
@@ -402,7 +398,7 @@ impl Picker {
                             egui::Frame::new()
                                 .fill(theme::bg())
                                 .stroke(Stroke::new(1.0, theme::border()))
-                                .corner_radius(8)
+                                .corner_radius(theme::RADIUS_SM)
                                 .inner_margin(vec2(12.0, 8.0))
                                 .show(ui, |ui| {
                                     ui.add(
@@ -508,7 +504,7 @@ impl Picker {
         egui::Frame::new()
             .fill(theme::sidebar_bg())
             .stroke(Stroke::new(1.0, theme::border()))
-            .corner_radius(16)
+            .corner_radius(theme::RADIUS_XL)
             .inner_margin(vec2(28.0, 28.0))
             .show(ui, |ui| {
                 ui.set_width(card_w - 56.0);
@@ -533,7 +529,7 @@ impl Picker {
                                 theme::border()
                             },
                         ))
-                        .corner_radius(10)
+                        .corner_radius(theme::RADIUS_MD)
                         .inner_margin(vec2(14.0, 10.0))
                         .show(ui, |ui| {
                             let field = ui.add(
@@ -681,11 +677,11 @@ fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui:
             Stroke::new(2.0, Color32::from_white_alpha(90))
         };
         ui.painter()
-            .rect_stroke(picture, 14, stroke, egui::StrokeKind::Outside);
+            .rect_stroke(picture, theme::RADIUS_LG, stroke, egui::StrokeKind::Outside);
     }
     if manage {
         ui.painter()
-            .rect_filled(picture, 14, Color32::from_black_alpha(130));
+            .rect_filled(picture, theme::RADIUS_LG, Color32::from_black_alpha(130));
         ui.painter().text(
             picture.center(),
             Align2::CENTER_CENTER,
@@ -817,7 +813,7 @@ fn private_session_row(ui: &mut Ui, on: bool, commands: &mut Vec<Command>) {
             egui::Frame::new()
                 .fill(theme::sidebar_bg())
                 .stroke(Stroke::new(1.0, theme::border()))
-                .corner_radius(12)
+                .corner_radius(theme::RADIUS_LG)
                 .inner_margin(vec2(16.0, 10.0))
                 .show(ui, |ui| {
                     ui.set_width(width - 32.0);
@@ -871,7 +867,8 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
             t("Switch or manage profiles")
         });
     if response.hovered() {
-        ui.painter().rect_filled(rect, 8, theme::surface_hover());
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_SM, theme::surface_hover());
     }
     let avatar = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 5.0), vec2(26.0, 26.0));
     let small = ProfileView {

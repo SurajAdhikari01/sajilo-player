@@ -22,7 +22,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             ui.add_space(16.0);
             egui::Frame::new()
                 .fill(theme::surface())
-                .corner_radius(10.0)
+                .corner_radius(theme::RADIUS_MD)
                 .inner_margin(vec2(14.0, 10.0))
                 .show(ui, |ui| {
                     ui.label(
@@ -448,7 +448,7 @@ fn spotlight(
                 let response = crate::ui::access::button(response, &shown.name);
                 row.painter().rect_filled(
                     dot,
-                    4,
+                    dot.height() / 2.0,
                     if on {
                         theme::text()
                     } else if response.hovered() {
@@ -548,8 +548,7 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
     }
 }
 
-/// Corner radius of Home's cards: nearly square, as in the design.
-const CARD_RADIUS: u8 = 4;
+const CARD_RADIUS: u8 = theme::RADIUS_PANEL;
 
 /// `max` scaled by an animation's 0–1 progress, as an alpha.
 pub(super) fn fade(max: f32, t: f32) -> u8 {
@@ -769,8 +768,9 @@ fn continue_card(
         );
         let melt = Rect::from_min_size(still.min, vec2(still_w * 0.45, still.height()));
         theme::horizontal_gradient(ui, melt, theme::surface(), Color32::TRANSPARENT);
+        // The still's soft edge reaches a pixel to its left, and showed as a line.
         ui.painter().rect_filled(
-            Rect::from_min_size(still.min, vec2(1.0, still.height())),
+            Rect::from_x_y_ranges(still.left() - 1.0..=still.left() + 1.0, still.y_range()),
             0,
             theme::surface(),
         );
@@ -828,10 +828,16 @@ fn continue_card(
     theme::dot_line(ui, line, resume_fraction(next), theme::text());
     let time = continue_time(next);
     if !time.is_empty() {
-        ui.painter().text(
+        theme::play_mark(
+            ui.painter(),
             pos2(text.left(), time_y),
+            13.0,
+            theme::muted(),
+        );
+        ui.painter().text(
+            pos2(text.left() + theme::play_room(13.0), time_y),
             egui::Align2::LEFT_TOP,
-            super::icons::with_label(super::icons::Icon::Play, &time),
+            t(&time),
             FontId::proportional(13.0),
             theme::muted(),
         );
@@ -865,7 +871,7 @@ fn continue_card(
             )
             .fill(theme::sunken())
             .stroke(egui::Stroke::NONE)
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_MD)
             .min_size(vec2(0.0, 52.0)),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -882,7 +888,7 @@ fn continue_card(
             )
             .fill(theme::text())
             .stroke(egui::Stroke::NONE)
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_MD)
             .min_size(vec2(52.0, 52.0)),
         )
         .on_hover_text(t(
@@ -954,7 +960,7 @@ fn next_card(
             )
             .fill(Color32::from_white_alpha(41))
             .stroke(egui::Stroke::NONE)
-            .corner_radius(12),
+            .corner_radius(theme::RADIUS_MD),
         )
         .on_hover_text(t("Open the calendar"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1008,7 +1014,7 @@ fn next_card(
     // This week, today first, a dot under days something airs.
     let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 66.0), inner.max);
     let painter = ui.painter();
-    painter.rect_filled(strip, 12, Color32::from_white_alpha(36));
+    painter.rect_filled(strip, theme::RADIUS_LG, Color32::from_white_alpha(36));
     let cell = (strip.width() - 12.0) / 7.0;
     for i in 0..7 {
         let day = today + i;

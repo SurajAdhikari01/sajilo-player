@@ -883,7 +883,7 @@ pub(super) fn paint_qr_code(ui: &mut Ui, data: &str) {
     let total = (width as f32).mul_add(module, pad * 2.0);
     let (rect, _) = ui.allocate_exact_size(vec2(total, total), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, Color32::WHITE);
+    painter.rect_filled(rect, theme::RADIUS_XS, Color32::WHITE);
     for y in 0..width {
         for x in 0..width {
             if code[(x, y)] == qrcode::Color::Dark {

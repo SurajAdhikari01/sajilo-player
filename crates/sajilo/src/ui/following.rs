@@ -166,6 +166,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                         .size(14.0)
                         .color(theme::muted()),
                 );
+                ui.add_space(10.0);
+                if theme::secondary_button(ui, t("Show all")).clicked() {
+                    filter = Filter::All;
+                }
                 return;
             }
             let columns = columns_for(width + 16.0, 356.0, 4);
@@ -213,18 +217,18 @@ fn show_card(
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let is_new = matches!(standing, Standing::New(..));
     if is_new {
-        theme::rose_panel(ui, rect, 4);
+        theme::rose_panel(ui, rect, theme::RADIUS_PANEL);
     } else {
         ui.painter().rect_filled(
             rect,
-            4,
+            theme::RADIUS_PANEL,
             theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
         );
     }
     if hover > 0.0 {
         ui.painter().rect_stroke(
             rect,
-            4,
+            theme::RADIUS_PANEL,
             Stroke::new(1.0, theme::border().gamma_multiply(hover)),
             egui::StrokeKind::Inside,
         );
@@ -281,13 +285,12 @@ fn show_card(
     let small = FontId::proportional(12.5);
     let painter = ui.painter();
     if title.total > 0 {
+        let at = pos2(inner.left(), line.bottom() + 4.0);
+        theme::play_mark(painter, at, 12.5, theme::muted());
         painter.text(
-            pos2(inner.left(), line.bottom() + 4.0),
+            at + vec2(theme::play_room(12.5), 0.0),
             egui::Align2::LEFT_TOP,
-            super::icons::with_label(
-                super::icons::Icon::Play,
-                &tf(format!("{} of {} watched", title.watched, title.total)),
-            ),
+            tf(format!("{} of {} watched", title.watched, title.total)),
             small.clone(),
             theme::muted(),
         );
@@ -318,7 +321,7 @@ fn show_card(
             egui::Button::new(RichText::new(label).size(15.0).strong().color(ink))
                 .fill(fill)
                 .stroke(Stroke::NONE)
-                .corner_radius(12),
+                .corner_radius(theme::RADIUS_MD),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
@@ -364,7 +367,7 @@ fn tag_pill(ui: &Ui, at: egui::Pos2, text: &str, red: bool) -> Rect {
         .painter()
         .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), ink);
     let rect = Rect::from_min_size(at, galley.size() + vec2(16.0, 8.0));
-    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_XS, fill);
     ui.painter().galley(rect.min + vec2(8.0, 4.0), galley, ink);
     rect
 }
@@ -424,7 +427,7 @@ fn short_code(label: &str) -> String {
 fn empty(ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::Frame::new()
         .fill(theme::surface())
-        .corner_radius(4.0)
+        .corner_radius(theme::RADIUS_PANEL)
         .inner_margin(28.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));

@@ -171,7 +171,18 @@ pub fn show(
         super::tv_guide::show(ui, snap, &cache.filtered_indices, actions);
         return;
     }
-    channel_grid(ui, snap, &cache.filtered_indices, actions);
+    if channel_grid(ui, snap, &cache.filtered_indices, actions) {
+        ui.data_mut(|d| {
+            d.insert_temp(
+                filter_id,
+                FilterState {
+                    initialized: true,
+                    show_offline: true,
+                    ..FilterState::default()
+                },
+            );
+        });
+    }
     ui.add_space(40.0);
 }
 
@@ -281,22 +292,20 @@ fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
         return;
     }
     ui.add_space(10.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(MARGIN);
-        ui.label(
-            RichText::new(icons::icon(Icon::TriangleAlert))
-                .size(13.5)
-                .color(theme::warn()),
-        );
-        let summary = snap
-            .tv
-            .errors
-            .iter()
-            .map(|(src, msg)| format!("{src}: {msg}"))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        ui.label(RichText::new(summary).size(12.5).color(theme::warn()));
-    });
+    let summary = snap
+        .tv
+        .errors
+        .iter()
+        .map(|(src, msg)| format!("{src}: {msg}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let summary = icons::with_label(Icon::TriangleAlert, &summary);
+    #[expect(clippy::cast_possible_truncation, reason = "a small margin")]
+    theme::note(
+        ui,
+        MARGIN as i8,
+        RichText::new(summary).size(12.5).color(theme::warn()),
+    );
 }
 
 fn filter_bar(
@@ -328,7 +337,7 @@ fn filter_bar(
                     theme::border()
                 },
             ))
-            .corner_radius(8)
+            .corner_radius(theme::RADIUS_SM)
             .inner_margin(vec2(10.0, 3.0))
             .show(ui, |ui| {
                 ui.set_height(26.0);
@@ -594,20 +603,41 @@ fn filter_channel_indices(snap: &Snapshot, filter: &FilterState) -> Vec<usize> {
     list
 }
 
-fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut Vec<Action>) {
+/// The channels as cards. Returns whether to clear the filters, when they leave
+/// nothing.
+fn channel_grid(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    channels: &[usize],
+    actions: &mut Vec<Action>,
+) -> bool {
     if channels.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             let msg = if snap.tv.loading {
                 t("Loading Live TV channels…")
             } else if snap.tv.channels.is_empty() {
-                t("No channels loaded yet. Click Refresh to fetch your sources.")
+                t("No channels loaded yet.")
             } else {
                 t("No channels match the current filters.")
             };
             ui.label(RichText::new(msg).size(14.0).color(theme::muted()));
         });
-        return;
+        let mut clear = false;
+        if !snap.tv.loading {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(MARGIN);
+                if snap.tv.channels.is_empty() {
+                    if theme::primary_button(ui, t("Refresh")).clicked() {
+                        actions.push(Action::Send(Command::LoadIptv { refresh: true }));
+                    }
+                } else {
+                    clear = theme::secondary_button(ui, t("Clear filters")).clicked();
+                }
+            });
+        }
+        return clear;
     }
 
     let available = 2.0f32
@@ -647,6 +677,7 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
                 ui.add_space(GAP);
             }
         });
+    false
 }
 
 /// What is on now in place of the channel's details, with how far it is.
@@ -715,7 +746,7 @@ fn channel_card(
     } else {
         theme::surface()
     };
-    ui.painter().rect_filled(rect, 10, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_MD, fill);
 
     // Logo or initial badge on the left.
     let logo_size = 48.0;
@@ -728,7 +759,8 @@ fn channel_card(
     } else {
         theme::surface_highest()
     };
-    ui.painter().rect_filled(logo_rect, 8, badge_bg);
+    ui.painter()
+        .rect_filled(logo_rect, theme::RADIUS_SM, badge_bg);
     let initial = channel_initials(&ch.name);
     ui.painter().text(
         logo_rect.center(),
@@ -874,11 +906,8 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
         top.gamma_multiply(0.35 * alpha),
         bottom.gamma_multiply(0.28 * alpha),
     );
-    ui.painter().rect_filled(
-        rect,
-        0,
-        Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 195).gamma_multiply(alpha),
-    );
+    ui.painter()
+        .rect_filled(rect, 0, theme::scrim(195).gamma_multiply(alpha));
 
     let center = rect.center();
     let logo_rect = Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
@@ -887,7 +916,7 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
     } else {
         ui.painter().rect_filled(
             logo_rect,
-            10,
+            theme::RADIUS_MD,
             theme::surface_highest().gamma_multiply(alpha),
         );
         ui.painter().text(

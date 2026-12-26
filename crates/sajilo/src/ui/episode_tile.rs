@@ -135,11 +135,15 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     if active {
         painter.rect_filled(
             rect,
-            8,
+            theme::RADIUS_SM,
             theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
         );
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 8, theme::surface().gamma_multiply(hover));
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_SM,
+            theme::surface().gamma_multiply(hover),
+        );
     }
 
     let num_x = rect.left() + 20.0;
@@ -165,7 +169,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         theme::paint_cover(ui, url, thumb, 16.0 / 9.0, 8);
     } else {
         let (top, bottom) = theme::title_colors(tile.show);
-        painter.rect_filled(thumb, 8, bottom);
+        painter.rect_filled(thumb, theme::RADIUS_SM, bottom);
         theme::vertical_gradient(ui, thumb.shrink2(vec2(0.0, 8.0)), top, bottom);
     }
     let dim = if tile.spoiler_hidden {
@@ -177,7 +181,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     };
     painter.rect_filled(
         thumb,
-        8,
+        theme::RADIUS_SM,
         Color32::BLACK.gamma_multiply((dim - 0.10f32).mul_add(-hover, dim)),
     );
     if tile.spoiler_hidden && !tile.up_next && !tile.playing && hover <= 0.0 {

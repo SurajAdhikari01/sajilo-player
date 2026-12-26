@@ -212,7 +212,7 @@ fn name_cell(ui: &mut Ui, channel: &TvChannelView, row: Rect, actions: &mut Vec<
     } else {
         theme::surface()
     };
-    ui.painter().rect_filled(cell, 8, fill);
+    ui.painter().rect_filled(cell, theme::RADIUS_SM, fill);
     let logo = Rect::from_min_size(cell.min + vec2(10.0, 13.0), vec2(36.0, 36.0));
     if let Some(url) = channel.logo.as_deref().filter(|u| !u.is_empty()) {
         theme::paint_logo(ui, url, logo);
@@ -287,11 +287,11 @@ fn block(
         (false, true) => theme::surface_highest(),
         (false, false) => theme::surface(),
     };
-    ui.painter().rect_filled(shown, 8, fill);
+    ui.painter().rect_filled(shown, theme::RADIUS_SM, fill);
     if on {
         ui.painter().rect_stroke(
             shown,
-            8,
+            theme::RADIUS_SM,
             Stroke::new(1.0, theme::border()),
             StrokeKind::Inside,
         );

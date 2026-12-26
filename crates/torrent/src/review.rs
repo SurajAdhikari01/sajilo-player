@@ -57,8 +57,8 @@ pub struct TopTitle {
 /// where `when` gives the day and hour of a time where the viewer is.
 #[must_use]
 pub fn of(library: &Library, year: Option<i64>, when: impl Fn(u64) -> (i64, usize)) -> Review {
-    let events: Vec<(&WatchEvent, i64, usize)> = library
-        .history
+    let history = whole_history(library);
+    let events: Vec<(&WatchEvent, i64, usize)> = history
         .iter()
         .filter(|e| e.secs_watched > 0 || e.finished)
         .filter(|e| {
@@ -133,6 +133,59 @@ pub fn of(library: &Library, year: Option<i64>, when: impl Fn(u64) -> (i64, usiz
     review.genres = genres(library, &by_title);
     review.top = top(library, by_title);
     review
+}
+
+/// The watch history, completed from the places saved with each video: those go
+/// back further than the history does. No sitting counts for longer than the
+/// video lasts, as older versions went on counting while it was paused.
+fn whole_history(library: &Library) -> Vec<WatchEvent> {
+    let mut events = library.history.clone();
+    for event in &mut events {
+        let lasts = library
+            .title(&event.title)
+            .and_then(|t| t.progress.get(&event.key))
+            .map_or(0, |p| whole_secs(p.duration_secs));
+        if lasts > 0 {
+            event.secs_watched = event.secs_watched.min(lasts);
+        }
+    }
+    let known: std::collections::HashSet<(&str, &str)> = library
+        .history
+        .iter()
+        .map(|e| (e.title.as_str(), e.key.as_str()))
+        .collect();
+    let earlier = library.titles.iter().flat_map(|title| {
+        title
+            .progress
+            .iter()
+            // Marked by hand or told by a service: no place, so not watched here.
+            .filter(|(_, p)| p.last_watched_at > 0 && p.duration_secs > 0.0)
+            .filter(|(key, _)| !known.contains(&(title.id.as_str(), key.as_str())))
+            .map(|(key, p)| WatchEvent {
+                profile: library.active_profile.clone(),
+                title: title.id.clone(),
+                key: key.clone(),
+                at: p.last_watched_at,
+                secs_watched: whole_secs(if p.watched {
+                    p.duration_secs
+                } else {
+                    p.position_secs.min(p.duration_secs)
+                }),
+                finished: p.watched,
+            })
+    });
+    let earlier: Vec<WatchEvent> = earlier.collect();
+    events.extend(earlier);
+    events
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a video's length in seconds, never negative"
+)]
+const fn whole_secs(secs: f64) -> u64 {
+    secs.max(0.0) as u64
 }
 
 fn name(library: &Library, id: &str) -> Option<String> {
@@ -287,6 +340,38 @@ mod tests {
         );
         assert_eq!(review.genres[0].0, "Drama");
         assert!((review.genres[0].1 - 6.0 / 7.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn saved_places_complete_the_history() {
+        use crate::library::Progress;
+        let place = |position_secs: f64, duration_secs: f64, watched: bool| Progress {
+            watched,
+            position_secs,
+            duration_secs,
+            last_watched_at: 20_456 * 24 * HOUR,
+            ..Progress::default()
+        };
+        let mut show = title("show", &[]);
+        show.progress
+            .insert("1:1".to_owned(), place(3500.0, 3600.0, true));
+        show.progress
+            .insert("1:2".to_owned(), place(3500.0, 3600.0, true));
+        show.progress
+            .insert("1:3".to_owned(), place(600.0, 3600.0, false));
+        // Only ticked off.
+        show.progress
+            .insert("1:4".to_owned(), place(0.0, 0.0, true));
+        let library = Library {
+            active_profile: crate::library::profiles::DEFAULT_PROFILE_ID.to_owned(),
+            titles: vec![show],
+            // Left paused for the night by an older version.
+            history: vec![seen("show", "1:1", 20_456, 22, 10)],
+            ..Library::default()
+        };
+        let review = of(&library, None, utc);
+        assert_eq!(review.episodes, 2);
+        assert_eq!(review.secs, 3600 + 3600 + 600);
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub(in crate::ui) fn pace_card(
         vec2(width, height),
     );
     ui.painter()
-        .rect_filled(card, 12, Color32::from_black_alpha(215));
+        .rect_filled(card, theme::RADIUS_LG, Color32::from_black_alpha(215));
     ui.painter()
         .galley(card.min + vec2(16.0, 14.0), text, Color32::WHITE);
     let row = Rect::from_min_max(

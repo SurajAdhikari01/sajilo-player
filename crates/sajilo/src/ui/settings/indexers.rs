@@ -29,7 +29,7 @@ pub(super) fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
         let id = ui.scope_id().with(("indexer", index));
         egui::Frame::new()
             .fill(theme::wash(5))
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_LG)
             .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -694,7 +694,7 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
     egui::Frame::new()
         .fill(ACCENT.gamma_multiply(0.08))
         .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.3)))
-        .corner_radius(12)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(14)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -759,7 +759,7 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
 pub(super) fn sized_field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool, width: f32) {
     egui::Frame::new()
         .fill(theme::sunken())
-        .corner_radius(10)
+        .corner_radius(theme::RADIUS_MD)
         .stroke(egui::Stroke::new(1.0, theme::wash(16)))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {

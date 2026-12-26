@@ -207,13 +207,7 @@ pub(super) fn coming_row(
     theme::dot_line(ui, line, progress, theme::text());
     let painter = ui.painter();
     let y = cell.top() + 54.0;
-    painter.text(
-        pos2(left, y),
-        egui::Align2::LEFT_TOP,
-        crate::ui::icons::icon(crate::ui::icons::Icon::Play),
-        FontId::proportional(13.0),
-        ACCENT,
-    );
+    theme::play_mark(painter, pos2(left, y), 13.0, ACCENT);
     let more_w = if more > 0 {
         painter
             .text(
@@ -244,9 +238,10 @@ pub(super) fn coming_row(
         &detail,
         FontId::proportional(13.0),
         theme::muted(),
-        text_w - 12.0 - more_w,
+        text_w - theme::play_room(13.0) - more_w,
     ) {
-        ui.painter().galley(pos2(left + 12.0, y), g, theme::muted());
+        ui.painter()
+            .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
     response
 }
@@ -285,7 +280,7 @@ pub(super) fn status_chip(
     let size = galley.size() + vec2(16.0, 8.0);
     let x = if from_right { at.x - size.x } else { at.x };
     let chip = Rect::from_min_size(pos2(x, at.y), size);
-    painter.rect_filled(chip, 6, color.gamma_multiply(0.14));
+    painter.rect_filled(chip, theme::RADIUS_XS, color.gamma_multiply(0.14));
     painter.galley(
         pos2(chip.left() + 8.0, chip.center().y - galley.size().y / 2.0),
         galley,
@@ -327,7 +322,7 @@ pub(super) fn up_next_into(
     (columns, col_w): (usize, f32),
     actions: &mut Vec<Action>,
 ) {
-    theme::rose_panel(ui, rect, 4);
+    theme::rose_panel(ui, rect, CARD_RADIUS);
     let inner = rect.shrink(PANEL_PAD);
     let ink = (theme::text(), theme::muted());
     paint_two_tone(ui, inner.min, ("Up", "next"), 22.0, ink, inner.width());
@@ -349,7 +344,7 @@ pub(super) const UP_THUMB: egui::Vec2 = vec2(144.0, 81.0);
 /// Space between Up next rows.
 pub(super) const UP_GAP: f32 = 32.0;
 /// Corners of an Up next still; its hover backdrop's follow them.
-pub(super) const UP_RADIUS: u8 = 6;
+pub(super) const UP_RADIUS: u8 = theme::RADIUS_XS;
 
 /// One row of Up next: a still, the show, a progress line, what's next.
 pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut Vec<Action>) {
@@ -417,21 +412,16 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
     }
     let painter = ui.painter();
     let y = cell.top() + 54.0;
-    painter.text(
-        pos2(left, y),
-        egui::Align2::LEFT_TOP,
-        crate::ui::icons::icon(crate::ui::icons::Icon::Play),
-        FontId::proportional(13.0),
-        ACCENT,
-    );
+    theme::play_mark(painter, pos2(left, y), 13.0, ACCENT);
     if let Some(g) = fit(
         ui,
         &detail,
         FontId::proportional(13.0),
         theme::muted(),
-        text_w - 12.0,
+        text_w - theme::play_room(13.0),
     ) {
-        ui.painter().galley(pos2(left + 12.0, y), g, theme::muted());
+        ui.painter()
+            .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
     response.context_menu(|ui| {
         if ui
@@ -580,15 +570,9 @@ pub(super) fn show_card(
         .map_or_else(|| episode.when.clone(), |t| format!("{} {t}", episode.when));
     let foot_y = line_rect.bottom() + 4.0;
     let painter = ui.painter();
+    theme::play_mark(painter, pos2(inner.left(), foot_y), 12.5, ACCENT);
     painter.text(
-        pos2(inner.left(), foot_y),
-        egui::Align2::LEFT_TOP,
-        crate::ui::icons::icon(crate::ui::icons::Icon::Play),
-        FontId::proportional(12.5),
-        ACCENT,
-    );
-    painter.text(
-        pos2(inner.left() + 12.0, foot_y),
+        pos2(inner.left() + theme::play_room(12.5), foot_y),
         egui::Align2::LEFT_TOP,
         if episode.have {
             tf(format!("{when} · ready"))

@@ -87,7 +87,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
     for addon in &view.installed {
         egui::Frame::new()
             .fill(theme::wash(5))
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_LG)
             .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

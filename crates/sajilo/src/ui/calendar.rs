@@ -22,9 +22,9 @@ enum CalendarMode {
 }
 
 /// Corner radius of cards and day boxes.
-const RADIUS: u8 = 4;
+const RADIUS: u8 = theme::RADIUS_PANEL;
 /// A card in a week column: rounded more than the columns, its artwork inset.
-const WEEK_CARD_RADIUS: u8 = 10;
+const WEEK_CARD_RADIUS: u8 = theme::RADIUS_MD;
 /// The red card's width when there is room for it.
 const ASIDE_W: f32 = 340.0;
 /// Below this page width the red card goes away and the views get the room.
@@ -361,7 +361,7 @@ fn next_aside(
                         )
                         .fill(white)
                         .stroke(Stroke::NONE)
-                        .corner_radius(12)
+                        .corner_radius(theme::RADIUS_MD)
                         .min_size(vec2(0.0, 48.0)),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -411,7 +411,7 @@ fn mini_month(
     let mut picked = None;
     egui::Frame::new()
         .fill(Color32::from_white_alpha(36))
-        .corner_radius(12.0)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(14.0)
         .show(ui, |ui| {
             ui.label(
@@ -746,7 +746,7 @@ fn pill(ui: &Ui, at: egui::Pos2, text: &str, red: bool) {
         ui.painter()
             .layout_no_wrap(text.to_owned(), FontId::new(11.0, theme::semibold()), ink);
     let rect = Rect::from_min_size(at, galley.size() + vec2(14.0, 6.0));
-    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_XS, fill);
     ui.painter().galley(rect.min + vec2(7.0, 3.0), galley, ink);
 }
 
@@ -959,7 +959,7 @@ fn month_grid(
     painter.rect_stroke(frame, MONTH_RADIUS, line, egui::StrokeKind::Inside);
 }
 
-const MONTH_RADIUS: u8 = 14;
+const MONTH_RADIUS: u8 = theme::RADIUS_LG;
 
 /// One day of the month in `rect`: its number (today in an accent disc),
 /// then its episodes as small poster rows, with "+N more" when they don't
@@ -1038,7 +1038,7 @@ fn day_cell(
         } else {
             theme::wash(10)
         };
-        painter.rect_filled(row, 6, fill);
+        painter.rect_filled(row, theme::RADIUS_XS, fill);
         if news {
             painter.rect_filled(
                 Rect::from_min_size(row.min + vec2(0.0, 5.0), vec2(2.5, row_h - 10.0)),

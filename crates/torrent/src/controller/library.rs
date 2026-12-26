@@ -81,7 +81,7 @@ impl Controller {
                     .map(|s| s.id.clone());
                 if let Some(id) = known {
                     self.loading.remove(&id);
-                    self.load_errors.insert(id, format!("{e:#}"));
+                    self.load_errors.insert(id, crate::plain::why(&e));
                 }
                 self.stream_targets.remove(&added.source);
                 return Err(e.context(format!("couldn't add {}", shorten(&added.source))));

@@ -338,7 +338,7 @@ pub fn paint(ui: &Ui, rect: Rect, mpv: &Mpv, transfer: Option<Transfer>) {
     let height = (rows.len() as f32).mul_add(line_height, 20.0);
     let box_rect = Rect::from_min_size(rect.left_top() + vec2(16.0, 16.0), vec2(400.0, height));
     ui.painter()
-        .rect_filled(box_rect, 8, Color32::from_black_alpha(190));
+        .rect_filled(box_rect, theme::RADIUS_SM, Color32::from_black_alpha(190));
     for (i, (label, value)) in rows.iter().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
         let y = (i as f32).mul_add(line_height, box_rect.top() + 10.0);

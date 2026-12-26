@@ -43,7 +43,7 @@ pub fn search_error_message(error: &anyhow::Error) -> String {
          and that a VPN isn't routing all traffic."
             .to_owned()
     } else {
-        format!("Couldn't search for TVs: {error:#}")
+        format!("Couldn't search for TVs: {}", crate::plain::why(error))
     }
 }
 

@@ -28,7 +28,7 @@ const SIDE_W: f32 = 340.0;
 const GAP: f32 = 20.0;
 
 /// Corner radius of this page's cards, as on Downloads.
-const CARD_RADIUS: u8 = 12;
+const CARD_RADIUS: u8 = theme::RADIUS_LG;
 
 /// Height of one thing to pick.
 const PICK_H: f32 = 92.0;
@@ -212,17 +212,15 @@ fn parties(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         }
     }
     ui.add_space(16.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(icons::sized(Icon::Info, 13.0).color(theme::muted()));
-        ui.label(
-            RichText::new(
-                t("Watch parties work on this Wi-Fi only: everyone must be on the same network as this computer."),
-            )
-            .size(12.5)
-            .color(theme::muted()),
-        );
-    });
+    let same_network = icons::with_label(
+        Icon::Info,
+        "Watch parties work on this Wi-Fi only: everyone must be on the same network as this computer.",
+    );
+    theme::note(
+        ui,
+        0,
+        RichText::new(same_network).size(12.5).color(theme::muted()),
+    );
 }
 
 /// "Playing · 12:30" or "Paused at 12:30", for a party.
@@ -245,7 +243,7 @@ fn tag(ui: &Ui, at: egui::Pos2, text: &str, fill: Color32, ink: Color32) -> Rect
         .painter()
         .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), ink);
     let rect = Rect::from_min_size(at, galley.size() + vec2(16.0, 8.0));
-    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_XS, fill);
     ui.painter().galley(rect.min + vec2(8.0, 4.0), galley, ink);
     rect
 }
@@ -338,7 +336,8 @@ fn banner(ui: &mut Ui, party: &PartyView, now: u64, width: f32) {
             ),
             galley.size() + vec2(16.0, 8.0),
         );
-        ui.painter().rect_filled(pill, 6, theme::GOOD_DEEP);
+        ui.painter()
+            .rect_filled(pill, theme::RADIUS_XS, theme::GOOD_DEEP);
         ui.painter()
             .galley(pill.min + vec2(8.0, 4.0), galley, Color32::WHITE);
     }
@@ -604,6 +603,10 @@ fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
                         .size(13.0)
                         .color(theme::muted()),
                     );
+                    ui.add_space(14.0);
+                    if theme::secondary_button(ui, t("Find something to watch")).clicked() {
+                        actions.push(Action::Home);
+                    }
                 });
             });
         return;

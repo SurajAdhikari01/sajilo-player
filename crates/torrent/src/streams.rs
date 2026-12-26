@@ -376,7 +376,10 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 sources: vec![addon.to_owned()],
                 source,
                 quality: quality_of(&label_source),
-                size: stream.behavior_hints.video_size,
+                size: stream
+                    .behavior_hints
+                    .video_size
+                    .or_else(|| size_in(&label_source)),
                 seeders: seeders_in(&label_source),
                 local: false,
                 from_addon: true,
@@ -388,6 +391,31 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
             })
         })
         .collect()
+}
+
+/// "💾 1.2 GB" in an add-on's text: many give the size only there.
+fn size_in(text: &str) -> Option<u64> {
+    let after = text[text.find('💾')? + '💾'.len_utf8()..].trim_start();
+    let digits = after
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(after.len());
+    let amount: f64 = after[..digits].parse().ok()?;
+    let unit = after[digits..].trim_start().to_ascii_uppercase();
+    let bytes = if unit.starts_with('T') {
+        1e12
+    } else if unit.starts_with('G') {
+        1e9
+    } else if unit.starts_with('M') {
+        1e6
+    } else {
+        return None;
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a file size, never negative"
+    )]
+    Some((amount * bytes) as u64)
 }
 
 /// "👤 42" or "Seeders: 42" in an add-on's text, which is how many add-ons give it.
@@ -1769,6 +1797,9 @@ mod tests {
     #[test]
     fn finds_seeders_in_addon_text() {
         assert_eq!(seeders_in("👤 12 💾 3 GB"), Some(12));
+        assert_eq!(size_in("👤 12 💾 1.5 GB ⚙️ Site"), Some(1_500_000_000));
+        assert_eq!(size_in("💾 700 MB"), Some(700_000_000));
+        assert_eq!(size_in("👤 12"), None);
         assert_eq!(seeders_in("Seeders: 7"), Some(7));
         assert_eq!(seeders_in("nothing"), None);
     }

@@ -885,7 +885,7 @@ impl Controller {
             };
             if let Err(e) = result {
                 tracing::warn!(error = format!("{e:#}"), "controller");
-                self.last_error = Some(format!("{e:#}"));
+                self.last_error = Some(crate::plain::why(&e));
             }
             // mpv reports the position many times a second; four snapshots a second
             // are plenty for the window.
@@ -1577,13 +1577,21 @@ impl Controller {
                         Some(_) if hit.source == "SubDL" => subtitles::download_url(&hit, &dir)
                             .await
                             .map(|path| path.to_string_lossy().into_owned()),
-                        // An add-on's subtitle: mpv fetches the link itself, once it is
-                        // known to point somewhere allowed.
+                        // An add-on's subtitle, once its link is known to point
+                        // somewhere allowed. When it can't be saved, mpv opens the
+                        // link itself.
                         Some(url) => match reqwest::Url::parse(url) {
-                            Ok(parsed) => crate::indexer::guard::check(&parsed, allow_local)
-                                .await
-                                .map(|_| url.clone())
-                                .map_err(|e| anyhow::anyhow!("won't open that subtitle: {e}")),
+                            Ok(parsed) => {
+                                match crate::indexer::guard::check(&parsed, allow_local).await {
+                                    Ok(_) => {
+                                        Ok(subtitles::download_url(&hit, &dir).await.map_or_else(
+                                            |_| url.clone(),
+                                            |path| path.to_string_lossy().into_owned(),
+                                        ))
+                                    }
+                                    Err(e) => Err(anyhow::anyhow!("won't open that subtitle: {e}")),
+                                }
+                            }
                             Err(_) => Err(anyhow::anyhow!("the subtitle's link isn't valid")),
                         },
                         None => subtitles::download(&key, &hit, &dir)
@@ -1630,7 +1638,7 @@ impl Controller {
                 );
             }
             Ok(results) => self.subtitle_search.results = results,
-            Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+            Err(e) => self.subtitle_search.error = Some(crate::plain::why(&e)),
         }
     }
 
@@ -1638,15 +1646,24 @@ impl Controller {
     /// to the player.
     fn on_subtitle_downloaded(&mut self, file_id: i64, saved: anyhow::Result<String>) {
         self.subtitle_search.loading = false;
+        let language = self
+            .subtitle_search
+            .results
+            .iter()
+            .find(|hit| hit.file_id == file_id)
+            .map(|hit| hit.language.clone())
+            .unwrap_or_default();
         let added = saved.and_then(|path| {
             self.player.as_ref().map_or_else(
                 || Err(anyhow::anyhow!("the video player isn't running")),
                 |player| player.add_subtitle(&path),
-            )
+            )?;
+            self.keep_subtitles(&path, &language);
+            Ok(())
         });
         match added {
             Ok(()) => self.subtitle_search.added = Some(file_id),
-            Err(e) => self.subtitle_search.error = Some(format!("{e:#}")),
+            Err(e) => self.subtitle_search.error = Some(crate::plain::why(&e)),
         }
     }
 
@@ -1803,7 +1820,10 @@ impl Controller {
             }
             CatalogReply::TmdbShelves(Err(e)) => {
                 self.discover.loading = false;
-                self.discover.error = Some(format!("Couldn't reach TMDB: {e:#}"));
+                self.discover.error = Some(format!(
+                    "Couldn't load titles from TMDB: {}",
+                    crate::plain::cause(&e)
+                ));
             }
             CatalogReply::SubtitleSearch(found) => self.on_subtitle_results(found),
             CatalogReply::AutoSubtitle(token, found) => self.auto_subtitle_found(&token, found),
@@ -1943,7 +1963,9 @@ impl Controller {
                     tracing::warn!(error = format!("{e:#}"), "tidying saved places");
                 }
             }
-            Ok(Err(e)) => self.last_error = Some(format!("couldn't save library: {e:#}")),
+            Ok(Err(e)) => {
+                self.last_error = Some(format!("couldn't save library: {}", crate::plain::why(&e)));
+            }
             Err(e) => self.last_error = Some(format!("library save task failed: {e}")),
         }
     }
@@ -2247,7 +2269,7 @@ impl Controller {
             }
             Err(err) => {
                 self.stremio_import.summary = None;
-                self.stremio_import.error = Some(format!("{err:#}"));
+                self.stremio_import.error = Some(crate::plain::why(&err));
             }
         }
     }

@@ -943,7 +943,7 @@ pub(super) fn timer_card(
             Frame::new()
                 .fill(theme::surface())
                 .stroke(egui::Stroke::new(1.0, theme::border()))
-                .corner_radius(16)
+                .corner_radius(theme::RADIUS_XL)
                 .inner_margin(vec2(18.0, 14.0))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 8],

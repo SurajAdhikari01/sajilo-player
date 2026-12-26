@@ -350,7 +350,7 @@ impl Controller {
                 "live stream failed; falling back to next feed"
             );
             if let Err(e) = self.start_live_stream(live.channel, idx, false) {
-                self.last_error = Some(format!("{e:#}"));
+                self.last_error = Some(crate::plain::why(&e));
             }
         } else {
             self.last_error = Some(format!(

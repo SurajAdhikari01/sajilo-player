@@ -167,16 +167,17 @@ pub(super) fn fix_match_row(ui: &mut Ui, card: &torrent::discovery::TitleCard) -
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let response = crate::ui::access::button(response, &card.name);
     if response.hovered() {
-        ui.painter().rect_filled(rect, 8, theme::surface_highest());
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_SM, theme::surface_highest());
     }
     let poster_rect = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(38.0, 56.0));
     if let Some(url) = card.poster.as_deref().and_then(crate::artwork::uri) {
         egui::Image::new(url)
-            .corner_radius(4)
+            .corner_radius(theme::RADIUS_XS)
             .paint_at(ui, poster_rect);
     } else {
         ui.painter()
-            .rect_filled(poster_rect, 4, theme::surface_highest());
+            .rect_filled(poster_rect, theme::RADIUS_XS, theme::surface_highest());
     }
     let text_left = poster_rect.right() + 12.0;
     ui.painter().text(

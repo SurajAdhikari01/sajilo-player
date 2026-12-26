@@ -221,14 +221,18 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if episode.playing {
-        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
+        painter.rect_filled(rect, theme::RADIUS_MD, ACCENT.gamma_multiply(0.12));
         let bar = Rect::from_min_size(
             pos2(rect.left() + 2.0, rect.top() + 12.0),
             vec2(3.0, rect.height() - 24.0),
         );
         painter.rect_filled(bar, 2, ACCENT);
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(14.0 * hover)));
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_MD,
+            Color32::from_white_alpha(alpha(14.0 * hover)),
+        );
     }
     let state = readiness(episode);
     let faded = episode.watched && !episode.playing;

@@ -476,7 +476,7 @@ impl Controller {
             | TrackerReply::SimklToken(Ok(None))
             | TrackerReply::Posters(_) => {}
             TrackerReply::TraktCode(Err(e)) | TrackerReply::SimklPin(Err(e)) => {
-                self.tracker_status = Some(format!("{e:#}"));
+                self.tracker_status = Some(crate::plain::why(&e));
             }
             TrackerReply::TraktToken(Err(e)) => self.sign_in_failed(Service::Trakt, &e),
             TrackerReply::SimklToken(Err(e)) => self.sign_in_failed(Service::Simkl, &e),
@@ -516,7 +516,7 @@ impl Controller {
             Service::Trakt => self.trakt_pending = None,
             Service::Simkl => self.simkl_pending = None,
         }
-        self.tracker_status = Some(format!("{e:#}"));
+        self.tracker_status = Some(crate::plain::why(e));
     }
 
     fn errand_done(
@@ -570,7 +570,7 @@ impl Controller {
             error = format!("{e:#}"),
             "tracker sync"
         );
-        self.tracker_status = Some(format!("{}: {e:#}", service.name()));
+        self.tracker_status = Some(format!("{}: {}", service.name(), crate::plain::why(e)));
         let wait = match e.downcast_ref::<SlowDown>() {
             Some(SlowDown(secs)) => Duration::from_secs((*secs).clamp(5, 3600)),
             None => RETRY_AFTER,

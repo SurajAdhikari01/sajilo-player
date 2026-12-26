@@ -15,7 +15,7 @@ impl SajiloApp {
         let mut submit = None;
         let frame = Frame::new()
             .fill(theme::surface())
-            .corner_radius(20)
+            .corner_radius(theme::RADIUS_XL)
             .stroke(egui::Stroke::new(1.0, theme::wash(14)))
             .inner_margin(28.0)
             .shadow(egui::Shadow {
@@ -33,7 +33,7 @@ impl SajiloApp {
                 ui.horizontal(|ui| {
                     let (badge, _) = ui.allocate_exact_size(vec2(44.0, 44.0), egui::Sense::hover());
                     ui.painter()
-                        .rect_filled(badge, 12, ACCENT.gamma_multiply(0.16));
+                        .rect_filled(badge, theme::RADIUS_MD, ACCENT.gamma_multiply(0.16));
                     ui.painter().text(
                         badge.center(),
                         Align2::CENTER_CENTER,
@@ -90,7 +90,7 @@ impl SajiloApp {
                 let mut entered = false;
                 Frame::new()
                     .fill(theme::sunken())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_MD)
                     .stroke(egui::Stroke::new(1.0, border))
                     .inner_margin(egui::Margin::symmetric(14, 0))
                     .show(ui, |ui| {
@@ -161,7 +161,7 @@ impl SajiloApp {
                 );
                 ui.painter().rect_filled(
                     zone,
-                    14,
+                    theme::RADIUS_LG,
                     ACCENT.gamma_multiply(0.08f32.mul_add(hot, 0.04)),
                 );
                 let stroke = egui::Stroke::new(1.2, theme::wash(30).lerp_to_gamma(ACCENT, hot));
@@ -637,13 +637,15 @@ fn subtitle_hit(
         return false;
     }
     if response.contains_pointer() {
-        ui.painter().rect_filled(row, 8, theme::wash(8));
+        ui.painter()
+            .rect_filled(row, theme::RADIUS_SM, theme::wash(8));
     }
     let tag = egui::Rect::from_center_size(
         pos2(row.left() + 8.0 + TAG / 2.0 - 4.0, row.center().y),
         vec2(34.0, 22.0),
     );
-    ui.painter().rect_filled(tag, 6, theme::wash(16));
+    ui.painter()
+        .rect_filled(tag, theme::RADIUS_XS, theme::wash(16));
     ui.painter().text(
         tag.center(),
         Align2::CENTER_CENTER,

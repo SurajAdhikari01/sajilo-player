@@ -224,7 +224,7 @@ pub(super) fn preview(
     let pill_top = track.top() - 52.0;
     let top = if loaded {
         let frame = Rect::from_min_size(pos2(left, pill_top - SIZE.y - 10.0), SIZE);
-        painter.rect_filled(frame, 10, theme::bg());
+        painter.rect_filled(frame, theme::RADIUS_MD, theme::bg());
         if let Some(path) = thumbnail {
             // Paint on the preview's own layer: the controls' layer sits below it, so
             // an image drawn there was hidden behind the dark frame.
@@ -248,7 +248,7 @@ pub(super) fn preview(
         }
         painter.rect_stroke(
             frame,
-            10,
+            theme::RADIUS_MD,
             Stroke::new(2.0, Color32::WHITE),
             egui::StrokeKind::Outside,
         );
@@ -275,11 +275,7 @@ pub(super) fn preview(
         pos2(left + SIZE.x / 2.0, pill_top + 16.0),
         galley.size() + vec2(28.0, 14.0),
     );
-    painter.rect_filled(
-        pill,
-        pill.height() / 2.0,
-        Color32::from_rgba_unmultiplied(28, 28, 32, 200),
-    );
+    painter.rect_filled(pill, pill.height() / 2.0, theme::glass(200));
     painter.galley(pill.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 

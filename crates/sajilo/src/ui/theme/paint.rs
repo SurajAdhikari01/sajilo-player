@@ -96,6 +96,27 @@ fn rounded_mesh(rect: Rect, r: f32, soft: f32, color: impl Fn(egui::Pos2) -> Col
 }
 
 /// Fills `rect` with a gradient from `left` to `right`.
+/// Room a [`play_mark`] beside text of `size` takes, with the gap after it.
+pub fn play_room(size: f32) -> f32 {
+    size.mul_add(0.62, 6.0).round()
+}
+
+/// A small solid play sign before a line of text of `size` whose top left is
+/// `at`, level with its capitals. The text starts [`play_room`] further on.
+pub fn play_mark(painter: &egui::Painter, at: egui::Pos2, size: f32, color: Color32) {
+    let height = size * 0.7;
+    let middle = size.mul_add(0.605, at.y);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(at.x, height.mul_add(-0.5, middle)),
+            egui::pos2(height.mul_add(0.86, at.x), middle),
+            egui::pos2(at.x, height.mul_add(0.5, middle)),
+        ],
+        color,
+        egui::Stroke::new(1.0, color),
+    ));
+}
+
 pub fn horizontal_gradient(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     gradient(ui, rect, [left, right, right, left]);
 }

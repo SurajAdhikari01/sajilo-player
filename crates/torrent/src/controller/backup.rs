@@ -32,7 +32,7 @@ impl Controller {
             })
             .await
             .map_err(|e| format!("backup task failed: {e}"))
-            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            .and_then(|r| r.map_err(|e| crate::plain::why(&e)));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::Exported(
                     res,
@@ -52,7 +52,7 @@ impl Controller {
             })
             .await
             .map_err(|e| format!("import task failed: {e}"))
-            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            .and_then(|r| r.map_err(|e| crate::plain::why(&e)));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::Imported(
                     res,
@@ -81,7 +81,7 @@ impl Controller {
                 push_gist(gist_token.trim(), clean_id, &encrypted).await
             }
             .await
-            .map_err(|e| format!("{e:#}"));
+            .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(
                     BackupReply::CloudPushed(res),
@@ -110,7 +110,7 @@ impl Controller {
                 decrypt_bundle(&encrypted, &passphrase)
             }
             .await
-            .map_err(|e| format!("{e:#}"));
+            .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(
                     BackupReply::CloudPulled(res),
@@ -132,7 +132,7 @@ impl Controller {
             let res = start_lan_sync_server(pin.clone(), payload)
                 .await
                 .map(|(addr, handle)| (pin, addr.port(), handle))
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::LanStarted(
                     res,
@@ -159,7 +159,7 @@ impl Controller {
         tokio::spawn(async move {
             let res = pull_lan_sync(addr.trim(), pin.trim())
                 .await
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::LanPulled(
                     res,

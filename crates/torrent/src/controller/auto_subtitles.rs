@@ -34,8 +34,9 @@ impl Controller {
     /// some, once per video per run.
     pub(super) fn fetch_missing_subtitles(&mut self) {
         let languages = self.library.settings.subtitle_languages.clone();
-        if !self.library.settings.auto_subtitles
-            || subtitles::has_wanted_track(&self.file.tracks, &languages)
+        if subtitles::has_wanted_track(&self.file.tracks, &languages)
+            || self.bring_back_subtitles(None)
+            || !self.library.settings.auto_subtitles
         {
             return;
         }
@@ -46,8 +47,52 @@ impl Controller {
     /// ones in the same language, once per video per run. Loading them here
     /// picks them, and the TV follows.
     pub(super) fn fetch_subtitles_for_cast(&mut self, language: &str) {
-        if self.library.settings.auto_subtitles && !language.is_empty() {
+        if language.is_empty() || self.bring_back_subtitles(Some(language)) {
+            return;
+        }
+        if self.library.settings.auto_subtitles {
             self.look_for_subtitles(language.to_owned(), "tv:");
+        }
+    }
+
+    /// Loads the subtitles this video had last time, without a word: nothing is
+    /// new. False when there are none, or the viewer turned them off.
+    fn bring_back_subtitles(&self, language: Option<&str>) -> bool {
+        let off = self
+            .playing_title_id()
+            .and_then(|id| self.library.title(&id))
+            .is_some_and(|t| matches!(t.tracks.subtitle, Some(SubtitleChoice::Off)));
+        if off {
+            return false;
+        }
+        let Some(token) = self.playing_token() else {
+            return false;
+        };
+        let Some(path) = subtitles::kept(&self.subtitles_dir, &token, language) else {
+            return false;
+        };
+        let loaded = self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.add_subtitle(&path.to_string_lossy()).is_ok());
+        if loaded {
+            tracing::info!(video = %token, "brought back this video's subtitles");
+        }
+        loaded
+    }
+
+    /// Keeps the subtitles just loaded for the next time this video is opened.
+    /// A private session leaves nothing behind.
+    pub(super) fn keep_subtitles(&self, path: &str, language: &str) {
+        let Some(token) = self.playing_token().filter(|_| self.private.is_none()) else {
+            return;
+        };
+        let path = std::path::Path::new(path);
+        // A link that couldn't be saved is still one to ask for again.
+        if path.is_file()
+            && let Err(e) = subtitles::keep(&self.subtitles_dir, &token, language, path)
+        {
+            tracing::warn!(error = format!("{e:#}"), "keeping subtitles");
         }
     }
 
@@ -188,6 +233,7 @@ impl Controller {
                 } else {
                     format!("{} subtitles", hit.language.to_uppercase())
                 };
+                self.keep_subtitles(&path, &hit.language);
                 self.set_notice(format!("Added {language} from {}.", hit.source), None);
             }
             Err(e) => tracing::warn!(error = format!("{e:#}"), "loading fetched subtitles"),
@@ -239,7 +285,10 @@ async fn find_and_fetch(
             crate::indexer::guard::check(&parsed, ask.local_addons.contains(&best.source))
                 .await
                 .map_err(|e| anyhow::anyhow!("won't open that subtitle: {e}"))?;
-            url.clone()
+            // Saved, so it can be kept; else the player opens the link itself.
+            subtitles::download_url(&best, dir)
+                .await
+                .map_or_else(|_| url.clone(), |path| path.to_string_lossy().into_owned())
         }
         None => subtitles::download(&ask.api_key, &best, dir)
             .await?

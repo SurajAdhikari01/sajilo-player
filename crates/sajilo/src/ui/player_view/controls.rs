@@ -483,10 +483,10 @@ pub(super) fn hdr_badge(ui: &Ui, right_center: egui::Pos2, text: &str) {
         size,
     );
     ui.painter()
-        .rect_filled(rect, 4.0, Color32::from_black_alpha(140));
+        .rect_filled(rect, theme::RADIUS_XS, Color32::from_black_alpha(140));
     ui.painter().rect_stroke(
         rect,
-        4.0,
+        theme::RADIUS_XS,
         egui::Stroke::new(1.0, Color32::from_white_alpha(170)),
         egui::StrokeKind::Inside,
     );
@@ -606,7 +606,7 @@ pub(super) fn compact_controls(
     actions: &mut Vec<PlayerAction>,
 ) {
     ui.painter()
-        .rect_filled(rect, 12, Color32::from_black_alpha(90));
+        .rect_filled(rect, theme::RADIUS_LG, Color32::from_black_alpha(90));
     let center = Rect::from_center_size(rect.center(), vec2(52.0, 52.0));
     let play_icon = if status.paused {
         Icon::Play
