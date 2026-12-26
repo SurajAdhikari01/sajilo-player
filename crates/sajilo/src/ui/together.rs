@@ -575,11 +575,20 @@ fn party_row(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>
 /// Pick what to watch: what plays here now, then what's next in each
 /// title, newest first, with a search over every title.
 fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
-    section(
-        ui,
-        t("Start a watch party"),
-        t("Pick something. Everyone scans one code and stays in step."),
+    ui.horizontal(|ui| theme::two_tone(ui, t("Start a watch party"), "", 22.0));
+    ui.add_space(4.0);
+    // Under the heading, where it wraps: beside it, it pushed "Connected" out of the window.
+    ui.add(
+        egui::Label::new(
+            RichText::new(t(
+                "Pick something. Everyone scans one code and stays in step.",
+            ))
+            .size(14.0)
+            .color(theme::muted()),
+        )
+        .wrap(),
     );
+    ui.add_space(14.0);
     if picks.is_empty() {
         Frame::new()
             .fill(theme::surface())

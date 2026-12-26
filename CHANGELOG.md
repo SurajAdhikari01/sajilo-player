@@ -124,6 +124,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed when moving around
 
 - A long download folder is no longer drawn over the text beside it in Settings.
+- Watch together: "Connected" no longer runs off the right edge of the window.
 - The number of downloads at once says "All" when there is no limit, not
   "0 episodes".
 - **A film you left while it was still loading never starts later.** With no
