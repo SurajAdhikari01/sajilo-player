@@ -8,6 +8,9 @@
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
@@ -32,9 +35,23 @@ struct Line {
     progress: Progress,
 }
 
+/// What the thread that owns the file is asked to do. A busy drive can take a
+/// second over a few bytes, and nothing else may wait for that.
+enum Job {
+    /// Add these lines.
+    Add(Vec<u8>),
+    /// Keep only these lines; none removes the file.
+    Keep(Vec<u8>),
+    /// Say when everything before this is done.
+    Settle(Sender<()>),
+}
+
 /// The file, and what it still has to say.
 #[derive(Debug)]
 pub struct Journal {
+    jobs: Sender<Job>,
+    /// Lines couldn't be written.
+    failed: Arc<AtomicBool>,
     path: PathBuf,
     /// Moved since the last line was written.
     moved: BTreeSet<Video>,
@@ -46,8 +63,21 @@ impl Journal {
     /// The journal of the library at `library`.
     #[must_use]
     pub fn beside(library: &Path) -> Self {
+        let path = library.with_file_name("positions.jsonl");
+        let (jobs, inbox) = channel();
+        let failed = Arc::new(AtomicBool::new(false));
+        let (file, bad) = (path.clone(), failed.clone());
+        // Without its thread every job fails, and the whole library is saved instead.
+        if let Err(e) = std::thread::Builder::new()
+            .name("places".to_owned())
+            .spawn(move || work(&file, &inbox, &bad))
+        {
+            tracing::warn!(error = %e, "starting the places thread");
+        }
         Self {
-            path: library.with_file_name("positions.jsonl"),
+            jobs,
+            failed,
+            path,
             moved: BTreeSet::new(),
             unsaved: BTreeSet::new(),
         }
@@ -64,23 +94,40 @@ impl Journal {
         !(self.moved.is_empty() && self.unsaved.is_empty())
     }
 
-    /// Adds a line for each video that moved.
+    /// Adds a line for each video that moved, in the background: whether that
+    /// failed is told by [`Self::take_failure`].
     ///
     /// # Errors
-    /// Fails when the file can't be written; the videos are tried again.
+    /// Fails when a place can't be written down; the videos are tried again.
     pub fn write(&mut self, library: &Library) -> anyhow::Result<()> {
         if self.moved.is_empty() {
             return Ok(());
         }
         let lines = lines(library, &self.moved)?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .and_then(|mut file| file.write_all(&lines))
-            .with_context(|| format!("writing {}", self.path.display()))?;
+        self.ask(Job::Add(lines));
         self.unsaved.append(&mut self.moved);
         Ok(())
+    }
+
+    fn ask(&self, job: Job) {
+        if self.jobs.send(job).is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether lines were lost since this was last asked: the library then has
+    /// to be saved whole.
+    #[must_use]
+    pub fn take_failure(&self) -> bool {
+        self.failed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Waits until everything asked for is on the drive.
+    pub fn settle(&self) {
+        let (done, wait) = channel();
+        self.ask(Job::Settle(done));
+        // No answer: the thread is gone, and so is what there was to wait for.
+        let _no_thread_is_fine = wait.recv();
     }
 
     /// The library as it is now is being saved: only what moves from here on
@@ -91,21 +138,14 @@ impl Journal {
     }
 
     /// The library was saved: drops the lines it holds, and keeps those written
-    /// since [`Self::saving`].
+    /// since [`Self::saving`]. Done in the background; old lines left behind do
+    /// no harm, as they are passed over when read back.
     ///
     /// # Errors
-    /// Fails when the file can't be replaced. Old lines do no harm: they are
-    /// passed over when read back.
+    /// Fails when a place can't be written down.
     pub fn saved(&self, library: &Library) -> anyhow::Result<()> {
-        if self.unsaved.is_empty() {
-            return match std::fs::remove_file(&self.path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    Err(e).with_context(|| format!("removing {}", self.path.display()))
-                }
-                _ => Ok(()),
-            };
-        }
-        super::write_atomically(&self.path, &lines(library, &self.unsaved)?)
+        self.ask(Job::Keep(lines(library, &self.unsaved)?));
+        Ok(())
     }
 
     /// Puts the places written since the library was last saved into `library`.
@@ -127,6 +167,49 @@ impl Journal {
         let count = moved.len();
         self.unsaved.append(&mut moved);
         count
+    }
+}
+
+/// Does the jobs in order until the journal is dropped.
+fn work(path: &Path, inbox: &Receiver<Job>, failed: &AtomicBool) {
+    while let Ok(job) = inbox.recv() {
+        match job {
+            Job::Add(lines) => {
+                if let Err(e) = add(path, &lines) {
+                    tracing::warn!(error = format!("{e:#}"), "writing places");
+                    failed.store(true, Ordering::Relaxed);
+                }
+            }
+            Job::Keep(lines) => {
+                if let Err(e) = keep(path, &lines) {
+                    tracing::warn!(error = format!("{e:#}"), "tidying saved places");
+                }
+            }
+            Job::Settle(done) => {
+                let _nobody_waits_is_fine = done.send(());
+            }
+        }
+    }
+}
+
+fn add(path: &Path, lines: &[u8]) -> anyhow::Result<()> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(lines))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+fn keep(path: &Path, lines: &[u8]) -> anyhow::Result<()> {
+    if !lines.is_empty() {
+        return super::write_atomically(path, lines);
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -197,6 +280,7 @@ mod tests {
         journal.write(&library)?;
         watch(&mut library, &mut journal, 65.0, 105);
         journal.write(&library)?;
+        journal.settle();
         // Cut off in the middle of a line.
         std::fs::OpenOptions::new()
             .append(true)
@@ -220,6 +304,7 @@ mod tests {
         let mut journal = Journal::beside(&path);
         watch(&mut library, &mut journal, 60.0, 100);
         journal.write(&library)?;
+        journal.settle();
         // Marked watched and saved, but the old lines were left behind.
         let progress = library.titles[0]
             .progress
@@ -248,6 +333,7 @@ mod tests {
         watch(&mut library, &mut journal, 65.0, 105);
         journal.write(&library)?;
         journal.saved(&library)?;
+        journal.settle();
         assert_eq!(std::fs::read_to_string(&file)?.lines().count(), 1);
         let mut restarted = on_disk;
         Journal::beside(&path).read_back(&mut restarted);
@@ -255,8 +341,23 @@ mod tests {
         // Nothing moved since the next save: no file left.
         journal.saving();
         journal.saved(&library)?;
+        journal.settle();
         assert!(!file.exists() && !journal.ahead());
         journal.saved(&library)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_written_is_told_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut library = library();
+        let mut journal = Journal::beside(&dir.path().join("gone").join("library.json"));
+        watch(&mut library, &mut journal, 60.0, 100);
+        journal.write(&library)?;
+        journal.settle();
+        assert!(journal.take_failure());
+        assert!(!journal.take_failure());
+        assert!(journal.ahead(), "the library is still to be saved");
         Ok(())
     }
 }

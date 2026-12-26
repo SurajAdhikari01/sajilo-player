@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
 ### Added
 
 - <kbd>⌘K</kbd> (<kbd>Ctrl K</kbd>) opens one box that goes to any title, page,
@@ -184,12 +186,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Arrow keys go into an open dialog or menu. They used to stay on the page behind.
 - Empty pages offer the next step: Home, Library, Following, Live TV and Watch
   together.
-
 - Pressing Play uses what the title's page already found and began to download,
   instead of searching again.
 - A direct or debrid link that goes silent is opened again, then renewed, then
   replaced by another version. Before, it could hang for ever.
 - A torrent that can't restart is no longer retried every 30 seconds for ever.
+
 ### Fixed for movies, series and Live TV
 - **A movie is never treated as a series.** A movie with a bonus clip counted as
   one: it offered "Episodes", "Next episode" and autoplay. Its extras now have
@@ -1154,7 +1156,9 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.1...v0.7.0
 [0.5.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.0...v0.5.1

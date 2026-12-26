@@ -258,7 +258,7 @@ or Nepali.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan to 0.8.
+See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Build from source
 

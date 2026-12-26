@@ -262,6 +262,7 @@ pub async fn run(
     controller.close_servers().await;
     controller.shutdown_speculative().await;
     controller.flush_save().await;
+    controller.journal.settle();
     Ok(())
 }
 
@@ -2124,7 +2125,10 @@ impl Controller {
             self.journal_written = Instant::now();
             self.write_journal();
         }
-        if self.journal.ahead() && self.last_save.elapsed() >= SAVE_ALL {
+        // Lines that couldn't be written: the whole library then keeps them.
+        if self.journal.take_failure()
+            || (self.journal.ahead() && self.last_save.elapsed() >= SAVE_ALL)
+        {
             self.dirty = true;
         }
     }
@@ -2134,7 +2138,6 @@ impl Controller {
         if self.private.is_none()
             && let Err(e) = self.journal.write(&self.library)
         {
-            // The whole library then keeps them, as it always did.
             tracing::warn!(error = format!("{e:#}"), "writing places");
             self.dirty = true;
         }
