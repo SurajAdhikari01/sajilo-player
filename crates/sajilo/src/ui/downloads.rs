@@ -231,15 +231,11 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(MARGIN);
             let mut at_once = snap.settings.downloads_at_once;
-            super::settings::stepper(ui, &mut at_once, 0, 10);
+            super::settings::stepper(ui, &mut at_once, 0, 10, Some("All"));
             ui.label(
-                RichText::new(if at_once == 0 {
-                    t("Download all at once").to_owned()
-                } else {
-                    t("Download at once").to_owned()
-                })
-                .size(13.0)
-                .color(theme::muted()),
+                RichText::new(t("Downloads at once"))
+                    .size(13.0)
+                    .color(theme::muted()),
             )
             .on_hover_text(t(
                 "How many downloads run together, first in the list first. 0 runs them all.",

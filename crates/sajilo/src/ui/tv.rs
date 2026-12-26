@@ -341,7 +341,7 @@ fn filter_bar(
             .inner_margin(vec2(10.0, 3.0))
             .show(ui, |ui| {
                 ui.set_height(26.0);
-                ui.set_width(240.0);
+                ui.set_width(200.0);
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(icons::icon(Icon::Search)).size(13.5).color(
                         if focused {

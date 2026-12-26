@@ -122,6 +122,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   short of memory, those copies went to disk and helped freeze the app.
 
 ### Fixed when moving around
+
+- A long download folder is no longer drawn over the text beside it in Settings.
+- The number of downloads at once says "All" when there is no limit, not
+  "0 episodes".
 - **A film you left while it was still loading never starts later.** With no
   peers, the app went on trying its other versions after you had gone, and one of
   them could start while you were looking for something else.

@@ -693,7 +693,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         }),
         Id::StillWatching => entry_row(ui, id, |ui| {
             let mut episodes = draft.still_there_after as usize;
-            stepper(ui, &mut episodes, 0, 10);
+            stepper(ui, &mut episodes, 0, 10, None);
             draft.still_there_after = u32::try_from(episodes).unwrap_or(3);
         }),
         Id::WheelVolume => entry_row(ui, id, |ui| {
@@ -815,15 +815,15 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
             {
                 crate::logging::open_folder(&draft.download_dir);
             }
-            ui.label(
-                RichText::new(crate::logging::short_path(&draft.download_dir))
-                    .size(13.0)
-                    .color(theme::muted()),
-            )
-            .on_hover_text(draft.download_dir.display().to_string());
+            let folder = RichText::new(crate::logging::short_path(&draft.download_dir))
+                .size(13.0)
+                .color(theme::muted());
+            // What is left beside the text: a long path ends in "…".
+            ui.add(egui::Label::new(folder).truncate())
+                .on_hover_text(draft.download_dir.display().to_string());
         }),
         Id::DownloadsAtOnce => entry_row(ui, id, |ui| {
-            stepper(ui, &mut draft.downloads_at_once, 0, 10);
+            stepper(ui, &mut draft.downloads_at_once, 0, 10, Some("All"));
         }),
         Id::KeepFree => entry_row(ui, id, |ui| {
             for (label, gb) in [
@@ -1185,7 +1185,7 @@ fn divider(ui: &Ui) {
 }
 
 /// − value + with the value in the middle.
-pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
+pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize, zero: Option<&str>) {
     let enabled = ui.is_enabled();
     egui::Frame::new()
         .fill(theme::wash(8))
@@ -1198,9 +1198,12 @@ pub(super) fn stepper(ui: &mut Ui, value: &mut usize, min: usize, max: usize) {
                     *value = value.saturating_sub(1).max(min);
                 }
                 let (rect, _) = ui.allocate_exact_size(vec2(84.0, 34.0), Sense::hover());
-                let text = match *value {
-                    1 => "1 episode".to_owned(),
-                    n => tf(format!("{n} episodes")),
+                let text = match (*value, zero) {
+                    (0, Some(zero)) => crate::ui::i18n::t(zero).to_owned(),
+                    // A plain count: the row says of what.
+                    (n, Some(_)) => n.to_string(),
+                    (1, None) => "1 episode".to_owned(),
+                    (n, None) => tf(format!("{n} episodes")),
                 };
                 let color = if enabled {
                     theme::text()
