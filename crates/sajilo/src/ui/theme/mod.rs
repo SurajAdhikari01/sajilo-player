@@ -941,6 +941,11 @@ pub fn note(ui: &mut egui::Ui, inset: i8, text: egui::RichText) {
         .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
 }
 
+/// The frame of a small dialog in the middle of the window.
+pub fn dialog_frame(ui: &Ui) -> egui::Frame {
+    egui::Frame::popup(ui.style()).inner_margin(22.0)
+}
+
 /// An animated on/off switch; returns whether it was flipped this frame.
 pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(38.0, 22.0), egui::Sense::click());

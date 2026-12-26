@@ -683,53 +683,55 @@ fn confirm_delete(ui: &Ui, held: &[&ShowView], question: &str, actions: &mut Vec
         return;
     }
     let mut delete: Option<Vec<&str>> = None;
-    let modal = egui::Modal::new(id.with("modal")).show(ui.ctx(), |ui| {
-        ui.set_width(400.0);
-        ui.label(RichText::new(question).size(17.0).strong());
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(tf(format!(
-                "{} is deleted from this device. What you watched is kept.",
-                show.title
-            )))
-            .color(theme::muted()),
-        );
-        ui.add_space(14.0);
-        if held.len() > 1 {
-            egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    for part in held {
-                        if part_row(ui, part) {
-                            delete = Some(vec![&part.id]);
-                        }
-                    }
-                });
+    let modal = egui::Modal::new(id.with("modal"))
+        .frame(theme::dialog_frame(ui))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(question).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tf(format!(
+                    "{} is deleted from this device. What you watched is kept.",
+                    show.title
+                )))
+                .color(theme::muted()),
+            );
             ui.add_space(14.0);
-        }
-        ui.horizontal(|ui| {
-            let all = if held.len() > 1 {
-                tf(format!(
-                    "Delete all {}",
-                    theme::format_bytes(bytes_of(held))
-                ))
-            } else {
-                t("Delete").to_owned()
-            };
-            if theme::Btn::new(&all, theme::Kind::Danger)
-                .show(ui)
-                .clicked()
-            {
-                delete = Some(held.iter().map(|s| s.id.as_str()).collect());
+            if held.len() > 1 {
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for part in held {
+                            if part_row(ui, part) {
+                                delete = Some(vec![&part.id]);
+                            }
+                        }
+                    });
+                ui.add_space(14.0);
             }
-            if theme::Btn::new(t("Keep"), theme::Kind::Secondary)
-                .show(ui)
-                .clicked()
-            {
-                delete = Some(Vec::new());
-            }
+            ui.horizontal(|ui| {
+                let all = if held.len() > 1 {
+                    tf(format!(
+                        "Delete all {}",
+                        theme::format_bytes(bytes_of(held))
+                    ))
+                } else {
+                    t("Delete").to_owned()
+                };
+                if theme::Btn::new(&all, theme::Kind::Danger)
+                    .show(ui)
+                    .clicked()
+                {
+                    delete = Some(held.iter().map(|s| s.id.as_str()).collect());
+                }
+                if theme::Btn::new(t("Keep"), theme::Kind::Secondary)
+                    .show(ui)
+                    .clicked()
+                {
+                    delete = Some(Vec::new());
+                }
+            });
         });
-    });
     if modal.should_close() {
         delete.get_or_insert_default();
     }

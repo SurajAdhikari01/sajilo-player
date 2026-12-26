@@ -10,6 +10,7 @@ use torrent::metadata::{EpisodeMeta, Metadata};
 use torrent::planner;
 
 use super::super::Action;
+use super::super::access;
 use super::super::i18n::{t, tf};
 use super::super::theme;
 
@@ -103,18 +104,20 @@ pub(super) fn dialog(
         choice.keys = free_keys(&rows).collect();
     }
     let mut done = false;
-    let modal = egui::Modal::new(id.with("modal")).show(ui.ctx(), |ui| {
-        ui.set_width(WIDTH);
-        ui.label(RichText::new(t("Download for offline")).size(17.0).strong());
-        ui.add_space(2.0);
-        ui.label(RichText::new(&title.name).color(theme::muted()));
-        ui.add_space(14.0);
-        top_row(ui, title, meta, &rows, &mut choice);
-        ui.add_space(8.0);
-        list(ui, &rows, today, &mut choice);
-        ui.add_space(12.0);
-        done = footer(ui, snap, title, meta, &mut choice, actions);
-    });
+    let modal = egui::Modal::new(id.with("modal"))
+        .frame(theme::dialog_frame(ui))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(WIDTH);
+            ui.label(RichText::new(t("Download for offline")).size(17.0).strong());
+            ui.add_space(2.0);
+            ui.label(RichText::new(&title.name).color(theme::muted()));
+            ui.add_space(14.0);
+            top_row(ui, title, meta, &rows, &mut choice);
+            ui.add_space(8.0);
+            list(ui, &rows, today, &mut choice);
+            ui.add_space(12.0);
+            done = footer(ui, snap, title, meta, &mut choice, actions);
+        });
     if done || modal.should_close() {
         ui.data_mut(|d| d.remove::<Choice>(id));
     } else {
@@ -224,7 +227,10 @@ fn row(ui: &mut Ui, e: &EpisodeMeta, standing: &Standing, today: i64, choice: &m
             theme::muted()
         };
         ui.label(RichText::new(state).size(12.5).color(color));
+        ui.add_space(8.0);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // A long name ends in "…" before the word on the right.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let free = *standing == Standing::Free;
             let mut on = choice.keys.contains(&key) || *standing == Standing::Here;
             let label = if e.name.is_empty() {
@@ -261,8 +267,9 @@ fn footer(
     actions: &mut Vec<Action>,
 ) -> bool {
     ui.horizontal(|ui| {
-        theme::switch(ui, &mut choice.keep);
-        ui.label(t("Keep for 30 days, even once watched"));
+        let what = "Keep for 30 days, even once watched";
+        access::in_row(ui, what, |ui| theme::switch(ui, &mut choice.keep));
+        ui.label(t(what));
     });
     ui.add_space(8.0);
     let count = choice.keys.len();

@@ -338,11 +338,13 @@ pub(super) fn download_buttons(
         return;
     };
     let mut answer = None;
-    egui::Modal::new(confirm_id.with("modal")).show(ui.ctx(), |ui| {
-        ui.set_width(380.0);
-        ui.label(RichText::new(t("Not enough space?")).size(17.0).strong());
-        ui.add_space(6.0);
-        ui.label(
+    egui::Modal::new(confirm_id.with("modal"))
+        .frame(theme::dialog_frame(ui))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(t("Not enough space?")).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(
             RichText::new(tf(format!(
                 "This needs about {}, and the drive has {} free. Downloads stop when it fills up.",
                 theme::format_bytes(needed),
@@ -350,22 +352,22 @@ pub(super) fn download_buttons(
             )))
             .color(theme::muted()),
         );
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if theme::Btn::new(t("Download anyway"), theme::Kind::Primary)
-                .show(ui)
-                .clicked()
-            {
-                answer = Some(true);
-            }
-            if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
-                .show(ui)
-                .clicked()
-            {
-                answer = Some(false);
-            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if theme::Btn::new(t("Download anyway"), theme::Kind::Primary)
+                    .show(ui)
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if theme::Btn::new(t("Cancel"), theme::Kind::Secondary)
+                    .show(ui)
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
         });
-    });
     if let Some(go) = answer {
         ui.data_mut(|d| d.remove::<(i64, u64)>(confirm_id));
         if go {
