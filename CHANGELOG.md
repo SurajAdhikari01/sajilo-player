@@ -31,6 +31,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tabs, menus and buttons in one row are the same height on every page: Library,
   Search, Live TV, Calendar, Following, Settings, Year in review and a series'
   seasons.
+- A Live TV channel that was closed, or that took too long to start, no longer plays
+  on as sound with nothing on screen. A channel with a single stream also gets longer
+  to start before Sajilo says it isn't working.
 - Starting a video while others download no longer holds the app up for seconds when
   the downloads are on a slow or external drive.
 - "Eng Subs" in a version's name no longer counts as English audio.

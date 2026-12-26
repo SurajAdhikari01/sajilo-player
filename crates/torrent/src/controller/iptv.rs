@@ -15,6 +15,10 @@ use super::{CatalogReply, Controller};
 /// How long a live stream gets to start playing before falling back to the next feed.
 const LIVE_START_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The same for a channel's last feed: with nothing to fall back to, a slow
+/// start is worth waiting for.
+const LAST_FEED_TIMEOUT: Duration = Duration::from_secs(25);
+
 /// Maximum number of recently watched channels kept in `library.json`.
 const MAX_RECENT_CHANNELS: usize = 20;
 
@@ -302,6 +306,12 @@ impl Controller {
                     }
                 }
             }
+            // The channel before this one was closed just as this one opened.
+            PlayerEvent::Closed
+                if self
+                    .player
+                    .as_ref()
+                    .is_some_and(|p| p.state().borrow().opened_at.is_some()) => {}
             PlayerEvent::Closed | PlayerEvent::Finished => {
                 let failed_early =
                     !live.started_playback || live.started_at.elapsed() < LIVE_START_TIMEOUT;
@@ -309,6 +319,7 @@ impl Controller {
                     self.fallback_live_stream();
                 } else {
                     self.playing_live = None;
+                    self.silence_player();
                 }
             }
             // Live TV never saves resume positions.
@@ -318,12 +329,34 @@ impl Controller {
     }
 
     pub(super) fn check_live_timeout(&mut self) {
-        let timed_out = self
-            .playing_live
-            .as_ref()
-            .is_some_and(|l| !l.started_playback && l.started_at.elapsed() >= LIVE_START_TIMEOUT);
+        let timed_out = self.playing_live.as_ref().is_some_and(|l| {
+            let limit = if self.next_feed(l).is_some() {
+                LIVE_START_TIMEOUT
+            } else {
+                LAST_FEED_TIMEOUT
+            };
+            !l.started_playback && l.started_at.elapsed() >= limit
+        });
         if timed_out {
             self.fallback_live_stream();
+        }
+    }
+
+    /// The feed to try after the one that plays, if any is left.
+    fn next_feed(&self, live: &LiveSession) -> Option<usize> {
+        let now = now_secs();
+        let streams = &live.channel.streams;
+        ((live.stream_index + 1)..streams.len())
+            .find(|&idx| !self.iptv_liveness.is_offline(&streams[idx].url, now))
+    }
+
+    /// Stops the player when what it had open was given up on. A slow stream
+    /// left open would start later as sound with nothing on screen to close.
+    pub(super) fn silence_player(&self) {
+        if let Some(player) = &self.player
+            && let Err(e) = player.stop()
+        {
+            tracing::warn!(error = %e, "stopping what was given up on");
         }
     }
 
@@ -338,11 +371,7 @@ impl Controller {
                 tracing::warn!(error = %e, "saving IPTV liveness cache");
             }
         }
-        let next = ((live.stream_index + 1)..live.channel.streams.len()).find(|&idx| {
-            !self
-                .iptv_liveness
-                .is_offline(&live.channel.streams[idx].url, now)
-        });
+        let next = self.next_feed(&live);
         if let Some(idx) = next {
             tracing::info!(
                 channel = %live.channel.name,
@@ -350,9 +379,11 @@ impl Controller {
                 "live stream failed; falling back to next feed"
             );
             if let Err(e) = self.start_live_stream(live.channel, idx, false) {
+                self.silence_player();
                 self.last_error = Some(crate::plain::why(&e));
             }
         } else {
+            self.silence_player();
             self.last_error = Some(format!(
                 "{} doesn't seem to be working right now.",
                 live.channel.name
@@ -427,5 +458,97 @@ impl Controller {
             live_verified,
             stream_count: c.streams.len(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::leave::tests::controller;
+    use super::*;
+    use crate::iptv::StreamFeed;
+    use crate::player::Player;
+
+    /// A silent stream that goes on until it is stopped.
+    const SILENCE: &str = "av://lavfi:anullsrc";
+
+    fn channel(feeds: usize) -> Channel {
+        Channel {
+            id: "one".to_owned(),
+            name: "One".to_owned(),
+            streams: (0..feeds)
+                .map(|n| StreamFeed {
+                    url: format!("http://127.0.0.1:9/{n}"),
+                    ..StreamFeed::default()
+                })
+                .collect(),
+            ..Channel::default()
+        }
+    }
+
+    fn session(channel: Channel, waited: Duration) -> LiveSession {
+        LiveSession {
+            channel,
+            stream_index: 0,
+            started_at: Instant::now()
+                .checked_sub(waited)
+                .unwrap_or_else(Instant::now),
+            started_playback: false,
+        }
+    }
+
+    /// Has the player open a stream that never ends by itself.
+    fn open(c: &Controller) -> anyhow::Result<()> {
+        let player = c.player.as_ref().context("no player")?;
+        player.load_live(SILENCE, "One", None, None)
+    }
+
+    /// Waits until the player has something open, or nothing.
+    async fn wait_open(c: &Controller, open: bool) -> anyhow::Result<()> {
+        let mut state = c.player.as_ref().context("no player")?.state();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            state.wait_for(|s| s.opened_at.is_some() == open),
+        )
+        .await
+        .with_context(|| format!("waiting for open = {open}"))??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_channel_given_up_on_does_not_go_on_as_sound() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = controller(dir.path()).await?;
+        let (events, _seen) = tokio::sync::mpsc::channel(256);
+        c.player = Some(Player::new(events)?);
+
+        // Too slow, with no other feed: the player lets go of it.
+        open(&c)?;
+        wait_open(&c, true).await?;
+        c.playing_live = Some(session(channel(1), LAST_FEED_TIMEOUT));
+        c.check_live_timeout();
+        assert!(c.playing_live.is_none());
+        wait_open(&c, false).await?;
+
+        // One that starts after it was closed is stopped too.
+        open(&c)?;
+        wait_open(&c, true).await?;
+        c.handle_player(PlayerEvent::Started).await?;
+        wait_open(&c, false).await
+    }
+
+    #[tokio::test]
+    async fn the_last_feed_gets_longer_to_start() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = controller(dir.path()).await?;
+        c.playing_live = Some(session(channel(1), LIVE_START_TIMEOUT));
+        c.check_live_timeout();
+        assert!(c.playing_live.is_some());
+        c.playing_live = Some(session(channel(2), LIVE_START_TIMEOUT));
+        c.check_live_timeout();
+        assert!(
+            c.iptv_liveness
+                .is_offline("http://127.0.0.1:9/0", now_secs())
+        );
+        Ok(())
     }
 }

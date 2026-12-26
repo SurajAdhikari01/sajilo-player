@@ -152,6 +152,34 @@ impl Controller {
         }
     }
 
+    /// What the player reports while no torrent plays: a channel, a direct
+    /// stream or one of the viewer's own files.
+    fn handle_without_torrent(&mut self, event: &PlayerEvent) -> anyhow::Result<()> {
+        // Closed while it was still opening: it must not play unseen.
+        if matches!(*event, PlayerEvent::Started)
+            && self.playing_live.is_none()
+            && self.playing_direct.is_none()
+        {
+            self.silence_player();
+            return Ok(());
+        }
+        let ended = self
+            .playing_direct
+            .clone()
+            .filter(|_| matches!(*event, PlayerEvent::Finished));
+        if !self.handle_live_player(event) {
+            self.handle_direct_player(event);
+        }
+        // One of the viewer's own episodes ended: the next one plays too.
+        if let Some((title, key)) = ended
+            && self.library.settings.autoplay_next
+            && let Some(next) = self.next_file(&title, &key)
+        {
+            self.play_file(&title, &next)?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn handle_player(&mut self, event: PlayerEvent) -> anyhow::Result<()> {
         let event = match event {
             PlayerEvent::Tracks(tracks) => {
@@ -188,21 +216,7 @@ impl Controller {
             self.leave_playing();
         }
         let Some((show, file_id)) = self.playing.clone() else {
-            let ended = self
-                .playing_direct
-                .clone()
-                .filter(|_| matches!(event, PlayerEvent::Finished));
-            if !self.handle_live_player(&event) {
-                self.handle_direct_player(&event);
-            }
-            // One of the viewer's own episodes ended: the next one plays too.
-            if let Some((title, key)) = ended
-                && self.library.settings.autoplay_next
-                && let Some(next) = self.next_file(&title, &key)
-            {
-                self.play_file(&title, &next)?;
-            }
-            return Ok(());
+            return self.handle_without_torrent(&event);
         };
         self.update_measurement(&show, file_id, &event);
         match event {
