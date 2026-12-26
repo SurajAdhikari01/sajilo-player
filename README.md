@@ -10,7 +10,7 @@ Built in Rust with [egui](https://github.com/emilk/egui) and
 [mpv](https://mpv.io). Runs on macOS (Apple silicon), Windows and
 Linux.
 
-![Sajilo's home screen: Continue watching, Because you watched, and trending rows](docs/images/home.jpg)
+![Sajilo's home screen: Continue watching with Sintel, and Up next](docs/images/home.jpg)
 
 > Sajilo ships with **no** content sources: no indexers, no add-ons and no
 > torrent sites. It plays what you point it at. Only play content you have the
@@ -68,12 +68,16 @@ TMDB and your add-ons' catalogs. Everything in the sidebar (Series, Movies,
 Live TV, Library, Downloads, your lists and the calendar) is one click or a
 keyboard shortcut away.
 
+![The Library page: posters with year and rating, and filters for lists, type and genre](docs/images/library.jpg)
+
 ### Finding something
 <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> goes straight to any title, page, setting or
 profile. The search box (<kbd>/</kbd>) searches your library, movies, series and
 Live TV channels together. It understands what you type: "dune 2021", "90s
 comedy" or "horror series" work, and so do small typing slips. Narrow the
 results by type, genre, years, rating or what is already in your library.
+
+![Search results with type, genre, rating and sort filters](docs/images/search.jpg)
 
 ### A title
 Each movie or series gets a page with artwork, rating, genres, trailer, cast
@@ -82,7 +86,7 @@ and every stream Sajilo found for it, ranked by your quality profile. **Play**
 resolution, size or source. Titles you already have show as **On disk**.
 A movie stays a movie: no episode lists or "next episode" where there are none.
 
-![Title page for Sintel with Continue, More streams and the ranked stream list](docs/images/title.jpg)
+![Title page for Sintel with Continue, More streams and a version to choose](docs/images/title.jpg)
 
 ### The player
 mpv inside the app: video plays while it downloads, usually within a few
@@ -113,11 +117,26 @@ offers to wait a few minutes and then play without stops, or to switch to a
 lighter version. Other downloads pause meanwhile, and people who shared with
 you before are asked again quickly.
 
+![The loading screen: the film's artwork and logo, and where it resumes](docs/images/loading.jpg)
+
+### Downloads
+One card per film or series, however many episodes it has. The episode you are
+watching always downloads first; the next one waits its turn.
+
+![The Downloads page with a film saved on this device](docs/images/downloads.jpg)
+
 ### On the TV
 **Cast** sends the video to a Chromecast or DLNA TV with the subtitles you
 picked, and the player turns into a remote: jump, pause, next episode and the
 TV's own volume. Watch something else on the computer meanwhile, or, on a Mac
 or Linux laptop, close the lid; the TV keeps playing.
+
+### On your phone, and together
+Turn on sharing and phones on your Wi-Fi can open your library, take over what
+is playing, or act as a remote. In a **watch party** everyone scans one code and
+stays in step.
+
+![The Watch together page: pick a film to start a watch party](docs/images/together.jpg)
 
 ### Live TV
 Add an M3U playlist, or the public [iptv-org](https://github.com/iptv-org/iptv)
@@ -126,6 +145,12 @@ favorites, hide channels that are offline, and see what is on now and next in
 the guide.
 
 ![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
+
+### Stats
+What you watched in the last week, month, year or ever: hours, films and
+episodes finished, and what you watched most. Save it as a picture to share.
+
+![The Stats page: hours watched, films finished and most watched titles](docs/images/stats.jpg)
 
 ### Settings
 Four tabs (Playback, Sources, Downloads, General) show the handful of
@@ -154,7 +179,7 @@ your movies and shows come from (Stremio, an add-on link, a folder on your
 computer, or free live TV). Quality and disk space start on sensible
 defaults you can change in Settings.
 
-![The welcome screen: subtitle language, then four source cards and Start watching](docs/images/welcome.jpg)
+![The welcome screen: two free films to try, subtitle language, then where your movies come from](docs/images/welcome.jpg)
 
 ## How it works
 
