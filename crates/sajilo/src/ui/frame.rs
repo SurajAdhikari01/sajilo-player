@@ -106,6 +106,9 @@ impl SajiloApp {
             self.send(Command::PrewarmTitle(Box::new(card)));
         }
         self.keep_warm();
+        if let Some(card) = posters::take_look(&ctx) {
+            self.send(Command::LookAhead(Box::new(card)));
+        }
         if self
             .quick_play
             .as_ref()
@@ -325,6 +328,7 @@ impl SajiloApp {
             .as_mut()
             .filter(|_| texture.is_some() && snap.settings.ambient_light)
             .and_then(|video| video.ambient(frame, player_state.aspect));
+        player_view::page_shortcuts(&ctx, active.is_some());
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
             player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
             let keys = if snap.cast.covers_player {
@@ -606,6 +610,7 @@ impl SajiloApp {
                                 whisper: &snap.whisper,
                                 heading: &heading,
                                 learn: player_view::Learn::of(&snap),
+                                catch_up: snap.settings.catch_up_subtitles,
                             });
                             watch_view::show(
                                 ui,
@@ -667,6 +672,7 @@ impl SajiloApp {
                             whisper: &snap.whisper,
                             heading: &heading,
                             learn: player_view::Learn::of(&snap),
+                            catch_up: snap.settings.catch_up_subtitles,
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -785,6 +791,7 @@ impl SajiloApp {
                                                 whisper: &snap.whisper,
                                                 heading: &heading,
                                                 learn: player_view::Learn::of(&snap),
+                                                catch_up: snap.settings.catch_up_subtitles,
                                             });
                                         title_page::show(
                                             ui,
@@ -867,6 +874,7 @@ impl SajiloApp {
                 whisper: &snap.whisper,
                 heading: &heading,
                 learn: player_view::Learn::of(&snap),
+                catch_up: snap.settings.catch_up_subtitles,
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,

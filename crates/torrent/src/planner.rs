@@ -1824,6 +1824,43 @@ pub fn stalled(watch: &StreamWatch) -> Option<Stall> {
     (watch.idle_for >= limit).then_some(Stall::NoData)
 }
 
+/// How long a direct link may send nothing while the viewer waits for it.
+const DIRECT_SILENT: Duration = Duration::from_secs(20);
+
+/// What to try for a direct link that went silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectStall {
+    /// Open the same link again, at the same place.
+    Reload,
+    /// Ask for a new link: this one may have run out.
+    FreshLink,
+    /// Play another version.
+    NextSource,
+}
+
+/// What to do about a direct link that has sent nothing for `silent` while the
+/// viewer waits, after `tries` attempts. A slow link that still sends is left alone.
+#[must_use]
+pub fn direct_stall(silent: Duration, tries: u32) -> Option<DirectStall> {
+    (silent >= DIRECT_SILENT).then_some(match tries {
+        0 => DirectStall::Reload,
+        1 => DirectStall::FreshLink,
+        _ => DirectStall::NextSource,
+    })
+}
+
+/// How long to wait before starting a torrent that stopped on an error once
+/// more, after `tries` starts in a row; `None` once it isn't worth trying.
+#[must_use]
+pub const fn revive_wait(tries: u32) -> Option<Duration> {
+    match tries {
+        0..=2 => Some(Duration::from_secs(30)),
+        3..=4 => Some(Duration::from_secs(2 * 60)),
+        5..=7 => Some(Duration::from_secs(10 * 60)),
+        _ => None,
+    }
+}
+
 /// Current VPN guard state for torrent downloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VpnState {
@@ -3137,5 +3174,21 @@ mod download_tests {
             1_000,
             7_200
         ));
+    }
+
+    #[test]
+    fn a_silent_direct_link_is_reloaded_renewed_and_then_replaced() {
+        let silent = Duration::from_secs(20);
+        assert_eq!(direct_stall(Duration::from_secs(19), 0), None);
+        assert_eq!(direct_stall(silent, 0), Some(DirectStall::Reload));
+        assert_eq!(direct_stall(silent, 1), Some(DirectStall::FreshLink));
+        assert_eq!(direct_stall(silent, 2), Some(DirectStall::NextSource));
+    }
+
+    #[test]
+    fn a_torrent_that_cannot_start_is_tried_less_and_less_and_then_left() {
+        assert_eq!(revive_wait(1), Some(Duration::from_secs(30)));
+        assert_eq!(revive_wait(4), Some(Duration::from_secs(120)));
+        assert_eq!(revive_wait(8), None);
     }
 }

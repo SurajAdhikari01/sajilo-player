@@ -273,7 +273,7 @@ impl Controller {
         switching(self);
         // Race the next few sources rather than betting on one.
         let candidates = self.streams.candidates.clone();
-        self.start_stream_race(failed.request, candidates).await?;
+        Box::pin(self.start_stream_race(failed.request, candidates)).await?;
         if let Some(race) = self.loading_race.as_mut()
             && matches!(race.phase, super::view::LoadingPhase::RacingSources)
         {

@@ -17,6 +17,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Stats of what you watch**, a year in review included: hours, films, episodes, favourite titles and genres,
   the busiest day and the longest streak, to save as a picture. It is made on
   this computer from your own history.
+- **What fits tonight?** in the Library: say how much time you have and get three
+  titles that fit, each with why. A **Watch again** row on Home brings back what
+  you finished a while ago.
+- **Not interested** on any poster's right-click menu leaves a title out of
+  suggestions, and "Because you watched" now follows what you finished, not what
+  you gave up on.
+- **Subtitles after jumping back**: with subtitles off, a short jump back can show
+  them for ten seconds. Turn it on in the subtitles menu.
+- A list of chapters in the player's settings, and <kbd>?</kbd> shows the keyboard
+  shortcuts on every page.
 - **Make a clip.** The last 10, 30 or 60 seconds as a video, or 6 as a GIF, with
   the subtitles you were reading.
 - **Learn a language from subtitles.** Click a word for what it means, keep it,
@@ -108,7 +118,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   short of memory, those copies went to disk and helped freeze the app.
 
 ### Fixed when moving around
--- The window no longer waits for mpv while drawing a picture, which could hold it
+- **A film you left while it was still loading never starts later.** With no
+  peers, the app went on trying its other versions after you had gone, and one of
+  them could start while you were looking for something else.
+- The window no longer waits for mpv while drawing a picture, which could hold it
   up when the computer was busy.
 - What was made ready on a title's page is kept while you read it, instead of
   for 20 seconds.
@@ -116,7 +129,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are hidden.
 - The last video's picture gives its memory back when you close it.
 - Words on Home, Library and the tabs that stayed English in Nepali.
- In the light look, the player's menus were white on white. Everything over the
+- In the light look, the player's menus were white on white. Everything over the
   video is dark now, in either look.
 - Buttons in the Live TV toolbar keep their margin when they wrap to a second line.
 - Screen readers hear the name of every switch, card and slider.
@@ -154,6 +167,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Empty pages offer the next step: Home, Library, Following, Live TV and Watch
   together.
 
+- Pressing Play uses what the title's page already found and began to download,
+  instead of searching again.
+- A direct or debrid link that goes silent is opened again, then renewed, then
+  replaced by another version. Before, it could hang for ever.
+- A torrent that can't restart is no longer retried every 30 seconds for ever.
 ### Fixed for movies, series and Live TV
 - **A movie is never treated as a series.** A movie with a bonus clip counted as
   one: it offered "Episodes", "Next episode" and autoplay. Its extras now have

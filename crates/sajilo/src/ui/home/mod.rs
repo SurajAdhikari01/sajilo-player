@@ -83,6 +83,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
     poster_row(ui, t("Your watchlist"), &watchlist, actions);
+    let again = watch_again(&snap.titles, torrent::library::now_secs(), offline);
+    poster_row(ui, t("Watch again"), &again, actions);
 
     for name in &snap.adding {
         indented(ui, |ui| {
@@ -116,6 +118,23 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     storage_strip(ui, snap);
     ui.add_space(48.0);
 }
+
+/// Titles seen to the end a month or more ago: favorites first, then those not
+/// seen for longest.
+fn watch_again(titles: &[TitleView], now: u64, offline: bool) -> Vec<&TitleView> {
+    const LONG_AGO: u64 = 30 * 24 * 3600;
+    const MOST: usize = 15;
+    let mut seen: Vec<&TitleView> = titles
+        .iter()
+        .filter(|t| t.total > 0 && t.watched >= t.total && t.last_watched_at > 0)
+        .filter(|t| now.saturating_sub(t.last_watched_at) >= LONG_AGO)
+        .filter(|t| !offline || t.bytes_on_disk > 0)
+        .collect();
+    seen.sort_by_key(|t| (!t.favorite, t.last_watched_at));
+    seen.truncate(MOST);
+    seen
+}
+
 fn storage_strip_text(
     used_bytes: u64,
     limit_gb: u32,
@@ -208,6 +227,7 @@ pub fn show_kind(
             .chain(&snap.addon_shelves)
             .flat_map(|(_, cards)| cards.iter())
             .filter(|c| c.kind == kind && !snap.titles.iter().any(|t| t.id == c.id))
+            .filter(|c| !snap.not_interested(c))
             .collect();
         spotlight(ui, kind, &trending, actions);
     }
@@ -226,8 +246,10 @@ pub fn show_kind(
     if !offline {
         let width = super::posters::row_width(ui.available_width(), 20.0);
         for (title, cards) in snap.addon_shelves.iter().chain(&snap.discover.shelves) {
-            let matching: Vec<&torrent::discovery::TitleCard> =
-                cards.iter().filter(|c| c.kind == kind).collect();
+            let matching: Vec<&torrent::discovery::TitleCard> = cards
+                .iter()
+                .filter(|c| c.kind == kind && !snap.not_interested(c))
+                .collect();
             if matching.is_empty() {
                 continue;
             }
@@ -235,11 +257,7 @@ pub fn show_kind(
             super::carousel::show(ui, ("kind-row", title), 20.0, width * 0.75, |ui| {
                 for card in matching {
                     let response = super::posters::sized(ui, title, card, width);
-                    if super::detail::peek_button(ui, &response) {
-                        actions.push(Action::Peek(Box::new(card.clone())));
-                    } else if response.clicked() {
-                        actions.push(Action::OpenTitle(Box::new(card.clone())));
-                    }
+                    super::detail::card_clicks(ui, &response, card, actions);
                 }
             });
             ui.add_space(28.0);
@@ -1109,7 +1127,7 @@ fn weekday_letter(day: i64) -> &'static str {
     ["S", "M", "T", "W", "T", "F", "S"][usize::try_from((day + 4).rem_euclid(7)).unwrap_or(0)]
 }
 
-fn hide_from_continue(title: &TitleView) -> Action {
+pub(super) fn hide_from_continue(title: &TitleView) -> Action {
     Action::Send(torrent::controller::Command::HideFromContinue(
         title.id.clone(),
     ))
@@ -1185,6 +1203,7 @@ fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut V
             let card = super::library::card_of(title);
             let response = super::posters::sized(ui, heading, &card, width);
             progress_under(ui, title, response.rect);
+            response.context_menu(|ui| super::library::menu(ui, title, actions));
             if response.clicked() {
                 // Resume where it left off; else open it.
                 actions.push(if title.up_next.is_some() {

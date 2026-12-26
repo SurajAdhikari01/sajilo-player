@@ -31,7 +31,8 @@ use prompts::{
     NextPrompt, auto_skip_target, chapters, next_episode_prompt, skip_prompt, skip_target,
 };
 mod seek;
-use seek::{SKIP_SECS, note_skip, seek_bar, seek_flash};
+pub use seek::meaningful_chapter;
+use seek::{SKIP_SECS, catch_up_subtitles, note_skip, seek_bar, seek_flash};
 mod keys;
 mod learn;
 pub use keys::*;
@@ -62,6 +63,8 @@ pub enum PlayerAction {
     MakeSubtitles(torrent::transcribe::Output),
     /// Learn a language from the subtitles, or stop.
     SetLearning(torrent::library::Learning),
+    /// Show subtitles for a moment after a short jump back, or not.
+    SetCatchUp(bool),
     /// Look up a word: the word, its line and the subtitles' language.
     LookUpWord(String, String, String),
     /// Hide the word looked up.
@@ -210,6 +213,8 @@ pub struct VideoFrame<'a> {
     pub heading: &'a PlayerHeading,
     /// Learning a language from the subtitles.
     pub learn: Learn<'a>,
+    /// Subtitles show for a moment after a short jump back.
+    pub catch_up: bool,
 }
 
 /// Learning a language from the subtitles: the choices, the word looked up and
@@ -580,6 +585,12 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
         Place::Floating => FLOAT_BAR,
         Place::Page | Place::Full => 110.0,
     };
+    catch_up_subtitles(ui.ctx(), video);
+    if matches!(place, Place::Page | Place::Full) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(player_drawn_id(), frame));
+    }
     lift_subtitles(ui, mpv, rect, lift * opacity);
     learn::show(ui, rect, video, lift * opacity, small, &mut actions);
     // What N and S may do this frame; the prompts below fill in the intro.
@@ -727,6 +738,51 @@ fn pointer_resting(ui: &Ui, rect: Rect) -> bool {
             ));
     }
     !on_bar && idle >= HIDE_AFTER_SECS
+}
+
+/// The last frame the full player drew in.
+fn player_drawn_id() -> egui::Id {
+    egui::Id::NULL.with("player-drawn-frame")
+}
+
+/// The shortcuts sheet over any page but the full player, which draws its own;
+/// `?` opens it there too, and Esc closes it. While something plays, `playing`,
+/// the player's own keys see to `?`.
+pub fn page_shortcuts(ctx: &egui::Context, playing: bool) {
+    let help_id = egui::Id::NULL.with("player-shortcuts-open");
+    let drawn = ctx.data(|d| d.get_temp::<u64>(player_drawn_id()));
+    if drawn.is_some_and(|frame| frame + 1 >= ctx.cumulative_frame_nr()) {
+        return;
+    }
+    let typing = ctx.memory(|m| m.focused().is_some());
+    let asked = !typing
+        && !playing
+        && ctx.input(|i| {
+            i.key_pressed(egui::Key::Questionmark)
+                || (i.key_pressed(egui::Key::Slash) && i.modifiers.shift)
+        });
+    if asked {
+        toggle_shortcuts(ctx);
+    }
+    if !ctx.data(|d| d.get_temp::<bool>(help_id).unwrap_or(false)) {
+        return;
+    }
+    if !asked && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        toggle_shortcuts(ctx);
+        return;
+    }
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::NULL.with("page-shortcuts"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            // Nothing under the sheet can be clicked; a click beside it closes it.
+            let behind = ui.allocate_rect(screen, Sense::click());
+            theme::over_video(ui, |ui| shortcuts_overlay(ui, screen, help_id));
+            if behind.clicked() {
+                toggle_shortcuts(ctx);
+            }
+        });
 }
 
 /// Opens or closes the keyboard shortcuts sheet.

@@ -130,11 +130,19 @@ pub(super) fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &St
             since_last,
         )
     {
-        let target = f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0))
-            * status.duration;
+        let along = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let target = f64::from(along) * status.duration;
+        let local = video
+            .state
+            .path
+            .as_deref()
+            .is_none_or(|p| !p.contains("://"));
+        let here = local || is_loaded(along, target, status, video.pieces);
         let flags = match kind {
-            ScrubSeek::Fast => "absolute+keyframes",
-            ScrubSeek::Exact => "absolute+exact",
+            ScrubSeek::Exact if here => "absolute+exact",
+            // Where nothing is loaded yet, the exact moment would mean fetching
+            // everything from the keyframe before it first.
+            ScrubSeek::Fast | ScrubSeek::Exact => "absolute+keyframes",
         };
         mpv.command("seek", &[&format!("{target:.1}"), flags]);
         ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
@@ -192,7 +200,7 @@ pub(super) fn seek_bar(ui: &Ui, track: Rect, video: &VideoFrame<'_>, status: &St
 
 /// Whether a chapter title says something: many files name chapters by their
 /// start time ("00:13:35.231") or just number them, which only repeats the clock.
-pub(super) fn meaningful_chapter(title: &str) -> bool {
+pub fn meaningful_chapter(title: &str) -> bool {
     let title = title.trim();
     let numbered = title
         .strip_prefix(t("Chapter"))
@@ -293,6 +301,62 @@ pub(super) struct SkipFlash {
     /// When the first and the latest press of the row happened.
     pub(super) first: f64,
     pub(super) last: f64,
+}
+
+/// How long subtitles stay on after a short jump back.
+const CATCH_UP_SECS: f64 = 10.0;
+/// A jump back of more than this is for another scene, not for a missed line.
+const CATCH_UP_MOST: f64 = 30.0;
+
+/// Shows subtitles for a few seconds after a short jump back, when they are off
+/// and the viewer wants that: usually a line was missed.
+pub(super) fn catch_up_subtitles(ctx: &egui::Context, video: &VideoFrame<'_>) {
+    let id = egui::Id::NULL.with("sajilo-catch-up-subtitles");
+    let now = ctx.input(|i| i.time);
+    // The track switched on, and until when.
+    let on: Option<(i64, f64)> = ctx.data(|d| d.get_temp(id));
+    let jump = ctx
+        .data(|d| d.get_temp::<SkipFlash>(flash_id()))
+        .filter(|f| !f.forward && f.total <= CATCH_UP_MOST && now - f.last < 0.3);
+    if let Some((track, until)) = on {
+        if video.state.sid != Some(track) && now > until - CATCH_UP_SECS + 1.0 {
+            // The viewer chose something else meanwhile.
+            ctx.data_mut(|d| d.remove::<(i64, f64)>(id));
+        } else if jump.is_some() {
+            ctx.data_mut(|d| d.insert_temp(id, (track, now + CATCH_UP_SECS)));
+        } else if now >= until {
+            video.mpv.set_property("sid", "no");
+            ctx.data_mut(|d| d.remove::<(i64, f64)>(id));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+        }
+        return;
+    }
+    if jump.is_none() || !video.catch_up || video.state.sid.is_some() {
+        return;
+    }
+    let spoken = video
+        .state
+        .tracks
+        .iter()
+        .find(|t| t.kind == torrent::player::TrackKind::Audio && t.selected)
+        .map(|t| t.lang.as_str())
+        .unwrap_or_default();
+    let subtitles = || {
+        video
+            .state
+            .tracks
+            .iter()
+            .filter(|t| t.kind == torrent::player::TrackKind::Subtitle && !t.forced)
+    };
+    // In the language spoken when there are some, else the first.
+    let track = subtitles()
+        .find(|t| !spoken.is_empty() && t.lang.get(..2) == spoken.get(..2))
+        .or_else(|| subtitles().next());
+    if let Some(track) = track {
+        video.mpv.set_property("sid", track.id);
+        ctx.data_mut(|d| d.insert_temp(id, (track.id, now + CATCH_UP_SECS)));
+    }
 }
 
 pub(super) fn flash_id() -> egui::Id {

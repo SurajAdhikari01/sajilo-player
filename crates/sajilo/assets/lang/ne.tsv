@@ -137,9 +137,6 @@ Open this episode	यो एपिसोड खोल्नुहोस्
 Open the calendar	पात्रो खोल्नुहोस्
 Try another version	अर्को संस्करण प्रयास गर्नुहोस्
 Switch Source	स्रोत बदल्नुहोस्
-Surprise me	चकित पार्नुहोस्
-Pick something you haven't finished	तपाईंले नसकेको केही छान्नुहोस्
-Pick another	अर्को छान्नुहोस्
 Kept	राखिएको
 File	फाइल
 Server	सर्भर
@@ -1162,7 +1159,6 @@ Subtitles in	उपशीर्षक
 Where do your movies and series come from?	तपाईंका फिल्म र सिरिज कहाँबाट आउँछन्?
 Nothing added yet. You can browse now and add a source later.	अझै केही थपिएको छैन। अहिले हेर्नुहोस् र स्रोत पछि थप्नुहोस्।
 Bring over your add-ons, library and where you left off.	एड-अन, लाइब्रेरी र छोडेको ठाउँ ल्याउनुहोस्।
-Paste a link that ends in manifest.json.	manifest.json मा सकिने लिङ्क टाँस्नुहोस्।
 Videos on this computer	यो कम्प्युटरका भिडियो
 Pick a folder; Sajilo finds the movies and series inside.	फोल्डर छान्नुहोस्; Sajilo ले भित्रका फिल्म र सिरिज भेट्टाउँछ।
 Free live TV	नि:शुल्क लाइभ टिभी
@@ -1421,3 +1417,36 @@ Ended	सकिएका
 Removed {}.	{} हटाइयो।
 Marked {} watched.	{} हेरिसकेको भनियो।
 Marked {} unwatched.	{} नहेरेको भनियो।
+What fits tonight?	आज के हेर्ने?
+Three picks for the time you have	तपाईंको समयमा अटाउने तीन छनोट
+What fits	आज राति
+tonight?	के हेर्ने?
+Half an hour	आधा घण्टा
+An hour and a half	डेढ घण्टा
+All evening	साँझभरि
+Others	अरू
+Nothing in your library fits. Give it more time, or add something new.	पुस्तकालयमा यति समयमा अटाउने केही छैन। समय बढाउनुहोस्, वा केही नयाँ थप्नुहोस्।
+Pick up where you left off	छोडेको ठाउँबाट हेर्नुहोस्
+Your next episode	तपाईंको अर्को एपिसोड
+On your watchlist	तपाईंको हेर्ने सूचीमा
+One of your favorites	तपाईंको मनपर्ने
+Not watched yet	अझै नहेरेको
+Watch again	फेरि हेर्नुहोस्
+Remove from Watchlist	हेर्ने सूचीबाट हटाउनुहोस्
+Not interested	रुचि छैन
+Leaves it out of what Sajilo suggests	Sajilo का सुझावमा देखिने छैन
+1 title you're not interested in is left out.	तपाईंलाई रुचि नभएको 1 शीर्षक हटाइएको छ।
+{} titles you're not interested in are left out.	तपाईंलाई रुचि नभएका {} शीर्षक हटाइएका छन्।
+{} won't be suggested again.	{} फेरि सुझाइने छैन।
+{} is on your Watchlist.	{} तपाईंको हेर्ने सूचीमा छ।
+Chapter {}	अध्याय {}
+After jumping back	पछाडि सरेपछि
+Shows subtitles for 10 seconds, to catch a missed line	छुटेको कुरा बुझ्न 10 सेकेन्ड उपशीर्षक देखाउँछ
+Paste the link from the add-on's page.	एड-अनको पृष्ठबाट लिङ्क टाँस्नुहोस्।
+The add-on's link	एड-अनको लिङ्क
+That link stopped answering. Getting a new one.	त्यो लिङ्कले जवाफ दिन छोड्यो। नयाँ लिङ्क खोज्दै।
+That version stopped answering. Trying another one.	त्यो संस्करणले जवाफ दिन छोड्यो। अर्को प्रयास गर्दै।
+{} can't go on downloading. Play it again to try once more.	{} डाउनलोड हुन सकेन। फेरि प्रयास गर्न चलाउनुहोस्।
+This one isn't available right now. Try another version.	यो अहिले उपलब्ध छैन। अर्को संस्करण प्रयास गर्नुहोस्।
+Nobody is sharing this right now. Try again later, or another version.	यो अहिले कसैले साझा गरिरहेको छैन। पछि फेरि, वा अर्को संस्करण प्रयास गर्नुहोस्।
+The TV isn't ready to jump yet. Trying again in a moment.	टिभी अझै सर्न तयार छैन। केही बेरमा फेरि प्रयास गर्दै।

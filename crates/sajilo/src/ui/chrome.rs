@@ -54,7 +54,7 @@ impl SajiloApp {
             // Sidebar Search Input (/)
             let search_id = ui.make_persistent_id("title-search");
             let typing = ui.ctx().memory(|m| m.focused().is_some());
-            if !typing && ui.input(|i| i.key_pressed(Key::Slash)) {
+            if !typing && ui.input(|i| i.key_pressed(Key::Slash) && !i.modifiers.shift) {
                 ui.ctx().memory_mut(|m| m.request_focus(search_id));
             }
             let focused = ui.ctx().memory(|m| m.has_focus(search_id));

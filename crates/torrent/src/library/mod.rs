@@ -113,6 +113,11 @@ pub struct Settings {
     pub auto_subtitles: bool,
     /// Which Discover rows to hide, and their order.
     pub discover_rows: crate::discovery::DiscoverRows,
+    /// Titles left out of suggestions, by whom.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_interested: Vec<crate::discovery::NotInterested>,
+    /// Show subtitles for ten seconds after a short jump back, when they are off.
+    pub catch_up_subtitles: bool,
     /// Optional TMDB API key for posters and descriptions. Empty means off.
     pub tmdb_api_key: String,
     /// Preferred subtitle languages in order, comma separated (e.g. `en,eng`).
@@ -367,6 +372,8 @@ impl Default for Settings {
             lan_streaming: false,
             auto_subtitles: true,
             discover_rows: crate::discovery::DiscoverRows::default(),
+            not_interested: Vec::new(),
+            catch_up_subtitles: false,
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),

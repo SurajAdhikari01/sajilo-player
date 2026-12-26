@@ -77,6 +77,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     for (index, (heading, cards)) in shelves.iter().enumerate() {
         let cards: Vec<TitleCard> = cards
             .iter()
+            .filter(|c| !snap.not_interested(c))
             .filter(|c| ids.insert(c.id.clone()) && seen.insert(Same::of(c)))
             .cloned()
             .collect();
@@ -114,6 +115,35 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 let mut settings = (*snap.settings).clone();
                 settings.discover_rows.hidden.clear();
                 actions.push(Action::UpdateSettings(settings));
+            }
+        });
+        ui.add_space(10.0);
+    }
+
+    let hidden = snap
+        .settings
+        .not_interested
+        .iter()
+        .filter(|n| n.profile == snap.active_profile.id)
+        .count();
+    if hidden > 0 {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.label(
+                RichText::new(if hidden == 1 {
+                    t("1 title you're not interested in is left out.").to_owned()
+                } else {
+                    tf(format!(
+                        "{hidden} titles you're not interested in are left out."
+                    ))
+                })
+                .color(theme::muted()),
+            );
+            if ui
+                .button(icons::with_label(Icon::Eye, t("Show them")))
+                .clicked()
+            {
+                actions.push(Action::Send(Command::ForgetNotInterested));
             }
         });
         ui.add_space(10.0);
@@ -236,11 +266,7 @@ pub fn poster(
             Color32::WHITE,
         );
     }
-    if super::detail::peek_button(ui, &response) {
-        actions.push(Action::Peek(Box::new(card.clone())));
-    } else if response.clicked() {
-        actions.push(Action::OpenTitle(Box::new(card.clone())));
-    }
+    super::detail::card_clicks(ui, &response, card, actions);
 }
 
 /// The one thing to do about a note, under it; returns whether it was pressed.

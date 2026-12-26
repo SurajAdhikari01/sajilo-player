@@ -8,7 +8,82 @@ use crate::streams::{Candidate, Source};
 use super::view::LoadingPhase;
 use super::{CatalogReply, Controller};
 
+/// A direct link asked for while the title's page is open, so Play has it at once.
+pub(super) struct WarmLink {
+    video_key: String,
+    candidate: Candidate,
+    ready: Option<debrid::Ready>,
+    asked: std::time::Instant,
+}
+
+/// The race number of a link asked for before there is a race.
+const WARMING: u64 = 0;
+
+/// How long a warmed link is used: services let them run out after an hour or more.
+const WARM_LINK_LASTS: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 impl Controller {
+    /// Asks the debrid account for the best version of the video whose streams
+    /// just came in, while its page is open. Each request is on the viewer's
+    /// account, so never for a mere hover, and never while what plays struggles.
+    pub(super) fn warm_debrid(&mut self) {
+        let struggling =
+            self.mid_stall_since.is_some() || self.failover.as_ref().is_some_and(|f| f.behind);
+        if struggling
+            || self.auto_play.is_some()
+            || self.loading_race.is_some()
+            || self.detail.id != self.streams.title_id
+        {
+            return;
+        }
+        let Some(best) = crate::streams::best(&self.streams.candidates).cloned() else {
+            return;
+        };
+        let video_key = self.streams.video_key.clone();
+        let have = self.debrid_warm.as_ref().is_some_and(|w| {
+            w.video_key == video_key
+                && w.candidate.key() == best.key()
+                && w.asked.elapsed() < WARM_LINK_LASTS
+        });
+        if best.local || have || self.spawn_debrid(WARMING, &best, &video_key).is_none() {
+            return;
+        }
+        let old = self.debrid_warm.replace(WarmLink {
+            video_key,
+            candidate: best,
+            ready: None,
+            asked: std::time::Instant::now(),
+        });
+        if let Some(ready) = old.and_then(|w| w.ready) {
+            self.return_release(ready);
+        }
+    }
+
+    /// The link warmed up for `candidate`, if it came.
+    pub(super) fn take_warm_link(
+        &mut self,
+        candidate: &Candidate,
+        video_key: &str,
+    ) -> Option<(Candidate, debrid::Ready)> {
+        let warm = self.debrid_warm.take_if(|w| {
+            w.ready.is_some() && w.video_key == video_key && w.candidate.key() == candidate.key()
+        })?;
+        let ready = warm.ready?;
+        (warm.asked.elapsed() < WARM_LINK_LASTS).then_some((warm.candidate, ready))
+    }
+
+    /// Takes a release that won't be played back out of the account.
+    fn return_release(&self, ready: debrid::Ready) {
+        if let Some(id) = ready.added {
+            let accounts = self.debrid_accounts();
+            tokio::spawn(async move {
+                debrid::remove_from(&accounts, ready.service, &id)
+                    .await
+                    .ok()
+            });
+        }
+    }
+
     /// Ordered `(Service, token)` pairs, with legacy single-account fallback.
     fn debrid_accounts(&self) -> Vec<(Service, String)> {
         self.library
@@ -103,7 +178,7 @@ impl Controller {
 
     /// The service has the release ready: play its direct link in place of the
     /// torrents still starting. Otherwise P2P carries on.
-    async fn on_debrid(
+    pub(super) async fn on_debrid(
         &mut self,
         race_id: u64,
         candidate: Candidate,
@@ -123,7 +198,9 @@ impl Controller {
             }
         };
         let service = ready.service;
-        if let Some(id) = &ready.added {
+        if let Some(id) = &ready.added
+            && self.library.debrid_added.iter().all(|a| a.id != *id)
+        {
             self.library.debrid_added.push(DebridAdded {
                 service,
                 id: id.clone(),
@@ -132,6 +209,17 @@ impl Controller {
             self.dirty = true;
             self.tidy_debrid();
         }
+        if race_id == WARMING {
+            match self
+                .debrid_warm
+                .as_mut()
+                .filter(|w| w.candidate.key() == candidate.key())
+            {
+                Some(warm) => warm.ready = Some(ready),
+                None => self.return_release(ready),
+            }
+            return Ok(());
+        }
         let racing = self
             .loading_race
             .as_ref()
@@ -139,12 +227,7 @@ impl Controller {
             .map(|r| r.request.clone());
         let Some(request) = racing else {
             // Too late: a torrent won, or the viewer moved on.
-            if let Some(id) = ready.added {
-                let accounts = self.debrid_accounts();
-                tokio::spawn(
-                    async move { debrid::remove_from(&accounts, service, &id).await.ok() },
-                );
-            }
+            self.return_release(ready);
             return Ok(());
         };
         tracing::info!(service = service.name(), file = %ready.file_name, "playing from debrid");

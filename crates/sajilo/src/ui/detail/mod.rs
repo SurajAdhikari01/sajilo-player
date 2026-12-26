@@ -22,7 +22,7 @@ use fix_match::{fix_match_modal, open_fix_match_modal};
 mod episodes;
 use episodes::episodes;
 mod peek;
-pub use peek::{peek, peek_button};
+pub use peek::{card_clicks, peek};
 
 pub fn show(
     ui: &mut Ui,

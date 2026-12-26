@@ -13,14 +13,17 @@ mod browse;
 mod cast;
 mod catalog;
 mod debrid;
+mod direct_watch;
 mod downloads;
 mod failover;
 mod follow;
 mod home;
 mod iptv;
+mod leave;
 mod library;
 mod local;
 mod pace;
+mod play_log;
 mod playback;
 mod prewarm;
 mod race;
@@ -151,6 +154,10 @@ enum CatalogReply {
     ),
     /// A followed series' details, refreshed in the background.
     FollowRefresh(String, anyhow::Result<Box<crate::library::Title>>),
+    /// "Because you watched" rows, to take the place of the last ones.
+    Because(Vec<(String, Vec<crate::discovery::TitleCard>)>),
+    /// Details of a title looked up before its page was opened.
+    Ahead(Box<crate::library::Title>),
     AddonShelves(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     StreamLink(Box<StreamTarget>, anyhow::Result<indexer::Resolved>),
     /// Streams found for an episode to fetch ahead of a binge.
@@ -226,10 +233,6 @@ struct Added {
 /// # Errors
 /// Fails when the library cannot be read, or the torrent session or stream server
 /// cannot start.
-#[expect(
-    clippy::too_many_lines,
-    reason = "wires controller dependencies, channels, and initial state"
-)]
 pub async fn run(
     data_dir: PathBuf,
     commands: mpsc::Receiver<Command>,
@@ -237,6 +240,39 @@ pub async fn run(
     player: Result<Player, String>,
     player_rx: mpsc::Receiver<PlayerEvent>,
 ) -> anyhow::Result<()> {
+    let (mut controller, replies) = Box::pin(build(data_dir, snapshot, player)).await?;
+    controller.sync_server().await;
+    controller.load_saved();
+    controller.check_debrid_account();
+    controller.tidy_debrid();
+    controller.scan_folders();
+    Box::pin(controller.event_loop(commands, player_rx, replies)).await;
+    controller.finish_measurement();
+    controller.end_sittings(true);
+    controller.close_trackers();
+    controller.close_servers().await;
+    controller.shutdown_speculative().await;
+    controller.flush_save().await;
+    Ok(())
+}
+
+/// Where the controller's background tasks answer.
+struct Replies {
+    added: mpsc::Receiver<Added>,
+    meta: mpsc::Receiver<(String, anyhow::Result<Option<Metadata>>)>,
+    catalog: mpsc::Receiver<CatalogReply>,
+}
+
+/// Reads the library and starts the torrent session and the stream server.
+#[expect(
+    clippy::too_many_lines,
+    reason = "wires controller dependencies, channels, and initial state"
+)]
+async fn build(
+    data_dir: PathBuf,
+    snapshot: watch::Sender<std::sync::Arc<Snapshot>>,
+    player: Result<Player, String>,
+) -> anyhow::Result<(Controller, Replies)> {
     let library_path = data_dir.join("library.json");
     let loaded = Library::load(&library_path)?;
     if let Some(report) = &loaded.migrated {
@@ -332,7 +368,7 @@ pub async fn run(
     let iptv_liveness = crate::iptv::liveness::LivenessStore::load(&iptv_liveness_path);
     let (cast_progress_tx, cast_progress_rx) = mpsc::unbounded_channel();
     let (home_reports_tx, home_reports_rx) = mpsc::unbounded_channel();
-    let mut controller = Controller {
+    let controller = Controller {
         engine,
         stream_addr,
         library,
@@ -508,21 +544,23 @@ pub async fn run(
         stall_cleared_at: None,
         prefetch_yield: false,
         prewarms: Vec::new(),
+        adopted: prewarm::Adopted::default(),
+        streams_at: None,
+        warm_search: None,
+        details_kept: HashMap::new(),
+        because_of: Vec::new(),
+        play_log: None,
+        direct_watch: None,
+        prefer_release: None,
+        debrid_warm: None,
         undoing: undo::Undoing::default(),
     };
-    controller.sync_server().await;
-    controller.load_saved();
-    controller.check_debrid_account();
-    controller.tidy_debrid();
-    controller.scan_folders();
-    Box::pin(controller.event_loop(commands, player_rx, added_rx, meta_rx, catalog_rx)).await;
-    controller.finish_measurement();
-    controller.end_sittings(true);
-    controller.close_trackers();
-    controller.close_servers().await;
-    controller.shutdown_speculative().await;
-    controller.flush_save().await;
-    Ok(())
+    let replies = Replies {
+        added: added_rx,
+        meta: meta_rx,
+        catalog: catalog_rx,
+    };
+    Ok((controller, replies))
 }
 
 /// Why a Kids profile can't play something.
@@ -789,7 +827,7 @@ struct Controller {
     /// Whether recent network requests failed (automatic offline detection).
     auto_offline: bool,
     /// When each failed torrent was last started again.
-    last_revive: HashMap<String, Instant>,
+    last_revive: HashMap<String, (Instant, u32)>,
     /// Links the viewer added by hand, whose videos they get to pick once loaded.
     inspecting: HashSet<String>,
     /// Loaded torrents waiting on that pick.
@@ -810,6 +848,24 @@ struct Controller {
     /// Downloads ahead are paused so the playing episode gets the bandwidth.
     prefetch_yield: bool,
     prewarms: Vec<prewarm::PrewarmEntry>,
+    /// Torrents a warm-up began, on their way into the race.
+    adopted: prewarm::Adopted,
+    /// When the streams shown last came in: pressing Play uses them while fresh.
+    streams_at: Option<Instant>,
+    /// The stream search a warm-up's own search still answers for.
+    warm_search: Option<u64>,
+    /// Details fetched before a page was opened, or kept from when it was.
+    details_kept: HashMap<String, (crate::library::Title, Instant)>,
+    /// The titles "Because you watched" rows were made from.
+    because_of: Vec<String>,
+    /// The play now starting, timed step by step.
+    play_log: Option<play_log::PlayLog>,
+    /// The direct link playing, watched for silence.
+    direct_watch: Option<direct_watch::DirectWatch>,
+    /// The release whose link went silent, taken first from the next search.
+    prefer_release: Option<String>,
+    /// A debrid link asked for while its title page was open.
+    debrid_warm: Option<debrid::WarmLink>,
     undoing: undo::Undoing,
     vpn_state: crate::planner::VpnState,
     vpn_paused_ids: Vec<usize>,
@@ -841,9 +897,7 @@ impl Controller {
         &mut self,
         mut commands: mpsc::Receiver<Command>,
         mut player_rx: mpsc::Receiver<PlayerEvent>,
-        mut added_rx: mpsc::Receiver<Added>,
-        mut meta_rx: mpsc::Receiver<(String, anyhow::Result<Option<Metadata>>)>,
-        mut catalog_rx: mpsc::Receiver<CatalogReply>,
+        mut replies: Replies,
     ) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -872,9 +926,9 @@ impl Controller {
                     self.handle_command(command).await
                 }
                 Some(event) = player_rx.recv() => self.handle_player(event).await,
-                Some(added) = added_rx.recv() => self.handle_added(added).await,
-                Some((id, found)) = meta_rx.recv() => self.handle_metadata(&id, found),
-                Some(reply) = catalog_rx.recv() => self.handle_catalog(reply).await,
+                Some(added) = replies.added.recv() => self.handle_added(added).await,
+                Some((id, found)) = replies.meta.recv() => self.handle_metadata(&id, found),
+                Some(reply) = replies.catalog.recv() => self.handle_catalog(reply).await,
                 Some(update) = self.cast_progress_rx.recv() => {
                     self.on_web_progress(&update);
                     Ok(())
@@ -1017,10 +1071,7 @@ impl Controller {
                 self.download_episodes(&title, scope);
                 self.last_space_check = None;
             }
-            Command::StopPlayback => {
-                self.cancel_race();
-                self.stop_playing()?;
-            }
+            Command::StopPlayback => self.stop_all().await?,
             Command::SetShowLookahead { show, lookahead } => {
                 if let Some(title) = self.library.title_of_mut(&show) {
                     title.lookahead = lookahead;
@@ -1055,6 +1106,7 @@ impl Controller {
                 settings.mal.clone_from(&now.mal);
                 settings.servers.clone_from(&now.servers);
                 settings.webdav_shares.clone_from(&now.webdav_shares);
+                settings.not_interested.clone_from(&now.not_interested);
                 self.use_settings(settings).await?;
                 self.publish();
             }
@@ -1073,11 +1125,7 @@ impl Controller {
             Command::PrewarmTitle(card) => self.prewarm_title(&card),
             Command::ClearPrewarms => self.clear_prewarms(),
             Command::KeepWarm(title) => self.keep_warm(&title),
-            Command::ChooseStream => {
-                self.auto_play = None;
-                self.streams.auto_play = false;
-                self.cancel_race();
-            }
+            Command::ChooseStream => self.give_up_start().await?,
             Command::SetTitleProfile { title, profile } => {
                 if let Some(t) = self.library.title_mut(&title) {
                     t.profile = profile;
@@ -1344,6 +1392,17 @@ impl Controller {
                 self.finish_removal().await?;
             }
             Command::UndoLast => self.undo_last(),
+            Command::NotInterested(card) => self.not_interested(&card),
+            Command::ForgetNotInterested => {
+                let profile = self.library.active_profile.clone();
+                self.library
+                    .settings
+                    .not_interested
+                    .retain(|n| n.profile != profile);
+                self.dirty = true;
+            }
+            Command::SaveForLater(card) => self.save_for_later(&card),
+            Command::LookAhead(card) => self.look_ahead(&card),
             Command::SetSubtitleStyle { title, style } => {
                 match title {
                     Some(id) => {
@@ -1825,6 +1884,8 @@ impl Controller {
             CatalogReply::VpnStatus(up) => self.on_vpn_status(up).await,
             CatalogReply::VpnInterfaces(list) => self.vpn_interfaces = list,
             CatalogReply::Logo(id, url) => self.logo_found(&id, url),
+            CatalogReply::Because(rows) => self.show_because(rows),
+            CatalogReply::Ahead(title) => self.keep_details(*title),
             CatalogReply::IpCheck(result) => {
                 self.ip_check = match result {
                     Ok(res) => crate::vpn::IpCheckStatus::Done(res),
@@ -1862,7 +1923,16 @@ impl Controller {
                 title_id,
                 video_key,
                 found,
-            } => self.on_prewarm_streams(&title_id, &video_key, found),
+            } => {
+                let wanted =
+                    self.streams.title_id == title_id && self.streams.video_key == video_key;
+                if wanted && let Some(search) = self.warm_search.take() {
+                    return self
+                        .streams_found(&title_id, &video_key, search, found)
+                        .await;
+                }
+                self.on_prewarm_streams(&title_id, &video_key, found);
+            }
             CatalogReply::PrewarmHandle {
                 title_id,
                 index,
@@ -1910,6 +1980,7 @@ impl Controller {
         self.tick_prewarms().await;
         self.tick_undo().await?;
         self.check_failover().await?;
+        self.check_direct().await?;
         self.update_pace().await?;
         self.check_standby().await;
         self.warm_next_episode();

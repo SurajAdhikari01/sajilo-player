@@ -64,6 +64,9 @@ impl Controller {
         target: &str,
     ) -> anyhow::Result<()> {
         let url = target;
+        if !self.race_starting() {
+            self.play_pressed();
+        }
         let Some(player) = &self.player else {
             anyhow::bail!("the video player didn't start; check that mpv is installed");
         };
@@ -85,6 +88,7 @@ impl Controller {
                 audio: &audio,
             },
         )?;
+        self.play_step("player opened");
         self.finish_measurement();
         self.playing = None;
         self.playing_live = None;
@@ -114,6 +118,8 @@ impl Controller {
         };
         if matches!(event, PlayerEvent::Started) {
             self.position_trusted = true;
+            self.mark_loading_ready();
+            self.play_shown();
             self.settle_tracks();
             return;
         }
@@ -427,6 +433,7 @@ impl Controller {
         self.position_trusted = true;
         self.mid_stall_since = None;
         self.mark_loading_ready();
+        self.play_shown();
         // The player has what it opens with; reads still priming would
         // only take turns with the play head.
         if let Some(loaded) = self.loaded.get(show) {
@@ -511,6 +518,7 @@ impl Controller {
         entry.position_secs = 0.0;
         entry.last_watched_at = now_secs();
         self.dirty = true;
+        self.suggest_from_finished();
         if self.library.settings.autoplay_next
             && let Some(title) = self.shuffling_show(show)
         {
@@ -839,6 +847,18 @@ impl Controller {
         self.measurement = Some((show.to_owned(), file_id, measurement));
     }
 
+    /// A download is about to play: tidying takes those left longest first.
+    fn mark_used(&mut self, show: &str) {
+        let now = now_secs();
+        if let Some(download) = self.library.download_mut(show) {
+            download.last_used_at = now;
+        }
+        if let Some(title) = self.library.title_of_mut(show) {
+            title.last_watched_at = now;
+            self.dirty = true;
+        }
+    }
+
     pub(super) async fn play(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
         if self.player.is_none() {
             anyhow::bail!(
@@ -846,6 +866,10 @@ impl Controller {
             );
         }
         self.unwatch_unless(show, file_id);
+        if !self.race_starting() {
+            // A copy on disk, with nothing to look for first.
+            self.play_pressed();
+        }
         self.leave_playing_for(show, file_id);
         // Playing another title ends a shuffle; shuffle() sets it again after.
         self.shuffling = None;
@@ -856,14 +880,7 @@ impl Controller {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
         }
-        let now = now_secs();
-        if let Some(download) = self.library.download_mut(show) {
-            download.last_used_at = now;
-        }
-        if let Some(title) = self.library.title_of_mut(show) {
-            title.last_watched_at = now;
-            self.dirty = true;
-        }
+        self.mark_used(show);
         let was_deleted = self.library.is_deleted(show, file_id);
         if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
             // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
@@ -941,6 +958,7 @@ impl Controller {
             };
             player.load(&url, start, &title, &subtitle_urls, &languages)?;
         }
+        self.play_step("player opened");
         self.binge_ahead(show, file_id);
         self.refresh_lan_watch();
         Ok(())

@@ -419,8 +419,18 @@ pub enum Command {
     },
     /// Hide the notice.
     DismissNotice,
-    /// Take back the last removal, or marking a whole title watched.
+    /// Take back the last removal, marking a whole title watched, or a title
+    /// left out of suggestions.
     UndoLast,
+    /// Leave a title out of suggestions.
+    NotInterested(Box<crate::discovery::TitleCard>),
+    /// Suggest this profile's left out titles again.
+    ForgetNotInterested,
+    /// Put a title seen while browsing on the Watchlist.
+    SaveForLater(Box<crate::discovery::TitleCard>),
+    /// The pointer stopped on this title: fetch its details, so its page opens
+    /// complete.
+    LookAhead(Box<crate::discovery::TitleCard>),
     /// Change how subtitles look: the default style (`title` `None`), or one
     /// title's own (`style` `None` drops it, so the default applies again).
     SetSubtitleStyle {
@@ -1389,6 +1399,8 @@ pub struct TitleView {
     pub bytes_on_disk: u64,
     /// What to resume or play next.
     pub up_next: Option<VideoRef>,
+    /// Minutes left of what plays next (or of the first video), when known.
+    pub minutes_left: Option<u32>,
     /// Videos watched, of `total`.
     pub watched: usize,
     /// Videos known.
@@ -1882,6 +1894,15 @@ struct LargeParts {
 }
 
 impl Snapshot {
+    /// The viewer said they aren't interested in `card`.
+    #[must_use]
+    pub fn not_interested(&self, card: &crate::discovery::TitleCard) -> bool {
+        self.settings
+            .not_interested
+            .iter()
+            .any(|n| n.profile == self.active_profile.id && n.is(card))
+    }
+
     /// Nothing plays, here or on another device, and nothing is starting to.
     #[must_use]
     pub const fn quiet(&self) -> bool {
@@ -2390,6 +2411,30 @@ fn next_view(
     }
 }
 
+/// Minutes left of what `title` plays next, else of its `first` video.
+fn minutes_left(
+    title: &crate::library::Title,
+    meta: &crate::metadata::Metadata,
+    next: Option<&VideoRef>,
+    first: Option<&String>,
+) -> Option<u32> {
+    if let Some(next) = next.filter(|n| n.duration_secs > 0.0) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "minutes of a video, not negative"
+        )]
+        let left = ((next.duration_secs - next.position_secs).max(0.0) / 60.0).ceil() as u32;
+        return Some(left);
+    }
+    if title.kind == crate::library::TitleKind::Movie {
+        return meta.runtime;
+    }
+    let key = next.map(|n| &n.key).or(first)?;
+    let (season, episode) = crate::library::parse_episode_key(key)?;
+    meta.episode(season, episode)?.runtime
+}
+
 /// Library titles for Home and the Library page, from the saved library
 /// alone; `bytes_on_disk` adds what the engine has downloaded so far.
 pub fn library_title_views(
@@ -2420,6 +2465,7 @@ pub fn library_title_views(
                 .map(|next| next_view(title, &meta, &next, &library.settings));
             TitleView {
                 id: title.id.clone(),
+                minutes_left: minutes_left(title, &meta, up_next.as_ref(), order.first()),
                 kind: title.kind,
                 name: if meta.title.is_empty() {
                     title.name.clone()

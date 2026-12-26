@@ -3,7 +3,7 @@
 
 use crate::ui::i18n::t;
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Ui, vec2};
-use torrent::controller::Snapshot;
+use torrent::controller::{Command, Snapshot};
 use torrent::discovery::TitleCard;
 use torrent::library::Title;
 
@@ -143,13 +143,51 @@ fn close_button(ui: &Ui, band: Rect) -> bool {
     response.clicked()
 }
 
-/// The round button on a poster under the pointer that opens the panel; a right
-/// click on the poster does the same.
-pub fn peek_button(ui: &Ui, poster: &egui::Response) -> bool {
-    let rect = Rect::from_center_size(poster.rect.left_top() + vec2(24.0, 24.0), vec2(30.0, 30.0));
-    if poster.secondary_clicked() {
-        return true;
+/// What a poster to browse does: a click opens it, the round button shows its
+/// details at the side, and a right click offers the rest.
+pub fn card_clicks(ui: &Ui, poster: &egui::Response, card: &TitleCard, actions: &mut Vec<Action>) {
+    if peek_button(ui, poster) {
+        actions.push(Action::Peek(Box::new(card.clone())));
+    } else if poster.clicked() {
+        actions.push(Action::OpenTitle(Box::new(card.clone())));
     }
+    poster.context_menu(|ui| {
+        if ui
+            .button(icons::with_label(Icon::Info, t("Details")))
+            .clicked()
+        {
+            actions.push(Action::Peek(Box::new(card.clone())));
+            ui.close();
+        }
+        if ui
+            .button(icons::with_label(Icon::Play, t("Play")))
+            .clicked()
+        {
+            actions.push(Action::QuickPlay(Box::new(card.clone())));
+            ui.close();
+        }
+        if ui
+            .button(icons::with_label(Icon::Star, t("Add to Watchlist")))
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SaveForLater(Box::new(card.clone()))));
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button(icons::with_label(Icon::EyeOff, t("Not interested")))
+            .on_hover_text(t("Leaves it out of what Sajilo suggests"))
+            .clicked()
+        {
+            actions.push(Action::Send(Command::NotInterested(Box::new(card.clone()))));
+            ui.close();
+        }
+    });
+}
+
+/// The round button on a poster under the pointer that opens the panel.
+fn peek_button(ui: &Ui, poster: &egui::Response) -> bool {
+    let rect = Rect::from_center_size(poster.rect.left_top() + vec2(24.0, 24.0), vec2(30.0, 30.0));
     if !(poster.hovered() || poster.has_focus() || ui.rect_contains_pointer(rect)) {
         return false;
     }

@@ -4,8 +4,7 @@
 use super::{
     ACCENT, Action, CARD_RADIUS, Color32, FontId, Icon, Rect, Sense, TitleView, Ui, UpcomingView,
     auto_fill, column_left, content_width, continue_episode, continue_time, egui, episode_code,
-    fade, fit, hide_from_continue, icons, indented, paint_two_tone, per_show, pos2,
-    resume_fraction, theme, vec2,
+    fade, fit, icons, indented, paint_two_tone, per_show, pos2, resume_fraction, theme, vec2,
 };
 use crate::ui::i18n::{t, tf};
 
@@ -423,25 +422,7 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
         ui.painter()
             .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
-    response.context_menu(|ui| {
-        if ui
-            .button(icons::with_label(
-                Icon::EyeOff,
-                t("Remove from Continue watching"),
-            ))
-            .clicked()
-        {
-            actions.push(hide_from_continue(title));
-            ui.close();
-        }
-        if ui
-            .button(icons::with_label(Icon::Info, t("Go to show")))
-            .clicked()
-        {
-            actions.push(Action::OpenLibraryTitle(title.id.clone()));
-            ui.close();
-        }
-    });
+    response.context_menu(|ui| crate::ui::library::menu(ui, title, actions));
     if response.clicked() {
         actions.push(Action::ResumeTitle(title.id.clone()));
     }

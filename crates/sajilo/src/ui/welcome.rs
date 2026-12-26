@@ -244,7 +244,7 @@ fn sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut
             Source::AddonLink,
             Icon::Plus,
             "I have an add-on link",
-            t("Paste a link that ends in manifest.json."),
+            t("Paste the link from the add-on's page."),
             None,
         ),
         (
@@ -350,7 +350,7 @@ fn addon_link(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &
     ui.horizontal(|ui| {
         ui.add(
             TextEdit::singleline(&mut state.addon_url)
-                .hint_text(t("https://…/manifest.json"))
+                .hint_text(t("The add-on's link"))
                 .desired_width((ui.available_width() - 80.0).max(160.0)),
         );
         let busy = !snap.addons.busy.is_empty();

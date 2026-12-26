@@ -336,7 +336,7 @@ fn show_card(
     }
     response.context_menu(|ui| {
         if ui
-            .button(icons::with_label(Icon::Info, t("Go to show")))
+            .button(icons::with_label(Icon::Info, t("Details")))
             .clicked()
         {
             actions.push(Action::OpenLibraryTitle(title.id.clone()));

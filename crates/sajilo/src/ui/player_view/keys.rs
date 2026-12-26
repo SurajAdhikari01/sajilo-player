@@ -365,6 +365,7 @@ pub(super) const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
             ("Mini-player", &["P"]),
             ("Float on top of other windows", &["Shift", "P"]),
             ("Stats for nerds", &["I"]),
+            ("Search", &["/"]),
             ("Go to any title, page or setting", &[QUICK_OPEN]),
             ("This list", &["?"]),
             ("Back, or leave full screen", &["Esc"]),

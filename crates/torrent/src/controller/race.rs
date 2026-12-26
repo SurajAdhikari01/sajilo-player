@@ -30,6 +30,8 @@ pub(super) struct RaceEntry {
     pub resume_start: u64,
     /// When it joined.
     pub since: Instant,
+    /// Its number in the warm-up that began it, whose answer is still to come.
+    pub adopted: Option<usize>,
 }
 
 impl RaceEntry {
@@ -46,6 +48,7 @@ impl RaceEntry {
             resume_bytes: 0,
             resume_start: 0,
             since: Instant::now(),
+            adopted: None,
         }
     }
 
@@ -201,6 +204,13 @@ impl Controller {
         known
     }
 
+    /// A play the viewer asked for is on its way to its first picture.
+    pub(super) fn race_starting(&self) -> bool {
+        self.loading_race
+            .as_ref()
+            .is_some_and(|r| !matches!(r.phase, LoadingPhase::Ready | LoadingPhase::Failed(_)))
+    }
+
     /// Marks the loading state as `Ready` when `libmpv` renders frame 1.
     pub(super) fn mark_loading_ready(&mut self) {
         if let Some(race) = self.loading_race.as_mut() {
@@ -292,17 +302,28 @@ impl Controller {
         }
     }
 
+    /// Those of `candidates` that may play, a release asked for by name first.
+    fn viable(&mut self, candidates: Vec<Candidate>) -> Vec<Candidate> {
+        let mut viable: Vec<Candidate> = candidates
+            .into_iter()
+            .filter(|c| c.rejected.is_none() && c.blocked.is_none())
+            .collect();
+        if let Some(name) = self.prefer_release.take() {
+            viable.sort_by_key(|c| c.title != name);
+        }
+        viable
+    }
+
     /// Starts racing up to 3 top ranked candidates in parallel.
     pub(super) async fn start_stream_race(
         &mut self,
         request: StreamRequest,
         candidates: Vec<Candidate>,
     ) -> anyhow::Result<()> {
-        let viable: Vec<Candidate> = candidates
-            .into_iter()
-            .filter(|c| c.rejected.is_none() && c.blocked.is_none())
-            .collect();
+        self.play_step("streams");
+        let viable = self.viable(candidates);
         let Some(first) = viable.first().cloned() else {
+            self.drop_adopted();
             if let Some(race) = self.loading_race.as_mut() {
                 race.phase = LoadingPhase::Failed(
                     "Nothing matches your quality settings. Pick a version yourself.".to_owned(),
@@ -320,12 +341,13 @@ impl Controller {
             } if self.library.download(hash).is_some()
         );
         if first.local || in_library || matches!(first.source, Source::Http { .. }) {
+            self.drop_adopted();
             if let Some(race) = self.loading_race.as_mut() {
                 race.phase = LoadingPhase::StartingDecoder;
                 race.source_name.clone_from(&first.title);
                 race.advance_progress(0.85);
             }
-            return self.play_stream(request, first).await;
+            return Box::pin(self.play_stream(request, first)).await;
         }
 
         let count = planner::race_candidate_count(viable.len());
@@ -351,20 +373,28 @@ impl Controller {
                 Source::Torrent { link, .. } => link.clone(),
                 Source::Http { .. } | Source::Usenet { .. } => continue,
             };
-            entries.push(RaceEntry::new(candidate, &link));
-            let task = self.spawn_race_add(race_id, index, link);
-            tasks.push(task);
+            let mut entry = RaceEntry::new(candidate, &link);
+            if !self.adopt_into(&mut entry) {
+                tasks.push(self.spawn_race_add(race_id, index, link));
+            }
+            entries.push(entry);
         }
+        if entries.iter().any(|e| e.adopted.is_some()) {
+            tasks.append(&mut self.adopted.tasks);
+        }
+        self.drop_adopted();
 
         // The debrid service races too, on the best-ranked release.
-        if let Some(entry) = entries.first()
+        let warm = entries
+            .first()
+            .and_then(|e| self.take_warm_link(&e.candidate, &request.video_key));
+        if warm.is_none()
+            && let Some(entry) = entries.first()
             && let Some(task) = self.spawn_debrid(race_id, &entry.candidate, &request.video_key)
         {
             tasks.push(task);
         }
-        let usenet_task = usenet
-            .as_ref()
-            .and_then(|c| self.spawn_usenet(race_id, c, &request.video_key));
+        let usenet_task = usenet.and_then(|c| self.spawn_usenet(race_id, &c, &request.video_key));
         let service_pending = usenet_task.is_some();
         tasks.extend(usenet_task);
         let source_name = entries
@@ -391,7 +421,33 @@ impl Controller {
             ready_at: None,
             metadata_ms: None,
         });
+        if let Some((candidate, ready)) = warm {
+            return self.on_debrid(race_id, candidate, Ok(Some(ready))).await;
+        }
         Ok(())
+    }
+
+    /// Gives a race entry the torrent a warm-up already added for it, or began
+    /// to. Returns whether there was one.
+    fn adopt_into(&mut self, entry: &mut RaceEntry) -> bool {
+        let key = entry.candidate.key();
+        let warmed = &mut self.adopted.candidates;
+        let Some(index) = warmed
+            .iter()
+            .position(|c| !c.dropped && c.candidate.key() == key)
+        else {
+            return false;
+        };
+        if let Some(cand) = warmed.get_mut(index)
+            && let (Some(handle), Some(source)) = (cand.handle.take(), cand.source.take())
+        {
+            entry.handle = Some(handle);
+            entry.source = Some(source);
+        } else {
+            entry.adopted = Some(index);
+        }
+        tracing::info!(release = %entry.candidate.title, waiting = entry.adopted.is_some(), "the race takes over a warmed-up source");
+        true
     }
 
     /// The next torrents worth racing that are not in the race yet, from every
@@ -497,6 +553,12 @@ impl Controller {
                 .await;
         })
         .abort_handle()
+    }
+
+    fn discard_handles(&self, handles: Vec<TorrentHandle>) {
+        for handle in handles {
+            self.discard_handle(handle);
+        }
     }
 
     /// Removes a torrent the race no longer needs, with its files, in the background.
@@ -624,9 +686,7 @@ impl Controller {
             }
         }
 
-        for handle in discard {
-            self.discard_handle(handle);
-        }
+        self.discard_handles(discard);
         let Some(race) = self.loading_race.as_mut() else {
             return Ok(());
         };
@@ -649,10 +709,21 @@ impl Controller {
             race.ready_at = Some(Instant::now());
         }
         let waited = race.ready_at.map_or(0.0, |at| at.elapsed().as_secs_f32());
+        self.time_race(any_has_metadata, !ready.is_empty());
         if let Some(win) = planner::race_winner(&ready, waited, loading) {
             self.crown_race_winner(win).await?;
         }
         Ok(())
+    }
+
+    /// Notes how far the race has come, for the log.
+    fn time_race(&mut self, listed: bool, held: bool) {
+        if listed {
+            self.play_step("file list");
+        }
+        if held {
+            self.play_step("opening held");
+        }
     }
 
     async fn crown_race_winner(&mut self, win_idx: usize) -> anyhow::Result<()> {
@@ -698,16 +769,9 @@ impl Controller {
             losers.push(old.handle);
         }
         if let Some((handle, source, file_id, candidate)) = runner_up {
-            self.standby = Some(Standby {
-                title_id: request.title.id.clone(),
-                video_key: request.video_key.clone(),
-                candidate,
-                source,
-                handle,
-                file_id,
-                since: Instant::now(),
-                paused: false,
-            });
+            self.standby = Some(Standby::new(
+                &request, candidate, source, handle, file_id, false,
+            ));
         }
         for handle in losers {
             self.discard_handle(handle);
@@ -716,13 +780,12 @@ impl Controller {
         let Some((Some(handle), Some(source), Some(file_id), candidate)) = winner else {
             return Ok(());
         };
-        self.play_raced(request, candidate, source, handle, file_id)
-            .await
+        Box::pin(self.play_raced(request, candidate, source, handle, file_id)).await
     }
 
     /// Plays video `file_id` of `handle`, a torrent a race added for `request`:
     /// hands it to the library and watches it.
-    async fn play_raced(
+    pub(super) async fn play_raced(
         &mut self,
         request: StreamRequest,
         candidate: Candidate,
@@ -859,6 +922,36 @@ pub(super) struct Standby {
     file_id: usize,
     since: Instant,
     paused: bool,
+}
+
+impl Standby {
+    pub(super) fn into_handle(self) -> TorrentHandle {
+        self.handle
+    }
+
+    pub(super) fn new(
+        request: &StreamRequest,
+        candidate: Candidate,
+        source: String,
+        handle: TorrentHandle,
+        file_id: usize,
+        paused: bool,
+    ) -> Self {
+        Self {
+            title_id: request.title.id.clone(),
+            video_key: request.video_key.clone(),
+            candidate,
+            source,
+            handle,
+            file_id,
+            since: Instant::now(),
+            paused,
+        }
+    }
+
+    pub(super) fn handle(self) -> TorrentHandle {
+        self.handle
+    }
 }
 
 /// How far a race entry playing video `fid` has buffered its opening, in

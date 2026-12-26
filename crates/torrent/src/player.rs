@@ -42,6 +42,8 @@ pub struct PlayerState {
     pub buffering_pct: i64,
     /// True while a seek is in progress.
     pub seeking: bool,
+    /// When that seek began, to log slow ones.
+    pub seek_began: Option<std::time::Instant>,
     /// Current subtitle delay in seconds.
     pub sub_delay: f64,
     /// Current audio delay in seconds.
@@ -214,6 +216,7 @@ impl Default for PlayerState {
             paused_for_cache: false,
             buffering_pct: 0,
             seeking: false,
+            seek_began: None,
             sub_delay: 0.0,
             audio_delay: 0.0,
             aid: None,
@@ -1406,6 +1409,9 @@ fn forward_events(
     }
 }
 
+/// Seeks slower than this are logged.
+const SLOW_SEEK_MS: u128 = 400;
+
 fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
     match event {
         Event::StartFile => {
@@ -1437,7 +1443,18 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
                 state.buffering_pct = (*pct).clamp(0, 100);
             }
             ("cache-buffering-state", PropertyData::None) => state.buffering_pct = 0,
-            ("seeking", PropertyData::Flag(seeking)) => state.seeking = *seeking,
+            ("seeking", PropertyData::Flag(seeking)) => {
+                state.seeking = *seeking;
+                if *seeking {
+                    state.seek_began.get_or_insert_with(std::time::Instant::now);
+                } else if let Some(began) = state.seek_began.take() {
+                    let ms = began.elapsed().as_millis();
+                    // Those within what is loaded take a few frames.
+                    if state.position_known && ms >= SLOW_SEEK_MS {
+                        tracing::info!(ms, to = state.position, "a slow seek");
+                    }
+                }
+            }
             ("sub-delay", PropertyData::Double(secs)) => state.sub_delay = *secs,
             ("audio-delay", PropertyData::Double(secs)) => state.audio_delay = *secs,
             ("aid", PropertyData::Str(val)) => state.aid = val.parse::<i64>().ok(),

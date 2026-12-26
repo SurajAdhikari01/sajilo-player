@@ -40,6 +40,7 @@ enum Page {
     Sound,
     Sleep,
     Intro,
+    Chapters,
     Clip,
     OpenIn,
     SubtitleTiming,
@@ -239,6 +240,12 @@ pub fn settings_menu(
                 ),
             );
         }
+        Page::Chapters => {
+            if header(ui, t("Chapters"), true) {
+                go(ui, id, Page::Main);
+            }
+            chapter_rows(ui, video, status);
+        }
         Page::Clip => {
             if header(ui, t("Make a clip"), true) {
                 go(ui, id, Page::Main);
@@ -291,6 +298,12 @@ pub fn settings_menu(
                 }
                 // Only episodes share an opening; a movie shows it when it has one.
                 let has_intro = video.heading.episode.is_some() || video.marks.intro.is_some();
+                if video.live.is_none() && !video.state.chapters.is_empty() {
+                    let count = video.state.chapters.len().to_string();
+                    if nav_row(ui, Icon::List, t("Chapters"), &count).clicked() {
+                        go(ui, id, Page::Chapters);
+                    }
+                }
                 if video.live.is_none() && has_intro {
                     let intro = intro_label(video.marks.intro, video.intro_source);
                     if nav_row(ui, Icon::SkipForward, t("Intro"), &intro).clicked() {
@@ -414,6 +427,14 @@ pub fn subtitles_menu(
             track_menu(ui, mpv, video.state, "sub", "sid");
             ui.add_space(8.0);
             menu_card(ui, |ui| {
+                if switch_row(
+                    ui,
+                    video.catch_up,
+                    t("After jumping back"),
+                    t("Shows subtitles for 10 seconds, to catch a missed line"),
+                ) {
+                    actions.push(PlayerAction::SetCatchUp(!video.catch_up));
+                }
                 let second = showing_track(video.state, "sub", "secondary-sid");
                 if nav_row(
                     ui,
@@ -642,6 +663,30 @@ pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fil
         right = cap.left() - 5.0;
     }
     right
+}
+
+/// The chapters: each one's start and name, the one playing marked; a click
+/// jumps there.
+fn chapter_rows(ui: &mut Ui, video: &VideoFrame<'_>, status: &Status) {
+    let chapters = &video.state.chapters;
+    let now = chapters
+        .iter()
+        .rposition(|c| c.start <= status.position + 0.5);
+    menu_card(ui, |ui| {
+        for (i, chapter) in chapters.iter().enumerate() {
+            let named = super::player_view::meaningful_chapter(&chapter.title);
+            let name = if named {
+                chapter.title.trim().to_owned()
+            } else {
+                tf(format!("Chapter {}", i + 1))
+            };
+            let start = theme::format_time(chapter.start);
+            if menu_row(ui, now == Some(i), None, &name, &start).clicked() {
+                let to = format!("{:.3}", chapter.start);
+                video.mpv.command("seek", &[&to, "absolute"]);
+            }
+        }
+    });
 }
 
 /// "Only for this title" under the Picture and Sound pages: on, the title

@@ -16,6 +16,8 @@ const WAIT: Duration = Duration::from_secs(21);
 pub(super) struct Undoing {
     removal: Option<Removal>,
     watched: Option<Marked>,
+    /// The id of a title just left out of suggestions.
+    not_interested: Option<String>,
 }
 
 struct Removal {
@@ -54,6 +56,7 @@ impl Controller {
             self.cancel_race();
             self.stop_playing()?;
         }
+        self.undoing.not_interested = None;
         self.undoing.removal = Some(Removal {
             title: title.to_owned(),
             delete_files,
@@ -94,6 +97,7 @@ impl Controller {
         } else {
             format!("Marked {} unwatched.", title.name)
         };
+        self.undoing.not_interested = None;
         self.undoing.watched = Some(Marked {
             title: title.id.clone(),
             progress: title.progress.clone(),
@@ -102,10 +106,39 @@ impl Controller {
         self.set_notice(text, Some(Undo::Last));
     }
 
+    /// Leaves a title out of suggestions, for this profile.
+    pub(super) fn not_interested(&mut self, card: &crate::discovery::TitleCard) {
+        let profile = self.library.active_profile.clone();
+        let list = &mut self.library.settings.not_interested;
+        if !list.iter().any(|n| n.profile == profile && n.is(card)) {
+            list.push(crate::discovery::NotInterested {
+                id: card.id.clone(),
+                name: card.name.clone(),
+                year: card.year,
+                kind: card.kind,
+                profile,
+            });
+        }
+        self.undoing.not_interested = Some(card.id.clone());
+        self.dirty = true;
+        self.set_notice(
+            format!("{} won't be suggested again.", card.name),
+            Some(Undo::Last),
+        );
+    }
+
     /// Takes back the last removal or marking its notice spoke of.
     pub(super) fn undo_last(&mut self) {
         self.notice = None;
         self.dirty = true;
+        if let Some(id) = self.undoing.not_interested.take() {
+            let profile = &self.library.active_profile;
+            self.library
+                .settings
+                .not_interested
+                .retain(|n| n.id != id || n.profile != *profile);
+            return;
+        }
         if self.undoing.removal.take().is_some() {
             return;
         }

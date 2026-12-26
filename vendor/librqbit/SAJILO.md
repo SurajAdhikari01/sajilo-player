@@ -30,6 +30,8 @@ Sajilo's own changes on top, in the spirit of libtorrent's piece deadlines:
 - **Dropped peers** (`reconnect_wait`): while a video is streamed with fewer
   than five peers, one that worked before is tried again within 30 seconds
   and any other within 2 minutes, not after 1, 6 and 36 minutes.
+- **Pausing** (`TorrentStateLive::spawn`): peers' tasks that end because the
+  torrent was paused no longer log an error each.
 
 The test helper in `src/tests/e2e_stream.rs` merges #777 and #693 by hand.
 The web UI is left out: Sajilo doesn't enable the `webui` feature.

@@ -78,6 +78,9 @@ pub struct Metadata {
     /// Original language code (`ja`, `en`), from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_language: Option<String>,
+    /// A film's length in minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<u32>,
 }
 
 /// A short video about a title.
@@ -366,6 +369,7 @@ pub async fn lookup(
         trailer_key: None,
         extras: Vec::new(),
         certification: None,
+        runtime: None,
         genres: Vec::new(),
         original_language: None,
     }))

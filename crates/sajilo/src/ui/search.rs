@@ -393,9 +393,8 @@ fn titles(ui: &mut Ui, snap: &Snapshot, state: &State, width: f32, actions: &mut
             0.0,
             |ui| {
                 for card in &person_titles {
-                    if super::posters::sized(ui, "person", card, super::posters::WIDTH).clicked() {
-                        actions.push(Action::OpenTitle(Box::new((*card).clone())));
-                    }
+                    let response = super::posters::sized(ui, "person", card, super::posters::WIDTH);
+                    super::detail::card_clicks(ui, &response, card, actions);
                 }
             },
         );

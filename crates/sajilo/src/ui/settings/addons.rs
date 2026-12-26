@@ -27,13 +27,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
         .unwrap_or_default();
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 130.0).max(240.0);
-        sized_field(
-            ui,
-            &mut url,
-            "https://…/manifest.json or stremio://…",
-            false,
-            width,
-        );
+        sized_field(ui, &mut url, t("The add-on's link"), false, width);
         let ready = !view.installing && !url.trim().is_empty();
         if theme::Btn::new(
             &icons::with_label(Icon::Download, t("Install")),

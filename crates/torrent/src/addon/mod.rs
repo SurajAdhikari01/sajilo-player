@@ -237,6 +237,9 @@ pub struct Meta {
     /// `IMDb` rating out of 10, as the add-on wrote it.
     #[serde(deserialize_with = "text_or_number")]
     pub imdb_rating: Option<String>,
+    /// Length, as the add-on wrote it: `136 min`.
+    #[serde(deserialize_with = "text_or_number")]
+    pub runtime: Option<String>,
     /// Episodes (series) or parts.
     pub videos: Vec<Video>,
     /// Genre names.

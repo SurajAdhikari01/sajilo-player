@@ -40,6 +40,7 @@ mod stream_picker;
 pub mod theme;
 mod title_page;
 mod together;
+mod tonight;
 mod tv;
 mod tv_guide;
 mod watch_view;

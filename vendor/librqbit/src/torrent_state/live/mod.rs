@@ -356,6 +356,13 @@ impl TorrentStateLive {
         name: impl Into<Cow<'static, str>>,
         fut: impl std::future::Future<Output = crate::Result<()>> + Send + 'static,
     ) {
+        // Pausing takes the pieces away under every peer's task: that is no error.
+        let fut = async move {
+            match fut.await {
+                Err(Error::ChunkTrackerEmpty) => Ok(()),
+                other => other,
+            }
+        };
         spawn_with_cancel(span, name, self.cancellation_token.clone(), fut);
     }
 

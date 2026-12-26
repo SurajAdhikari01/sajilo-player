@@ -9,6 +9,7 @@ use torrent::discovery::TitleCard;
 use super::filters::What;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, MARGIN};
+use super::tonight::Tonight;
 use super::{Action, posters};
 
 const GAP: f32 = 22.0;
@@ -265,7 +266,7 @@ fn show_with_default(
     }
 
     let pick_id = id.with("pick");
-    let mut pick: Option<String> = ui.data_mut(|d| d.get_temp(pick_id)).flatten();
+    let mut pick: Option<Tonight> = ui.data_mut(|d| d.get_temp(pick_id)).flatten();
     let unfinished: Vec<&TitleView> = titles
         .iter()
         .copied()
@@ -305,7 +306,7 @@ fn show_with_default(
             let tools = |ui: &mut Ui,
                          sort: &mut Sort,
                          source: &mut SourceFilter,
-                         pick: &mut Option<String>| {
+                         pick: &mut Option<Tonight>| {
                 if !dedicated {
                     egui::ComboBox::from_id_salt(src_id.with("combo"))
                         .selected_text(RichText::new(t(source.label())).size(14.0))
@@ -329,21 +330,24 @@ fn show_with_default(
                     && ui
                         .add(
                             egui::Button::new(
-                                RichText::new(icons::with_label(Icon::Shuffle, t("Surprise me")))
-                                    .size(14.0)
-                                    .family(theme::semibold())
-                                    .color(theme::bg()),
+                                RichText::new(icons::with_label(
+                                    Icon::Moon,
+                                    t("What fits tonight?"),
+                                ))
+                                .size(14.0)
+                                .family(theme::semibold())
+                                .color(theme::bg()),
                             )
                             .fill(theme::text())
                             .stroke(egui::Stroke::NONE)
                             .corner_radius(theme::CONTROL_RADIUS)
                             .min_size(vec2(0.0, theme::CONTROL_H)),
                         )
-                        .on_hover_text(t("Pick something you haven't finished"))
+                        .on_hover_text(t("Three picks for the time you have"))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                 {
-                    *pick = pick_random(&unfinished).map(|t| t.id.clone());
+                    *pick = pick.is_none().then(Tonight::default);
                 }
             };
             theme::header_row(ui, 1000.0, numbers, |ui| {
@@ -384,12 +388,9 @@ fn show_with_default(
                     kind_and_genre(ui, kind_id, &snap.titles, &mut what, &mut genre);
                 });
             }
-            if let Some(chosen) = pick
-                .as_ref()
-                .and_then(|p| snap.titles.iter().find(|t| &t.id == p))
-            {
+            if let Some(asked) = pick.as_mut() {
                 ui.add_space(20.0);
-                if !pick_banner(ui, chosen, &unfinished, &mut pick, actions) {
+                if !super::tonight::show(ui, &unfinished, asked, actions) {
                     pick = None;
                 }
             }
@@ -505,7 +506,43 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
     }
 }
 
-fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
+/// The right-click menu of a title in the library, the same wherever it shows.
+pub fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
+    if ui
+        .button(icons::with_label(Icon::Info, t("Details")))
+        .clicked()
+    {
+        actions.push(Action::OpenLibraryTitle(title.id.clone()));
+        ui.close();
+    }
+    let watchlist = if title.watchlist {
+        t("Remove from Watchlist")
+    } else {
+        t("Add to Watchlist")
+    };
+    if ui
+        .button(icons::with_label(Icon::Star, watchlist))
+        .clicked()
+    {
+        actions.push(Action::Send(Command::SetTitleList {
+            title: title.id.clone(),
+            list: torrent::controller::TitleList::Watchlist,
+            on: !title.watchlist,
+        }));
+        ui.close();
+    }
+    if title.up_next.is_some()
+        && !title.hidden_from_continue
+        && ui
+            .button(icons::with_label(
+                Icon::EyeOff,
+                t("Remove from Continue watching"),
+            ))
+            .clicked()
+    {
+        actions.push(super::home::hide_from_continue(title));
+        ui.close();
+    }
     let keep_text = if title.keep_downloaded {
         t("Stop keeping downloaded")
     } else {
@@ -650,126 +687,4 @@ fn empty_state(
             actions.push(Action::Home);
         }
     });
-}
-
-/// The red bar for Surprise me: the pick, Play, another, or close. Returns
-/// false when closed.
-fn pick_banner(
-    ui: &mut Ui,
-    title: &TitleView,
-    unfinished: &[&TitleView],
-    pick: &mut Option<String>,
-    actions: &mut Vec<Action>,
-) -> bool {
-    let white = Color32::WHITE;
-    let mut open = true;
-    egui::Frame::new()
-        .fill(ACCENT)
-        .corner_radius(theme::RADIUS_PANEL)
-        .inner_margin(vec2(24.0, 20.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                let (poster, _) = ui.allocate_exact_size(vec2(52.0, 76.0), egui::Sense::hover());
-                let (top, bottom) = theme::title_colors(&title.name);
-                theme::cover_or_colors(
-                    ui,
-                    title.poster_url.as_deref(),
-                    poster,
-                    2.0 / 3.0,
-                    4,
-                    (top, bottom),
-                );
-                ui.vertical(|ui| {
-                    ui.add_space(14.0);
-                    theme::two_tone_in(
-                        ui,
-                        &title.name,
-                        "Tonight\u{2019}s pick from your library",
-                        18.0,
-                        white,
-                        Color32::from_white_alpha(180),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(icons::icon(Icon::X)).size(16.0).color(white),
-                            )
-                            .fill(Color32::from_white_alpha(40))
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(theme::RADIUS_MD)
-                            .min_size(vec2(48.0, 48.0)),
-                        )
-                        .on_hover_text(t("Close"))
-                        .clicked()
-                    {
-                        open = false;
-                    }
-                    if unfinished.len() > 1
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(icons::icon(Icon::Shuffle))
-                                        .size(16.0)
-                                        .color(white),
-                                )
-                                .fill(Color32::from_white_alpha(40))
-                                .stroke(egui::Stroke::NONE)
-                                .corner_radius(theme::RADIUS_MD)
-                                .min_size(vec2(48.0, 48.0)),
-                            )
-                            .on_hover_text(t("Pick another"))
-                            .clicked()
-                    {
-                        let others: Vec<&TitleView> = unfinished
-                            .iter()
-                            .copied()
-                            .filter(|t| t.id != title.id)
-                            .collect();
-                        *pick = pick_random(&others).map(|t| t.id.clone());
-                    }
-                    let play = title.up_next.is_some();
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(if play { "\u{25B6}  Play" } else { t("Open") })
-                                    .size(15.0)
-                                    .strong()
-                                    .color(ACCENT),
-                            )
-                            .fill(white)
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(theme::RADIUS_MD)
-                            .min_size(vec2(110.0, 48.0)),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        actions.push(if play {
-                            Action::ResumeTitle(title.id.clone())
-                        } else {
-                            Action::OpenLibraryTitle(title.id.clone())
-                        });
-                        open = false;
-                    }
-                });
-            });
-        });
-    open
-}
-
-/// One title at random, seeded from the clock.
-fn pick_random<'a>(titles: &[&'a TitleView]) -> Option<&'a TitleView> {
-    if titles.is_empty() {
-        return None;
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let index = usize::try_from(nanos).unwrap_or(0) % titles.len();
-    Some(titles[index])
 }

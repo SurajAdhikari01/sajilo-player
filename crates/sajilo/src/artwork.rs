@@ -23,6 +23,10 @@ const MAX_SIDE: u32 = 1280;
 pub const SMALL: &str = "#small";
 const SMALL_SIDE: u32 = 160;
 
+/// The longest side a poster is kept at: 512 by 768, sharp on the largest card.
+/// An add-on's 853 by 1280 one took six times the memory of TMDB's.
+const POSTER_SIDE: u32 = 768;
+
 /// The longest side to keep the image at `url` at.
 fn side_for(url: &str) -> u32 {
     if url.ends_with(SMALL) {
@@ -91,7 +95,7 @@ fn longest_unused(drawn: &HashMap<String, Instant>, now: Instant) -> Vec<String>
 const ON_SCREEN: Duration = Duration::from_secs(10);
 
 /// Marks a cache folder whose older, full-size images were already shrunk.
-const SHRUNK_MARKER: &str = ".shrunk-1280";
+const SHRUNK_MARKER: &str = ".shrunk-768";
 
 struct Cache {
     dir: PathBuf,
@@ -379,6 +383,12 @@ async fn download(client: &reqwest::Client, url: &str, path: &Path) -> anyhow::R
 /// fits within `side`.
 fn fitted(width: u32, height: u32, side: u32) -> Option<(u32, u32)> {
     let longest = width.max(height);
+    // Taller than wide is a poster; nothing tall is ever drawn large.
+    let side = if height > width {
+        side.min(POSTER_SIDE)
+    } else {
+        side
+    };
     if longest <= side {
         return None;
     }
@@ -506,7 +516,7 @@ mod tests {
         assert_eq!(fitted(1280, 720, MAX_SIDE), None);
         assert_eq!(fitted(500, 750, MAX_SIDE), None);
         assert_eq!(fitted(5582, 3140, MAX_SIDE), Some((1280, 720)));
-        assert_eq!(fitted(2000, 3000, MAX_SIDE), Some((853, 1280)));
+        assert_eq!(fitted(2000, 3000, MAX_SIDE), Some((512, 768)));
         assert_eq!(fitted(100_000, 10, MAX_SIDE), Some((1280, 1)));
 
         let big = image::DynamicImage::new_rgb8(2560, 1440);

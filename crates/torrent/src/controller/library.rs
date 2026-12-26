@@ -555,17 +555,24 @@ impl Controller {
                 Some((id.clone(), loaded.handle.clone(), error))
             })
             .collect();
+        // One that ran well since starts from the beginning.
+        self.last_revive.retain(|id, (at, _)| {
+            at.elapsed() < Duration::from_secs(15 * 60) || failed.iter().any(|(f, ..)| f == id)
+        });
         for (id, handle, error) in failed {
-            let due = now
-                || self
-                    .last_revive
-                    .get(&id)
-                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
-            if !due {
+            let disk_full = error.contains("ENOSPC") || error.contains("No space left");
+            let last = self.last_revive.get(&id).copied();
+            let tries = last.map_or(0, |(_, tries)| tries);
+            let due = last.is_none_or(|(at, _)| {
+                crate::planner::revive_wait(tries).is_some_and(|wait| at.elapsed() >= wait)
+            });
+            if !now && !due {
                 continue;
             }
-            self.last_revive.insert(id.clone(), Instant::now());
-            let disk_full = error.contains("ENOSPC") || error.contains("No space left");
+            // Space may be freed at any time, so a full disk never counts.
+            let tries = if now || disk_full { 1 } else { tries + 1 };
+            self.last_revive.insert(id.clone(), (Instant::now(), tries));
+            let last_try = crate::planner::revive_wait(tries).is_none();
             self.last_error = Some(if disk_full {
                 format!(
                     "Your disk is full, so downloading stopped. Free some space on the drive with {} and Sajilo carries on by itself.",
@@ -576,7 +583,11 @@ impl Controller {
                 let name = self
                     .display_name(&id)
                     .unwrap_or_else(|| "A download".to_owned());
-                format!("{name} stopped downloading. Trying again…")
+                if last_try {
+                    format!("{name} can't go on downloading. Play it again to try once more.")
+                } else {
+                    format!("{name} stopped downloading. Trying again…")
+                }
             });
             match self.engine.resume(&handle).await {
                 Ok(()) => tracing::info!(show = %id, "restarted a torrent after an error"),

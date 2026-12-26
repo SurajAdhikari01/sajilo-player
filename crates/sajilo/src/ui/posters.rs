@@ -24,6 +24,8 @@ pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
 /// How long the pointer rests on a poster before its stream is warmed up:
 /// long enough to skip posters the pointer only passes over.
 const WARM_AFTER_SECS: f64 = 0.45;
+/// How long before its details are fetched, so its page opens complete.
+const LOOK_AFTER_SECS: f64 = 0.12;
 /// A pointer away from a poster this long has left it: coming back starts over.
 const LEFT_AFTER_SECS: f64 = 0.25;
 
@@ -48,6 +50,11 @@ pub(super) fn note_hover(ui: &Ui, card: &TitleCard) {
             (now, false)
         };
         let warm = !sent && now - since >= WARM_AFTER_SECS;
+        let looked: Option<String> = d.get_temp(look_id().with("last"));
+        if now - since >= LOOK_AFTER_SECS && looked.as_ref() != Some(&card.id) {
+            d.insert_temp(look_id().with("last"), card.id.clone());
+            d.insert_temp(look_id(), card.clone());
+        }
         d.insert_temp(hover_id(), (card.id.clone(), since, now, sent || warm));
         if warm {
             d.insert_temp(warm_id(), card.clone());
@@ -57,8 +64,21 @@ pub(super) fn note_hover(ui: &Ui, card: &TitleCard) {
     if !warm {
         // Wake up when the wait is over even if the pointer stays still.
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(150));
+            .request_repaint_after(std::time::Duration::from_millis(60));
     }
+}
+
+fn look_id() -> egui::Id {
+    egui::Id::NULL.with("poster-look-request")
+}
+
+/// The poster the pointer stopped on since the last call, to fetch its details.
+pub fn take_look(ctx: &egui::Context) -> Option<TitleCard> {
+    ctx.data_mut(|d| {
+        let card = d.get_temp::<TitleCard>(look_id());
+        d.remove::<TitleCard>(look_id());
+        card
+    })
 }
 
 /// The poster the pointer rested on since the last call, to warm its stream up.

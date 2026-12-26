@@ -72,6 +72,35 @@ impl TitleCard {
     }
 }
 
+/// A title the viewer doesn't want suggested.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotInterested {
+    /// Its id where it was seen.
+    pub id: String,
+    /// Its name and year: the same title has another id in another row.
+    pub name: String,
+    /// Year, when known.
+    pub year: Option<u16>,
+    /// Film or series.
+    pub kind: TitleKind,
+    /// The profile that said so.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+}
+
+impl NotInterested {
+    /// Whether `card` is this title.
+    #[must_use]
+    pub fn is(&self, card: &TitleCard) -> bool {
+        self.id == card.id
+            || (self.kind == card.kind
+                && self.year.is_some()
+                && self.year == card.year
+                && self.name.eq_ignore_ascii_case(&card.name))
+    }
+}
+
 /// How the viewer arranged Discover's rows, by heading.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -165,6 +194,24 @@ fn kind_from(stremio: &str) -> Option<TitleKind> {
         "series" => Some(TitleKind::Series),
         _ => None,
     }
+}
+
+/// Minutes in an add-on's running time: `136 min`, `2h 16min` or `136`.
+fn runtime_minutes(text: &str) -> Option<u32> {
+    let mut minutes = 0;
+    let mut number = String::new();
+    for c in text.chars().chain([' ']) {
+        if c.is_ascii_digit() {
+            number.push(c);
+        } else if c == 'h' {
+            minutes += number.parse::<u32>().ok()?.checked_mul(60)?;
+            number.clear();
+        } else if !c.is_whitespace() && !number.is_empty() {
+            break;
+        }
+    }
+    minutes += number.parse::<u32>().unwrap_or(0);
+    (1..=24 * 60).contains(&minutes).then_some(minutes)
 }
 
 /// The year a `releaseInfo` like `2011-2019` starts.
@@ -803,6 +850,12 @@ pub async fn tmdb_shelves(
     Ok(rows.into_iter().map(|(_, h, cards)| (h, cards)).collect())
 }
 
+/// A row of titles to browse: its heading and cards.
+pub type Row = (String, Vec<TitleCard>);
+
+/// How the heading of a row of recommendations begins.
+pub const BECAUSE: &str = "Because you watched ";
+
 /// TMDB's recommendations for `title`, as a "Because you watched" row; `None`
 /// when TMDB doesn't know it.
 ///
@@ -849,7 +902,7 @@ pub async fn because_you_watched(
         .map(|m| m.title.as_str())
         .filter(|n| !n.is_empty())
         .unwrap_or(&title.name);
-    Ok(Some((format!("Because you watched {name}"), cards)))
+    Ok(Some((format!("{BECAUSE}{name}"), cards)))
 }
 
 #[derive(Deserialize)]
@@ -879,6 +932,8 @@ struct TmdbDetails {
     release_dates: Option<TmdbResults<TmdbReleases>>,
     /// Series' ratings, per country.
     content_ratings: Option<TmdbResults<TmdbRating>>,
+    /// A film's length in minutes.
+    runtime: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1197,6 +1252,7 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         certification,
         genres,
         original_language: details.original_language.filter(|l| !l.is_empty()),
+        runtime: details.runtime.filter(|m| *m > 0),
     });
     Ok(title)
 }
@@ -1327,6 +1383,11 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
             .or(previous.logo_url),
         year: year_of(meta.release_info.as_deref()).or(previous.year),
         imdb_id: title.imdb_id.clone(),
+        runtime: meta
+            .runtime
+            .as_deref()
+            .and_then(runtime_minutes)
+            .or(previous.runtime),
         rating: meta
             .imdb_rating
             .as_deref()
@@ -1591,5 +1652,36 @@ mod tests {
         assert_eq!(tmdb_id_of("tt1632701"), None);
         assert_eq!(year_of(Some("2011-2019")), Some(2011));
         assert_eq!(year_of(Some("soon")), None);
+    }
+
+    #[test]
+    fn an_addons_running_time_is_read_however_it_is_written() {
+        assert_eq!(runtime_minutes("136 min"), Some(136));
+        assert_eq!(runtime_minutes("2h 16min"), Some(136));
+        assert_eq!(runtime_minutes("136"), Some(136));
+        assert_eq!(runtime_minutes("2h"), Some(120));
+        assert_eq!(runtime_minutes(""), None);
+        assert_eq!(runtime_minutes("N/A"), None);
+    }
+
+    #[test]
+    fn a_title_not_wanted_is_known_by_another_id_too() {
+        let not = NotInterested {
+            id: "tmdb:movie:1".to_owned(),
+            name: "Sintel".to_owned(),
+            year: Some(2010),
+            kind: TitleKind::Movie,
+            profile: String::new(),
+        };
+        let card = |id: &str, year| TitleCard {
+            id: id.to_owned(),
+            name: "SINTEL".to_owned(),
+            year,
+            kind: TitleKind::Movie,
+            ..TitleCard::default()
+        };
+        assert!(not.is(&card("tmdb:movie:1", None)));
+        assert!(not.is(&card("tt1727587", Some(2010))));
+        assert!(!not.is(&card("tt9", Some(1999))));
     }
 }
