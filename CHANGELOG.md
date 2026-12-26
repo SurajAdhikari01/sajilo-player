@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
+### Fixed
+
+- On a Mac, a notification never opens Script Editor: a copy of Sajilo that isn't
+  the app itself no longer sends one.
+- On a Mac, Sajilo has its own icon in Finder, Launchpad, Spotlight and
+  notifications, instead of the blank one, also while it isn't running.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added
@@ -1161,7 +1170,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.0...v0.7.1

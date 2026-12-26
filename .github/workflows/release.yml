@@ -52,8 +52,9 @@ jobs:
       - name: Package Sajilo.app with mpv bundled
         run: |
           app=dist/Sajilo.app/Contents
-          mkdir -p "$app/MacOS" "$app/libs"
+          mkdir -p "$app/MacOS" "$app/libs" "$app/Resources"
           cp target/release/sajilo "$app/MacOS/sajilo"
+          cp assets/sajilo.icns "$app/Resources/sajilo.icns"
           cat > "$app/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,6 +62,7 @@ jobs:
             <key>CFBundleName</key><string>Sajilo</string>
             <key>CFBundleIdentifier</key><string>com.github.sajilo-player</string>
             <key>CFBundleExecutable</key><string>sajilo</string>
+            <key>CFBundleIconFile</key><string>sajilo</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
             <key>LSMinimumSystemVersion</key><string>13.0</string>

@@ -24,19 +24,18 @@ pub fn prepare() {
 pub const fn prepare() {}
 
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as on Windows and Linux, where it can fail"
+)]
 fn send_os(title: &str, body: &str) -> std::io::Result<()> {
     if mac::ready() {
         mac::post(title, body);
         return Ok(());
     }
-    // Not running from Sajilo.app (a development build): the system's
-    // notification centre needs a bundle, so fall back to AppleScript.
-    let args = osascript_args(title, body);
-    let _ = std::process::Command::new("osascript")
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
+    // Not running from Sajilo.app (a development build): macOS notifies only for
+    // bundles. AppleScript could, but a click on that opens Script Editor.
+    tracing::info!("no notification: not running from Sajilo.app");
     Ok(())
 }
 
@@ -163,25 +162,6 @@ mod mac {
     }
 }
 
-/// Builds `osascript` arguments passing `title` and `body` via `argv` without script interpolation.
-#[cfg_attr(
-    all(not(target_os = "macos"), not(test)),
-    expect(dead_code, reason = "tested cross-platform")
-)]
-const fn osascript_args<'a>(title: &'a str, body: &'a str) -> [&'a str; 9] {
-    [
-        "-e",
-        "on run argv",
-        "-e",
-        "display notification (item 2 of argv) with title (item 1 of argv)",
-        "-e",
-        "end run",
-        "--",
-        title,
-        body,
-    ]
-}
-
 /// Returns a static `PowerShell` toast script reading `SAJILO_NOTIFY_TITLE` and `SAJILO_NOTIFY_BODY` from env vars.
 #[cfg_attr(
     all(not(target_os = "windows"), not(test)),
@@ -197,15 +177,6 @@ const fn powershell_script() -> &'static str {
      [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Sajilo').Show($toast);"
 }
 
-/// Escapes quotes, backslashes, and newlines for an `AppleScript` string literal.
-#[must_use]
-pub fn escape_applescript(input: &str) -> String {
-    input
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace(['\r', '\n'], " ")
-}
-
 /// Escapes single quotes and newlines for a `PowerShell` single-quoted string.
 #[must_use]
 pub fn escape_ps(input: &str) -> String {
@@ -217,11 +188,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_applescript_and_powershell_safely() {
-        assert_eq!(
-            escape_applescript("Show \"1\"\\2\nline"),
-            "Show \\\"1\\\"\\\\2 line"
-        );
+    fn escapes_powershell_safely() {
         assert_eq!(escape_ps("It's out\nnow"), "It''s out now");
     }
 
@@ -230,26 +197,12 @@ mod tests {
         let title = "Show \"O'Reilly\" `id` $(whoami)";
         let body = "Episode '1' \"Pilot\" $(touch /tmp/pwn) `uname`";
 
-        let args = osascript_args(title, body);
-        // Script fragments must be static; untrusted text only appears after "--".
-        assert_eq!(args[6], "--");
-        assert_eq!(args[7], title);
-        assert_eq!(args[8], body);
-        for script_part in &args[..6] {
-            assert!(!script_part.contains(title));
-            assert!(!script_part.contains(body));
-        }
-
         let ps = powershell_script();
         assert!(ps.contains("$env:SAJILO_NOTIFY_TITLE"));
         assert!(ps.contains("$env:SAJILO_NOTIFY_BODY"));
         assert!(!ps.contains(title));
         assert!(!ps.contains(body));
 
-        assert_eq!(
-            escape_applescript(title),
-            "Show \\\"O'Reilly\\\" `id` $(whoami)"
-        );
         assert_eq!(escape_ps(title), "Show \"O''Reilly\" `id` $(whoami)");
     }
 }
