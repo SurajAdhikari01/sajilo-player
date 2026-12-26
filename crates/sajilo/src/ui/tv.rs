@@ -1,5 +1,6 @@
 //! Live TV page: browse, filter, probe, favorite, and play IPTV channels.
 
+use crate::ui::i18n::{t, tf};
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
@@ -27,13 +28,16 @@ enum Tab {
     All,
     Favorites,
     Recent,
+    /// What is on, by the hour.
+    Guide,
 }
 
 impl Tab {
-    const ALL: [(Self, &'static str); 3] = [
+    const ALL: [(Self, &'static str); 4] = [
         (Self::All, "All"),
         (Self::Favorites, "Favorites"),
         (Self::Recent, "Recent"),
+        (Self::Guide, "Guide"),
     ];
 }
 
@@ -50,8 +54,8 @@ struct FilterState {
 
 #[derive(Clone, Default)]
 struct TvCache {
-    channel_count: usize,
-    recent_len: usize,
+    /// The channel list the rest was worked out from.
+    from: Option<torrent::controller::Shared<torrent::controller::TvView>>,
     countries: Vec<(String, String)>,
     categories: Vec<String>,
     filter: FilterState,
@@ -113,11 +117,9 @@ pub fn show(
     }
 
     let mut cache: TvCache = ui.data_mut(|d| d.get_temp(cache_id)).unwrap_or_default();
-    let channels_changed =
-        cache.channel_count != snap.tv.channels.len() || cache.recent_len != snap.tv.recent.len();
+    let channels_changed = !cache.from.as_ref().is_some_and(|from| from.same(&snap.tv));
     if channels_changed {
-        cache.channel_count = snap.tv.channels.len();
-        cache.recent_len = snap.tv.recent.len();
+        cache.from = Some(snap.tv.clone());
         cache.countries = distinct_countries(&snap.tv.channels)
             .into_iter()
             .map(|(c, n)| (c.to_owned(), n.to_owned()))
@@ -165,7 +167,22 @@ pub fn show(
 
     ui.add_space(18.0);
     let cache: TvCache = ui.data_mut(|d| d.get_temp(cache_id)).unwrap_or_default();
-    channel_grid(ui, snap, &cache.filtered_indices, actions);
+    if cache.filter.tab == Tab::Guide {
+        super::tv_guide::show(ui, snap, &cache.filtered_indices, actions);
+        return;
+    }
+    if channel_grid(ui, snap, &cache.filtered_indices, actions) {
+        ui.data_mut(|d| {
+            d.insert_temp(
+                filter_id,
+                FilterState {
+                    initialized: true,
+                    show_offline: true,
+                    ..FilterState::default()
+                },
+            );
+        });
+    }
     ui.add_space(40.0);
 }
 
@@ -187,11 +204,11 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.set_max_width(520.0);
         ui.label(icons::sized(Icon::Tv, 48.0).color(theme::muted()));
         ui.add_space(14.0);
-        ui.label(RichText::new("No Live TV sources yet").size(24.0).strong());
+        ui.label(RichText::new(t("No Live TV sources yet")).size(24.0).strong());
         ui.add_space(8.0);
         ui.label(
             RichText::new(
-                "Add the iptv-org public directory or paste an M3U playlist URL or local .m3u path to start watching live channels.",
+                t("Add the iptv-org public directory or paste an M3U playlist URL or local .m3u path to start watching live channels."),
             )
             .size(14.0)
             .color(theme::muted()),
@@ -200,7 +217,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
         if theme::primary_button(
             ui,
-            &icons::with_label(Icon::Plus, "Add iptv-org public directory"),
+            &icons::with_label(Icon::Plus, t("Add iptv-org public directory")),
         )
         .clicked()
         {
@@ -209,7 +226,7 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
         ui.add_space(22.0);
         ui.label(
-            RichText::new("Or add a custom M3U playlist")
+            RichText::new(t("Or add a custom M3U playlist"))
                 .size(13.0)
                 .color(theme::muted()),
         );
@@ -224,14 +241,14 @@ fn empty_state(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 
             let edit = ui.add(
                 TextEdit::singleline(&mut m3u_input)
-                    .hint_text("https://example.com/playlist.m3u or /path/to/list.m3u")
+                    .hint_text(t("https://example.com/playlist.m3u or /path/to/list.m3u"))
                     .desired_width(input_width),
             );
             if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             }
             let can_add = !m3u_input.trim().is_empty();
-            if theme::Btn::new(&icons::with_label(Icon::Plus, "Add M3U"), theme::Kind::Secondary)
+            if theme::Btn::new(&icons::with_label(Icon::Plus, t("Add M3U")), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .enabled(can_add)
                 .min_width(96.0)
@@ -275,22 +292,20 @@ fn errors_banner(ui: &mut Ui, snap: &Snapshot) {
         return;
     }
     ui.add_space(10.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(MARGIN);
-        ui.label(
-            RichText::new(icons::icon(Icon::TriangleAlert))
-                .size(13.5)
-                .color(theme::warn()),
-        );
-        let summary = snap
-            .tv
-            .errors
-            .iter()
-            .map(|(src, msg)| format!("{src}: {msg}"))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        ui.label(RichText::new(summary).size(12.5).color(theme::warn()));
-    });
+    let summary = snap
+        .tv
+        .errors
+        .iter()
+        .map(|(src, msg)| format!("{src}: {msg}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let summary = icons::with_label(Icon::TriangleAlert, &summary);
+    #[expect(clippy::cast_possible_truncation, reason = "a small margin")]
+    theme::note(
+        ui,
+        MARGIN as i8,
+        RichText::new(summary).size(12.5).color(theme::warn()),
+    );
 }
 
 fn filter_bar(
@@ -304,8 +319,9 @@ fn filter_bar(
     actions: &mut Vec<Action>,
 ) {
     ui.add_space(18.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(MARGIN);
+    let line = ui.available_rect_before_wrap().shrink2(vec2(MARGIN, 0.0));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(line));
+    inner.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 
         // Search input, the same height as the tabs beside it.
@@ -321,11 +337,11 @@ fn filter_bar(
                     theme::border()
                 },
             ))
-            .corner_radius(8)
+            .corner_radius(theme::RADIUS_SM)
             .inner_margin(vec2(10.0, 3.0))
             .show(ui, |ui| {
                 ui.set_height(26.0);
-                ui.set_width(240.0);
+                ui.set_width(180.0);
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(icons::icon(Icon::Search)).size(13.5).color(
                         if focused {
@@ -342,7 +358,7 @@ fn filter_bar(
                             .align(egui::Align2::LEFT_CENTER)
                             .font(egui::FontId::proportional(13.5))
                             .hint_text(
-                                RichText::new("Filter channels")
+                                RichText::new(t("Filter channels"))
                                     .size(13.5)
                                     .color(theme::muted()),
                             )
@@ -359,7 +375,7 @@ fn filter_bar(
                                 .frame(false),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Clear search")
+                            .on_hover_text(t("Clear search"))
                             .clicked()
                     {
                         filter.query.clear();
@@ -395,12 +411,12 @@ fn filter_bar(
                     .find(|(c, _)| c == code)
                     .map(|(c, name)| country_label(c, name))
             })
-            .unwrap_or_else(|| "All countries".to_owned());
+            .unwrap_or_else(|| t("All countries").to_owned());
 
         egui::ComboBox::from_id_salt("tv-country-filter")
             .selected_text(selected_country)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filter.country, None, "All countries");
+                ui.selectable_value(&mut filter.country, None, t("All countries"));
                 for (code, name) in countries {
                     ui.selectable_value(
                         &mut filter.country,
@@ -413,13 +429,13 @@ fn filter_bar(
         let selected_category = filter
             .category
             .as_deref()
-            .unwrap_or("All categories")
+            .unwrap_or_else(|| t("All categories"))
             .to_owned();
 
         egui::ComboBox::from_id_salt("tv-category-filter")
             .selected_text(selected_category)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut filter.category, None, "All categories");
+                ui.selectable_value(&mut filter.category, None, t("All categories"));
                 for category in categories {
                     ui.selectable_value(
                         &mut filter.category,
@@ -432,9 +448,9 @@ fn filter_bar(
         // Stream health utilities
         let hide_offline = !filter.show_offline;
         let (offline_icon, offline_text, offline_kind) = if hide_offline {
-            (Icon::EyeOff, "Hide offline", theme::Kind::Chip)
+            (Icon::EyeOff, t("Hide offline"), theme::Kind::Chip)
         } else {
-            (Icon::Eye, "Showing offline", theme::Kind::Secondary)
+            (Icon::Eye, t("Showing offline"), theme::Kind::Secondary)
         };
         if theme::Btn::new(&icons::with_label(offline_icon, offline_text), offline_kind)
             .size(theme::Size::Small)
@@ -445,13 +461,15 @@ fn filter_bar(
         }
 
         if theme::Btn::new(
-            &icons::with_label(Icon::Zap, "Check playable"),
+            &icons::with_label(Icon::Zap, t("Check playable")),
             theme::Kind::Chip,
         )
         .size(theme::Size::Small)
         .enabled(!snap.tv.probing && !filtered.is_empty())
         .show(ui)
-        .on_hover_text("Probe up to 48 visible channels to see which streams are live")
+        .on_hover_text(t(
+            "Probe up to 48 visible channels to see which streams are live",
+        ))
         .clicked()
         {
             let visible_ids: Vec<String> = filtered
@@ -464,12 +482,14 @@ fn filter_bar(
 
         if has_offline
             && theme::Btn::new(
-                &icons::with_label(Icon::RotateCcw, "Retry offline"),
+                &icons::with_label(Icon::RotateCcw, t("Retry offline")),
                 theme::Kind::Chip,
             )
             .size(theme::Size::Small)
             .show(ui)
-            .on_hover_text("Clear offline marks so previously failed channels can be retried")
+            .on_hover_text(t(
+                "Clear offline marks so previously failed channels can be retried",
+            ))
             .clicked()
         {
             actions.push(Action::Send(Command::ClearIptvOffline));
@@ -480,7 +500,7 @@ fn filter_bar(
             .enabled(!snap.tv.loading)
             .min_width(32.0)
             .show(ui)
-            .on_hover_text("Reload channels from configured IPTV sources")
+            .on_hover_text(t("Reload channels from configured IPTV sources"))
             .pipe_name("Reload channels")
             .clicked()
         {
@@ -491,6 +511,7 @@ fn filter_bar(
             ui.add(egui::Spinner::new().size(15.0));
         }
     });
+    ui.advance_cursor_after_rect(inner.min_rect());
 }
 
 fn country_label(code: &str, name: &str) -> String {
@@ -541,7 +562,7 @@ fn filter_channel_indices(snap: &Snapshot, filter: &FilterState) -> Vec<usize> {
                 return false;
             }
             match filter.tab {
-                Tab::All => {}
+                Tab::All | Tab::Guide => {}
                 Tab::Favorites => {
                     if !ch.favorite {
                         return false;
@@ -582,20 +603,41 @@ fn filter_channel_indices(snap: &Snapshot, filter: &FilterState) -> Vec<usize> {
     list
 }
 
-fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut Vec<Action>) {
+/// The channels as cards. Returns whether to clear the filters, when they leave
+/// nothing.
+fn channel_grid(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    channels: &[usize],
+    actions: &mut Vec<Action>,
+) -> bool {
     if channels.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             let msg = if snap.tv.loading {
-                "Loading Live TV channels…"
+                t("Loading Live TV channels…")
             } else if snap.tv.channels.is_empty() {
-                "No channels loaded yet. Click Refresh to fetch your sources."
+                t("No channels loaded yet.")
             } else {
-                "No channels match the current filters."
+                t("No channels match the current filters.")
             };
             ui.label(RichText::new(msg).size(14.0).color(theme::muted()));
         });
-        return;
+        let mut clear = false;
+        if !snap.tv.loading {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(MARGIN);
+                if snap.tv.channels.is_empty() {
+                    if theme::primary_button(ui, t("Refresh")).clicked() {
+                        actions.push(Action::Send(Command::LoadIptv { refresh: true }));
+                    }
+                } else {
+                    clear = theme::secondary_button(ui, t("Clear filters")).clicked();
+                }
+            });
+        }
+        return clear;
     }
 
     let available = 2.0f32
@@ -628,16 +670,61 @@ fn channel_grid(ui: &mut Ui, snap: &Snapshot, channels: &[usize], actions: &mut 
                     ui.spacing_mut().item_spacing.x = GAP;
                     for &ch_idx in &channels[start..end] {
                         if let Some(ch) = snap.tv.channels.get(ch_idx) {
-                            channel_card(ui, ch, card_width, actions);
+                            channel_card(ui, ch, snap, card_width, actions);
                         }
                     }
                 });
                 ui.add_space(GAP);
             }
         });
+    false
 }
 
-fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<Action>) {
+/// What is on now in place of the channel's details, with how far it is.
+/// False when the guide doesn't say.
+fn on_now(ui: &mut Ui, ch: &TvChannelView, snap: &Snapshot, card: Rect) -> bool {
+    let now = torrent::library::now_secs();
+    let (Some(on), next) = snap.guide.now_next(&ch.id, now) else {
+        return false;
+    };
+    ui.add(
+        egui::Label::new(RichText::new(&on.title).size(12.5).color(theme::muted()))
+            .truncate()
+            .selectable(false),
+    );
+    let line = Rect::from_min_size(
+        egui::pos2(card.left() + 72.0, card.bottom() - 10.0),
+        vec2(card.width() - 84.0, 2.0),
+    );
+    theme::progress_on_card(ui, line, super::tv_guide::passed(on, now), ACCENT);
+    if let Some(next) = next
+        && ui.rect_contains_pointer(card)
+    {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            ui.scope_id().with("tv-next"),
+            egui::PopupAnchor::Pointer,
+        )
+        .show(|ui| {
+            ui.label(tf(format!(
+                "{} until {}. Then {}.",
+                on.title,
+                super::tv_guide::clock(on.stop),
+                next.title
+            )));
+        });
+    }
+    true
+}
+
+fn channel_card(
+    ui: &mut Ui,
+    ch: &TvChannelView,
+    snap: &Snapshot,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
     let (rect, card_resp) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
     let card_resp =
         super::access::button(card_resp, &ch.name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -659,7 +746,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
     } else {
         theme::surface()
     };
-    ui.painter().rect_filled(rect, 10, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_MD, fill);
 
     // Logo or initial badge on the left.
     let logo_size = 48.0;
@@ -672,7 +759,8 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
     } else {
         theme::surface_highest()
     };
-    ui.painter().rect_filled(logo_rect, 8, badge_bg);
+    ui.painter()
+        .rect_filled(logo_rect, theme::RADIUS_SM, badge_bg);
     let initial = channel_initials(&ch.name);
     ui.painter().text(
         logo_rect.center(),
@@ -686,7 +774,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         },
     );
     if let Some(url) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
-        theme::paint_cover(ui, url, logo_rect, 1.0, 8);
+        theme::paint_logo(ui, url, logo_rect.shrink(4.0));
     }
 
     // Channel name and compact monospace metadata.
@@ -727,9 +815,11 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
     if let Some(quality) = ch.quality.as_deref().filter(|q| !q.is_empty()) {
         parts.push(quality.to_owned());
     }
-    if ch.live_verified {
+    if on_now(&mut meta_ui, ch, snap, rect) {
+        // Said by the guide.
+    } else if ch.live_verified {
         meta_ui.label(
-            RichText::new("LIVE")
+            RichText::new(t("LIVE"))
                 .font(FontId::monospace(11.0))
                 .strong()
                 .color(ACCENT),
@@ -743,7 +833,7 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         }
     } else if ch.offline {
         meta_ui.label(
-            RichText::new("OFFLINE")
+            RichText::new(t("OFFLINE"))
                 .font(FontId::monospace(11.0))
                 .color(theme::error()),
         );
@@ -781,9 +871,9 @@ fn channel_card(ui: &mut Ui, ch: &TvChannelView, width: f32, actions: &mut Vec<A
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if ch.favorite {
-            "Remove from favorites"
+            t("Remove from favorites")
         } else {
-            "Add to favorites"
+            t("Add to favorites")
         });
 
     if fav_btn.clicked() {
@@ -816,20 +906,17 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
         top.gamma_multiply(0.35 * alpha),
         bottom.gamma_multiply(0.28 * alpha),
     );
-    ui.painter().rect_filled(
-        rect,
-        0,
-        Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 195).gamma_multiply(alpha),
-    );
+    ui.painter()
+        .rect_filled(rect, 0, theme::scrim(195).gamma_multiply(alpha));
 
     let center = rect.center();
     let logo_rect = Rect::from_center_size(egui::pos2(center.x, center.y - 26.0), vec2(56.0, 56.0));
     if let Some(logo) = ch.logo.as_deref().filter(|u| !u.is_empty()) {
-        theme::paint_cover(ui, logo, logo_rect, 1.0, 10);
+        theme::paint_logo(ui, logo, logo_rect);
     } else {
         ui.painter().rect_filled(
             logo_rect,
-            10,
+            theme::RADIUS_MD,
             theme::surface_highest().gamma_multiply(alpha),
         );
         ui.painter().text(
@@ -852,11 +939,8 @@ fn paint_channel_loading(ui: &Ui, rect: Rect, ch: &torrent::controller::TvChanne
     // Subtle pulsing/moving thin crimson progress bar.
     let bar_w = (rect.width() * 0.30).clamp(140.0, 280.0);
     let bar_rect = Rect::from_center_size(egui::pos2(center.x, center.y + 44.0), vec2(bar_w, 3.5));
-    ui.painter().rect_filled(
-        bar_rect,
-        2,
-        Color32::from_rgb(0x25, 0x2B, 0x37).gamma_multiply(alpha),
-    );
+    ui.painter()
+        .rect_filled(bar_rect, 2, theme::border().gamma_multiply(alpha));
     let t = (theme::anim_time(ui) * 0.9).fract();
     let seg_w = bar_w * 0.35;
     let start_x = (bar_w - seg_w).mul_add((t * std::f32::consts::PI).sin(), bar_rect.left());

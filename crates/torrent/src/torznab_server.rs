@@ -207,7 +207,18 @@ pub fn request_query<S: std::hash::BuildHasher>(
             .map_err(|_| format!("Incorrect parameter ({name})"))
     };
     let mut text = get("q").to_owned();
-    // Sonarr asks for an episode with `season` and `ep` next to the show's name.
+    // Sonarr asks for an episode with `season` and `ep` next to the show's name,
+    // and for a daily show's with `season=2026&ep=12/25`.
+    if let Some((month, day)) = get("ep").split_once('/') {
+        let text = format!("{text} {} {month} {day}", get("season"));
+        let mut rest: HashMap<String, String> = params
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "q" | "season" | "ep"))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        rest.insert("q".to_owned(), text);
+        return request_query(&rest);
+    }
     match (number("season")?, number("ep")?) {
         (Some(season), Some(ep)) => text = format!("{text} S{season:02}E{ep:02}"),
         (Some(season), None) => text = format!("{text} S{season:02}"),
@@ -528,6 +539,12 @@ mod tests {
         assert_eq!(query.categories, vec![5000, 5040]);
         assert_eq!((query.offset, query.limit), (100, MAX_LIMIT));
 
+        let daily = request_query(&params(&[
+            ("q", "The Show"),
+            ("season", "2026"),
+            ("ep", "12/25"),
+        ]))?;
+        assert_eq!(daily.text, "The Show 2026 12 25");
         let plain = request_query(&params(&[("q", "x")]))?;
         assert_eq!((plain.offset, plain.limit), (0, indexer::PAGE_SIZE));
         assert!(request_query(&params(&[("cat", "tv")])).is_err());

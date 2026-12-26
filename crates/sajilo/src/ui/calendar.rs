@@ -1,6 +1,7 @@
 //! Calendar page (`B5`): Agenda, Week and Month views of followed series' air
 //! dates, beside a red card for the next episode to air.
 
+use crate::ui::i18n::{t, tf};
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -21,9 +22,9 @@ enum CalendarMode {
 }
 
 /// Corner radius of cards and day boxes.
-const RADIUS: u8 = 4;
+const RADIUS: u8 = theme::RADIUS_PANEL;
 /// A card in a week column: rounded more than the columns, its artwork inset.
-const WEEK_CARD_RADIUS: u8 = 10;
+const WEEK_CARD_RADIUS: u8 = theme::RADIUS_MD;
 /// The red card's width when there is room for it.
 const ASIDE_W: f32 = 340.0;
 /// Below this page width the red card goes away and the views get the room.
@@ -94,7 +95,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                                     main_w,
                                     today,
                                     &week,
-                                    "Nothing airs this week.",
+                                    t("Nothing airs this week."),
                                     actions,
                                 );
                             }
@@ -107,7 +108,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                                 main_w,
                                 today,
                                 &items,
-                                "Nothing scheduled from here on.",
+                                t("Nothing scheduled from here on."),
                                 actions,
                             );
                         }
@@ -143,7 +144,7 @@ fn header(
         (
             first,
             first + i64::from(days_in_month(year, month)),
-            "This month",
+            t("This month"),
         )
     } else {
         let start = week_start(focus);
@@ -151,9 +152,9 @@ fn header(
             start,
             start + 7,
             if *offset == 0 {
-                "This week"
+                t("This week")
             } else {
-                "That week"
+                t("That week")
             },
         )
     };
@@ -168,7 +169,7 @@ fn header(
 
     let mut numbers = vec![(
         episodes.to_string(),
-        format!("episodes {}", span.to_lowercase()),
+        tf(format!("episodes {}", span.to_lowercase())),
     )];
     if premieres > 0 {
         numbers.push((premieres.to_string(), "new seasons".to_owned()));
@@ -178,7 +179,11 @@ fn header(
         theme::two_tone(ui, month_name(month), &year.to_string(), 40.0);
     };
     let controls = |ui: &mut Ui, mode: &mut CalendarMode, offset: &mut i64| {
-        let views = ["Agenda".to_owned(), "Week".to_owned(), "Month".to_owned()];
+        let views = [
+            t("Agenda").to_owned(),
+            t("Week").to_owned(),
+            t("Month").to_owned(),
+        ];
         let selected = match *mode {
             CalendarMode::Agenda => 0,
             CalendarMode::Week => 1,
@@ -218,7 +223,7 @@ fn header(
         }
         let today_button = ui.add_enabled(
             *offset != 0,
-            egui::Button::new(RichText::new("Today").size(14.0).strong())
+            egui::Button::new(RichText::new(t("Today")).size(14.0).strong())
                 .fill(theme::surface())
                 .stroke(Stroke::NONE)
                 .corner_radius(theme::CONTROL_RADIUS)
@@ -228,7 +233,7 @@ fn header(
             *offset = 0;
         }
         if square(ui, Icon::ChevronRight, true)
-            .on_hover_text(format!("Next {unit}"))
+            .on_hover_text(tf(format!("Next {unit}")))
             .clicked()
         {
             *offset += 1;
@@ -264,18 +269,18 @@ fn empty_state(ui: &mut Ui, actions: &mut Vec<Action>) {
         .inner_margin(28.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
-            theme::two_tone(ui, "Nothing on", "the calendar yet", 22.0);
+            theme::two_tone(ui, t("Nothing on"), t("the calendar yet"), 22.0);
             ui.add_space(10.0);
             ui.label(
-                RichText::new(
+                RichText::new(t(
                     "Follow a series and its new episodes show up here on the day they air. \
                      Sajilo fetches each one as it comes out.",
-                )
+                ))
                 .size(14.0)
                 .color(theme::text_soft()),
             );
             ui.add_space(16.0);
-            if theme::Btn::new("Find a series", theme::Kind::Primary)
+            if theme::Btn::new(t("Find a series"), theme::Kind::Primary)
                 .size(theme::Size::Medium)
                 .show(ui)
                 .clicked()
@@ -317,7 +322,7 @@ fn next_aside(
             ui.set_width(ASIDE_W - 56.0);
             ui.set_min_height(484.0);
             ui.spacing_mut().item_spacing.y = 4.0;
-            theme::two_tone_in(ui, "Next", "to air", 22.0, white, soft);
+            theme::two_tone_in(ui, t("Next"), "to air", 22.0, white, soft);
             ui.add_space(14.0);
             if let Some(next) = next_to_air(upcoming, now) {
                 let big = next
@@ -341,7 +346,7 @@ fn next_aside(
                     .as_ref()
                     .map_or_else(|| next.when.clone(), |t| format!("{} {t}", next.when));
                 ui.label(
-                    RichText::new(format!("{when} · downloads when it airs"))
+                    RichText::new(tf(format!("{when} · downloads when it airs")))
                         .size(14.0)
                         .color(soft),
                 );
@@ -349,14 +354,14 @@ fn next_aside(
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("View episode")
+                            RichText::new(t("View episode"))
                                 .size(15.0)
                                 .strong()
                                 .color(ACCENT),
                         )
                         .fill(white)
                         .stroke(Stroke::NONE)
-                        .corner_radius(12)
+                        .corner_radius(theme::RADIUS_MD)
                         .min_size(vec2(0.0, 48.0)),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -369,13 +374,13 @@ fn next_aside(
                 }
             } else {
                 ui.label(
-                    RichText::new("Nothing announced yet")
+                    RichText::new(t("Nothing announced yet"))
                         .size(18.0)
                         .strong()
                         .color(white),
                 );
                 ui.label(
-                    RichText::new("New dates appear here as networks announce them.")
+                    RichText::new(t("New dates appear here as networks announce them."))
                         .size(14.0)
                         .color(soft),
                 );
@@ -406,7 +411,7 @@ fn mini_month(
     let mut picked = None;
     egui::Frame::new()
         .fill(Color32::from_white_alpha(36))
-        .corner_radius(12.0)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(14.0)
         .show(ui, |ui| {
             ui.label(
@@ -620,6 +625,7 @@ fn week_card(ui: &Ui, ep: &UpcomingView, rect: Rect, past: bool) -> egui::Respon
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hover_text(ep));
+    let response = crate::ui::access::button(response, &ep.title);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -713,7 +719,7 @@ fn ready_mark(ui: &Ui, center: egui::Pos2, on_art: bool) {
             .with(("ready", center.x.to_bits(), center.y.to_bits())),
         Sense::hover(),
     )
-    .on_hover_text("Downloaded, ready to watch");
+    .on_hover_text(t("Downloaded, ready to watch"));
 }
 
 /// The show's poster, cropped to `rect`, or its colours when there is none.
@@ -734,13 +740,13 @@ fn pill(ui: &Ui, at: egui::Pos2, text: &str, red: bool) {
     let (fill, ink) = if red {
         (ACCENT, Color32::WHITE)
     } else {
-        (Color32::WHITE, Color32::from_rgb(23, 23, 28))
+        (Color32::WHITE, theme::INK)
     };
     let galley =
         ui.painter()
             .layout_no_wrap(text.to_owned(), FontId::new(11.0, theme::semibold()), ink);
     let rect = Rect::from_min_size(at, galley.size() + vec2(14.0, 6.0));
-    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_XS, fill);
     ui.painter().galley(rect.min + vec2(7.0, 3.0), galley, ink);
 }
 
@@ -798,6 +804,7 @@ fn agenda_row(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hover_text(ep));
+    let response = crate::ui::access::button(response, &ep.title);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -818,9 +825,9 @@ fn agenda_row(
             inner.left_top() + vec2(0.0, 8.0),
             egui::Align2::LEFT_TOP,
             if is_today {
-                "Today"
+                t("Today")
             } else if ep.day == today + 1 {
-                "Tomorrow"
+                t("Tomorrow")
             } else {
                 weekday_short(ep.day)
             },
@@ -906,7 +913,15 @@ fn month_grid(
         col.mul_add(col_w, frame.left())
     };
     let short = col_w < 70.0;
-    for (col, name) in (0_i64..).zip(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
+    for (col, name) in (0_i64..).zip([
+        t("Mon"),
+        t("Tue"),
+        t("Wed"),
+        t("Thu"),
+        t("Fri"),
+        t("Sat"),
+        t("Sun"),
+    ]) {
         painter.text(
             pos2(column_x(col) + 12.0, frame.top() + head_h / 2.0),
             egui::Align2::LEFT_CENTER,
@@ -944,7 +959,7 @@ fn month_grid(
     painter.rect_stroke(frame, MONTH_RADIUS, line, egui::StrokeKind::Inside);
 }
 
-const MONTH_RADIUS: u8 = 14;
+const MONTH_RADIUS: u8 = theme::RADIUS_LG;
 
 /// One day of the month in `rect`: its number (today in an accent disc),
 /// then its episodes as small poster rows, with "+N more" when they don't
@@ -1015,6 +1030,7 @@ fn day_cell(
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(hover_text(ep));
+        let response = crate::ui::access::button(response, &ep.title);
         let painter = ui.painter();
         let news = matches!(tag_for(ep), Some((_, true)));
         let fill = if response.hovered() {
@@ -1022,7 +1038,7 @@ fn day_cell(
         } else {
             theme::wash(10)
         };
-        painter.rect_filled(row, 6, fill);
+        painter.rect_filled(row, theme::RADIUS_XS, fill);
         if news {
             painter.rect_filled(
                 Rect::from_min_size(row.min + vec2(0.0, 5.0), vec2(2.5, row_h - 10.0)),
@@ -1078,7 +1094,7 @@ fn day_cell(
         let more = ui.painter().text(
             at.left_center(),
             egui::Align2::LEFT_CENTER,
-            format!("+{} more", hidden.len()),
+            tf(format!("+{} more", hidden.len())),
             FontId::proportional(11.5),
             theme::muted(),
         );
@@ -1098,11 +1114,11 @@ const READY: &str = "Ready";
 
 fn tag_for(ep: &UpcomingView) -> Option<(&'static str, bool)> {
     if ep.aired && !ep.have && !ep.watched {
-        Some(("Out now", true))
+        Some((t("Out now"), true))
     } else if ep.have && !ep.watched {
         Some((READY, false))
     } else if is_premiere(&ep.label) {
-        Some(("Premiere", true))
+        Some((t("Premiere"), true))
     } else {
         None
     }
@@ -1143,8 +1159,15 @@ fn agenda_items(upcoming: &[UpcomingView], from: i64) -> Vec<&UpcomingView> {
 }
 
 fn weekday_short(day: i64) -> &'static str {
-    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        [usize::try_from((day + 3).rem_euclid(7)).unwrap_or(0)]
+    [
+        t("Mon"),
+        t("Tue"),
+        t("Wed"),
+        t("Thu"),
+        t("Fri"),
+        t("Sat"),
+        t("Sun"),
+    ][usize::try_from((day + 3).rem_euclid(7)).unwrap_or(0)]
 }
 
 fn month_start(year: i64, month: u32, fallback: i64) -> i64 {

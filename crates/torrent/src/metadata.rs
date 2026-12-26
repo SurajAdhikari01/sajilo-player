@@ -65,6 +65,10 @@ pub struct Metadata {
     /// Optional `YouTube` trailer video key, from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer_key: Option<String>,
+    /// Trailers, scenes and making-of videos on `YouTube`, from TMDB, the best
+    /// trailer first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extras: Vec<Extra>,
     /// Age rating (`PG-13`, `TV-Y7`), US first, from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certification: Option<String>,
@@ -74,6 +78,21 @@ pub struct Metadata {
     /// Original language code (`ja`, `en`), from TMDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_language: Option<String>,
+    /// A film's length in minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<u32>,
+}
+
+/// A short video about a title.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extra {
+    /// Its name.
+    pub name: String,
+    /// `Trailer`, `Clip`, `Featurette`, `Behind the Scenes`, `Bloopers`…
+    pub kind: String,
+    /// `YouTube` video key.
+    pub key: String,
 }
 
 /// Ratings that suit children, across the US and a few other systems.
@@ -348,10 +367,41 @@ pub async fn lookup(
         cast: Vec::new(),
         recommendations: Vec::new(),
         trailer_key: None,
+        extras: Vec::new(),
         certification: None,
+        runtime: None,
         genres: Vec::new(),
         original_language: None,
     }))
+}
+
+/// The poster of a film or series known by its `TMDB` id.
+///
+/// # Errors
+/// Fails on network errors or when TMDB rejects the key.
+pub async fn poster(
+    api_key: &str,
+    kind: crate::library::TitleKind,
+    tmdb_id: u64,
+) -> anyhow::Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Details {
+        poster_path: Option<String>,
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let request = client.get(format!("{API}/{}/{tmdb_id}", kind.tmdb()));
+    let details: Details = authorize(request, api_key)
+        .send()
+        .await
+        .context("contacting TMDB")?
+        .error_for_status()?
+        .json()
+        .await
+        .context("reading TMDB response")?;
+    Ok(details.poster_path.map(|p| format!("{IMAGES}/w342{p}")))
 }
 
 #[derive(Deserialize)]

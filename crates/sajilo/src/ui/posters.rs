@@ -2,6 +2,7 @@
 //! add-on rows. Nothing plays on hover: the card lifts slightly, and resting
 //! on it warms its stream up so a click starts fast.
 
+use crate::ui::i18n::t;
 use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
 use torrent::discovery::TitleCard;
 use torrent::library::TitleKind;
@@ -23,6 +24,8 @@ pub fn card(ui: &mut Ui, row: &str, card: &TitleCard) -> Response {
 /// How long the pointer rests on a poster before its stream is warmed up:
 /// long enough to skip posters the pointer only passes over.
 const WARM_AFTER_SECS: f64 = 0.45;
+/// How long before its details are fetched, so its page opens complete.
+const LOOK_AFTER_SECS: f64 = 0.12;
 /// A pointer away from a poster this long has left it: coming back starts over.
 const LEFT_AFTER_SECS: f64 = 0.25;
 
@@ -47,6 +50,11 @@ pub(super) fn note_hover(ui: &Ui, card: &TitleCard) {
             (now, false)
         };
         let warm = !sent && now - since >= WARM_AFTER_SECS;
+        let looked: Option<String> = d.get_temp(look_id().with("last"));
+        if now - since >= LOOK_AFTER_SECS && looked.as_ref() != Some(&card.id) {
+            d.insert_temp(look_id().with("last"), card.id.clone());
+            d.insert_temp(look_id(), card.clone());
+        }
         d.insert_temp(hover_id(), (card.id.clone(), since, now, sent || warm));
         if warm {
             d.insert_temp(warm_id(), card.clone());
@@ -56,8 +64,21 @@ pub(super) fn note_hover(ui: &Ui, card: &TitleCard) {
     if !warm {
         // Wake up when the wait is over even if the pointer stays still.
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(150));
+            .request_repaint_after(std::time::Duration::from_millis(60));
     }
+}
+
+fn look_id() -> egui::Id {
+    egui::Id::NULL.with("poster-look-request")
+}
+
+/// The poster the pointer stopped on since the last call, to fetch its details.
+pub fn take_look(ctx: &egui::Context) -> Option<TitleCard> {
+    ctx.data_mut(|d| {
+        let card = d.get_temp::<TitleCard>(look_id());
+        d.remove::<TitleCard>(look_id());
+        card
+    })
 }
 
 /// The poster the pointer rested on since the last call, to warm its stream up.
@@ -88,6 +109,12 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     if response.hovered() {
         note_hover(ui, card);
     }
+    if response.clicked()
+        && let Some(url) = &card.poster
+    {
+        let poster = Rect::from_min_size(response.rect.min, vec2(width, height));
+        super::flight::leaving(ui.ctx(), url, poster);
+    }
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with((row, &card.id)),
         response.hovered(),
@@ -99,15 +126,16 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     if let Some(url) = &card.poster {
         theme::cover_or_colors(ui, Some(url), image, 2.0 / 3.0, RADIUS, (top, bottom));
     } else {
-        ui.painter().rect_filled(image, RADIUS, bottom);
-        theme::vertical_gradient(ui, image.shrink(f32::from(RADIUS)), top, bottom);
+        theme::rounded_gradient(ui, image, RADIUS, top, bottom);
         let inner = image.shrink(14.0);
         theme::paint_wrapped(
             ui,
-            inner.min,
+            // Below the chips a poster can carry in its corners.
+            inner.min + vec2(0.0, 26.0),
             &card.name,
             FontId::proportional(18.0),
-            theme::text(),
+            // On the title's own dark colours, in either look.
+            Color32::WHITE,
             inner.width(),
         );
     }
@@ -123,7 +151,12 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         pos2(outer.left(), outer.top() + height + 8.0),
         vec2(width, 50.0),
     );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    // From the top: a row that centres its cards would centre the name onto the year.
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     child.add(
         egui::Label::new(
             egui::RichText::new(&card.name)
@@ -133,8 +166,8 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
         .truncate(),
     );
     let kind = match card.kind {
-        TitleKind::Movie => "Film",
-        TitleKind::Series => "Series",
+        TitleKind::Movie => t("Movie"),
+        TitleKind::Series => t("Series"),
     };
     let line = card
         .year
@@ -282,8 +315,8 @@ fn info_card(ui: &Ui, row: &str, card: &TitleCard, poster: Rect, hovered: bool) 
             let mut x = rect.left() + pad;
             let y = rect.top() + chips_top;
             let kind = match card.kind {
-                TitleKind::Movie => "Film",
-                TitleKind::Series => "Series",
+                TitleKind::Movie => t("Movie"),
+                TitleKind::Series => t("Series"),
             };
             x = chip(
                 painter,

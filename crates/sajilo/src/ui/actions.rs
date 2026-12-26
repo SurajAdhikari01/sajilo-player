@@ -1,7 +1,7 @@
 //! What the app does with an `Action`, and moving between screens.
 
 use super::{
-    Action, Command, Instant, PlayerAction, SajiloApp, Screen, Snapshot, egui, launch,
+    Action, Command, Instant, PlayerAction, SajiloApp, Screen, Snapshot, detail, egui, launch,
     launch_for_show, library, local_key_matches, next_episode, player_view, playing_title_id,
     settings, sleep, subtitle_query_for, theme, watch_view,
 };
@@ -68,7 +68,7 @@ impl SajiloApp {
                         file_id,
                     });
                 }
-                self.screen = Screen::Title(id);
+                self.visit(Screen::Title(id));
                 self.season = None;
             }
             Action::Video(PlayerAction::Close) => {
@@ -85,22 +85,17 @@ impl SajiloApp {
             Action::Video(PlayerAction::TogglePip) => {
                 self.toggle_mini_player(ctx, snap);
             }
-            // Full screen steps back to the page; the page steps back home and the
-            // video carries on in the mini player.
+            // Full screen steps back to the page; the page steps back to the one
+            // before it and the video carries on in the mini player.
             Action::Video(PlayerAction::Back) => {
                 if self.popped.is_some() {
                     self.end_pop_out(ctx);
                 } else if self.fullscreen {
                     self.set_fullscreen(ctx, false);
                 } else if self.launching.is_some() {
-                    self.cancel_launch();
-                    if self.back_stack.is_empty() {
-                        self.go(Screen::Home);
-                    } else {
-                        self.go_back();
-                    }
+                    self.leave_launch();
                 } else {
-                    self.go(Screen::Home);
+                    self.back_or_home();
                 }
             }
             Action::Video(PlayerAction::ToggleFullscreen) => {
@@ -131,6 +126,29 @@ impl SajiloApp {
             }
             Action::Video(PlayerAction::MakeSubtitles(output)) => {
                 self.send(Command::MakeSubtitles(output));
+            }
+            Action::Video(PlayerAction::KeepOutputDelay(keep)) => {
+                self.send(Command::KeepOutputDelay(keep));
+            }
+            Action::Video(PlayerAction::SetCatchUp(on)) => {
+                let mut settings = (*snap.settings).clone();
+                settings.catch_up_subtitles = on;
+                self.send(Command::UpdateSettings(settings));
+            }
+            Action::Video(PlayerAction::SetLearning(learning)) => {
+                self.send(Command::SetLearning(learning));
+            }
+            Action::Video(PlayerAction::LookUpWord(word, line, language)) => {
+                self.send(Command::LookUpWord {
+                    word,
+                    line,
+                    language,
+                });
+            }
+            Action::Video(PlayerAction::CloseLookup) => self.send(Command::CloseLookup),
+            Action::Video(PlayerAction::KeepWord) => self.send(Command::KeepWord),
+            Action::Video(PlayerAction::ForgetWord(word)) => {
+                self.send(Command::ForgetWord(word));
             }
             Action::Video(PlayerAction::FindEpisode { season, episode }) => {
                 let title = snap.detail.title.as_ref().filter(|t| {
@@ -181,9 +199,9 @@ impl SajiloApp {
             }
             Action::Video(PlayerAction::Expand) => {
                 if let Some((show, _)) = &snap.now_playing {
-                    self.screen = Screen::Title(show.clone());
+                    self.visit(Screen::Title(show.clone()));
                 } else if let Some((title, _)) = &snap.now_playing_direct {
-                    self.screen = Screen::Detail(title.clone());
+                    self.visit(Screen::Detail(title.clone()));
                 } else if snap.now_playing_live.is_some() {
                     self.go(Screen::Tv);
                 }
@@ -206,6 +224,22 @@ impl SajiloApp {
             }
             Action::Video(PlayerAction::StopCast) => {
                 self.send(Command::StopCast);
+            }
+            Action::Video(PlayerAction::WatchHereToo) => {
+                self.send(Command::WatchHereToo);
+            }
+            Action::Video(PlayerAction::Pace(choice)) => {
+                self.send(Command::ChoosePace(choice));
+            }
+            Action::Video(PlayerAction::PlayLighter) => {
+                let offer = snap.pace.as_ref().and_then(|p| p.lighter.clone());
+                if let Some((request, candidate)) = offer.map(|both| *both) {
+                    let play = Action::PlayStream {
+                        request: Box::new(request),
+                        candidate: Box::new(candidate),
+                    };
+                    self.apply(ctx, snap, play);
+                }
             }
             // The watch page opens its own episode panel; nothing reaches here.
             Action::Video(PlayerAction::ToggleEpisodePanel) => {}
@@ -288,7 +322,7 @@ impl SajiloApp {
                     .find(|t| t.id == id)
                     .and_then(|t| t.download.clone())
                 {
-                    self.screen = Screen::Title(download);
+                    self.visit(Screen::Title(download));
                     self.season = None;
                 }
             }
@@ -308,7 +342,7 @@ impl SajiloApp {
                         .find(|s| Some(&s.id) == view.download.as_ref())?;
                     show.episodes
                         .iter()
-                        .find(|e| local_key_matches(e, key, show.episodes.len()))
+                        .find(|e| local_key_matches(e, key, show))
                         .filter(|e| !e.deleted)
                         .map(|e| (show.id.clone(), e.file_id))
                 });
@@ -323,7 +357,7 @@ impl SajiloApp {
                         show: show.clone(),
                         file_id,
                     });
-                    self.screen = Screen::Title(show);
+                    self.visit(Screen::Title(show));
                     self.season = None;
                 } else if let Some(key) = key {
                     // Straight to the player: the title's details load behind
@@ -388,8 +422,15 @@ impl SajiloApp {
                 self.go(Screen::Genre(name.clone()));
                 self.send(Command::OpenGenre(name));
             }
+            Action::Peek(card) => {
+                self.remember_card(&card);
+                self.send(Command::PrewarmTitle(card.clone()));
+                self.send(Command::OpenTitle(card.clone()));
+                self.peek = Some(*card);
+            }
             Action::OpenTitle(card) => {
-                self.screen = Screen::Detail(card.id.clone());
+                self.visit(Screen::Detail(card.id.clone()));
+                self.remember_card(&card);
                 self.send(Command::PrewarmTitle(card.clone()));
                 self.send(Command::OpenTitle(card));
             }
@@ -418,7 +459,9 @@ impl SajiloApp {
             Action::CheckIpLeak => self.send(Command::CheckIpLeak),
             Action::RetryLaunch => self.retry_launch(snap),
             Action::ClearLaunch => {
-                self.launching = None;
+                if let Some(l) = self.launching.take() {
+                    super::stats::record_first_frame(ctx, l.waited());
+                }
                 self.quick_play = None;
             }
         }
@@ -470,8 +513,10 @@ impl SajiloApp {
             return;
         };
         self.detail_focus = key.map(|k| (id.to_owned(), k));
-        self.screen = Screen::Detail(id.to_owned());
-        self.send(Command::OpenTitle(Box::new(library::card_of(view))));
+        self.visit(Screen::Detail(id.to_owned()));
+        let card = library::card_of(view);
+        self.remember_card(&card);
+        self.send(Command::OpenTitle(Box::new(card)));
     }
 
     /// Opens a download: on its title's page, like every title, unless it is
@@ -493,7 +538,7 @@ impl SajiloApp {
                 self.open_library_title(snap, &title, None);
             }
             _ => {
-                self.screen = Screen::Title(id.to_owned());
+                self.visit(Screen::Title(id.to_owned()));
                 self.season = None;
             }
         }
@@ -504,7 +549,7 @@ impl SajiloApp {
         if !link.is_empty() {
             self.send(Command::Add(link));
             self.add_open = false;
-            self.screen = Screen::Home;
+            self.visit(Screen::Home);
         }
     }
 
@@ -534,27 +579,104 @@ impl SajiloApp {
         {
             self.send(Command::ClearPrewarms);
         }
-        if self.screen != screen {
-            self.back_stack.push(self.screen.clone());
-            if self.back_stack.len() > 32 {
-                self.back_stack.remove(0);
-            }
-            self.forward_stack.clear();
-        }
+        self.visit(screen.clone());
         self.enter_screen(screen);
     }
 
+    /// Shows a page and remembers the one before it, for Back.
+    pub(super) fn visit(&mut self, screen: Screen) {
+        if self.screen != screen {
+            let left = std::mem::replace(&mut self.screen, screen);
+            self.history.leave(left);
+        }
+    }
+
+    /// Whether a page visited before can still be shown: the player's page only
+    /// while its video plays, or when it has no title page to stand in for it.
+    pub(super) fn still_there(snap: &Snapshot, screen: &Screen) -> bool {
+        let Screen::Title(id) = screen else {
+            return true;
+        };
+        snap.now_playing
+            .as_ref()
+            .is_some_and(|(show, _)| show == id)
+            || snap
+                .shows
+                .iter()
+                .any(|s| &s.id == id && s.title_id.is_none())
+    }
+
     pub(super) fn go_back(&mut self) {
-        if let Some(prev) = self.back_stack.pop() {
-            self.forward_stack.push(self.screen.clone());
-            self.enter_screen(prev);
+        let snap = std::sync::Arc::clone(&self.snapshot.borrow());
+        let there = |s: &Screen| Self::still_there(&snap, s);
+        if let Some(screen) = self.history.back(&self.screen, there) {
+            self.return_to(&snap, screen);
         }
     }
 
     pub(super) fn go_forward(&mut self) {
-        if let Some(next) = self.forward_stack.pop() {
-            self.back_stack.push(self.screen.clone());
-            self.enter_screen(next);
+        let snap = std::sync::Arc::clone(&self.snapshot.borrow());
+        let there = |s: &Screen| Self::still_there(&snap, s);
+        if let Some(screen) = self.history.forward(&self.screen, there) {
+            self.return_to(&snap, screen);
+        }
+    }
+
+    /// Goes back to the page before, or Home when there is none.
+    pub(super) fn back_or_home(&mut self) {
+        let snap = std::sync::Arc::clone(&self.snapshot.borrow());
+        if self
+            .history
+            .can_go_back(&self.screen, |s| Self::still_there(&snap, s))
+        {
+            self.go_back();
+        } else {
+            self.go(Screen::Home);
+        }
+    }
+
+    /// Stops a video that is still loading, and leaves the player's page for the
+    /// one it was started from.
+    pub(super) fn leave_launch(&mut self) {
+        self.cancel_launch();
+        if matches!(self.screen, Screen::Title(_)) {
+            self.back_or_home();
+        }
+    }
+
+    /// Shows a page visited before. A title's details are asked for again when
+    /// another title was opened since.
+    fn return_to(&mut self, snap: &Snapshot, screen: Screen) {
+        if let Screen::Detail(id) = &screen
+            && &snap.detail.id != id
+            && let Some(card) = self.opened.iter().find(|c| &c.id == id)
+        {
+            self.send(Command::OpenTitle(Box::new(card.clone())));
+        }
+        self.enter_screen(screen);
+    }
+
+    /// The details panel over the page, and what is chosen in it.
+    pub(super) fn show_peek(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let Some(card) = self.peek.take() else {
+            return;
+        };
+        let mut actions = Vec::new();
+        if detail::peek(ctx, snap, &card, &mut actions) {
+            self.peek = Some(card);
+        }
+        for action in actions {
+            self.apply(ctx, snap, action);
+        }
+    }
+
+    /// Keeps what opened a title, so Back can open it again.
+    fn remember_card(&mut self, card: &torrent::discovery::TitleCard) {
+        const KEPT: usize = 32;
+        self.opened.retain(|c| c.id != card.id);
+        self.opened.push(card.clone());
+        if self.opened.len() > KEPT {
+            self.opened.remove(0);
         }
     }
 
@@ -564,6 +686,8 @@ impl SajiloApp {
             self.send(Command::LoadDiscover);
         } else if screen == Screen::Tv {
             self.send(Command::LoadIptv { refresh: false });
+        } else if screen == Screen::Review {
+            self.send(Command::Review(None));
         }
         // Settings edits a copy that is sent on every change, and dropped on leaving.
         self.settings_draft =

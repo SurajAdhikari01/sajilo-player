@@ -47,7 +47,7 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | B5 | Calendar page + OS notifications | 0.5 | done |
 | B6 | Spoiler shield | 0.5 | done |
 | B7 | "Previously on" card | 0.5 | done |
-| B8 | Discord presence | 0.5 | todo |
+| B8 | Discord presence | 0.8 | done; the row says "Not in this build" until the owner makes a Discord application (`SAJILO_DISCORD_CLIENT_ID`) |
 | C1 | Stream rules engine | 0.6 | done |
 | C2 | VPN guard | 0.6 | done |
 | C3 | Download scheduler + seeding policy | 0.6 | done |
@@ -58,15 +58,16 @@ doing (with the agent's name), done (with the commit), or blocked (with the reas
 | E1–E3 | Shader presets, HDR tone-mapping + badge, smooth motion | 0.8 | done |
 | E4 | Subtitle auto-sync (own MIT aligner) + SubDL | 0.8 | done |
 | E5 | Whisper subtitles + translation | 0.8 | done (see agent log) |
-| E6 | Language-learner mode, badges, external player, extras | 0.8 | todo |
-| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.8 | todo (F3 done in 0.7.1) |
+| E6 | Language-learner mode, badges, external player, extras | 0.8 | done |
+| F1–F6 | Command palette, ambient, motion, EPG, year in review | 0.8 | done |
 | S | **0.8 comes first: smoothness, few-seeder torrents, polish** (`docs/v0.8-plan.md` Part S, with requirements) | 0.8 | doing (Claude) |
-| P1 | Lighter core: journal saves, sectioned snapshot, no idle work (`docs/v0.8-plan.md` B) | 0.8 | todo |
+| P1 | Lighter core: journal saves, sectioned snapshot, no idle work (`docs/v0.8-plan.md` B) | 0.8 | done except starting faster |
 | P2 | Platform boundary; core builds for Android in CI (`docs/v0.8-plan.md` C) | 0.8 | todo |
-| F7 | Android app: phone preview in 0.8 (`docs/v0.8-plan.md` D), then Android TV | 0.8 | todo (owner moved it to 0.8, 2026-12-25) |
+| F7 | Android app: phone preview in 0.8 (`docs/v0.8-plan.md` D), then Android TV | 0.8 | on hold until the rest of 0.8 is done (owner, 2026-12-25) |
 | G1 | Phone handoff | 0.10 | done |
 | G2 | Device sync | 0.10 | done |
-| G3–G4 | Clips, 10-foot mode | 0.8 | todo |
+| G3–G4 | Clips, 10-foot mode | 0.8 | done |
+| L1 | Languages: Nepali first (`ui/i18n.rs`, `assets/lang/ne.tsv`) | 0.8 | done; sentences with numbers or names in them are still English |
 | S0 | Streaming: startup diagnostics + `stream_bench` (see `docs/streaming-plan.md`) | 0.4.3 | done |
 | S1 | Streaming: stop librqbit stream permits running out (8 permits) | 0.4.3 | done |
 | S2–S3 | Streaming: listen + UPnP + uTP; bundled trackers | 0.4.3 | done |
@@ -87,7 +88,7 @@ A free, MIT-licensed desktop app (macOS, Windows, Linux) written in Rust. It
 finds a film or episode through TMDB, Stremio addons, the viewer's own
 indexers, debrid, local folders and Live TV. It plays the video in an embedded
 mpv, downloads the next episodes ahead and **deletes watched ones**, so disk
-use stays small. Current version 0.5.1; work continues on branch `dev`. The 0.6 polish was not released on its own: it ships in 0.7 (owner, 2026-12-17), plan in `docs/v0.7-plan.md`.
+use stays small. Current version 0.8.0; work continues on branch `dev`. The 0.6 polish was not released on its own: it ships in 0.7 (owner, 2026-12-17), plan in `docs/v0.7-plan.md`.
 
 Positioning: the free app people choose over Stremio and Nuvio. The three
 promises:
@@ -209,6 +210,24 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
 
 ## 5. Current state (2026-12-17, v0.7 in progress)
 
+- **The controller never waits for the drive** (2026-12-26). It handles one
+  thing at a time, so one slow disk call froze every message to the window: the
+  loading screen stayed over a playing video for 9 s. A torrent's files are
+  chosen and deleted through `controller/picks.rs`, free space is asked for
+  in the background, and `controller/slow.rs` logs any step over 400 ms
+  ("a slow step held up the app"). Search the log for it before guessing.
+  The loading screen now goes by the player's own word (`PlayerState::shown`).
+- **Choosing subtitles never stops the video** (2026-12-26). Choosing a track
+  inside the file makes mpv seek and read it again, which emptied its cache.
+  `subtitle_switch.rs` opens the same address a second time in the background
+  (`sub-add <path> auto`) and shows that copy's track instead. The copies are
+  folded away in `PlayerState::take_tracks` (`copies` maps own id to copy id),
+  so the rest of the app only sees the file's own ids; never write `sid` or
+  `secondary-sid` to mpv anywhere else.
+- **The watched episode comes first** (2026-12-26). `planner::watched_comes_first`
+  makes the title's other episodes wait ("Waiting its turn") until all of the
+  one on screen is here, or it is 85% seen. Other titles only pause while the
+  video starts, stalls or falls behind (`yield_prefetch`).
 - Done for 0.7: phone app (`crates/torrent/src/home/`, web files in
   `home/web/`; set `SAJILO_WEB_DIR` to that folder to edit them live),
   profiles and guests, watch parties (sync rules in `app.js` `SYNC`), device
@@ -622,7 +641,7 @@ before coding**; items marked *(verify)* were not confirmed.
   - External player option (IINA/VLC: launch it with the stream URL from `stream_server`).
   - Extras from TMDB `/videos`.
 
-### 0.9: Feels alive (F1–F6)
+### Feels alive (F1–F7, all in 0.8 since 2026-12-25)
 
 - **F1: Command palette** ★ (⌘K / Ctrl+K)
   - Fuzzy search over actions, titles, settings and profiles.
@@ -772,4 +791,18 @@ before coding**; items marked *(verify)* were not confirmed.
 | 2026-12-17 | Claude | v0.6 plan items 3 and 4 (rest).<br>• `ui::error_fix` (tested): error toasts get one fix button (open the matching setting, or go to Downloads / Live TV); every settings fix must find a row in `settings_index`.<br>• Empty states with a next step: Downloads (Browse series), stream picker (Open sources), Genre (Try again).<br>• `theme` ratchet test: raw `Color32::from_rgb(` (≤14) and literal `corner_radius(` (≤47) outside `theme.rs` may only go down. |
 | 2026-12-25 | Claude | Wrote `docs/v0.8-plan.md`: lighter core, platform boundary, Android phone preview (moved from 0.9 by the owner), command palette. The owner then put ambient, TV guide, year in review, clips, 10-foot mode, E6 and Android TV in 0.8 too (Part F).<br>• Bug pass from the owner's log: `tools::command`/`tools::quiet` start every helper program (a test forbids bare `ffmpeg`), `try_increase_nofile_limit` in `Engine::start_with_vpn`, `peer_left_early` in the vendored librqbit, `discovery::home_address` (pure, tested) picks the LAN address and `LanServer::addr()` looks it up each time.<br>• `sajilo.local` and its mDNS announcement removed on the owner's request: it never worked from their other devices. |
 | 2026-12-25 | Claude | 0.7.2: shared buttons keep their padding in popups (`theme::Btn`; egui's menu style cuts it to 2 px), the unused hover-preview player removed (`preview.rs`), slow-frame log now gives CPU time (`stats::thread_cpu`), Rust pinned to 1.101.0 in `rust-toolchain.toml`, and the release workflow can be run by hand to test packaging without publishing.<br>• Researched competitors, viewers' complaints, performance and few-seeder streaming; requirements in `docs/v0.8-plan.md` Part S, built first in 0.8. |
+| 2026-12-25 | Claude | 0.8 started. The owner moved every later plan into it (Part G).<br>• `ui/splash.rs`: the opening over Home, credit in Settings.<br>• `remote.rs`: the interface's only way to order mpv about; never blocks. Read state from `PlayerState`. |
 | 2026-12-25 | Claude | 0.7.2, owner's requests:<br>• Loading screen rebuilt (`ui/launch.rs`): the logo fills up as the video loads. `Metadata.logo_url` comes from TMDB's `images` or an add-on's `logo`; `Controller::find_logo` looks it up for titles saved without one.<br>• Automatic switching waits longer (`planner::stall_timeout`, `switch_on_freeze`): 60 s with a peer, 30 s without, 120 s for a freeze that still gets data.<br>• Search boxes fill their row. |
+| 2026-12-25 | Claude Opus 5.6 | Feature test, first two rounds (table in `docs/v0.8-plan.md`, "Feature test").<br>• **Torrent ids**: librqbit's JSON store gave torrents added side by side the same id (and answered the second with the first one's handle), and gave ids out again after a delete; discarding a race loser then deleted the playing torrent. `unused_id` in the vendored `session.rs` never repeats one, `Speculative` counts holders whichever reports first, and `reload_dropped` adds a torrent again when the session lost it. Fixed in 0.7.2 too.<br>• Trackers, media servers, WebDAV, MDBList, anime lists, subtitles: see the changelog.<br>• `sync_merge.rs`: merging of backups (titles by shared ids, per profile, settings still at their default). `export_bundle` drops server files: their URLs hold tokens.<br>• `indexer::origins`: links to the viewer's own indexers may be local.<br>• Trakt moves its sign-in to `auth.trakt.tv` on 2027-02-01; the device flow still uses `api.trakt.tv`. |
+| 2026-12-25 | Claude | 0.8 casting (`controller/cast.rs`, `CastJob`).<br>• The cast is separate from the player: a source (`Download` or `Direct`), its own place, subtitles and next episode, saved under the profile that cast. `cast_covers_player` decides whether the player shows the remote; otherwise it sits in the bottom bar.<br>• `cast/subtitle.rs` (tested) picks what the TV gets; `stream_server` serves `/media/…` (own files, relayed links) and one caption file per choice.<br>• A refused seek is not a failed cast. Chromecast can load again without ending the session.<br>• `lid_hold.rs`: macOS clamshell hold through a helper copy (`--hold-lid`), `systemd-inhibit` on Linux, nothing on Windows. Not yet proven with a real lid.<br>• Still open: volume on the remote; a torrent reload during a cast breaks the TV's link. |
+| 2026-12-25 | Claude | Movies, series and Live TV kept apart, and search rebuilt.<br>• `library::kind_of`: one main video with small unnumbered clips is a Movie; `film_file`, `planner::film_only`, and extras under their own file keys. Ask a title's `TitleKind`, never its number of files.<br>• `search.rs` in the core (tested): `Ask::read` finds years, kind and genre in what was typed; `score` ranks library and online together; `discovery::search` retries looser when nothing answers.<br>• `ui/filters.rs`: one filter bar for search and genre pages. |
+| 2026-12-25 | Claude | 0.8: slow torrents, player feel, casting on a real TV.<br>• `controller/pace.rs`: the wait worked out each second (`planner::wait_to_finish`), playback held and resumed, `streams::lighter`, and leaving a version before a piece nobody has (`Engine::missing_from_everyone`, vendored `first_unavailable`). `planner::falls_behind` pauses other downloads. Card in `player_view/pace.rs`.<br>• Vendored `reconnect_wait`: known peers retried within 30 s while a stream has few.<br>• `player_view/feel.rs`: notes for keys, hold for 2×, growing jumps, undo with U.<br>• Casting: the owner's Samsung TV refuses to seek until it plays, so `on_cast_position` asks again (`JUMP_TRIES`). TV volume over `RenderingControl` / `SET_VOLUME`, one order at a time (`VolumeLink`). Errors in plain words; the raw ones go to the log.<br>• `Progress::merge`: an undated place no longer loses to an empty one. |
+| 2026-12-25 | Claude | 0.8: casting on long films and busy TVs.<br>• `read_ahead.rs`: a task reads 1 MB blocks for TVs and phones and keeps up to 24 ready (3 while downloading); reads over 1 s are logged as "slow read of a video for a device". Reported as loading during a finished film; the shared USB drive is the likely cause, not proven.<br>• `cast/orders.rs`: DLNA starts and stops go one at a time, wait for the last video to stop, retry a refusal 6 times, and a newer order ends an older one. `CastJob::starting` ignores the TV's state meanwhile.<br>• Once the TV has reached the start point (`CastJob::there`), a jump from its own remote is left alone.<br>• `dlna::FEATURES` (`DLNA.ORG_OP=01`) goes in the metadata and headers: the owner's Samsung listed only Pause and Stop without it. Resuming and jumping confirmed on it by the owner.<br>• The cast bar shows on every page unless the player itself is the remote. |
+| 2026-12-25 | Claude | 0.8: ⌘K box, free films, player memory.<br>• `ui/palette.rs`: `find` ranks titles, pages, switches and settings; drawn before the player reads keys. On a Mac the menu item takes ⌘K and sets `OPEN_PALETTE`.<br>• `ui/free_films.rs`: Blender films as a hand-picked stream, on the welcome page and the empty Home.<br>• mpv `cache-secs` 90 (`player.rs`).<br>• `ui/history.rs`: every page change goes through `visit`, so Back can't miss one; `opened` keeps the cards to reload a title's details.<br>• `ui/detail/peek.rs`: a title's details over the page.<br>• `library/journal.rs`: while a video plays its place goes to `positions.jsonl`, a line every 4 s; the library file is written when something else changes, or every 5 minutes. Use `note_place`, not `dirty`, for a moving position. |
+| 2026-12-25 | Claude | 0.8: the features moved in from later versions.<br>• Core: `iptv/epg.rs` (XMLTV), `review.rs`, `clip.rs` (mpv's encoder; `start`/`length` must be text), `words.rs`, `discord.rs` (local socket), `streams::quality_badges`, `discovery::extras_of`. `Shared<T>` parts of the snapshot are rebuilt only when dirty.<br>• App: `gamepad.rs` (`gilrs`), `ui/big_screen.rs`, `ui/access.rs` (arrow keys on every page), `ui/flight.rs`, `ui/tv_guide.rs`, `ui/review.rs`, `player_view/{ambient,clip,learn,outside}.rs`.<br>• `ui/i18n.rs`: the English text is the key, `t("Play")`; shared helpers (`row`, `section_header`, `switch_row`, `Btn`…) translate by themselves, so pass them English. Add a language as `assets/lang/<code>.tsv`.<br>• `artwork::drop_unused`: over the image budget, the half unused for longest goes, not all. |
+| 2026-12-25 | Claude | 0.8: full-screen glide and the rest of the Nepali.<br>• `player_view/glide.rs`: while the texture is still the old place's size, only the film's part of it is drawn, at its own shape (`placed`); `VideoFrame::box_shade` fades the black box as the page's backdrop fades in. macOS's own window zoom is not ours and was not measured.<br>• `theme::on_dark` for text on dark chips; `rounded_gradient` is one mesh (pieces showed a seam).<br>• `ne.tsv` covers the settings' descriptions; settings search and ⌘K match translated names too. |
+| 2026-12-25 | Claude | 0.8: watch party card, switches in the player menu.<br>• `together.rs::pick_card`: "Start party" fades in where the playing card's last line fades out.<br>• `theme::rose_panel` is one rounded mesh (`paint::rounded_sideways`); `theme::progress_on_card` has a track for the light look.<br>• `switch_row` for on/off settings, `menu_row` only for one of several.<br>• About 100 more texts go through `t`. |
+| 2026-12-25 | Claude | 0.8: one set of corners and colours, plain errors, dialogs by keyboard.<br>• Corners: `theme::RADIUS_PANEL` 4 (Home's and Following's wide panels, square on purpose), `XS` 6, `SM` 8, `MD` 10, `LG` 14, `XL` 18. Only pills, dots and hairlines set their own. Dark overlays: `theme::scrim`, `theme::glass`, `theme::PLAYER_PANEL`.<br>• `torrent::plain::why` / `cause`: every error shown on screen goes through one of them; the full text goes to the log only.<br>• `theme::play_mark` + `play_room` for a play sign beside text; don't write the icon with a fixed gap.<br>• `access::start_somewhere` starts in the open dialog or menu (`on_top`); notes that float over the page are listed in `NOTES`.<br>• `big_screen::zoom` holds a large interface size back below `LEAST_WINDOW` points. |
+| 2026-12-25 | Claude | 0.8: plain version choices, year in review, subtitles that stay.<br>• `ui/stream_picker.rs`: `choices` gives the best pick and one per quality as cards; the old list with filters is `every_version`, behind "See all versions". `streams::size_in` reads a size out of an add-on's text.<br>• `review.rs`: `whole_history` adds videos known only from saved progress, and caps a sitting at the video's length (old versions counted time on pause). `ui/review.rs`: `card` (hero and tiles) is what "Save as picture" saves.<br>• Subtitles found online are kept in `subtitles/kept/` and come back without a search or a note (`controller/auto_subtitles.rs`); not in private sessions.<br>• `theme::note` for a paragraph set in from the side: `add_space` in a wrapping row moves only its first line. |
+| 2026-12-26 | Claude | 0.8: Stats, Undo, and starts that reuse work (Part H of the plan).<br>• `review.rs` `Period`/`Step`: days, a year or everything; `ui/review.rs` fills the width.<br>• `controller/undo.rs`: a removal waits 21 s for its notice; `Undo::Last` also takes back "watched" and "Not interested".<br>• `video.rs` draws with its own `Painter` over `libmpv2_sys`, with `BLOCK_FOR_TARGET_TIME` 0.<br>• Races: `planner::race_room`/`race_lost`, `refill_race`; a silent source stays in while others join.<br>• Play reuses the page's list (`listed_streams`, fresh for 10 min) and the warm-up (`Promoted`, `Adopted`): its torrents go into the race, its second source becomes the standby, its search answers for the viewer's.<br>• `debrid.rs` `WarmLink`: a link for the best version once the page's streams are in, never on hover.<br>• `direct_watch.rs` + `planner::direct_stall`: 20 s of silence while the viewer waits: reload, fresh link, next version.<br>• `play_log.rs`: one "play to first picture" line per play with each step; seeks over 400 ms are logged.<br>• vendored librqbit: `requeue_missing` (#773), `request_window` (#687). |
+| 2026-12-26 | Claude | 0.8.0 release.<br>• README pictures retaken with a demo library of open and public-domain films, never a real one: a throwaway build takes them itself (`Context::request_screenshot`, and `RequestPaintWhileHidden` so it works behind other windows).<br>• Found that way: a long download folder drawn over its text (`settings/mod.rs`, now `truncate`), and "0 episodes" for no limit (`stepper` takes a word for zero).<br>• Copy a new build to a new file: macOS hangs a program whose file was overwritten after it ran. |

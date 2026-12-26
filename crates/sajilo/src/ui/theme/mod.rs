@@ -1,5 +1,6 @@
 //! Colours, spacing and small painting helpers shared by every screen.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Image, Pos2, Rect, Stroke, Ui, Vec2, epaint::Mesh, pos2,
     vec2,
@@ -43,7 +44,41 @@ pub fn motion_secs(secs: f32) -> f32 {
 /// Whether the light palette is in use.
 #[must_use]
 pub fn is_light() -> bool {
-    LIGHT.load(Ordering::Relaxed)
+    LIGHT.load(Ordering::Relaxed) && !OVER_VIDEO_NOW.get()
+}
+
+thread_local! {
+    /// The controls over a video are being drawn; see [`over_video`].
+    static OVER_VIDEO_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws what lies over a video: its panels are dark in either look, so all
+/// the colours are the dark palette's until `add` returns.
+pub fn over_video<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let before = OVER_VIDEO_NOW.replace(true);
+    let style = std::sync::Arc::clone(ui.style());
+    darken(ui.style_mut());
+    let out = add(ui);
+    ui.set_style(style);
+    OVER_VIDEO_NOW.set(before);
+    out
+}
+
+/// The dark palette's colours until `add` returns, for text on a dark chip.
+pub fn on_dark<R>(add: impl FnOnce() -> R) -> R {
+    let before = OVER_VIDEO_NOW.replace(true);
+    let out = add();
+    OVER_VIDEO_NOW.set(before);
+    out
+}
+
+/// The dark palette for a popup over the video, which doesn't get its style
+/// from what it opened from.
+pub fn darken(style: &mut egui::Style) {
+    let before = OVER_VIDEO_NOW.replace(true);
+    style.visuals = egui::Visuals::dark();
+    color(&mut style.visuals);
+    OVER_VIDEO_NOW.set(before);
 }
 
 fn pick(dark: Color32, light: Color32) -> Color32 {
@@ -158,11 +193,10 @@ pub const GOOD_DEEP: Color32 = Color32::from_rgb(16, 122, 87);
 /// Needs attention.
 #[must_use]
 pub fn warn() -> Color32 {
-    pick(
-        Color32::from_rgb(245, 181, 70),
-        Color32::from_rgb(138, 88, 12),
-    )
+    pick(WARN_ON_DARK, Color32::from_rgb(138, 88, 12))
 }
+/// A caution over the player, which is dark in either look.
+pub const WARN_ON_DARK: Color32 = Color32::from_rgb(245, 181, 70);
 /// Failed.
 #[must_use]
 pub fn error() -> Color32 {
@@ -180,16 +214,120 @@ pub fn info() -> Color32 {
     )
 }
 
+/// Darkens artwork that text sits on, `alpha` of 255.
+pub fn scrim(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, alpha)
+}
+/// The see-through pill behind controls over a video, `alpha` of 255.
+pub fn glass(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(28, 28, 32, alpha)
+}
+/// The fill of every player panel.
+pub const PLAYER_PANEL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246);
+/// Buttons laid over the video, which is dark in either look.
+pub const OVER_VIDEO: Color32 = Color32::from_rgb(20, 20, 24);
+/// Text on a white chip, in either look.
+pub const INK: Color32 = Color32::from_rgb(23, 23, 28);
+/// Avatar colours, picked per profile.
+pub const PROFILE_COLORS: [Color32; 8] = [
+    Color32::from_rgb(229, 72, 77),
+    Color32::from_rgb(59, 130, 246),
+    Color32::from_rgb(16, 185, 129),
+    Color32::from_rgb(245, 158, 11),
+    Color32::from_rgb(168, 85, 247),
+    Color32::from_rgb(236, 72, 153),
+    Color32::from_rgb(20, 184, 166),
+    Color32::from_rgb(100, 116, 139),
+];
+
 /// Page side margin.
 pub const MARGIN: f32 = 28.0;
+/// Corner radius of Home's, Following's and Library's wide panels: nearly
+/// square, as in the design.
+pub const RADIUS_PANEL: u8 = 4;
+/// Corner radius for the smallest things: tags, key caps, small pictures.
+pub const RADIUS_XS: u8 = 6;
 /// Corner radius for small controls: chips, inputs, compact buttons.
 pub const RADIUS_SM: u8 = 8;
+/// Behind the TV remote, which is dark in either theme like the video it
+/// stands in for.
+pub const REMOTE_BG: Color32 = Color32::from_rgb(16, 18, 22);
+/// Quieter text on it.
+pub const REMOTE_MUTED: Color32 = Color32::from_rgb(168, 172, 180);
 /// Corner radius for large buttons and panels.
 pub const RADIUS_MD: u8 = 10;
-/// Corner radius for cards and dialogs.
+/// Corner radius for cards.
 pub const RADIUS_LG: u8 = 14;
+/// Corner radius for dialogs and other windows inside the window.
+pub const RADIUS_XL: u8 = 18;
 /// How long hover and press feedback takes to settle, in seconds.
 pub const HOVER_SECS: f32 = 0.14;
+
+/// Gives egui's own widgets the palette in use.
+fn color(v: &mut egui::Visuals) {
+    let light = is_light();
+    v.panel_fill = bg();
+    v.window_fill = surface();
+    v.extreme_bg_color = sunken();
+    v.faint_bg_color = surface();
+    v.code.bg_color = sunken();
+    v.override_text_color = Some(text());
+    v.window_corner_radius = CornerRadius::same(RADIUS_LG);
+    v.menu_corner_radius = CornerRadius::same(RADIUS_MD);
+    v.window_stroke = Stroke::new(1.0, border());
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 12],
+        blur: 32,
+        spread: 0,
+        color: Color32::from_black_alpha(if light { 40 } else { 110 }),
+    };
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_black_alpha(if light { 30 } else { 90 }),
+    };
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.hyperlink_color = ACCENT;
+    v.warn_fg_color = warn();
+    v.error_fg_color = error();
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+        &mut v.widgets.noninteractive,
+    ] {
+        w.corner_radius = CornerRadius::same(RADIUS_SM);
+        w.expansion = 0.0;
+    }
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
+    v.widgets.noninteractive.weak_bg_fill = surface();
+    v.widgets.inactive.weak_bg_fill = surface();
+    v.widgets.inactive.bg_fill = surface_hover();
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, border());
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, text_soft());
+    v.widgets.hovered.weak_bg_fill = surface_hover();
+    v.widgets.hovered.bg_fill = surface_hover();
+    v.widgets.hovered.bg_stroke = Stroke::new(
+        1.0,
+        if light {
+            Color32::from_rgb(205, 197, 201)
+        } else {
+            Color32::from_rgb(62, 70, 84)
+        },
+    );
+    v.widgets.hovered.fg_stroke = Stroke::new(1.5, text());
+    v.widgets.active.weak_bg_fill = surface_hover();
+    v.widgets.active.bg_fill = ACCENT;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    v.widgets.open.weak_bg_fill = surface_hover();
+    v.widgets.open.bg_stroke = Stroke::new(1.0, border());
+    // Slim sliders with a round knob and an accent fill, instead of the default oval.
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.slider_trailing_fill = true;
+}
 
 /// Flat surfaces with hairline borders, crimson only for what matters: the
 /// obsidian dark palette, or the light one. `compact` tightens spacing.
@@ -201,65 +339,7 @@ pub fn apply(ctx: &egui::Context, compact: bool, light: bool) {
         egui::Theme::Dark
     });
     ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        v.panel_fill = bg();
-        v.window_fill = surface();
-        v.extreme_bg_color = sunken();
-        v.faint_bg_color = surface();
-        v.code_bg_color = sunken();
-        v.override_text_color = Some(text());
-        v.window_corner_radius = CornerRadius::same(RADIUS_LG);
-        v.menu_corner_radius = CornerRadius::same(RADIUS_MD);
-        v.window_stroke = Stroke::new(1.0, border());
-        v.window_shadow = egui::epaint::Shadow {
-            offset: [0, 12],
-            blur: 32,
-            spread: 0,
-            color: Color32::from_black_alpha(if light { 40 } else { 110 }),
-        };
-        v.popup_shadow = egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 20,
-            spread: 0,
-            color: Color32::from_black_alpha(if light { 30 } else { 90 }),
-        };
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
-        v.hyperlink_color = ACCENT;
-        v.warn_fg_color = warn();
-        v.error_fg_color = error();
-        for w in [
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-            &mut v.widgets.open,
-            &mut v.widgets.noninteractive,
-        ] {
-            w.corner_radius = CornerRadius::same(RADIUS_SM);
-            w.expansion = 0.0;
-        }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
-        v.widgets.noninteractive.weak_bg_fill = surface();
-        v.widgets.inactive.weak_bg_fill = surface();
-        v.widgets.inactive.bg_fill = surface_hover();
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, border());
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, text_soft());
-        v.widgets.hovered.weak_bg_fill = surface_hover();
-        v.widgets.hovered.bg_fill = surface_hover();
-        v.widgets.hovered.bg_stroke = Stroke::new(
-            1.0,
-            if light {
-                Color32::from_rgb(205, 197, 201)
-            } else {
-                Color32::from_rgb(62, 70, 84)
-            },
-        );
-        v.widgets.hovered.fg_stroke = Stroke::new(1.5, text());
-        v.widgets.active.weak_bg_fill = surface_hover();
-        v.widgets.active.bg_fill = ACCENT;
-        v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-        v.widgets.open.weak_bg_fill = surface_hover();
-        v.widgets.open.bg_stroke = Stroke::new(1.0, border());
+        color(&mut style.visuals);
         if compact {
             style.spacing.button_padding = vec2(10.0, 4.0);
             style.spacing.item_spacing = vec2(8.0, 5.0);
@@ -270,9 +350,6 @@ pub fn apply(ctx: &egui::Context, compact: bool, light: bool) {
             style.spacing.interact_size.y = 30.0;
         }
         style.spacing.menu_margin = egui::Margin::same(8);
-        // Slim sliders with a round knob and an accent fill, instead of the default oval.
-        v.handle_shape = egui::style::HandleShape::Circle;
-        v.slider_trailing_fill = true;
         style.spacing.slider_rail_height = 4.0;
         style.spacing.slider_width = 160.0;
         // Thin bars that float over content and widen on hover, so lists keep their full width.
@@ -307,8 +384,16 @@ pub fn paint_wrapped(
 
 /// A thin progress line, e.g. along the bottom of a poster.
 pub fn progress_line(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
-    ui.painter()
-        .rect_filled(rect, 0.0, Color32::from_black_alpha(160));
+    progress(ui, rect, fraction, [color, Color32::from_black_alpha(160)]);
+}
+
+/// [`progress_line`] on a card rather than over a picture.
+pub fn progress_on_card(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
+    progress(ui, rect, fraction, [color, border()]);
+}
+
+fn progress(ui: &Ui, rect: Rect, fraction: f32, [color, groove]: [Color32; 2]) {
+    ui.painter().rect_filled(rect, 0.0, groove);
     if fraction > 0.0 {
         let filled = Rect::from_min_size(
             rect.min,
@@ -342,37 +427,13 @@ pub fn dot_line(ui: &Ui, rect: Rect, fraction: f32, ink: Color32) {
 }
 
 /// A soft wash from the card colour to rose, behind a panel of rows.
-pub fn rose_panel(ui: &Ui, rect: Rect) {
+pub fn rose_panel(ui: &Ui, rect: Rect, radius: u8) {
     let rose = if is_light() {
         Color32::from_rgb(255, 228, 232)
     } else {
         surface().lerp_to_gamma(ACCENT, 0.14)
     };
-    // Rounded like every other card: its ends painted as rounded caps in the
-    // end colours, the gradient between them.
-    let r = 4.0;
-    let painter = ui.painter();
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, pos2(rect.left() + r, rect.bottom())),
-        CornerRadius {
-            nw: 4,
-            sw: 4,
-            ne: 0,
-            se: 0,
-        },
-        surface(),
-    );
-    painter.rect_filled(
-        Rect::from_min_max(pos2(rect.right() - r, rect.top()), rect.max),
-        CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: 4,
-            se: 4,
-        },
-        rose,
-    );
-    horizontal_gradient(ui, rect.shrink2(vec2(r, 0.0)), surface(), rose);
+    rounded_sideways(ui, rect, radius, surface(), rose);
 }
 
 /// A heading in two tones: a bold word over a soft grey one.
@@ -573,7 +634,7 @@ impl<'a> Btn<'a> {
     pub fn show(self, ui: &mut Ui) -> egui::Response {
         let (fill, stroke, color) = self.colors();
         let radius = self.size.radius();
-        let mut text = egui::RichText::new(self.text)
+        let mut text = egui::RichText::new(crate::ui::i18n::t(self.text))
             .size(self.size.text())
             .color(color);
         text = text.family(if matches!(self.kind, Kind::Primary) {
@@ -643,14 +704,14 @@ pub fn badge(ui: &Ui, pos: Pos2, text: &str, fill: Color32) -> Rect {
 #[expect(dead_code, reason = "helper kept for show status badges")]
 pub fn show_badge(show: &ShowView) -> Option<(String, Color32)> {
     if show.loading {
-        return Some(("Loading".to_owned(), surface_hover()));
+        return Some((t("Loading").to_owned(), surface_hover()));
     }
     let ep = next_episode(show)?;
     if ep.playing {
-        return Some(("Playing".to_owned(), ACCENT));
+        return Some((t("Playing").to_owned(), ACCENT));
     }
     if ep.size > 0 && ep.downloaded >= ep.size {
-        return Some(("Ready".to_owned(), GOOD_DEEP));
+        return Some((t("Ready").to_owned(), GOOD_DEEP));
     }
     ep.wanted.then(|| {
         (
@@ -675,9 +736,9 @@ pub fn meta_line(show: &ShowView) -> String {
     if show.is_series {
         let seasons = seasons(show).len();
         if seasons > 1 {
-            parts.push(format!("{seasons} seasons"));
+            parts.push(tf(format!("{seasons} seasons")));
         }
-        parts.push(format!("{} episodes", show.episodes.len()));
+        parts.push(tf(format!("{} episodes", show.episodes.len())));
     }
     parts.join("  ·  ")
 }
@@ -727,12 +788,12 @@ pub fn next_episode(show: &ShowView) -> Option<&EpisodeView> {
 pub fn play_label(show: &ShowView) -> String {
     let play = char::from(lucide_icons::Icon::Play);
     let Some(ep) = next_episode(show) else {
-        return format!("{play}  Play again");
+        return format!("{play}  {}", t("Play again"));
     };
     let verb = if ep.position_secs > 15.0 && !ep.watched {
-        "Resume"
+        t("Resume")
     } else {
-        "Play"
+        t("Play")
     };
     if show.is_series {
         format!("{play}  {verb} {}", ep.label)
@@ -824,7 +885,7 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
     ui.add(egui::Label::new(galley).show_tooltip_when_elided(false));
     if cut || open {
         let link = egui::Label::new(
-            egui::RichText::new(if open { "Less" } else { "More" })
+            egui::RichText::new(if open { t("Less") } else { t("More") })
                 .size(13.5)
                 .strong()
                 .color(ACCENT),
@@ -844,7 +905,7 @@ pub fn expandable_text(ui: &mut Ui, text: &str, size: f32, color: Color32, rows:
 /// Height of every control in a page header: tabs, menus, buttons.
 pub const CONTROL_H: f32 = 40.0;
 /// Corner radius of those controls.
-pub const CONTROL_RADIUS: u8 = 10;
+pub const CONTROL_RADIUS: u8 = RADIUS_MD;
 
 /// Sizes menus and buttons in `ui` to the header controls' height and corners.
 pub fn control_style(ui: &mut egui::Ui) {
@@ -873,6 +934,14 @@ pub fn row_on_screen(ui: &mut Ui, height: f32) -> bool {
     }
     ui.allocate_space(rect.size());
     false
+}
+
+/// A paragraph set in from both sides by `inset`, every line alike. Space added
+/// inside a wrapping row would move the first line only.
+pub fn note(ui: &mut egui::Ui, inset: i8, text: egui::RichText) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(inset, 0))
+        .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
 }
 
 /// A page header: the heading on the left and the controls in one row on the
@@ -918,6 +987,14 @@ pub fn header_row(
     });
 }
 
+/// A tab's name in the language chosen; a count after two spaces stays.
+fn tab_name(label: &str) -> String {
+    label.rsplit_once("  ").map_or_else(
+        || t(label).to_owned(),
+        |(name, count)| format!("{}  {count}", t(name)),
+    )
+}
+
 /// Renders a segmented tab bar with a smooth sliding active pill, returning the
 /// newly clicked index if the user switched tabs.
 #[expect(
@@ -957,7 +1034,7 @@ pub fn segmented_tabs(
             let resp = ui
                 .add(
                     egui::Button::new(
-                        egui::RichText::new(label)
+                        egui::RichText::new(tab_name(label))
                             .size(if height >= 32.0 { 14.0 } else { 12.5 })
                             .color(color),
                     )
@@ -1005,8 +1082,8 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
     if flipped {
         *on = !*on;
     }
-    let (enabled, state) = (response.enabled(), *on);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, state, ""));
+    let title = super::access::row_title(ui);
+    let response = super::access::switch(response, &title, *on);
     paint_switch(ui, rect, response.id, *on);
     flipped
 }
@@ -1076,13 +1153,19 @@ pub fn anim_time(ui: &egui::Ui) -> f32 {
     (ui.input(|i| i.time) % 3600.0) as f32
 }
 
+/// The colour `0xRRGGBB`.
+pub const fn from_hex(color: u32) -> Color32 {
+    let [_, r, g, b] = color.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
 /// A row of colour dots; returns the one clicked. `colors` are `0xRRGGBB`.
 pub fn color_swatches(ui: &mut Ui, current: u32, colors: &[(u32, &str)]) -> Option<u32> {
     let mut picked = None;
     for (color, name) in colors {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-        let [_, r, g, b] = color.to_be_bytes();
-        let fill = Color32::from_rgb(r, g, b);
+        let response = crate::ui::access::button(response, name);
+        let fill = from_hex(*color);
         let selected = *color == current;
         ui.painter()
             .circle_filled(rect.center(), if selected { 9.0 } else { 8.0 }, fill);
@@ -1134,9 +1217,9 @@ pub fn bar_stats(ui: &mut Ui, reserve: f32) {
         let number =
             ui.painter()
                 .layout_no_wrap(number.clone(), FontId::new(14.0, semibold()), text());
-        let label = ui
-            .painter()
-            .layout_no_wrap(label.clone(), FontId::proportional(13.0), muted());
+        let label =
+            ui.painter()
+                .layout_no_wrap(t(label).to_owned(), FontId::proportional(13.0), muted());
         let lead = if i == 0 { 8.0 } else { 33.0 };
         let width = lead + number.size().x + 6.0 + label.size().x;
         if width > room {

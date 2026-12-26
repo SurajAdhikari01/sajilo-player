@@ -3,6 +3,7 @@
 //! line saying what the wait is about. A long wait adds something to read. The
 //! player takes its place once it starts.
 
+use crate::ui::i18n::{t, tf};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
@@ -19,11 +20,15 @@ pub struct Launch {
     pub name: String,
     /// `S05E07 · Hitting Home` for an episode, the year for a film.
     pub detail: String,
-    /// The title drawn as its logo; its name is written out until it loads.
+    /// The title drawn as its logo, when it has one.
     logo: Option<String>,
+    /// Whether the logo or the written name shows, once chosen.
+    mark: Option<Mark>,
     backdrop: Option<String>,
     backdrop_aspect: f32,
     since: Instant,
+    /// mpv plays this video already: the controller can be a while in saying so.
+    shown: bool,
     /// Smoothed progress value in `0.0..=1.0`.
     lerped_progress: f32,
     /// When `LoadingPhase::Ready` was first observed, for the 200ms fade-out.
@@ -31,6 +36,30 @@ pub struct Launch {
     /// The last error when this started, so only a new one counts.
     error_before: Option<String>,
     about: About,
+}
+
+/// How the title is drawn. Chosen once per start, so it never changes from
+/// one lettering to another while the viewer watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Logo,
+    Name,
+}
+
+/// How long the logo may take to load before the written name shows instead.
+const LOGO_WITHIN_SECS: f32 = 0.7;
+
+/// What to draw for the title, `secs` into the start: what was `chosen`
+/// before, else the logo once `logo_ready`, else the name when time is up.
+/// Nothing while the logo may still come.
+fn choose_mark(chosen: Option<Mark>, logo_ready: bool, secs: f32) -> Option<Mark> {
+    chosen.or(if logo_ready {
+        Some(Mark::Logo)
+    } else if secs >= LOGO_WITHIN_SECS {
+        Some(Mark::Name)
+    } else {
+        None
+    })
 }
 
 /// What the loading screen shows to read, all of it known before the first
@@ -61,7 +90,10 @@ impl About {
             .and_then(|t| t.up_next.as_ref())
             .filter(|n| n.key == video_key && n.resume && n.position_secs >= 15.0);
         let resume = resume.map_or_else(String::new, |next| {
-            format!("Resuming at {}", theme::format_time(next.position_secs))
+            tf(format!(
+                "Resuming at {}",
+                theme::format_time(next.position_secs)
+            ))
         });
         let overview = episode
             .map(|e| e.overview.trim())
@@ -84,12 +116,15 @@ impl About {
                     return None;
                 }
                 let label = if prev.name.is_empty() {
-                    format!("Previously on S{:02}E{:02}", prev.season, prev.episode)
+                    tf(format!(
+                        "Previously on S{:02}E{:02}",
+                        prev.season, prev.episode
+                    ))
                 } else {
-                    format!(
+                    tf(format!(
                         "Previously on S{:02}E{:02} · {}",
                         prev.season, prev.episode, prev.name
-                    )
+                    ))
                 };
                 Some((label, ov.to_owned()))
             })
@@ -117,6 +152,11 @@ impl About {
 }
 
 impl Launch {
+    /// Takes note once mpv plays a file it opened after Play was pressed.
+    pub fn follow(&mut self, player: &torrent::player::PlayerState) {
+        self.shown = player.shown && player.opened_at.is_some_and(|at| at >= self.since);
+    }
+
     /// How long since Play was pressed.
     #[must_use]
     pub fn waited(&self) -> std::time::Duration {
@@ -153,9 +193,11 @@ impl Launch {
             name: title.name.clone(),
             detail,
             logo: meta.and_then(|m| m.logo_url.clone()),
+            mark: None,
             backdrop,
             backdrop_aspect,
             since: Instant::now(),
+            shown: false,
             lerped_progress: 0.04,
             ready_at: None,
             error_before: snap.last_error.clone(),
@@ -167,6 +209,7 @@ impl Launch {
     /// is old news.
     pub fn restart(&mut self, snap: &Snapshot) {
         self.since = Instant::now();
+        self.shown = false;
         self.lerped_progress = 0.04;
         self.ready_at = None;
         self.error_before.clone_from(&snap.last_error);
@@ -195,8 +238,8 @@ impl Launch {
                 |name| format!("S{season:02}E{episode:02} · {name}"),
             );
         }
-        if let Some(logo) = meta.and_then(|m| m.logo_url.clone()) {
-            self.logo = Some(logo);
+        if self.logo.is_none() {
+            self.logo = meta.and_then(|m| m.logo_url.clone());
         }
         let (backdrop, aspect) = backdrop_of(title, video_key);
         if backdrop.is_some() && (self.backdrop.is_none() || aspect > 1.0) {
@@ -250,11 +293,10 @@ pub fn show_in_video_rect(
         .as_ref()
         .filter(|s| s.title_id == launch.title_id && s.video_key == launch.video_key);
 
+    let playing = snap.now_playing.is_some() || snap.now_playing_direct.is_some();
     let is_ready = video_fresh_frame
-        && state.map_or_else(
-            || snap.now_playing.is_some() || snap.now_playing_direct.is_some(),
-            |s| matches!(s.phase, LoadingPhase::Ready),
-        );
+        && ((playing && launch.shown)
+            || state.map_or(playing, |s| matches!(s.phase, LoadingPhase::Ready)));
     if is_ready {
         launch.ready_at.get_or_insert_with(Instant::now);
         launch.lerped_progress = 1.0;
@@ -275,7 +317,7 @@ pub fn show_in_video_rect(
 
     // Backdrop: never stretch a 2:3 portrait poster to 16:9.
     let elapsed_all = launch.since.elapsed().as_secs_f32();
-    let (ambient_top, ambient_bottom) = theme::title_colors(&launch.name);
+    let (ambient_top, ambient_bottom) = theme::art_colors(launch.backdrop.as_deref(), &launch.name);
     theme::vertical_gradient(
         &ui,
         rect,
@@ -286,11 +328,7 @@ pub fn show_in_video_rect(
         if launch.backdrop_aspect < 1.0 {
             // Portrait poster fallback: keep true 2:3 aspect-fill + stronger dark scrim.
             theme::paint_cover(&ui, url, rect, launch.backdrop_aspect, 0);
-            ui.painter().rect_filled(
-                rect,
-                0,
-                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 208),
-            );
+            ui.painter().rect_filled(rect, 0, theme::scrim(208));
         } else {
             // A Ken Burns push-in and drift, dark enough at the bottom to read on.
             let (zoom, drift) = ken_burns(elapsed_all);
@@ -299,19 +337,10 @@ pub fn show_in_video_rect(
                 rect.size() * zoom,
             );
             theme::paint_cover(&ui, url, bg_rect, launch.backdrop_aspect, 0);
-            theme::vertical_gradient(
-                &ui,
-                rect,
-                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 130),
-                Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 205),
-            );
+            theme::vertical_gradient(&ui, rect, theme::scrim(130), theme::scrim(205));
         }
     } else {
-        ui.painter().rect_filled(
-            rect,
-            0,
-            Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x14, 196),
-        );
+        ui.painter().rect_filled(rect, 0, theme::scrim(196));
     }
 
     // Smoothly lerp progress toward the backend target.
@@ -389,8 +418,8 @@ pub fn show_in_video_rect(
             ui.add_space(14.0);
             ui.label(RichText::new(err).size(13.0).color(theme::error()));
             ui.add_space(12.0);
-            let retry = icons::with_label(Icon::RotateCw, "Retry");
-            let another = icons::with_label(Icon::ListVideo, "Try another version");
+            let retry = icons::with_label(Icon::RotateCw, t("Retry"));
+            let another = icons::with_label(Icon::ListVideo, t("Try another version"));
             // Wide enough for the longer label, so the pair stays centred.
             let each = 180.0f32;
             let width = each.mul_add(2.0, 10.0);
@@ -426,12 +455,12 @@ pub fn show_in_video_rect(
             };
             let text_alpha = ((elapsed - threshold) / 0.35).clamp(0.0, 1.0);
             let status_copy = match state.map(|s| (&s.phase, s.progress)) {
-                Some((LoadingPhase::SwitchingSource, _)) => "Trying another source…",
-                Some((LoadingPhase::StartingDecoder, _)) => "Starting…",
-                Some((LoadingPhase::Buffering, p)) if p >= 0.60 => "Almost ready…",
-                Some((LoadingPhase::RacingSources, _)) => "Finding the best version…",
-                Some(_) => "Getting it ready…",
-                None => "Opening…",
+                Some((LoadingPhase::SwitchingSource, _)) => t("Trying another source…"),
+                Some((LoadingPhase::StartingDecoder, _)) => t("Starting…"),
+                Some((LoadingPhase::Buffering, p)) if p >= 0.60 => t("Almost ready…"),
+                Some((LoadingPhase::RacingSources, _)) => t("Finding the best version…"),
+                Some(_) => t("Getting it ready…"),
+                None => t("Opening…"),
             };
             ui.add_space(10.0);
             let line = state
@@ -440,6 +469,10 @@ pub fn show_in_video_rect(
                     || status_copy.to_owned(),
                     |swarm| format!("{status_copy}  {swarm}"),
                 );
+            let line = state
+                .filter(|s| s.elapsed_secs >= DETAILS_AFTER_SECS)
+                .and_then(|s| wait_words(s.wait_secs?))
+                .map_or_else(|| line.clone(), |wait| format!("{line}  ·  {wait}"));
             ui.label(
                 RichText::new(line)
                     .size(13.5)
@@ -449,7 +482,7 @@ pub fn show_in_video_rect(
                 ui.add_space(12.0);
                 if theme::pill(
                     ui,
-                    &icons::with_label(Icon::ListVideo, "Try Another Stream"),
+                    &icons::with_label(Icon::ListVideo, t("Try another version")),
                     false,
                 )
                 .clicked()
@@ -477,10 +510,10 @@ pub fn show_in_video_rect(
     outcome
 }
 
-/// Paints the title's logo in the middle of `area`, or its name until the logo
-/// has loaded: faint, and lit from the left as far as the video has loaded.
+/// Paints the title's logo in the middle of `area`, or its name when the logo
+/// didn't load in time (see [`choose_mark`]): faint, and lit from the left as far as the video has loaded.
 /// Returns whether the logo is what shows.
-fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
+fn paint_mark(ui: &mut Ui, launch: &mut Launch, area: Rect, secs: f32) -> bool {
     const FAINT: f32 = 0.28;
     let progress = launch.lerped_progress.clamp(0.0, 1.0);
     // A slow breath, so a quiet wait still looks alive.
@@ -502,12 +535,18 @@ fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
         .logo
         .as_deref()
         .and_then(|url| Some((url, theme::artwork_size(ui, url)?)));
+    launch.mark = choose_mark(launch.mark, logo.is_some(), secs);
+    let Some(mark) = launch.mark else {
+        return false;
+    };
     let shown = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with(("launch-logo", &launch.title_id)),
-        logo.is_some(),
+        ui.scope_id().with(("launch-mark", launch.since)),
+        true,
         0.25,
     );
-    if let Some((url, size)) = logo {
+    if mark == Mark::Logo
+        && let Some((url, size)) = logo
+    {
         let scale = (area.width() / size.x).min(area.height() / size.y);
         let at = Rect::from_center_size(area.center(), size * scale);
         let tint = |alpha: f32| Color32::WHITE.gamma_multiply(alpha * breath * shown);
@@ -516,7 +555,7 @@ fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
         bright.set_clip_rect(lit(at));
         theme::paint_whole(&bright, url, at, tint(1.0));
     }
-    if shown < 1.0 {
+    if mark == Mark::Name {
         let size = (area.height() * 0.36).clamp(26.0, 60.0);
         let galley = ui.painter().layout_job(wrapped(
             &launch.name,
@@ -526,14 +565,14 @@ fn paint_mark(ui: &mut Ui, launch: &Launch, area: Rect, secs: f32) -> bool {
             2,
         ));
         let at = pos2(area.center().x, area.center().y - galley.size().y / 2.0);
-        let ink = |alpha: f32| Color32::WHITE.gamma_multiply(alpha * breath * (1.0 - shown));
+        let ink = |alpha: f32| Color32::WHITE.gamma_multiply(alpha * breath * shown);
         let shape = galley.rect.translate(at.to_vec2());
         ui.painter().galley(at, galley.clone(), ink(FAINT));
         ui.painter()
             .with_clip_rect(lit(shape))
             .galley(at, galley, ink(1.0));
     }
-    logo.is_some()
+    mark == Mark::Logo
 }
 
 /// Seconds into a start before the recap or synopsis joins, at the bottom.
@@ -545,6 +584,8 @@ fn something_to_read(ui: &Ui, rect: Rect, clear_from: f32, about: &About, secs: 
     let alpha = ((secs - READ_AFTER_SECS) / 0.6).clamp(0.0, 1.0);
     let (label, text) = match &about.previously {
         Some((label, text)) => (label.as_str(), text.as_str()),
+        // Beside the page, the strip under the video already tells it.
+        None if rect.height() + 1.0 < ui.ctx().content_rect().height() => return,
         None => ("", about.overview.as_str()),
     };
     if alpha <= 0.0 || text.is_empty() {
@@ -576,7 +617,7 @@ fn something_to_read(ui: &Ui, rect: Rect, clear_from: f32, about: &About, secs: 
 pub fn paint_stats_for_nerds(ui: &Ui, rect: Rect, state: &torrent::controller::LoadingSnapshot) {
     let box_rect = Rect::from_min_size(rect.left_top() + vec2(16.0, 16.0), vec2(320.0, 66.0));
     ui.painter()
-        .rect_filled(box_rect, 8, Color32::from_black_alpha(180));
+        .rect_filled(box_rect, theme::RADIUS_SM, Color32::from_black_alpha(180));
     let text = format!(
         "Source: {}\nPeers: {} · Speed: {:.1} MB/s · Buffer: {:.0}%",
         if state.source_name.is_empty() {
@@ -605,7 +646,7 @@ const QUIET_AFTER_SECS: f32 = 8.0;
 /// What a slow start is waiting for: who is sharing the video and how fast it
 /// comes in. `speed` is in MiB a second. A direct link has no peers, so then
 /// only its speed shows.
-fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<String> {
+pub(super) fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<String> {
     if elapsed < DETAILS_AFTER_SECS {
         return None;
     }
@@ -619,14 +660,25 @@ fn swarm_line(elapsed: f32, peers: usize, speed: f64) -> Option<String> {
     let sharing = match peers {
         0 => None,
         1 => Some("1 person sharing".to_owned()),
-        n => Some(format!("{n} people sharing")),
+        n => Some(tf(format!("{n} people sharing"))),
     };
     match (sharing, rate) {
         (Some(sharing), Some(rate)) => Some(format!("{sharing}  ·  {rate}")),
-        (Some(sharing), None) => Some(format!("{sharing}  ·  waiting for them to send")),
+        (Some(sharing), None) => Some(tf(format!("{sharing}  ·  waiting for them to send"))),
         (None, Some(rate)) => Some(rate),
         (None, None) => (elapsed >= QUIET_AFTER_SECS)
-            .then(|| "Looking for people sharing it. This can take a minute.".to_owned()),
+            .then(|| t("Looking for people sharing it. This can take a minute.").to_owned()),
+    }
+}
+
+/// A wait of `secs` in words, rounded so it doesn't flicker; `None` when it is
+/// all but over.
+pub(super) fn wait_words(secs: u32) -> Option<String> {
+    match secs {
+        0..=4 => None,
+        5..=55 => Some(tf(format!("about {} seconds", secs.div_ceil(5) * 5))),
+        56..=90 => Some("about a minute".to_owned()),
+        _ => Some(tf(format!("about {} minutes", secs.div_ceil(60)))),
     }
 }
 
@@ -679,9 +731,26 @@ fn ease_progress(shown: f32, target: f32, dt: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{CREEP_CAP, backdrop_of, ease_progress, ken_burns, swarm_line};
+    use super::{
+        CREEP_CAP, LOGO_WITHIN_SECS, Mark, backdrop_of, choose_mark, ease_progress, ken_burns,
+        swarm_line, wait_words,
+    };
     use torrent::library::Title;
     use torrent::metadata::{EpisodeMeta, Metadata};
+
+    #[test]
+    fn the_title_never_changes_lettering_once_shown() {
+        // The logo is there in time: it shows, and stays even if its image is
+        // dropped and has to load again.
+        assert_eq!(choose_mark(None, true, 0.0), Some(Mark::Logo));
+        assert_eq!(choose_mark(Some(Mark::Logo), false, 5.0), Some(Mark::Logo));
+        // Still loading: nothing yet, rather than a name that would be replaced.
+        assert_eq!(choose_mark(None, false, 0.1), None);
+        // Too late: the name shows, and a logo that turns up doesn't replace it.
+        let late = choose_mark(None, false, LOGO_WITHIN_SECS);
+        assert_eq!(late, Some(Mark::Name));
+        assert_eq!(choose_mark(late, true, 3.0), Some(Mark::Name));
+    }
 
     #[test]
     fn a_slow_start_says_what_it_waits_for() {
@@ -696,6 +765,16 @@ mod tests {
         assert_eq!(line(5.0, 0, 4.0), "4.0 MB/s", "a direct link has no peers");
         assert_eq!(line(5.0, 0, 0.0), "");
         assert!(line(9.0, 0, 0.0).starts_with("Looking for people"));
+    }
+
+    #[test]
+    fn a_wait_is_said_in_round_words() {
+        let words = |secs| wait_words(secs).unwrap_or_default();
+        assert_eq!(words(3), "");
+        assert_eq!(words(11), "about 15 seconds");
+        assert_eq!(words(55), "about 55 seconds");
+        assert_eq!(words(70), "about a minute");
+        assert_eq!(words(91), "about 2 minutes");
     }
 
     #[test]

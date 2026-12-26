@@ -99,6 +99,36 @@ pub fn parse(text: &str) -> Vec<M3uEntry> {
     entries
 }
 
+/// The TV guides named in a playlist's first line
+/// (`#EXTM3U url-tvg="https://one,https://two"`).
+#[must_use]
+pub fn guides(text: &str) -> Vec<String> {
+    let Some(rest) = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| strip_prefix_ascii_case(line.trim(), "#EXTM3U"))
+    else {
+        return Vec::new();
+    };
+    let mut found: Vec<String> = Vec::new();
+    for_attributes(rest, |key, value| {
+        if ["url-tvg", "x-tvg-url", "tvg-url"]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+        {
+            for address in value.split(',').map(str::trim) {
+                if (address.starts_with("http://") || address.starts_with("https://"))
+                    && !found.iter().any(|known| known == address)
+                {
+                    found.push(address.to_owned());
+                }
+            }
+        }
+    });
+    found
+}
+
 fn strip_prefix_ascii_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let prefix_len = prefix.len();
     let head = input.get(..prefix_len)?;
@@ -132,6 +162,19 @@ fn split_extinf_name(rest: &str) -> (&str, &str) {
 }
 
 fn parse_attributes(attrs: &str, pending: &mut PendingEntry) {
+    for_attributes(attrs, |key, value| {
+        if key.eq_ignore_ascii_case("tvg-id") {
+            pending.id = value.to_string();
+        } else if key.eq_ignore_ascii_case("tvg-logo") {
+            pending.logo = (!value.is_empty()).then(|| value.to_string());
+        } else if key.eq_ignore_ascii_case("group-title") {
+            pending.group = value.to_string();
+        }
+    });
+}
+
+/// Calls `each` with every `key="value"` in `attrs`.
+fn for_attributes(attrs: &str, mut each: impl FnMut(&str, &str)) {
     let bytes = attrs.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -175,14 +218,7 @@ fn parse_attributes(attrs: &str, pending: &mut PendingEntry) {
             &attrs[val_start..i]
         };
 
-        let trimmed = val.trim();
-        if key.eq_ignore_ascii_case("tvg-id") {
-            pending.id = trimmed.to_string();
-        } else if key.eq_ignore_ascii_case("tvg-logo") {
-            pending.logo = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        } else if key.eq_ignore_ascii_case("group-title") {
-            pending.group = trimmed.to_string();
-        }
+        each(key, val.trim());
     }
 }
 
@@ -205,7 +241,25 @@ fn parse_extvlcopt(rest: &str, pending: &mut PendingEntry) {
 
 #[cfg(test)]
 mod tests {
-    use super::{M3uEntry, parse};
+    use super::{M3uEntry, guides, parse};
+
+    #[test]
+    fn finds_the_guides_a_playlist_names() {
+        assert_eq!(
+            guides(
+                "\u{feff}#EXTM3U x-tvg-url=\"https://a.example/g.xml.gz, https://b.example/g.xml\" url-tvg='https://a.example/g.xml.gz'\n#EXTINF:-1,One\nhttp://x/1"
+            ),
+            ["https://a.example/g.xml.gz", "https://b.example/g.xml"]
+        );
+        assert_eq!(
+            guides("#EXTM3U url-tvg=\"file:///etc/passwd\""),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            guides("#EXTINF:-1 url-tvg=\"https://a.example\",One"),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn parses_standard_extinf_with_quoted_comma_and_single_quotes() {

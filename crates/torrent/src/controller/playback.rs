@@ -64,6 +64,9 @@ impl Controller {
         target: &str,
     ) -> anyhow::Result<()> {
         let url = target;
+        if !self.race_starting() {
+            self.play_pressed();
+        }
         let Some(player) = &self.player else {
             anyhow::bail!("the video player didn't start; check that mpv is installed");
         };
@@ -85,12 +88,12 @@ impl Controller {
                 audio: &audio,
             },
         )?;
+        self.play_step("player opened");
         self.finish_measurement();
         self.playing = None;
         self.playing_live = None;
         self.playing_direct = Some((title.id.clone(), video_key.to_owned()));
         self.playing_direct_url = Some(url.to_owned());
-        self.play_started_at = Some(Instant::now());
         self.refresh_lan_watch();
         self.apply_subtitle_style();
         self.apply_look();
@@ -115,11 +118,13 @@ impl Controller {
         };
         if matches!(event, PlayerEvent::Started) {
             self.position_trusted = true;
+            self.mark_loading_ready();
+            self.play_shown();
             self.settle_tracks();
             return;
         }
         let trusted = self.position_trusted;
-        let is_private = self.private.is_some();
+        let profile = self.library.active_profile.clone();
         let Some(title) = self.library.title_mut(&title_id) else {
             return;
         };
@@ -127,7 +132,7 @@ impl Controller {
         match *event {
             PlayerEvent::Position { secs } if trusted => {
                 progress.record_position(secs, now_secs());
-                self.dirty = true;
+                self.note_place(title_id, key, secs);
             }
             PlayerEvent::Duration { secs } => {
                 progress.duration_secs = secs;
@@ -138,38 +143,13 @@ impl Controller {
                 progress.position_secs = 0.0;
                 progress.last_watched_at = now_secs();
                 self.playing_direct = None;
-                let secs_watched = self
-                    .play_started_at
-                    .take()
-                    .map_or(0, |s| s.elapsed().as_secs());
-                self.library.record_watch_event(
-                    crate::library::WatchEvent {
-                        title: title_id.clone(),
-                        key: key.clone(),
-                        at: now_secs(),
-                        secs_watched,
-                        finished: true,
-                    },
-                    is_private,
-                );
+                self.sitting_over(&profile, &title_id, &key, true);
                 self.anime_record_finished(&title_id, &key);
                 self.dirty = true;
             }
             PlayerEvent::Closed => {
                 self.playing_direct = None;
-                if let Some(started) = self.play_started_at.take() {
-                    self.library.record_watch_event(
-                        crate::library::WatchEvent {
-                            title: title_id,
-                            key,
-                            at: now_secs(),
-                            secs_watched: started.elapsed().as_secs(),
-                            finished: false,
-                        },
-                        is_private,
-                    );
-                    self.dirty = true;
-                }
+                self.sitting_over(&profile, &title_id, &key, false);
             }
             _ => {}
         }
@@ -190,7 +170,11 @@ impl Controller {
                 return Ok(());
             }
             PlayerEvent::AudioDelay(secs) => {
-                self.on_sync(|s| &mut s.audio, secs);
+                self.on_audio_delay(secs);
+                return Ok(());
+            }
+            PlayerEvent::OutputsChanged => {
+                self.ask_output(true);
                 return Ok(());
             }
             PlayerEvent::Speed(speed) => {
@@ -239,13 +223,13 @@ impl Controller {
             | PlayerEvent::Chapters(_)
             | PlayerEvent::SubtitleDelay(_)
             | PlayerEvent::AudioDelay(_)
+            | PlayerEvent::OutputsChanged
             | PlayerEvent::Speed(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
                 self.progress_mut(&show, file_id)?
                     .record_position(secs, now_secs());
-                // Saved on the next tick (at most once a second), so the spot survives restarts.
-                self.dirty = true;
+                self.note_download_place(&show, file_id, secs);
             }
             PlayerEvent::Duration { secs } => {
                 self.progress_mut(&show, file_id)?.duration_secs = secs;
@@ -263,7 +247,7 @@ impl Controller {
                 self.finish_measurement();
                 self.playing = None;
                 self.save();
-                self.apply_plan(&show).await?;
+                self.apply_plan(&show);
             }
         }
         Ok(())
@@ -317,9 +301,6 @@ impl Controller {
     }
 
     fn record_torrent_history(&mut self, show: &str, file_id: usize, finished: bool) {
-        let Some(started) = self.play_started_at.take() else {
-            return;
-        };
         let Some((title, key)) = self
             .library
             .download(show)
@@ -327,17 +308,8 @@ impl Controller {
         else {
             return;
         };
-        let is_private = self.private.is_some();
-        self.library.record_watch_event(
-            crate::library::WatchEvent {
-                title: title.clone(),
-                key: key.clone(),
-                at: now_secs(),
-                secs_watched: started.elapsed().as_secs(),
-                finished,
-            },
-            is_private,
-        );
+        let profile = self.library.active_profile.clone();
+        self.sitting_over(&profile, &title, &key, finished);
         if finished {
             self.anime_record_finished(&title, &key);
         }
@@ -354,6 +326,7 @@ impl Controller {
         )
         .credits;
         let now = now_secs();
+        let profile = self.library.active_profile.clone();
         let progress = if let Some((show, file_id)) = self.playing.clone() {
             self.progress_mut(&show, file_id).ok()
         } else if let Some((title_id, key)) = self.playing_direct.clone() {
@@ -371,7 +344,24 @@ impl Controller {
             p.position_secs = 0.0;
             p.last_watched_at = now;
             self.dirty = true;
+            // Most episodes end here, in the credits: anime lists hear of it too.
+            if let Some((title, key)) = self.playing_key() {
+                self.anime_record_finished(&title, &key);
+                self.sitting_over(&profile, &title, &key, true);
+            }
+        } else if let Some((title, key)) = self.playing_key() {
+            self.sitting_over(&profile, &title, &key, false);
         }
+    }
+
+    /// Before switching to profile `id`: what plays is the old profile's, so
+    /// its place is saved there and it stops. A TV goes on for whoever cast it.
+    pub(super) fn leave_profile_for(&mut self, id: &str) -> anyhow::Result<()> {
+        let someone_else = self.library.active_profile != id;
+        if someone_else && (self.playing.is_some() || self.playing_direct.is_some()) {
+            self.stop_playing()?;
+        }
+        Ok(())
     }
 
     /// Starting `file_id` of `show` leaves whatever else was playing.
@@ -401,13 +391,20 @@ impl Controller {
         }
     }
 
+    /// Whether a download is of a film, whose other videos are extras.
+    pub(super) fn is_film(&self, show: &str) -> bool {
+        self.library
+            .title_of(show)
+            .is_some_and(|t| t.kind == crate::library::TitleKind::Movie)
+    }
+
     /// Late in an episode, fetches the opening of the next one in the same
     /// torrent when it isn't buffered yet, so it starts at once.
     pub(super) fn warm_next_episode(&mut self) {
         let Some((show, file_id)) = self.playing.clone() else {
             return;
         };
-        if self.warmed_next.as_ref() == Some(&(show.clone(), file_id)) {
+        if self.is_film(&show) || self.warmed_next.as_ref() == Some(&(show.clone(), file_id)) {
             return;
         }
         let Some((position, duration)) = self.player.as_ref().map(|p| {
@@ -440,10 +437,8 @@ impl Controller {
     fn on_started(&mut self, show: &str) {
         self.position_trusted = true;
         self.mid_stall_since = None;
-        if self.play_started_at.is_none() {
-            self.play_started_at = Some(Instant::now());
-        }
         self.mark_loading_ready();
+        self.play_shown();
         // The player has what it opens with; reads still priming would
         // only take turns with the play head.
         if let Some(loaded) = self.loaded.get(show) {
@@ -528,28 +523,20 @@ impl Controller {
         entry.position_secs = 0.0;
         entry.last_watched_at = now_secs();
         self.dirty = true;
+        self.suggest_from_finished();
         if self.library.settings.autoplay_next
             && let Some(title) = self.shuffling_show(show)
         {
             return self.shuffle(&title).await;
         }
-        let next = self
-            .loaded
-            .get(show)
-            .and_then(|l| {
-                let index = l.videos.iter().position(|v| v.file_id == file_id)?;
-                l.videos
-                    .get(index + 1)
-                    .map(|v| (show.to_owned(), v.file_id))
-            })
-            .or_else(|| self.next_elsewhere(show, file_id));
-        match next {
+        match self.next_video(show, file_id) {
             Some((next_show, next)) if self.library.settings.autoplay_next => {
                 self.play(&next_show, next).await
             }
             _ => {
                 self.playing = None;
-                self.apply_plan(show).await
+                self.apply_plan(show);
+                Ok(())
             }
         }
     }
@@ -665,6 +652,22 @@ impl Controller {
         let p = self.library.title(title_id)?.progress.get(video_key)?;
         let at = p.resume_from(self.library.settings.watched_threshold)?;
         Some((at, (p.duration_secs > 0.0).then_some(p.duration_secs)))
+    }
+
+    /// The video after `file_id` of `show`, in the same download or another.
+    pub(super) fn next_video(&self, show: &str, file_id: usize) -> Option<(String, usize)> {
+        if self.is_film(show) {
+            return None;
+        }
+        self.loaded
+            .get(show)
+            .and_then(|l| {
+                let index = l.videos.iter().position(|v| v.file_id == file_id)?;
+                l.videos
+                    .get(index + 1)
+                    .map(|v| (show.to_owned(), v.file_id))
+            })
+            .or_else(|| self.next_elsewhere(show, file_id))
     }
 
     /// The episode after `file_id` of `show` when another of the title's loaded
@@ -791,7 +794,10 @@ impl Controller {
         measurement.on_stream_peaks(peaks.open, peaks.wait_ms);
         let record = measurement.finish(Instant::now());
         if let Err(e) = lab::append(&self.lab_path, &record) {
-            self.last_error = Some(format!("couldn't save lab record: {e:#}"));
+            self.last_error = Some(format!(
+                "couldn't save lab record: {}",
+                crate::plain::why(&e)
+            ));
         }
         self.lab_records.push(record);
     }
@@ -847,6 +853,18 @@ impl Controller {
         self.measurement = Some((show.to_owned(), file_id, measurement));
     }
 
+    /// A download is about to play: tidying takes those left longest first.
+    fn mark_used(&mut self, show: &str) {
+        let now = now_secs();
+        if let Some(download) = self.library.download_mut(show) {
+            download.last_used_at = now;
+        }
+        if let Some(title) = self.library.title_of_mut(show) {
+            title.last_watched_at = now;
+            self.dirty = true;
+        }
+    }
+
     pub(super) async fn play(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
         if self.player.is_none() {
             anyhow::bail!(
@@ -854,6 +872,10 @@ impl Controller {
             );
         }
         self.unwatch_unless(show, file_id);
+        if !self.race_starting() {
+            // A copy on disk, with nothing to look for first.
+            self.play_pressed();
+        }
         self.leave_playing_for(show, file_id);
         // Playing another title ends a shuffle; shuffle() sets it again after.
         self.shuffling = None;
@@ -864,14 +886,7 @@ impl Controller {
             self.pending_play = Some((show.to_owned(), file_id));
             return Ok(());
         }
-        let now = now_secs();
-        if let Some(download) = self.library.download_mut(show) {
-            download.last_used_at = now;
-        }
-        if let Some(title) = self.library.title_of_mut(show) {
-            title.last_watched_at = now;
-            self.dirty = true;
-        }
+        self.mark_used(show);
         let was_deleted = self.library.is_deleted(show, file_id);
         if was_deleted && let Some(handle) = self.loaded.get(show).map(|l| l.handle.clone()) {
             // Bring the file back: re-add the torrent so librqbit re-checks it, then play.
@@ -888,9 +903,9 @@ impl Controller {
         self.playing_live = None;
         self.playing_direct_url = None;
         let previous = self.playing.replace((show.to_owned(), file_id));
-        self.apply_plan(show).await?;
+        self.apply_plan(show);
         if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
-            self.apply_plan(&previous_show).await?;
+            self.apply_plan(&previous_show);
         }
         if !self.loaded.contains_key(show) {
             // Still loading; play once it is ready, and keep mpv silent meanwhile.
@@ -901,12 +916,15 @@ impl Controller {
             return Ok(());
         }
 
-        let loaded = self.loaded.get(show).context("show is not loaded")?;
+        let loaded = self
+            .loaded
+            .get(show)
+            .context("it is still loading. Try again in a moment")?;
         let video = loaded
             .videos
             .iter()
             .find(|v| v.file_id == file_id)
-            .context("no such episode")?;
+            .context("that episode isn't in this download")?;
         let torrent_id = loaded.handle.id();
         let stats = Engine::stats(&loaded.handle);
         let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
@@ -922,7 +940,7 @@ impl Controller {
         let subtitle_urls = self.subtitle_urls(loaded, &stats, file_id, &subtitles);
         let name = self
             .display_name(show)
-            .context("show is not in the library")?;
+            .context("it isn't in your library any more")?;
         let title = format!("{name} — {}", video.label());
         let start = self.resume_at(show, file_id);
         let record = PlayRecord {
@@ -949,20 +967,21 @@ impl Controller {
             };
             player.load(&url, start, &title, &subtitle_urls, &languages)?;
         }
+        self.play_step("player opened");
         self.binge_ahead(show, file_id);
         self.refresh_lan_watch();
         Ok(())
     }
 
     /// Marks one video, or every known one, watched or unwatched.
-    pub(super) async fn set_video_watched(
+    pub(super) fn set_video_watched(
         &mut self,
         title_id: &str,
         video_key: Option<&str>,
         watched: bool,
-    ) -> anyhow::Result<()> {
+    ) {
         let Some(title) = self.library.title(title_id) else {
-            return Ok(());
+            return;
         };
         let keys = video_key.map_or_else(
             || titles::watch_order(title, self.library.downloads_of(title_id)),
@@ -970,13 +989,18 @@ impl Controller {
         );
         let now = now_secs();
         if let Some(title) = self.library.title_mut(title_id) {
-            for key in keys {
-                let entry = title.progress.entry(key).or_default();
+            for key in &keys {
+                let entry = title.progress.entry(key.clone()).or_default();
                 entry.watched = watched;
                 entry.position_secs = 0.0;
                 entry.last_watched_at = now;
             }
             title.last_watched_at = now;
+        }
+        if !watched && self.private.is_none() {
+            for key in &keys {
+                self.library.note_unwatched(title_id, key);
+            }
         }
         self.dirty = true;
         let ids: Vec<String> = self
@@ -985,9 +1009,8 @@ impl Controller {
             .map(|d| d.id.clone())
             .collect();
         for id in ids {
-            self.apply_plan(&id).await?;
+            self.apply_plan(&id);
         }
-        Ok(())
     }
 
     /// What is playing, as a Stremio video id (`tt…` or `tt…:1:2`), when its title

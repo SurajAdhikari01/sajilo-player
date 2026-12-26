@@ -13,6 +13,8 @@ use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::endpoint;
+
 const USER_AGENT: &str = concat!("Sajilo v", env!("CARGO_PKG_VERSION"));
 
 /// How long a service may take to show a release as ready before Sajilo
@@ -88,6 +90,8 @@ pub struct File {
 /// A release the service has ready, with a direct link to the chosen file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
+    /// The service that has it.
+    pub service: Service,
     /// Direct HTTPS link mpv can play and seek.
     pub url: String,
     /// The file's name.
@@ -193,6 +197,90 @@ pub async fn resolve(
     }
 }
 
+/// Asks `accounts` in order until one has the release ready: the next is asked
+/// both when a service doesn't have it and when it fails. `Ok(None)` when at
+/// least one answered but none has it.
+///
+/// # Errors
+/// Fails with the last error when no service could answer.
+pub async fn resolve_any(
+    accounts: &[(Service, String)],
+    magnet: &str,
+    infohash: &str,
+    file_idx: Option<usize>,
+    video_key: &str,
+) -> anyhow::Result<Option<Ready>> {
+    let mut answered = false;
+    let mut last_error = None;
+    for (service, token) in accounts {
+        match resolve(*service, token, magnet, infohash, file_idx, video_key).await {
+            Ok(Some(ready)) => return Ok(Some(ready)),
+            Ok(None) => {
+                tracing::debug!(service = service.name(), "not cached");
+                answered = true;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    service = service.name(),
+                    error = format!("{e:#}"),
+                    "debrid service failed"
+                );
+                last_error = Some(e);
+            }
+        }
+    }
+    match last_error {
+        Some(e) if !answered => Err(e),
+        _ => Ok(None),
+    }
+}
+
+/// Takes release `id` out of whichever of the accounts with `service` holds it.
+///
+/// # Errors
+/// Fails when none of them could remove it.
+pub async fn remove_from(
+    accounts: &[(Service, String)],
+    service: Service,
+    id: &str,
+) -> anyhow::Result<()> {
+    let mut last_error = None;
+    for (_, token) in accounts.iter().filter(|(s, _)| *s == service) {
+        match remove(service, token, id).await {
+            Ok(()) => return Ok(()),
+            Err(e) => last_error = Some(e),
+        }
+    }
+    last_error.map_or(Ok(()), Err)
+}
+
+/// What Settings says about the accounts: who is signed in on the first, or
+/// what is wrong with the first one that doesn't work.
+pub async fn status(accounts: &[(Service, String)]) -> String {
+    let mut signed_in = None;
+    for (service, token) in accounts {
+        match account(*service, token).await {
+            Ok(account) if account.premium => {
+                signed_in.get_or_insert_with(|| {
+                    if account.name.is_empty() {
+                        "Signed in".to_owned()
+                    } else {
+                        format!("Signed in as {}", account.name)
+                    }
+                });
+            }
+            Ok(_) => {
+                return format!(
+                    "This {} account works, but it has no active plan",
+                    service.name()
+                );
+            }
+            Err(e) => return format!("{} didn't accept the token: {e:#}", service.name()),
+        }
+    }
+    signed_in.unwrap_or_default()
+}
+
 /// Takes a release Sajilo added back out of the account.
 ///
 /// # Errors
@@ -205,15 +293,19 @@ pub async fn remove(service: Service, token: &str, id: &str) -> anyhow::Result<(
     }
     let client = client()?;
     let request = match service {
-        Service::RealDebrid => client.delete(format!(
+        Service::RealDebrid => client.delete(endpoint::at(&format!(
             "https://api.real-debrid.com/rest/1.0/torrents/delete/{id}"
-        )),
+        ))),
         Service::AllDebrid => client
-            .post("https://api.alldebrid.com/v4/magnet/delete?agent=sajilo")
+            .post(endpoint::at(
+                "https://api.alldebrid.com/v4/magnet/delete?agent=sajilo",
+            ))
             .form(&[("id", id)]),
         Service::Premiumize => return Ok(()),
         Service::TorBox => client
-            .post("https://api.torbox.app/v1/api/torrents/controltorrent")
+            .post(endpoint::at(
+                "https://api.torbox.app/v1/api/torrents/controltorrent",
+            ))
             .json(&serde_json::json!({
                 "operation": "delete",
                 "torrent_id": id.parse::<u64>().unwrap_or_default(),
@@ -228,7 +320,11 @@ pub async fn remove(service: Service, token: &str, id: &str) -> anyhow::Result<(
 }
 
 pub(crate) async fn get(client: &reqwest::Client, url: &str, token: &str) -> anyhow::Result<Value> {
-    let response = client.get(url).bearer_auth(token).send().await?;
+    let response = client
+        .get(endpoint::at(url))
+        .bearer_auth(token)
+        .send()
+        .await?;
     read(response).await
 }
 
@@ -239,7 +335,7 @@ async fn post_form(
     form: &[(&str, &str)],
 ) -> anyhow::Result<Value> {
     let response = client
-        .post(url)
+        .post(endpoint::at(url))
         .bearer_auth(token)
         .form(form)
         .send()
@@ -445,6 +541,7 @@ async fn real_debrid(
                     }
                     let file_name = file.path.rsplit('/').next().unwrap_or_default().to_owned();
                     return Ok(Some(Ready {
+                        service: Service::RealDebrid,
                         url,
                         file_name,
                         added: Some(id.clone()),
@@ -567,6 +664,7 @@ async fn all_debrid(
             return Ok(None);
         }
         Ok(Some(Ready {
+            service: Service::AllDebrid,
             url,
             file_name: file.path.rsplit('/').next().unwrap_or_default().to_owned(),
             added: Some(id.clone()),
@@ -607,7 +705,9 @@ async fn premiumize(
     video_key: &str,
 ) -> anyhow::Result<Option<Ready>> {
     let answer = client
-        .post("https://www.premiumize.me/api/transfer/directdl")
+        .post(endpoint::at(
+            "https://www.premiumize.me/api/transfer/directdl",
+        ))
         .bearer_auth(token)
         .form(&[("src", magnet)])
         .send()
@@ -622,6 +722,7 @@ async fn premiumize(
     };
     let file = &files[index];
     Ok(Some(Ready {
+        service: Service::Premiumize,
         url: file.id.clone(),
         file_name: file.path.rsplit('/').next().unwrap_or_default().to_owned(),
         added: None,
@@ -704,7 +805,7 @@ async fn torbox(
         };
         let file = &files[index];
         let link = client
-            .get(format!("{API}/torrents/requestdl"))
+            .get(endpoint::at(&format!("{API}/torrents/requestdl")))
             .query(&[
                 ("token", token),
                 ("torrent_id", id.as_str()),
@@ -722,6 +823,7 @@ async fn torbox(
             return Ok(None);
         }
         Ok(Some(Ready {
+            service: Service::TorBox,
             url,
             file_name: file.path.rsplit('/').next().unwrap_or_default().to_owned(),
             added: Some(id.clone()),
@@ -735,8 +837,13 @@ async fn torbox(
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, reason = "test fixtures and assertions")]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
+    use crate::endpoint::fake::Fake;
     use serde_json::json;
 
     fn file(path: &str, size: u64) -> File {
@@ -929,5 +1036,187 @@ mod tests {
                 size: 900
             }]
         );
+    }
+    const HASH: &str = "abc";
+    const MAGNET: &str = "magnet:?xt=urn:btih:abc";
+
+    /// Real-Debrid with release "abc" ready, or still to be downloaded.
+    async fn real_debrid_fake(ready: bool) -> Fake {
+        let picked = Arc::new(AtomicBool::new(false));
+        Fake::start("https://api.real-debrid.com", move |asked| {
+            if asked.auth != "Bearer rd" {
+                return (401, json!({"error": "bad_token", "error_code": 8}));
+            }
+            let path = asked.line.replace("/rest/1.0", "");
+            match path.as_str() {
+                "GET /user" => (200, json!({"username": "ana", "type": "premium"})),
+                "POST /torrents/addMagnet" => (201, json!({"id": "T1", "uri": "x"})),
+                "POST /torrents/selectFiles/T1" => {
+                    assert_eq!(asked.body, "files=2");
+                    picked.store(true, Ordering::SeqCst);
+                    (204, Value::Null)
+                }
+                "GET /torrents/info/T1" => {
+                    let picked = picked.load(Ordering::SeqCst);
+                    let status = match (picked, ready) {
+                        (false, _) => "waiting_files_selection",
+                        (true, true) => "downloaded",
+                        (true, false) => "downloading",
+                    };
+                    let file = |id: u8, name: &str| {
+                        json!({"id": id, "path": name, "bytes": 900,
+                            "selected": u8::from(picked && id == 2)})
+                    };
+                    (
+                        200,
+                        json!({"status": status, "links": ["https://rd/locked"], "files": [
+                            file(1, "/Show.S01E01.mkv"), file(2, "/Show.S01E02.mkv")
+                        ]}),
+                    )
+                }
+                "POST /unrestrict/link" => (200, json!({"download": "https://rd/direct.mkv"})),
+                "DELETE /torrents/delete/T1" => (204, Value::Null),
+                _ => (404, json!({"error": "unknown_ressource"})),
+            }
+        })
+        .await
+    }
+
+    /// `TorBox` with release "abc" cached.
+    async fn torbox_fake() -> Fake {
+        Fake::start("https://api.torbox.app", |asked| {
+            let data = if asked.line.contains("/checkcached") {
+                json!([{"hash": "abc"}])
+            } else if asked.line.contains("/createtorrent") {
+                json!({"torrent_id": 7})
+            } else if asked.line.contains("/mylist") {
+                json!({"files": [
+                    {"id": 0, "name": "Show/Show.S01E01.mkv", "size": 900},
+                    {"id": 1, "name": "Show/Show.S01E02.mkv", "size": 900}
+                ]})
+            } else if asked.line.contains("/requestdl") {
+                assert!(asked.line.contains("file_id=1"), "{}", asked.line);
+                json!("https://tb/direct.mkv")
+            } else if asked.line.contains("/user/me") {
+                json!({"email": "tb", "plan": 1})
+            } else {
+                Value::Null
+            };
+            (200, json!({"success": true, "data": data}))
+        })
+        .await
+    }
+
+    fn accounts(list: &[(Service, &str)]) -> Vec<(Service, String)> {
+        list.iter().map(|(s, t)| (*s, (*t).to_owned())).collect()
+    }
+
+    #[tokio::test]
+    async fn real_debrid_plays_what_it_has_and_tidies_what_it_does_not() {
+        let fake = real_debrid_fake(true).await;
+        let ready = resolve(Service::RealDebrid, "rd", MAGNET, HASH, None, "1:2")
+            .await
+            .expect("resolve")
+            .expect("ready");
+        assert_eq!(ready.url, "https://rd/direct.mkv");
+        assert_eq!(ready.file_name, "Show.S01E02.mkv");
+        assert_eq!(ready.added.as_deref(), Some("T1"));
+        assert!(!fake.was_asked("DELETE"));
+    }
+
+    #[tokio::test]
+    async fn the_next_service_is_asked_when_one_does_not_have_it() {
+        let rd = real_debrid_fake(false).await;
+        let tb = torbox_fake().await;
+        let both = accounts(&[(Service::RealDebrid, "rd"), (Service::TorBox, "tb")]);
+        let ready = resolve_any(&both, MAGNET, HASH, None, "1:2")
+            .await
+            .expect("resolve")
+            .expect("TorBox has it");
+        assert_eq!(ready.service, Service::TorBox);
+        assert_eq!(ready.url, "https://tb/direct.mkv");
+        assert!(rd.was_asked("DELETE"), "Real-Debrid is left as it was");
+
+        // Later it is taken out of the account that has it.
+        let before = rd.asked().len();
+        remove_from(&both, ready.service, "7")
+            .await
+            .expect("remove");
+        assert_eq!(rd.asked().len(), before);
+        let last = tb.asked().pop().expect("a request");
+        assert!(last.line.ends_with("/controltorrent"));
+        assert!(last.body.contains("\"torrent_id\":7"), "{}", last.body);
+    }
+
+    #[tokio::test]
+    async fn the_next_service_is_asked_when_one_fails() {
+        let _rd = real_debrid_fake(true).await;
+        let _tb = torbox_fake().await;
+        let both = accounts(&[(Service::RealDebrid, "old"), (Service::TorBox, "tb")]);
+        let ready = resolve_any(&both, MAGNET, HASH, None, "1:2").await;
+        let ready = ready.expect("resolve").expect("TorBox has it");
+        assert_eq!(ready.service, Service::TorBox);
+        let only = accounts(&[(Service::RealDebrid, "old")]);
+        assert!(resolve_any(&only, MAGNET, HASH, None, "1:2").await.is_err());
+
+        assert_eq!(
+            status(&accounts(&[
+                (Service::RealDebrid, "rd"),
+                (Service::TorBox, "tb")
+            ]))
+            .await,
+            "Signed in as ana"
+        );
+        let bad = status(&both).await;
+        assert!(
+            bad.starts_with("Real-Debrid didn't accept the token"),
+            "{bad}"
+        );
+    }
+
+    #[tokio::test]
+    async fn alldebrid_and_premiumize_play_what_they_have() {
+        let ad = Fake::start("https://api.alldebrid.com", |asked| {
+            let data = if asked.line.contains("/magnet/upload") {
+                json!({"magnets": [{"id": 5, "ready": true}]})
+            } else if asked.line.contains("/magnet/files") {
+                json!({"magnets": [{"id": "5", "files": [{"n": "Show", "e": [
+                    {"n": "Show.S01E01.mkv", "s": 900, "l": "https://ad/1"},
+                    {"n": "Show.S01E02.mkv", "s": 900, "l": "https://ad/2"}
+                ]}]}]})
+            } else if asked.line.contains("/link/unlock") {
+                assert!(asked.body.ends_with("%2F2"), "{}", asked.body);
+                json!({"link": "https://ad/direct.mkv"})
+            } else {
+                json!({"message": "deleted"})
+            };
+            (200, json!({"status": "success", "data": data}))
+        })
+        .await;
+        let ready = resolve(Service::AllDebrid, "ad", MAGNET, HASH, None, "1:2").await;
+        let ready = ready.expect("resolve").expect("ready");
+        assert_eq!(ready.url, "https://ad/direct.mkv");
+        // An episode that isn't in the release: nothing is left behind.
+        let none = resolve(Service::AllDebrid, "ad", MAGNET, HASH, None, "4:4").await;
+        assert_eq!(none.expect("resolve"), None);
+        assert!(ad.was_asked("/magnet/delete"));
+
+        let _pm = Fake::start("https://www.premiumize.me", |asked| {
+            if asked.body.contains("abc") {
+                let file = json!({"path": "Film/film.mkv", "size": 9, "link": "https://pm/f.mkv"});
+                (200, json!({"status": "success", "content": [file]}))
+            } else {
+                (200, json!({"status": "error", "message": "not cached"}))
+            }
+        })
+        .await;
+        let film = resolve(Service::Premiumize, "pm", MAGNET, HASH, None, "movie").await;
+        assert_eq!(
+            film.expect("resolve").expect("ready").url,
+            "https://pm/f.mkv"
+        );
+        let other = "magnet:?xt=urn:btih:zzz";
+        let none = resolve(Service::Premiumize, "pm", other, "zzz", None, "movie").await;
+        assert_eq!(none.expect("resolve"), None);
     }
 }

@@ -4,6 +4,7 @@ use super::{
     ACCENT, Align2, Color32, DrawerEpisode, FontId, Icon, NOT_HELD, PlayerAction, Rect, Sense,
     Stroke, Ui, access, alpha, egui, format_minutes, icons, menu_heading, pos2, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 /// The ring on the Episodes button: how much of the next episode is on disk, so
 /// it is clear at a glance whether it will start straight away. A small dot
@@ -19,7 +20,7 @@ pub(super) fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisod
                 center + vec2(11.0, -11.0),
                 3.5,
                 theme::good(),
-                Stroke::new(1.5, Color32::from_rgb(28, 28, 32)),
+                Stroke::new(1.5, theme::OVER_VIDEO),
             );
         }
         Readiness::Downloading(done) => {
@@ -54,17 +55,18 @@ pub(super) fn episode_heading(
     let shown: Vec<&DrawerEpisode> = episodes.iter().filter(|e| e.season == *season).collect();
     let watched = shown.iter().filter(|e| e.watched).count();
     let summary = match season {
-        Some(number) if seasons.len() > 1 => {
-            format!("Season {number}  ·  {watched} of {} watched", shown.len())
-        }
-        _ => format!("{watched} of {} watched", shown.len()),
+        Some(number) if seasons.len() > 1 => tf(format!(
+            "Season {number}  ·  {watched} of {} watched",
+            shown.len()
+        )),
+        _ => tf(format!("{watched} of {} watched", shown.len())),
     };
     // The same title row as every other player menu, buttons where Cast has its own.
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     ui.painter().text(
         pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
-        "Episodes",
+        t("Episodes"),
         FontId::proportional(16.0),
         Color32::WHITE,
     );
@@ -78,13 +80,13 @@ pub(super) fn episode_heading(
             (
                 previous,
                 Icon::ChevronLeft,
-                "Previous season",
+                t("Previous season"),
                 at.checked_sub(1),
             ),
             (
                 next,
                 Icon::ChevronRight,
-                "Next season",
+                t("Next season"),
                 Some(at + 1).filter(|&i| i < seasons.len()),
             ),
         ] {
@@ -207,6 +209,8 @@ pub(super) fn episode_scroll_index(
 pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), EPISODE_ROW), Sense::click());
+    let response =
+        crate::ui::access::button(response, episode.title.as_deref().unwrap_or(&episode.label));
     let response = if episode.playing {
         response
     } else {
@@ -217,14 +221,18 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if episode.playing {
-        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
+        painter.rect_filled(rect, theme::RADIUS_MD, ACCENT.gamma_multiply(0.12));
         let bar = Rect::from_min_size(
             pos2(rect.left() + 2.0, rect.top() + 12.0),
             vec2(3.0, rect.height() - 24.0),
         );
         painter.rect_filled(bar, 2, ACCENT);
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, Color32::from_white_alpha(alpha(14.0 * hover)));
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_MD,
+            Color32::from_white_alpha(alpha(14.0 * hover)),
+        );
     }
     let state = readiness(episode);
     let faded = episode.watched && !episode.playing;
@@ -337,7 +345,7 @@ pub(super) fn episode_subline(episode: &DrawerEpisode) -> String {
     let code = episode.title.is_some().then_some(episode.label.as_str());
     let length = if episode.progress > 0.0 && !episode.watched && episode.duration > 0.0 {
         let left = episode.duration * (1.0 - f64::from(episode.progress));
-        Some(format!("{} left", format_minutes(left)))
+        Some(tf(format!("{} left", format_minutes(left))))
     } else {
         (episode.duration > 0.0).then(|| format_minutes(episode.duration))
     };
@@ -382,24 +390,24 @@ pub(super) fn episode_status(episode: &DrawerEpisode, is_next: bool) -> String {
             .map_or_else(|| text.to_owned(), |l| format!("{text}  ·  {l}"))
     };
     if episode.playing {
-        return "Now playing".to_owned();
+        return t("Now playing").to_owned();
     }
     if is_next {
         return match readiness(episode) {
-            Readiness::Ready => "Up next  ·  Downloaded, starts at once".to_owned(),
+            Readiness::Ready => t("Up next  ·  Downloaded, starts at once").to_owned(),
             Readiness::Downloading(done) => {
-                format!("Up next  ·  {:.0}% downloaded", done * 100.0)
+                tf(format!("Up next  ·  {:.0}% downloaded", done * 100.0))
             }
-            Readiness::Streams => "Up next  ·  Streams when played".to_owned(),
+            Readiness::Streams => t("Up next  ·  Streams when played").to_owned(),
         };
     }
     if episode.watched {
-        with_length("Watched")
+        with_length(t("Watched"))
     } else {
         match readiness(episode) {
-            Readiness::Ready => "Downloaded".to_owned(),
-            Readiness::Downloading(done) => format!("Downloading  {:.0}%", done * 100.0),
-            Readiness::Streams => "Streams when played".to_owned(),
+            Readiness::Ready => t("Downloaded").to_owned(),
+            Readiness::Downloading(done) => tf(format!("Downloading  {:.0}%", done * 100.0)),
+            Readiness::Streams => t("Streams when played").to_owned(),
         }
     }
 }

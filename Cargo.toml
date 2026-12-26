@@ -6,9 +6,9 @@ default-members = ["crates/sajilo"]
 resolver = "3"
 
 [workspace.package]
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license = "MIT"
 authors = ["Sajilo contributors"]
 repository = "https://github.com/SurajAdhikari01/sajilo-player"

@@ -4,9 +4,9 @@
 use super::{
     ACCENT, Action, CARD_RADIUS, Color32, FontId, Icon, Rect, Sense, TitleView, Ui, UpcomingView,
     auto_fill, column_left, content_width, continue_episode, continue_time, egui, episode_code,
-    fade, fit, hide_from_continue, icons, indented, paint_two_tone, per_show, pos2,
-    resume_fraction, theme, vec2,
+    fade, fit, icons, indented, paint_two_tone, per_show, pos2, resume_fraction, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 /// The rest of Continue watching as a soft panel of rows, up to six.
 /// Up next, then what airs soon. When both are short they share a row:
@@ -124,7 +124,7 @@ pub(super) fn show_progress(titles: &[TitleView], episode: &UpcomingView) -> f32
 pub(super) fn calendar_link(ui: &Ui, anchor: egui::Pos2, actions: &mut Vec<Action>) {
     let Some(link) = fit(
         ui,
-        "Full calendar →",
+        t("Full calendar →"),
         FontId::new(14.0, theme::semibold()),
         theme::text(),
         200.0,
@@ -206,19 +206,13 @@ pub(super) fn coming_row(
     theme::dot_line(ui, line, progress, theme::text());
     let painter = ui.painter();
     let y = cell.top() + 54.0;
-    painter.text(
-        pos2(left, y),
-        egui::Align2::LEFT_TOP,
-        "▸",
-        FontId::proportional(13.0),
-        ACCENT,
-    );
+    theme::play_mark(painter, pos2(left, y), 13.0, ACCENT);
     let more_w = if more > 0 {
         painter
             .text(
                 pos2(cell.right(), y),
                 egui::Align2::RIGHT_TOP,
-                format!("+{more} more"),
+                tf(format!("+{more} more")),
                 FontId::proportional(13.0),
                 theme::muted(),
             )
@@ -243,9 +237,10 @@ pub(super) fn coming_row(
         &detail,
         FontId::proportional(13.0),
         theme::muted(),
-        text_w - 12.0 - more_w,
+        text_w - theme::play_room(13.0) - more_w,
     ) {
-        ui.painter().galley(pos2(left + 12.0, y), g, theme::muted());
+        ui.painter()
+            .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
     response
 }
@@ -276,7 +271,7 @@ pub(super) fn status_chip(
             ui.scope_id().with(("saved", &episode.title_id)),
             Sense::hover(),
         )
-        .on_hover_text("Downloaded, ready to watch");
+        .on_hover_text(t("Downloaded, ready to watch"));
         return mark;
     }
     let (text, color) = badge(episode);
@@ -284,7 +279,7 @@ pub(super) fn status_chip(
     let size = galley.size() + vec2(16.0, 8.0);
     let x = if from_right { at.x - size.x } else { at.x };
     let chip = Rect::from_min_size(pos2(x, at.y), size);
-    painter.rect_filled(chip, 6, color.gamma_multiply(0.14));
+    painter.rect_filled(chip, theme::RADIUS_XS, color.gamma_multiply(0.14));
     painter.galley(
         pos2(chip.left() + 8.0, chip.center().y - galley.size().y / 2.0),
         galley,
@@ -326,7 +321,7 @@ pub(super) fn up_next_into(
     (columns, col_w): (usize, f32),
     actions: &mut Vec<Action>,
 ) {
-    theme::rose_panel(ui, rect);
+    theme::rose_panel(ui, rect, CARD_RADIUS);
     let inner = rect.shrink(PANEL_PAD);
     let ink = (theme::text(), theme::muted());
     paint_two_tone(ui, inner.min, ("Up", "next"), 22.0, ink, inner.width());
@@ -348,7 +343,7 @@ pub(super) const UP_THUMB: egui::Vec2 = vec2(144.0, 81.0);
 /// Space between Up next rows.
 pub(super) const UP_GAP: f32 = 32.0;
 /// Corners of an Up next still; its hover backdrop's follow them.
-pub(super) const UP_RADIUS: u8 = 6;
+pub(super) const UP_RADIUS: u8 = theme::RADIUS_XS;
 
 /// One row of Up next: a still, the show, a progress line, what's next.
 pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut Vec<Action>) {
@@ -416,41 +411,18 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
     }
     let painter = ui.painter();
     let y = cell.top() + 54.0;
-    painter.text(
-        pos2(left, y),
-        egui::Align2::LEFT_TOP,
-        "▸",
-        FontId::proportional(13.0),
-        ACCENT,
-    );
+    theme::play_mark(painter, pos2(left, y), 13.0, ACCENT);
     if let Some(g) = fit(
         ui,
         &detail,
         FontId::proportional(13.0),
         theme::muted(),
-        text_w - 12.0,
+        text_w - theme::play_room(13.0),
     ) {
-        ui.painter().galley(pos2(left + 12.0, y), g, theme::muted());
+        ui.painter()
+            .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
-    response.context_menu(|ui| {
-        if ui
-            .button(icons::with_label(
-                Icon::EyeOff,
-                "Remove from Continue watching",
-            ))
-            .clicked()
-        {
-            actions.push(hide_from_continue(title));
-            ui.close();
-        }
-        if ui
-            .button(icons::with_label(Icon::Info, "Go to show"))
-            .clicked()
-        {
-            actions.push(Action::OpenLibraryTitle(title.id.clone()));
-            ui.close();
-        }
-    });
+    response.context_menu(|ui| crate::ui::library::menu(ui, title, actions));
     if response.clicked() {
         actions.push(Action::ResumeTitle(title.id.clone()));
     }
@@ -520,6 +492,7 @@ pub(super) fn show_card(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::button(response, &episode.title);
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         response.hovered(),
@@ -578,18 +551,12 @@ pub(super) fn show_card(
         .map_or_else(|| episode.when.clone(), |t| format!("{} {t}", episode.when));
     let foot_y = line_rect.bottom() + 4.0;
     let painter = ui.painter();
+    theme::play_mark(painter, pos2(inner.left(), foot_y), 12.5, ACCENT);
     painter.text(
-        pos2(inner.left(), foot_y),
-        egui::Align2::LEFT_TOP,
-        "▸",
-        FontId::proportional(12.5),
-        ACCENT,
-    );
-    painter.text(
-        pos2(inner.left() + 12.0, foot_y),
+        pos2(inner.left() + theme::play_room(12.5), foot_y),
         egui::Align2::LEFT_TOP,
         if episode.have {
-            format!("{when} · ready")
+            tf(format!("{when} · ready"))
         } else {
             when
         },
@@ -600,7 +567,7 @@ pub(super) fn show_card(
         painter.text(
             pos2(inner.right(), foot_y),
             egui::Align2::RIGHT_TOP,
-            format!("then {more} more"),
+            tf(format!("then {more} more")),
             FontId::proportional(12.5),
             theme::muted(),
         );
@@ -611,13 +578,13 @@ pub(super) fn show_card(
 /// The badge on a show's card, and whether it's the red kind.
 pub(super) fn badge_for(episode: &UpcomingView) -> (String, bool) {
     if episode.aired && !episode.have {
-        ("Out now".to_owned(), true)
+        (t("Out now").to_owned(), true)
     } else if episode.aired {
-        ("Ready".to_owned(), false)
+        (t("Ready").to_owned(), false)
     } else if episode.label.ends_with("E01") && !episode.label.starts_with("S01") {
-        ("New season".to_owned(), true)
+        (t("New season").to_owned(), true)
     } else if episode.when == "Today" {
-        ("Today".to_owned(), true)
+        (t("Today").to_owned(), true)
     } else {
         (episode.when.clone(), false)
     }

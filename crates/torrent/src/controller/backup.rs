@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use crate::sync_bundle::{
-    BackupBundle, LanSyncPayload, decrypt_bundle, encrypt_bundle, export_bundle, merge_bundle,
+    BackupBundle, LanSyncPayload, MergeReport, decrypt_bundle, encrypt_bundle, export_bundle,
     pull_gist, pull_lan_sync, push_gist, start_lan_sync_server,
 };
+use crate::sync_merge::merge_bundle;
 
 use super::{CatalogReply, Controller};
 
@@ -25,13 +26,13 @@ impl Controller {
         let tx = self.catalog_tx.clone();
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
-                let json = serde_json::to_string_pretty(&bundle)?;
+                let json = serde_json::to_string(&bundle)?;
                 std::fs::write(&path, json)?;
                 Ok(path)
             })
             .await
             .map_err(|e| format!("backup task failed: {e}"))
-            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            .and_then(|r| r.map_err(|e| crate::plain::why(&e)));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::Exported(
                     res,
@@ -51,7 +52,7 @@ impl Controller {
             })
             .await
             .map_err(|e| format!("import task failed: {e}"))
-            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            .and_then(|r| r.map_err(|e| crate::plain::why(&e)));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::Imported(
                     res,
@@ -80,7 +81,7 @@ impl Controller {
                 push_gist(gist_token.trim(), clean_id, &encrypted).await
             }
             .await
-            .map_err(|e| format!("{e:#}"));
+            .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(
                     BackupReply::CloudPushed(res),
@@ -109,7 +110,7 @@ impl Controller {
                 decrypt_bundle(&encrypted, &passphrase)
             }
             .await
-            .map_err(|e| format!("{e:#}"));
+            .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(
                     BackupReply::CloudPulled(res),
@@ -131,7 +132,7 @@ impl Controller {
             let res = start_lan_sync_server(pin.clone(), payload)
                 .await
                 .map(|(addr, handle)| (pin, addr.port(), handle))
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::LanStarted(
                     res,
@@ -158,7 +159,7 @@ impl Controller {
         tokio::spawn(async move {
             let res = pull_lan_sync(addr.trim(), pin.trim())
                 .await
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|e| crate::plain::why(&e));
             let _ = tx
                 .send(CatalogReply::BackupSync(Box::new(BackupReply::LanPulled(
                     res,
@@ -167,7 +168,24 @@ impl Controller {
         });
     }
 
-    pub(super) fn handle_backup_reply(&mut self, reply: BackupReply) {
+    /// Merges a backup or another device's titles and says what came of it.
+    async fn merge(&mut self, what: &str, bundle: BackupBundle) -> anyhow::Result<()> {
+        let before = self.library.settings.clone();
+        let report = merge_bundle(&mut self.library, &mut self.addons, bundle);
+        self.dirty = true;
+        if report.addons_added > 0 {
+            self.save_addons_now();
+        }
+        self.sync_status = Some(format!("{what}: {}.", summary(&report)));
+        if report.settings_taken > 0 {
+            let merged = std::mem::replace(&mut self.library.settings, before);
+            self.settings_rev += 1;
+            self.use_settings(merged).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn handle_backup_reply(&mut self, reply: BackupReply) -> anyhow::Result<()> {
         match reply {
             BackupReply::Exported(Ok(path)) => {
                 self.sync_status = Some(format!("Backup exported to {}", path.display()));
@@ -176,13 +194,7 @@ impl Controller {
                 self.sync_status = Some(format!("Export failed: {e}"));
             }
             BackupReply::Imported(Ok(bundle)) => {
-                let report = merge_bundle(&mut self.library, &mut self.addons, bundle);
-                self.dirty = true;
-                self.save_addons_now();
-                self.sync_status = Some(format!(
-                    "Imported backup: {} new titles, {} progress merged, {} new add-ons.",
-                    report.titles_added, report.progress_updated, report.addons_added
-                ));
+                self.merge("Backup imported", bundle).await?;
             }
             BackupReply::Imported(Err(e)) => {
                 self.sync_status = Some(format!("Import failed: {e}"));
@@ -194,13 +206,7 @@ impl Controller {
                 self.sync_status = Some(format!("Cloud push failed: {e}"));
             }
             BackupReply::CloudPulled(Ok(bundle)) => {
-                let report = merge_bundle(&mut self.library, &mut self.addons, bundle);
-                self.dirty = true;
-                self.save_addons_now();
-                self.sync_status = Some(format!(
-                    "Cloud sync merged: {} new titles, {} progress merged, {} new add-ons.",
-                    report.titles_added, report.progress_updated, report.addons_added
-                ));
+                self.merge("Cloud backup merged", bundle).await?;
             }
             BackupReply::CloudPulled(Err(e)) => {
                 self.sync_status = Some(format!("Cloud pull failed: {e}"));
@@ -216,17 +222,13 @@ impl Controller {
             BackupReply::LanPulled(Ok(payload)) => {
                 let mut bundle = BackupBundle::default();
                 bundle.library.titles = payload.titles;
-                let report = merge_bundle(&mut self.library, &mut self.addons, bundle);
-                self.dirty = true;
-                self.sync_status = Some(format!(
-                    "LAN sync merged: {} new titles, {} progress entries merged.",
-                    report.titles_added, report.progress_updated
-                ));
+                self.merge("Merged from the other device", bundle).await?;
             }
             BackupReply::LanPulled(Err(e)) => {
                 self.sync_status = Some(format!("LAN sync failed: {e}"));
             }
         }
+        Ok(())
     }
 
     fn save_addons_now(&self) {
@@ -235,6 +237,25 @@ impl Controller {
         tokio::spawn(async move {
             let _ = tokio::task::spawn_blocking(move || store.save(&path)).await;
         });
+    }
+}
+
+/// What a merge brought, in words.
+fn summary(report: &MergeReport) -> String {
+    let parts: Vec<String> = [
+        (report.titles_added, "new title"),
+        (report.progress_updated, "watched place"),
+        (report.addons_added, "new add-on"),
+        (report.settings_taken, "setting"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}{}", if *n == 1 { "" } else { "s" }))
+    .collect();
+    if parts.is_empty() {
+        "everything in it was already here".to_owned()
+    } else {
+        parts.join(", ")
     }
 }
 

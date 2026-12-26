@@ -5,6 +5,7 @@ use super::{
     ACCENT, Align, Icon, Indexer, Kind, Layout, RichText, Sense, ServerSettings, ServerStatus,
     TextEdit, Ui, divider, egui, icons, row, step_button, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 /// The viewer's indexers for the Search page: each a Torznab API or an RSS feed,
 /// with its address, key, an on/off switch, a connection test and a remove button.
@@ -13,7 +14,7 @@ pub(super) fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
     ui.add(
         egui::Label::new(
             RichText::new(
-                "Search uses the indexers you add here: Torznab APIs (Jackett, Prowlarr or a tracker's own) and torrent RSS feeds that projects publish. Sajilo doesn't include any.",
+                t("Search uses the indexers you add here: Torznab APIs (Jackett, Prowlarr or a tracker's own) and torrent RSS feeds that projects publish. Sajilo doesn't include any."),
             )
             .size(12.5)
             .color(theme::muted()),
@@ -28,7 +29,7 @@ pub(super) fn indexers(ui: &mut Ui, list: &mut Vec<Indexer>) {
         let id = ui.scope_id().with(("indexer", index));
         egui::Frame::new()
             .fill(theme::wash(5))
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_LG)
             .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -72,7 +73,7 @@ pub(super) fn templates(ui: &mut Ui, list: &mut Vec<Indexer>) {
     ui.horizontal(|ui| {
         if ui
             .button(icons::with_label(Icon::FileInput, "Import template…"))
-            .on_hover_text("Add indexers from a Sajilo template file. Their keys are left for you to fill in.")
+            .on_hover_text(t("Add indexers from a Sajilo template file. Their keys are left for you to fill in."))
             .clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("Sajilo indexer template", &["json"])
@@ -86,18 +87,18 @@ pub(super) fn templates(ui: &mut Ui, list: &mut Vec<Indexer>) {
                     let total = found.len();
                     let needs_key = found.iter().any(|i| i.kind != Kind::Rss);
                     let added = torrent::indexer::merge(list, found);
-                    let mut text = format!("Added {added} of {total} indexers.");
+                    let mut text = tf(format!("Added {added} of {total} indexers."));
                     if added > 0 && needs_key {
                         text.push_str(" Add your API keys where they need one.");
                     }
                     (text, true)
                 }
-                Err(e) => (format!("Couldn't import it: {e:#}"), false),
+                Err(e) => (tf(format!("Couldn't import it: {e:#}")), false),
             });
         }
         if !list.is_empty() && ui
             .button(icons::with_label(Icon::FileOutput, "Export as template…"))
-            .on_hover_text("Save these indexers to share. API keys, credential headers and key parameters are left out.")
+            .on_hover_text(t("Save these indexers to share. API keys, credential headers and key parameters are left out."))
             .clicked()
             && let Some(saved) = save_template(list)
         {
@@ -135,8 +136,8 @@ pub(super) fn save_template(indexers: &[Indexer]) -> Option<(String, bool)> {
     let saved = torrent::indexer::template::export(indexers)
         .and_then(|text| torrent::library::write_atomically(&path, text.as_bytes()));
     Some(match saved {
-        Ok(()) => (format!("Saved {} without keys.", path.display()), true),
-        Err(e) => (format!("Couldn't save it: {e:#}"), false),
+        Ok(()) => (tf(format!("Saved {} without keys.", path.display())), true),
+        Err(e) => (tf(format!("Couldn't save it: {e:#}")), false),
     })
 }
 
@@ -151,8 +152,8 @@ pub(super) fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
         &mut indexer.allow_local,
         "Allow addresses on this computer or local network",
     )
-    .on_hover_text("Off by default so a typed URL can't reach private services. Turn on only for an API you run yourself.");
-    egui::CollapsingHeader::new(RichText::new("API settings").size(13.0))
+    .on_hover_text(t("Off by default so a typed URL can't reach private services. Turn on only for an API you run yourself."));
+    egui::CollapsingHeader::new(RichText::new(t("API settings")).size(13.0))
         .id_salt(id.with("json"))
         .default_open(indexer.url.trim().is_empty())
         .show(ui, |ui| {
@@ -172,10 +173,11 @@ pub(super) fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
                 sized_field(ui, &mut api.total_path, "optional, e.g. total", false, 260.0);
             });
             ui.add_space(4.0);
-            ui.label(RichText::new("Fields in each result").size(12.5).strong());
+            ui.label(RichText::new(t("Fields in each result")).size(12.5).strong());
             let fields = &mut api.fields;
             egui::Grid::new(id.with("fields"))
                 .num_columns(4)
+                .striped(false)
                 .spacing(vec2(10.0, 6.0))
                 .show(ui, |ui| {
                     let rows: [(&str, &mut String); 10] = [
@@ -200,7 +202,7 @@ pub(super) fn json_settings(ui: &mut Ui, id: egui::Id, indexer: &mut Indexer) {
                 });
             hint(ui, "* Needed, plus an info hash, magnet or download URL. With only a hash, Sajilo builds the magnet link.");
             ui.add_space(4.0);
-            ui.label(RichText::new("Categories").size(12.5).strong());
+            ui.label(RichText::new(t("Categories")).size(12.5).strong());
             hint(ui, "The API's own value for each category, used for {category} and to label results.");
             let mut remove = None;
             for (index, map) in api.categories.iter_mut().enumerate() {
@@ -257,6 +259,7 @@ pub(super) fn category_name(id: u32) -> String {
 }
 
 pub(super) fn hint(ui: &mut Ui, text: &str) {
+    let text = crate::ui::i18n::t(text);
     ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::muted())).wrap());
 }
 
@@ -298,7 +301,10 @@ pub(super) fn pairs(
     if ui
         .small_button(icons::with_label(
             Icon::Plus,
-            &format!("Add {}", label.to_lowercase().trim_end_matches('s')),
+            &tf(format!(
+                "Add {}",
+                label.to_lowercase().trim_end_matches('s')
+            )),
         ))
         .clicked()
     {
@@ -329,15 +335,15 @@ pub(super) fn indexer_card(
     let state = test.lock().map(|s| s.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
         let (dot, tip) = match &state {
-            TestState::Untested => (theme::wash(50), "Not tested yet".to_owned()),
-            TestState::Testing => (theme::text(), "Testing…".to_owned()),
+            TestState::Untested => (theme::wash(50), t("Not tested yet").to_owned()),
+            TestState::Testing => (theme::text(), t("Testing…").to_owned()),
             TestState::Passed(what) => (theme::good(), what.clone()),
             TestState::Failed(why) => (theme::error(), why.clone()),
         };
         let (rect, response) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.5, dot);
         response.on_hover_text(tip);
-        sized_field(ui, &mut indexer.name, "Name", false, 190.0);
+        sized_field(ui, &mut indexer.name, t("Name"), false, 190.0);
         ui.add_space(4.0);
         for (kind, label) in [
             (Kind::Torznab, "Torznab"),
@@ -353,13 +359,15 @@ pub(super) fn indexer_card(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if step_button(ui, Icon::Trash2, true)
-                .on_hover_text("Remove this indexer")
+                .on_hover_text(t("Remove this indexer"))
                 .clicked()
             {
                 *remove = Some(index);
             }
             if step_button(ui, Icon::FileOutput, true)
-                .on_hover_text("Save this indexer as a template to share, without its key")
+                .on_hover_text(t(
+                    "Save this indexer as a template to share, without its key",
+                ))
                 .clicked()
                 && let Some(text) = save_template(std::slice::from_ref(indexer))
             {
@@ -368,14 +376,14 @@ pub(super) fn indexer_card(
             ui.add_space(6.0);
             theme::switch(ui, &mut indexer.enabled);
             ui.label(
-                RichText::new("Use in search")
+                RichText::new(t("Use in search"))
                     .size(12.5)
                     .color(theme::muted()),
             );
             ui.add_space(10.0);
             let testing = matches!(state, TestState::Testing);
             if theme::Btn::new(
-                &icons::with_label(Icon::PlugZap, "Test"),
+                &icons::with_label(Icon::PlugZap, t("Test")),
                 theme::Kind::Secondary,
             )
             .enabled(!testing)
@@ -446,7 +454,7 @@ pub(super) fn indexer_card(
     let url = indexer.url.trim();
     if !url.is_empty() && !url.starts_with("http") {
         ui.label(
-            RichText::new("The URL should start with http:// or https://")
+            RichText::new(t("The URL should start with http:// or https://"))
                 .size(12.0)
                 .color(theme::error()),
         );
@@ -455,14 +463,18 @@ pub(super) fn indexer_card(
         TestState::Testing => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Testing…").size(12.5).color(theme::muted()));
+                ui.label(
+                    RichText::new(t("Testing…"))
+                        .size(12.5)
+                        .color(theme::muted()),
+                );
             });
         }
         TestState::Passed(what) => {
             ui.label(
                 RichText::new(icons::with_label(
                     Icon::Check,
-                    &format!("Connected: {what}"),
+                    &tf(format!("Connected: {what}")),
                 ))
                 .size(12.5)
                 .color(theme::good()),
@@ -511,7 +523,7 @@ pub(super) fn feed_category(ui: &mut Ui, id: egui::Id, categories: &mut Vec<u32>
     let label = CHOICES
         .iter()
         .find(|(c, _)| *c == current)
-        .map_or("Custom", |(_, l)| l);
+        .map_or_else(|| t("Custom"), |(_, l)| l);
     egui::ComboBox::from_id_salt(id.with("feed-category"))
         .selected_text(format!("Holds: {label}"))
         .width(180.0)
@@ -542,7 +554,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
     divider(ui);
     row(
         ui,
-        "Port",
+        t("Port"),
         "On 127.0.0.1, so only this computer can connect.",
         |ui| {
             let mut port = i64::from(settings.port);
@@ -577,7 +589,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
         "The other app sends this key. Make a new one to lock out apps that have the old one.",
         |ui| {
             if ui
-                .button(icons::with_label(Icon::RefreshCw, "New key"))
+                .button(icons::with_label(Icon::RefreshCw, t("New key")))
                 .clicked()
             {
                 settings.api_key = torrent::torznab_server::new_api_key();
@@ -592,7 +604,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
             ui.label(
                 RichText::new(icons::with_label(
                     Icon::TriangleAlert,
-                    &format!("Couldn't start: {why}"),
+                    &tf(format!("Couldn't start: {why}")),
                 ))
                 .size(12.5)
                 .color(theme::error()),
@@ -608,7 +620,11 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
         (None, None) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Starting…").size(12.5).color(theme::muted()));
+                ui.label(
+                    RichText::new(t("Starting…"))
+                        .size(12.5)
+                        .color(theme::muted()),
+                );
             });
         }
     }
@@ -618,7 +634,7 @@ pub(super) fn server(ui: &mut Ui, settings: &mut ServerSettings, status: &Server
 /// A value with a Copy button; secrets are shown masked.
 pub(super) fn copy_value(ui: &mut Ui, value: &str, secret: bool) {
     if theme::Btn::new(
-        &icons::with_label(Icon::Copy, "Copy"),
+        &icons::with_label(Icon::Copy, t("Copy")),
         theme::Kind::Secondary,
     )
     .size(theme::Size::Small)
@@ -679,13 +695,13 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
     egui::Frame::new()
         .fill(ACCENT.gamma_multiply(0.08))
         .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.3)))
-        .corner_radius(12)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(14)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Import from Prowlarr").strong());
+            ui.label(RichText::new(t("Import from Prowlarr")).strong());
             ui.label(
-                RichText::new("Adds every torrent indexer set up in Prowlarr, each with its own switch below. The API key is in Prowlarr under Settings → General.")
+                RichText::new(t("Adds every torrent indexer set up in Prowlarr, each with its own switch below. The API key is in Prowlarr under Settings → General."))
                     .size(12.0)
                     .color(theme::muted()),
             );
@@ -696,7 +712,7 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 sized_field(ui, &mut import.key, "Prowlarr API key", true, 200.0);
                 let working = matches!(state, ImportState::Working);
                 let ready = !working && !import.url.trim().is_empty() && !import.key.trim().is_empty();
-                if theme::Btn::new(&icons::with_label(Icon::Download, "Import"), theme::Kind::Secondary).enabled(ready).min_width(110.0).show(ui).clicked()
+                if theme::Btn::new(&icons::with_label(Icon::Download, t("Import")), theme::Kind::Secondary).enabled(ready).min_width(110.0).show(ui).clicked()
                 {
                     if let Ok(mut shared) = import.state.lock() {
                         *shared = ImportState::Working;
@@ -719,16 +735,16 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
                 ImportState::Working => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Asking Prowlarr…").size(12.5).color(theme::muted()));
+                        ui.label(RichText::new(t("Asking Prowlarr…")).size(12.5).color(theme::muted()));
                     });
                 }
                 ImportState::Imported { added, total } => {
                     let text = if *total == 0 {
                         "Prowlarr has no torrent indexers set up yet.".to_owned()
                     } else if *added == 0 {
-                        format!("All {total} Prowlarr indexers are already here.")
+                        tf(format!("All {total} Prowlarr indexers are already here."))
                     } else {
-                        format!("Added {added} of {total} indexers from Prowlarr.")
+                        tf(format!("Added {added} of {total} indexers from Prowlarr."))
                     };
                     ui.label(RichText::new(text).size(12.5).color(theme::good()));
                 }
@@ -744,7 +760,7 @@ pub(super) fn prowlarr_import(ui: &mut Ui, list: &mut Vec<Indexer>) {
 pub(super) fn sized_field(ui: &mut Ui, text: &mut String, hint: &str, secret: bool, width: f32) {
     egui::Frame::new()
         .fill(theme::sunken())
-        .corner_radius(10)
+        .corner_radius(theme::RADIUS_MD)
         .stroke(egui::Stroke::new(1.0, theme::wash(16)))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {

@@ -10,6 +10,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use serde_json::{Value, json};
 
+use crate::library::TitleKind;
+use crate::player::language_key;
+
 const API: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = concat!("Sajilo v", env!("CARGO_PKG_VERSION"));
 
@@ -32,6 +35,8 @@ pub struct SubtitleHit {
     pub source: String,
     /// A direct link, for an add-on's subtitle; OpenSubtitles ones are downloaded by id.
     pub url: Option<String>,
+    /// The episode it was looked for, to find in a season's archive.
+    pub episode: Option<(u32, u32)>,
 }
 
 /// An add-on to ask for subtitles.
@@ -94,25 +99,20 @@ pub async fn from_addons(
             hearing_impaired: false,
             source,
             url: Some(s.url),
+            episode: None,
         })
         .collect()
 }
 
 /// Whether a subtitle in `lang` (`en`, `eng`, `pt-BR`) matches the viewer's list.
 fn wanted_language(lang: &str, languages: &str) -> bool {
-    let wanted: Vec<String> = languages
+    let lang = language_key(lang);
+    let mut wanted = languages
         .split(',')
-        .map(|l| l.trim().to_ascii_lowercase())
+        .map(str::trim)
         .filter(|l| !l.is_empty())
-        .collect();
-    if wanted.is_empty() {
-        return true;
-    }
-    let lang = lang.to_ascii_lowercase();
-    let prefix = |s: &str| s.get(..2).map(str::to_owned).unwrap_or_default();
-    wanted
-        .iter()
-        .any(|w| *w == lang || prefix(w) == prefix(&lang))
+        .peekable();
+    wanted.peek().is_none() || wanted.any(|w| language_key(w) == lang)
 }
 
 /// Where a subtitle file shipped in a torrent ranks against the viewer's `languages`.
@@ -131,19 +131,13 @@ pub fn bundled_rank(path: &str, languages: &str) -> usize {
         .collect();
     let wanted: Vec<String> = languages
         .split(',')
-        .map(|l| l.trim().to_ascii_lowercase())
+        .map(str::trim)
         .filter(|l| !l.is_empty())
+        .map(language_key)
         .collect();
     wanted
         .iter()
-        .position(|w| {
-            tokens.iter().any(|t| {
-                t == w
-                    || ((2..=3).contains(&t.len())
-                        && w.len() <= 3
-                        && w.get(..2).is_some_and(|p| t.starts_with(p)))
-            })
-        })
+        .position(|w| tokens.iter().any(|t| language_key(t) == *w))
         .unwrap_or(wanted.len())
 }
 
@@ -225,6 +219,8 @@ pub struct SubtitleQuery {
     pub episode: Option<u32>,
     /// The film's or series' IMDB id (`tt…`); searched instead of `text` when given.
     pub imdb_id: Option<String>,
+    /// Whether it is a film or a series, when known.
+    pub kind: Option<TitleKind>,
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
@@ -252,6 +248,12 @@ pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<
         Some(id) => params.push(("imdb_id", id)),
         None => params.push(("query", query.text.clone())),
     }
+    let by_text = params.iter().any(|(name, _)| *name == "query");
+    match query.kind {
+        Some(TitleKind::Movie) => params.push(("type", "movie".to_owned())),
+        Some(TitleKind::Series) => params.push(("type", "episode".to_owned())),
+        None => {}
+    }
     let languages = normalize_languages(&query.languages);
     if !languages.is_empty() {
         params.push(("languages", languages));
@@ -263,7 +265,7 @@ pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<
         params.push(("episode_number", episode.to_string()));
     }
     let response = client()?
-        .get(format!("{API}/subtitles"))
+        .get(crate::endpoint::at(&format!("{API}/subtitles")))
         .header("Api-Key", api_key)
         .query(&params)
         .send()
@@ -274,12 +276,59 @@ pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<
     {
         anyhow::bail!("OpenSubtitles rejected the API key; check it in Settings");
     }
-    let body: Value = response
+    let mut body: Value = response
         .error_for_status()?
         .json()
         .await
         .context("reading OpenSubtitles results")?;
+    if by_text {
+        closest_first(&mut body, &query.text);
+    }
     Ok(parse_results(&body))
+}
+
+/// Keeps the results that are for the title `text` names, when there are any:
+/// the most downloaded "Dune" is no help to someone watching "Dune: Part Two".
+fn closest_first(body: &mut Value, text: &str) {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let wanted = words(text);
+    let Some(items) = body.get_mut("data").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // 0: the same title. 1: a release with all its words. 2: something else.
+    let distance = |item: &Value| {
+        let feature = |name| {
+            item.pointer(&format!("/attributes/feature_details/{name}"))
+                .and_then(Value::as_str)
+        };
+        if ["title", "parent_title"]
+            .into_iter()
+            .filter_map(feature)
+            .any(|title| words(title) == wanted)
+        {
+            return 0;
+        }
+        let release = item
+            .pointer("/attributes/release")
+            .and_then(Value::as_str)
+            .map(words)
+            .unwrap_or_default();
+        if wanted.iter().all(|w| release.contains(w)) {
+            1
+        } else {
+            2
+        }
+    };
+    items.sort_by_cached_key(distance);
+    let close = items.iter().filter(|item| distance(item) < 2).count();
+    if close > 0 {
+        items.truncate(close);
+    }
 }
 
 /// Downloads one subtitle into `dir` and returns its path.
@@ -289,7 +338,7 @@ pub async fn search(api_key: &str, query: &SubtitleQuery) -> anyhow::Result<Vec<
 pub async fn download(api_key: &str, hit: &SubtitleHit, dir: &Path) -> anyhow::Result<PathBuf> {
     let client = client()?;
     let response = client
-        .post(format!("{API}/download"))
+        .post(crate::endpoint::at(&format!("{API}/download")))
         .header("Api-Key", api_key)
         .json(&json!({ "file_id": hit.file_id }))
         .send()
@@ -304,7 +353,7 @@ pub async fn download(api_key: &str, hit: &SubtitleHit, dir: &Path) -> anyhow::R
         .and_then(Value::as_str)
         .context("OpenSubtitles gave no download link")?;
     let bytes = client
-        .get(link)
+        .get(crate::endpoint::at(link))
         .send()
         .await?
         .error_for_status()?
@@ -333,7 +382,10 @@ pub async fn search_subdl(
         ("api_key", api_key.trim().to_owned()),
         ("subs_per_page", "30".to_owned()),
     ];
-    let kind = if query.season.is_some() || query.episode.is_some() {
+    let kind = if query.season.is_some()
+        || query.episode.is_some()
+        || query.kind == Some(TitleKind::Series)
+    {
         "tv"
     } else {
         "movie"
@@ -355,7 +407,7 @@ pub async fn search_subdl(
         params.push(("languages", langs));
     }
     let response = client()?
-        .get(SUBDL_API)
+        .get(crate::endpoint::at(SUBDL_API))
         .query(&params)
         .send()
         .await
@@ -370,7 +422,11 @@ pub async fn search_subdl(
         .json()
         .await
         .context("reading SubDL results")?;
-    Ok(parse_subdl_results(&body))
+    let mut hits = parse_subdl_results(&body);
+    for hit in &mut hits {
+        hit.episode = query.season.zip(query.episode);
+    }
+    Ok(hits)
 }
 
 /// Parses a `SubDL` JSON response into [`SubtitleHit`] entries.
@@ -425,19 +481,76 @@ pub fn parse_subdl_results(body: &Value) -> Vec<SubtitleHit> {
                 hearing_impaired: hi,
                 source: "SubDL".to_owned(),
                 url: Some(full_url),
+                episode: None,
             })
         })
         .collect()
 }
 
-/// Downloads a subtitle from `hit.url` (extracting the first `.srt`/`.ass`/`.vtt` if zipped).
+/// Where the subtitles found for a video stay, so that resuming it brings the
+/// same ones back without asking for them again.
+fn kept_dir(dir: &Path) -> PathBuf {
+    dir.join("kept")
+}
+
+/// `video` (a name for one file, the same each time) as the start of a file name.
+fn kept_stem(video: &str) -> String {
+    video
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(120)
+        .collect()
+}
+
+/// The subtitles last kept for `video`; only in `language` when one is given.
+#[must_use]
+pub fn kept(dir: &Path, video: &str, language: Option<&str>) -> Option<PathBuf> {
+    let stem = kept_stem(video);
+    std::fs::read_dir(kept_dir(dir))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let mut parts = name.to_str().unwrap_or_default().split('.');
+            parts.next() == Some(stem.as_str())
+                && parts
+                    .next()
+                    .is_some_and(|lang| language.is_none_or(|wanted| wanted_language(lang, wanted)))
+        })
+        .max_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok())
+        .map(|entry| entry.path())
+}
+
+/// Keeps the subtitle file at `path` for `video`, in place of the one before.
+///
+/// # Errors
+/// Fails when the file can't be copied.
+pub fn keep(dir: &Path, video: &str, language: &str, path: &Path) -> anyhow::Result<()> {
+    let language: String = language
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let language = if language.is_empty() {
+        "und".to_owned()
+    } else {
+        language
+    };
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("srt");
+    let to = kept_dir(dir).join(format!("{}.{language}.{extension}", kept_stem(video)));
+    std::fs::create_dir_all(kept_dir(dir))?;
+    // Read and written rather than copied: the newest file is the one chosen
+    // last, and a copy keeps the old date.
+    std::fs::write(&to, std::fs::read(path)?).with_context(|| format!("saving {}", to.display()))
+}
+
+/// Downloads a subtitle from `hit.url`, taking the right file out of a ZIP.
 ///
 /// # Errors
 /// Fails on network errors, invalid ZIP payload, or disk write errors.
 pub async fn download_url(hit: &SubtitleHit, dir: &Path) -> anyhow::Result<PathBuf> {
     let url = hit.url.as_deref().context("subtitle has no download URL")?;
     let bytes = client()?
-        .get(url)
+        .get(crate::endpoint::at(url))
         .send()
         .await
         .context("downloading subtitle")?
@@ -445,8 +558,8 @@ pub async fn download_url(hit: &SubtitleHit, dir: &Path) -> anyhow::Result<PathB
         .bytes()
         .await?;
     let (ext, payload) = if bytes.starts_with(b"PK\x03\x04") {
-        extract_first_subtitle_from_zip(&bytes)
-            .context("SubDL archive did not contain an .srt, .ass, or .vtt file")?
+        subtitle_from_zip(&bytes, hit.episode)
+            .context("the archive has no subtitle for this video")?
     } else {
         let ext = Path::new(&hit.file_name)
             .extension()
@@ -474,52 +587,84 @@ pub async fn download_url(hit: &SubtitleHit, dir: &Path) -> anyhow::Result<PathB
     Ok(path)
 }
 
-/// Extracts the first `.srt`, `.ass`, `.ssa`, or `.vtt` file from a ZIP buffer.
+/// One subtitle in a ZIP: its name, how it is packed, and its packed bytes.
+struct Packed<'a> {
+    name: String,
+    ext: String,
+    method: u16,
+    data: &'a [u8],
+}
+
+/// Takes a subtitle out of a ZIP, with its extension: `episode`'s from a
+/// season's archive, else the first.
 #[must_use]
-pub fn extract_first_subtitle_from_zip(zip: &[u8]) -> Option<(String, Vec<u8>)> {
-    use std::io::Read as _;
-    let mut pos = 0_usize;
-    while pos + 30 <= zip.len() {
-        if &zip[pos..pos + 4] != b"PK\x03\x04" {
+pub fn subtitle_from_zip(zip: &[u8], episode: Option<(u32, u32)>) -> Option<(String, Vec<u8>)> {
+    let packed = subtitles_in_zip(zip)?;
+    let number = |p: &&Packed<'_>| {
+        crate::episode::parse_episode_number(&p.name).map(|n| (n.season, n.episode))
+    };
+    let chosen = match episode {
+        // Another episode's subtitle is worse than none.
+        Some(_) if packed.len() > 1 && packed.iter().any(|p| number(&p).is_some()) => {
+            packed.iter().find(|p| number(p) == episode)?
+        }
+        _ => packed.first()?,
+    };
+    let bytes = match chosen.method {
+        0 => chosen.data.to_vec(),
+        8 => {
+            use std::io::Read as _;
+            let mut out = Vec::new();
+            flate2::read::DeflateDecoder::new(chosen.data)
+                .take(MAX_SUBTITLE_BYTES)
+                .read_to_end(&mut out)
+                .ok()?;
+            out
+        }
+        _ => return None,
+    };
+    Some((chosen.ext.clone(), bytes))
+}
+
+/// No subtitle is bigger; a ZIP can be made to unpack to far more.
+const MAX_SUBTITLE_BYTES: u64 = 32 << 20;
+
+/// The subtitles a ZIP lists. Read from the list at its end: the headers in
+/// front of each file may leave the size out.
+fn subtitles_in_zip(zip: &[u8]) -> Option<Vec<Packed<'_>>> {
+    let short = |at: usize| {
+        Some(usize::from(u16::from_le_bytes(
+            *zip.get(at..)?.first_chunk()?,
+        )))
+    };
+    let long = |at: usize| usize::try_from(u32::from_le_bytes(*zip.get(at..)?.first_chunk()?)).ok();
+    let end = zip.windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    let mut at = long(end + 16)?;
+    let mut found = Vec::new();
+    for _ in 0..short(end + 10)? {
+        if zip.get(at..at + 4)? != b"PK\x01\x02" {
             break;
         }
-        let method = u16::from_le_bytes([zip[pos + 8], zip[pos + 9]]);
-        let comp_size =
-            u32::from_le_bytes([zip[pos + 18], zip[pos + 19], zip[pos + 20], zip[pos + 21]])
-                as usize;
-        let name_len = u16::from_le_bytes([zip[pos + 26], zip[pos + 27]]) as usize;
-        let extra_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
-        let name_start = pos + 30;
-        let data_start = name_start.checked_add(name_len)?.checked_add(extra_len)?;
-        let data_end = data_start.checked_add(comp_size)?;
-        if data_end > zip.len() {
-            break;
-        }
-        let name = String::from_utf8_lossy(&zip[name_start..name_start + name_len]);
-        let ext = Path::new(name.as_ref())
+        let (size, name_len) = (long(at + 20)?, short(at + 28)?);
+        let name = String::from_utf8_lossy(zip.get(at + 46..at + 46 + name_len)?).into_owned();
+        let local = long(at + 42)?;
+        let start = local + 30 + short(local + 26)? + short(local + 28)?;
+        let ext = Path::new(&name)
             .extension()
             .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        if let Some(ext) = ext
-            && matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt")
-        {
-            let slice = &zip[data_start..data_end];
-            let decoded = match method {
-                0 => Some(slice.to_vec()),
-                8 => {
-                    let mut out = Vec::new();
-                    let mut dec = flate2::read::DeflateDecoder::new(slice);
-                    dec.read_to_end(&mut out).ok().map(|_| out)
-                }
-                _ => None,
-            };
-            if let Some(data) = decoded {
-                return Some((ext, data));
-            }
+            .map(str::to_ascii_lowercase)
+            .filter(|e| ["srt", "ass", "ssa", "vtt"].contains(&e.as_str()));
+        if let (Some(ext), Some(data)) = (ext, zip.get(start..start.checked_add(size)?)) {
+            found.push(Packed {
+                name,
+                ext,
+                method: u16::try_from(short(at + 10)?).ok()?,
+                data,
+            });
         }
-        pos = data_end;
+        at += 46 + name_len + short(at + 30)? + short(at + 32)?;
     }
-    None
+    Some(found)
 }
 
 fn parse_results(body: &Value) -> Vec<SubtitleHit> {
@@ -558,6 +703,7 @@ fn parse_results(body: &Value) -> Vec<SubtitleHit> {
                     .unwrap_or(false),
                 source: "OpenSubtitles".to_owned(),
                 url: None,
+                episode: None,
             })
         })
         .collect()
@@ -568,7 +714,14 @@ fn normalize_languages(languages: &str) -> String {
     let mut codes: Vec<String> = languages
         .split(',')
         .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|l| l.len() == 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
+        .filter_map(|l| {
+            // OpenSubtitles tells these apart; the rest it knows by two letters.
+            if ["pt-br", "pt-pt", "zh-cn", "zh-tw"].contains(&l.as_str()) {
+                return Some(l);
+            }
+            let key = language_key(&l);
+            (key.len() == 2 && key.bytes().all(|b| b.is_ascii_alphabetic())).then_some(key)
+        })
         .collect();
     codes.sort();
     codes.dedup();
@@ -602,7 +755,24 @@ fn safe_file_name(name: &str, language: &str, file_id: i64) -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, reason = "test assertions")]
 mod tests {
+    #[test]
+    fn a_video_gets_its_subtitles_back() {
+        let dir = std::env::temp_dir().join(format!("sajilo-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let from = dir.join("found.srt");
+        std::fs::write(&from, "one").expect("write");
+        assert_eq!(kept(&dir, "tmdb:tv:1#1:2", None), None);
+        keep(&dir, "tmdb:tv:1#1:2", "en", &from).expect("keep");
+        let back = kept(&dir, "tmdb:tv:1#1:2", None).expect("kept");
+        assert_eq!(std::fs::read_to_string(back).expect("read"), "one");
+        assert_eq!(kept(&dir, "tmdb:tv:1#1:3", None), None);
+        assert!(kept(&dir, "tmdb:tv:1#1:2", Some("en")).is_some());
+        assert_eq!(kept(&dir, "tmdb:tv:1#1:2", Some("fr")), None);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
     #[test]
     fn ranks_bundled_subtitles_by_the_viewers_languages() {
         let wanted = "en,eng,english";
@@ -613,7 +783,7 @@ mod tests {
         ];
         files.sort_by_key(|f| super::bundled_rank(f, wanted));
         assert_eq!(files[0], "Sintel/Sintel.en.srt");
-        assert_eq!(super::bundled_rank("Subs/2_English.srt", wanted), 2);
+        assert_eq!(super::bundled_rank("Subs/2_English.srt", wanted), 0);
         assert_eq!(super::bundled_rank("Subs/3_eng.srt", wanted), 0);
         assert_eq!(super::bundled_rank("Show.S01E02.srt", wanted), 3);
         // A longer word that merely starts like a code isn't a language.
@@ -675,11 +845,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::expect_used,
-        reason = "small test payload fits in u16/u32"
-    )]
     fn parses_subdl_json_and_extracts_stored_zip() {
         let body = json!({
             "status": true,
@@ -702,21 +867,135 @@ mod tests {
         );
         assert!(hits[0].hearing_impaired);
 
-        // Minimal stored ZIP (method 0) containing `ep1.srt`.
-        let name = b"ep1.srt";
-        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n";
-        let mut zip = Vec::new();
-        zip.extend_from_slice(b"PK\x03\x04");
-        zip.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        zip.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        zip.extend_from_slice(&0u16.to_le_bytes());
-        zip.extend_from_slice(name);
-        zip.extend_from_slice(payload);
-        let (ext, extracted) = extract_first_subtitle_from_zip(&zip).expect("zip extracts");
-        assert_eq!(ext, "srt");
-        assert_eq!(extracted, payload);
+        let zip = zip_of(&[("notes.txt", "x"), ("ep1.srt", "Hi")]);
+        let (ext, extracted) = subtitle_from_zip(&zip, Some((1, 1))).expect("zip extracts");
+        assert_eq!(
+            (ext.as_str(), extracted.as_slice()),
+            ("srt", b"Hi".as_slice())
+        );
+        assert!(subtitle_from_zip(b"PK\x03\x04 cut off", None).is_none());
+    }
+
+    /// A ZIP as many programs write it: sizes only in the list at the end.
+    #[expect(clippy::cast_possible_truncation, reason = "tiny test files")]
+    fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
+        let (mut zip, mut list) = (Vec::new(), Vec::new());
+        for (name, text) in files {
+            let at = zip.len() as u32;
+            let (name, text) = (name.as_bytes(), text.as_bytes());
+            let sizes = [(text.len() as u32).to_le_bytes(); 2].concat();
+            let name_len = (name.len() as u16).to_le_bytes();
+            zip.extend(b"PK\x03\x04");
+            zip.extend([20, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            zip.extend([0; 8]);
+            zip.extend(name_len);
+            zip.extend([0; 2]);
+            zip.extend(name);
+            zip.extend(text);
+            list.extend(b"PK\x01\x02");
+            list.extend([20, 0, 20, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            list.extend(sizes);
+            list.extend(name_len);
+            list.extend([0; 12]);
+            list.extend(at.to_le_bytes());
+            list.extend(name);
+        }
+        let start = (zip.len() as u32).to_le_bytes();
+        let count = (files.len() as u16).to_le_bytes();
+        let length = (list.len() as u32).to_le_bytes();
+        zip.extend(list);
+        zip.extend(b"PK\x05\x06\0\0\0\0");
+        zip.extend([count, count].concat());
+        zip.extend(length);
+        zip.extend(start);
+        zip.extend([0; 2]);
+        zip
+    }
+
+    #[tokio::test]
+    async fn part_two_does_not_get_the_subtitles_of_part_one() {
+        let found = |release: &str, title: &str, id: i64| {
+            json!({"attributes": {
+                "release": release, "language": "en", "download_count": 1000 - id,
+                "files": [{"file_id": id, "file_name": "a.srt"}],
+                "feature_details": {"title": title, "feature_type": "Movie"},
+            }})
+        };
+        let fake = crate::endpoint::fake::Fake::start("https://api.opensubtitles.com", move |_| {
+            (
+                200,
+                json!({"data": [
+                    found("Dune.2021.1080p.HDRip", "Dune", 1),
+                    found("Dune.Part.Two.2024.WEB", "Dune 2", 2),
+                    found("Dune.2.2024.BluRay", "Dune: Part Two", 3),
+                ]}),
+            )
+        })
+        .await;
+        let mut query = SubtitleQuery {
+            text: "Dune: Part Two".to_owned(),
+            languages: "en".to_owned(),
+            kind: Some(TitleKind::Movie),
+            ..SubtitleQuery::default()
+        };
+        let ids = |hits: Vec<SubtitleHit>| hits.iter().map(|h| h.file_id).collect::<Vec<_>>();
+        let hits = search("key", &query).await.expect("hits");
+        assert_eq!(ids(hits), [3, 2]);
+        assert!(fake.was_asked("type=movie"));
+        // Nothing close: better something than an empty list.
+        query.text = "Arrakis".to_owned();
+        let hits = search("key", &query).await.expect("hits");
+        assert_eq!(hits.len(), 3);
+        // A known film is asked for by its id, never by its words.
+        query.imdb_id = Some("tt15239678".to_owned());
+        search("key", &query).await.expect("hits");
+        assert!(fake.was_asked("imdb_id=15239678"));
+    }
+
+    #[tokio::test]
+    async fn a_season_archive_gives_the_episode_watched() {
+        let season = zip_of(&[("Show.S01E01.srt", "one"), ("Show.S01E07.srt", "seven")]);
+        let (_, text) = subtitle_from_zip(&season, Some((1, 7))).expect("episode 7");
+        assert_eq!(text, b"seven");
+        assert!(subtitle_from_zip(&season, Some((1, 9))).is_none());
+
+        let fake = crate::endpoint::fake::Fake::start("https://api.subdl.com", |_| {
+            (200, json!({"status": true, "subtitles": [
+                {"release_name": "Show.S01", "name": "show.zip", "language": "ES", "url": "/s.zip"}
+            ]}))
+        })
+        .await;
+        let query = SubtitleQuery {
+            languages: "spa, pt-BR".to_owned(),
+            season: Some(1),
+            episode: Some(7),
+            imdb_id: Some("tt1".to_owned()),
+            ..SubtitleQuery::default()
+        };
+        let hits = search_subdl("key", &query).await.expect("hits");
+        assert_eq!(hits[0].episode, Some((1, 7)));
+        assert!(fake.was_asked("languages=ES%2CPT-BR"));
+        assert!(pick_best(&hits, "", "spa").is_some());
+    }
+
+    #[test]
+    fn languages_match_however_they_are_written() {
+        for (lang, wanted) in [
+            ("spa", "es"),
+            ("jpn", "en,ja"),
+            ("ger", "de"),
+            ("pob", "pt"),
+            ("Swedish", "sv"),
+            ("es-419", "es"),
+            ("chi", "zh"),
+            ("en", "eng"),
+        ] {
+            assert!(wanted_language(lang, wanted), "{lang} is {wanted}");
+        }
+        // Two letters alike aren't the same language.
+        assert!(!wanted_language("est", "es"));
+        assert!(!wanted_language("slo", "sl"));
+        assert_eq!(bundled_rank("Subs/2_Spanish.srt", "en,es"), 1);
     }
 
     #[test]

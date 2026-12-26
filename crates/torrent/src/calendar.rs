@@ -11,6 +11,12 @@ pub fn today() -> i64 {
         .unwrap_or_else(|| i64::try_from(crate::library::now_secs() / DAY).unwrap_or(i64::MAX))
 }
 
+/// The year now.
+#[must_use]
+pub fn this_year() -> u16 {
+    u16::try_from(ymd(today()).0).unwrap_or(2026)
+}
+
 /// The viewer's day and clock time (`9:00 PM`) at `stamp`, seconds since 1970.
 #[must_use]
 pub fn local_time(stamp: i64) -> Option<(i64, String)> {
@@ -21,6 +27,22 @@ pub fn local_time(stamp: i64) -> Option<(i64, String)> {
         day_of(&zoned.date().to_string())?,
         zoned.strftime("%-I:%M %p").to_string(),
     ))
+}
+
+/// The viewer's day and hour of the day at `stamp`, seconds since 1970.
+#[must_use]
+pub fn local_day_and_hour(stamp: u64) -> (i64, usize) {
+    i64::try_from(stamp)
+        .ok()
+        .and_then(|stamp| jiff::Timestamp::from_second(stamp).ok())
+        .map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()))
+        .and_then(|at| {
+            Some((
+                day_of(&at.date().to_string())?,
+                usize::try_from(at.hour()).ok()?,
+            ))
+        })
+        .unwrap_or_default()
 }
 
 /// The day `date` falls on: `2024-03-01`, or an ISO 8601 time that starts with

@@ -8,7 +8,82 @@ use crate::streams::{Candidate, Source};
 use super::view::LoadingPhase;
 use super::{CatalogReply, Controller};
 
+/// A direct link asked for while the title's page is open, so Play has it at once.
+pub(super) struct WarmLink {
+    video_key: String,
+    candidate: Candidate,
+    ready: Option<debrid::Ready>,
+    asked: std::time::Instant,
+}
+
+/// The race number of a link asked for before there is a race.
+const WARMING: u64 = 0;
+
+/// How long a warmed link is used: services let them run out after an hour or more.
+const WARM_LINK_LASTS: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 impl Controller {
+    /// Asks the debrid account for the best version of the video whose streams
+    /// just came in, while its page is open. Each request is on the viewer's
+    /// account, so never for a mere hover, and never while what plays struggles.
+    pub(super) fn warm_debrid(&mut self) {
+        let struggling =
+            self.mid_stall_since.is_some() || self.failover.as_ref().is_some_and(|f| f.behind);
+        if struggling
+            || self.auto_play.is_some()
+            || self.loading_race.is_some()
+            || self.detail.id != self.streams.title_id
+        {
+            return;
+        }
+        let Some(best) = crate::streams::best(&self.streams.candidates).cloned() else {
+            return;
+        };
+        let video_key = self.streams.video_key.clone();
+        let have = self.debrid_warm.as_ref().is_some_and(|w| {
+            w.video_key == video_key
+                && w.candidate.key() == best.key()
+                && w.asked.elapsed() < WARM_LINK_LASTS
+        });
+        if best.local || have || self.spawn_debrid(WARMING, &best, &video_key).is_none() {
+            return;
+        }
+        let old = self.debrid_warm.replace(WarmLink {
+            video_key,
+            candidate: best,
+            ready: None,
+            asked: std::time::Instant::now(),
+        });
+        if let Some(ready) = old.and_then(|w| w.ready) {
+            self.return_release(ready);
+        }
+    }
+
+    /// The link warmed up for `candidate`, if it came.
+    pub(super) fn take_warm_link(
+        &mut self,
+        candidate: &Candidate,
+        video_key: &str,
+    ) -> Option<(Candidate, debrid::Ready)> {
+        let warm = self.debrid_warm.take_if(|w| {
+            w.ready.is_some() && w.video_key == video_key && w.candidate.key() == candidate.key()
+        })?;
+        let ready = warm.ready?;
+        (warm.asked.elapsed() < WARM_LINK_LASTS).then_some((warm.candidate, ready))
+    }
+
+    /// Takes a release that won't be played back out of the account.
+    fn return_release(&self, ready: debrid::Ready) {
+        if let Some(id) = ready.added {
+            let accounts = self.debrid_accounts();
+            tokio::spawn(async move {
+                debrid::remove_from(&accounts, ready.service, &id)
+                    .await
+                    .ok()
+            });
+        }
+    }
+
     /// Ordered `(Service, token)` pairs, with legacy single-account fallback.
     fn debrid_accounts(&self) -> Vec<(Service, String)> {
         self.library
@@ -59,14 +134,8 @@ impl Controller {
         )
     }
 
-    /// The primary service and token, when at least one account is configured.
-    fn debrid(&self) -> Option<(Service, String)> {
-        self.debrid_accounts().into_iter().next()
-    }
-
-    /// Asks configured debrid accounts in order for `candidate` while P2P starts
-    /// on it too, failing over automatically if an account errors; the answer
-    /// comes back as [`CatalogReply::Debrid`].
+    /// Asks the debrid accounts in order for `candidate` while P2P starts on it
+    /// too (see [`debrid::resolve_any`]); the answer comes back as [`CatalogReply::Debrid`].
     pub(super) fn spawn_debrid(
         &self,
         race_id: u64,
@@ -93,30 +162,8 @@ impl Controller {
         let tx = self.catalog_tx.clone();
         Some(
             tokio::spawn(async move {
-                let mut last_err = None;
-                let mut resolved = None;
-                for (service, token) in &accounts {
-                    match debrid::resolve(*service, token, &magnet, &hash, file_idx, &video_key)
-                        .await
-                    {
-                        Ok(res) => {
-                            resolved = Some(Ok(res));
-                            break;
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                service = service.name(),
-                                error = %err,
-                                "debrid resolve failed; trying next account"
-                            );
-                            last_err = Some(err);
-                        }
-                    }
-                }
-                let result = resolved.unwrap_or_else(|| {
-                    Err(last_err
-                        .unwrap_or_else(|| anyhow::anyhow!("no debrid accounts configured")))
-                });
+                let result =
+                    debrid::resolve_any(&accounts, &magnet, &hash, file_idx, &video_key).await;
                 let _closed_receiver_is_fine = tx
                     .send(CatalogReply::Debrid {
                         race_id,
@@ -131,36 +178,29 @@ impl Controller {
 
     /// The service has the release ready: play its direct link in place of the
     /// torrents still starting. Otherwise P2P carries on.
-    async fn on_debrid(
+    pub(super) async fn on_debrid(
         &mut self,
         race_id: u64,
         candidate: Candidate,
         result: anyhow::Result<Option<debrid::Ready>>,
     ) -> anyhow::Result<()> {
-        let usenet = matches!(candidate.source, Source::Usenet { .. });
-        let account = if usenet {
-            if let Some(race) = self.loading_race.as_mut().filter(|r| r.id == race_id) {
-                race.service_pending = false;
-            }
-            self.torbox_token().map(|token| (Service::TorBox, token))
-        } else {
-            self.debrid()
-        };
-        let Some((service, token)) = account else {
-            return Ok(());
-        };
+        if matches!(candidate.source, Source::Usenet { .. })
+            && let Some(race) = self.loading_race.as_mut().filter(|r| r.id == race_id)
+        {
+            race.service_pending = false;
+        }
         let ready = match result {
             Ok(Some(ready)) => ready,
-            Ok(None) => {
-                tracing::debug!(service = service.name(), release = %candidate.title, "not cached");
-                return Ok(());
-            }
+            Ok(None) => return Ok(()),
             Err(e) => {
-                tracing::warn!(service = service.name(), error = format!("{e:#}"), "debrid");
+                tracing::warn!(error = format!("{e:#}"), "no debrid service answered");
                 return Ok(());
             }
         };
-        if let Some(id) = &ready.added {
+        let service = ready.service;
+        if let Some(id) = &ready.added
+            && self.library.debrid_added.iter().all(|a| a.id != *id)
+        {
             self.library.debrid_added.push(DebridAdded {
                 service,
                 id: id.clone(),
@@ -169,6 +209,17 @@ impl Controller {
             self.dirty = true;
             self.tidy_debrid();
         }
+        if race_id == WARMING {
+            match self
+                .debrid_warm
+                .as_mut()
+                .filter(|w| w.candidate.key() == candidate.key())
+            {
+                Some(warm) => warm.ready = Some(ready),
+                None => self.return_release(ready),
+            }
+            return Ok(());
+        }
         let racing = self
             .loading_race
             .as_ref()
@@ -176,10 +227,7 @@ impl Controller {
             .map(|r| r.request.clone());
         let Some(request) = racing else {
             // Too late: a torrent won, or the viewer moved on.
-            if let Some(id) = ready.added {
-                let token = token.clone();
-                tokio::spawn(async move { debrid::remove(service, &token, &id).await.ok() });
-            }
+            self.return_release(ready);
             return Ok(());
         };
         tracing::info!(service = service.name(), file = %ready.file_name, "playing from debrid");
@@ -216,48 +264,37 @@ impl Controller {
                 candidate,
                 result,
             } => self.on_debrid(race_id, *candidate, result).await,
-            CatalogReply::DebridAccount(result) => {
-                self.on_debrid_account(result);
+            CatalogReply::DebridAccount { accounts, status } => {
+                self.on_debrid_account(&accounts, status);
                 Ok(())
             }
             _ => Ok(()),
         }
     }
 
-    /// Checks the debrid token in the background, for Settings.
+    /// Checks the debrid tokens in the background, for Settings.
     pub(super) fn check_debrid_account(&mut self) {
-        let Some((service, token)) = self.debrid() else {
+        let accounts = self.debrid_accounts();
+        let Some((first, _)) = accounts.first() else {
             self.debrid_status = None;
             return;
         };
-        self.debrid_status = Some(format!("Checking {}…", service.name()));
+        self.debrid_status = Some(format!("Checking {}…", first.name()));
         let tx = self.catalog_tx.clone();
         tokio::spawn(async move {
-            let result = debrid::account(service, &token).await;
-            let _closed_receiver_is_fine = tx.send(CatalogReply::DebridAccount(result)).await;
+            let status = debrid::status(&accounts).await;
+            let _closed_receiver_is_fine = tx
+                .send(CatalogReply::DebridAccount { accounts, status })
+                .await;
         });
     }
 
-    fn on_debrid_account(&mut self, result: anyhow::Result<debrid::Account>) {
-        let Some((service, _)) = self.debrid() else {
-            return;
-        };
-        self.debrid_status = Some(match result {
-            Ok(account) if account.premium => {
-                let who = if account.name.is_empty() {
-                    String::new()
-                } else {
-                    format!(" as {}", account.name)
-                };
-                format!("Signed in{who}")
-            }
-            Ok(_) => format!(
-                "Signed in, but this {} account has no active plan",
-                service.name()
-            ),
-            Err(e) => format!("{} turned the token down: {e:#}", service.name()),
-        });
-        self.publish();
+    /// The tokens were checked, unless they changed since.
+    fn on_debrid_account(&mut self, accounts: &[(Service, String)], status: String) {
+        if self.debrid_accounts() == accounts {
+            self.debrid_status = Some(status);
+            self.publish();
+        }
     }
 
     /// Takes releases added more than half a day ago back out of the account.
@@ -282,9 +319,7 @@ impl Controller {
         let accounts = self.debrid_accounts();
         tokio::spawn(async move {
             for added in old {
-                if let Some((_, token)) = accounts.iter().find(|(s, _)| *s == added.service)
-                    && let Err(e) = debrid::remove(added.service, token, &added.id).await
-                {
+                if let Err(e) = debrid::remove_from(&accounts, added.service, &added.id).await {
                     tracing::debug!(error = format!("{e:#}"), "taking a release out of debrid");
                 }
             }

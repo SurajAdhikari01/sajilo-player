@@ -3,8 +3,9 @@
 
 use super::{
     ACCENT, Align2, Color32, Command, Frame, Icon, RichText, Snapshot, egui, icons, player_view,
-    profiles, theme, vec2,
+    theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 /// The link a phone scans from the player: home sharing's (which opens this
 /// video), else the single-video web player's.
@@ -27,7 +28,7 @@ pub(super) fn home_sharing_card(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Watch on phones and TVs")
+            RichText::new(t("Watch on phones and TVs"))
                 .size(16.0)
                 .strong()
                 .color(theme::text()),
@@ -52,7 +53,7 @@ pub(super) fn home_sharing_card(
         ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "Turn on to watch this library in any browser on your Wi-Fi: phones, tablets, TVs and other computers. Each person signs in with their profile, or as a guest.",
+                t("Turn on to watch this library in any browser on your Wi-Fi: phones, tablets, TVs and other computers. Each person signs in with their profile, or as a guest."),
             )
             .size(12.5)
             .color(theme::muted()),
@@ -77,23 +78,27 @@ pub(super) fn home_sharing_card(
             let since = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(waiting_id, || now));
             if now - since < 12.0 && snap.cast.error.is_none() {
                 ui.spinner();
-                ui.label(RichText::new("Starting…").size(12.5).color(theme::muted()));
+                ui.label(
+                    RichText::new(t("Starting…"))
+                        .size(12.5)
+                        .color(theme::muted()),
+                );
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
             } else {
                 // Never spin for ever: say what went wrong and offer another go.
-                let why = snap.cast.error.as_deref().unwrap_or(
-                    "Another app may be using the network port, or the firewall blocked it.",
-                );
+                let why = snap.cast.error.as_deref().unwrap_or_else(|| {
+                    t("Another app may be using the network port, or the firewall blocked it.")
+                });
                 ui.label(
-                    RichText::new("Couldn't start sharing")
+                    RichText::new(t("Couldn't start sharing"))
                         .size(13.5)
                         .strong()
                         .color(theme::text()),
                 );
                 ui.label(RichText::new(why).size(12.0).color(theme::muted()));
                 ui.add_space(6.0);
-                if theme::primary_button(ui, "Try again").clicked() {
+                if theme::primary_button(ui, t("Try again")).clicked() {
                     ui.data_mut(|d| d.insert_temp(waiting_id, now));
                     sends.push(Command::OpenPhoneLibrary);
                 }
@@ -104,10 +109,10 @@ pub(super) fn home_sharing_card(
         player_view::qr_code(ui, pair, 300.0);
         ui.add_space(10.0);
         ui.label(
-            RichText::new(format!(
+            RichText::new(tf(format!(
                 "Scan with a phone's camera to watch as {}.",
                 snap.active_profile.name
-            ))
+            )))
             .size(12.5)
             .color(theme::muted()),
         );
@@ -117,7 +122,7 @@ pub(super) fn home_sharing_card(
         return manage;
     }
     ui.label(
-        RichText::new("Or open this on any device on your Wi-Fi")
+        RichText::new(t("Or open this on any device on your Wi-Fi"))
             .size(12.0)
             .color(theme::muted()),
     );
@@ -133,7 +138,7 @@ pub(super) fn home_sharing_card(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button(icons::icon(Icon::Copy))
-                    .on_hover_text("Copy")
+                    .on_hover_text(t("Copy"))
                     .clicked()
                 {
                     ui.ctx().copy_text(url.to_owned());
@@ -145,9 +150,9 @@ pub(super) fn home_sharing_card(
         ui.add_space(8.0);
         ui.label(
             RichText::new(if cfg!(target_os = "macos") {
-                "Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg"
+                t("Phones need ffmpeg to play most videos. Install it with: brew install ffmpeg")
             } else {
-                "Phones need ffmpeg to play most videos. Install it and restart Sajilo."
+                t("Phones need ffmpeg to play most videos. Install it and restart Sajilo.")
             })
             .size(12.0)
             .color(theme::warn()),
@@ -157,9 +162,9 @@ pub(super) fn home_sharing_card(
     let on_now: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
     ui.label(
         RichText::new(if on_now.is_empty() {
-            "No devices on now".to_owned()
+            t("No devices on now").to_owned()
         } else {
-            format!("On now · {}", on_now.len())
+            tf(format!("On now · {}", on_now.len()))
         })
         .size(12.0)
         .strong()
@@ -178,7 +183,7 @@ pub(super) fn home_sharing_card(
             );
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new(format!("Watching together · {}", party.label))
+                    RichText::new(tf(format!("Watching together · {}", party.label)))
                         .size(12.5)
                         .color(theme::text()),
                 );
@@ -202,13 +207,13 @@ pub(super) fn home_sharing_card(
     ui.horizontal(|ui| {
         if others > 0 {
             ui.label(
-                RichText::new(format!("{others} more signed in"))
+                RichText::new(tf(format!("{others} more signed in")))
                     .size(12.0)
                     .color(theme::muted()),
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::secondary_button(ui, "Manage").clicked() {
+            if theme::secondary_button(ui, t("Manage")).clicked() {
                 manage = true;
             }
         });
@@ -232,7 +237,7 @@ pub fn knock_row(ui: &mut egui::Ui, knock: &torrent::controller::KnockView) -> O
                 );
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(format!("{} wants to join", knock.device))
+                        RichText::new(tf(format!("{} wants to join", knock.device)))
                             .size(13.0)
                             .strong()
                             .color(theme::text()),
@@ -244,10 +249,10 @@ pub fn knock_row(ui: &mut egui::Ui, knock: &torrent::controller::KnockView) -> O
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::primary_button(ui, "Allow").clicked() {
+                    if theme::primary_button(ui, t("Allow")).clicked() {
                         answer = Some(true);
                     }
-                    if theme::secondary_button(ui, "Block").clicked() {
+                    if theme::secondary_button(ui, t("Block")).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -304,17 +309,17 @@ pub(super) fn knock_card(
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
-                                RichText::new(format!("{} wants to join", knock.device))
+                                RichText::new(tf(format!("{} wants to join", knock.device)))
                                     .size(16.0)
                                     .strong()
                                     .color(theme::text()),
                             );
                             ui.label(
-                                RichText::new(format!(
+                                RichText::new(tf(format!(
                                     "{} · asked {}",
                                     knock.address,
                                     ago(knock.at)
-                                ))
+                                )))
                                 .size(12.5)
                                 .color(theme::muted()),
                             );
@@ -323,29 +328,29 @@ pub(super) fn knock_card(
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(
-                            "Allow it to pick a profile and watch from this computer. Block keeps it out for good; you can unblock it in Settings, Home sharing.",
+                            t("Allow it to pick a profile and watch from this computer. Block keeps it out for good; you can unblock it in Settings, Home sharing."),
                         )
                         .size(12.5)
                         .color(theme::muted()),
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if theme::primary_button(ui, "Allow").clicked() {
+                        if theme::primary_button(ui, t("Allow")).clicked() {
                             answer = Some(KnockAnswer::Allow);
                         }
-                        if theme::secondary_button(ui, "Block").clicked() {
+                        if theme::secondary_button(ui, t("Block")).clicked() {
                             answer = Some(KnockAnswer::Block);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, "Later")
-                                .on_hover_text("It waits in Settings, Home sharing")
+                            if theme::secondary_button(ui, t("Later"))
+                                .on_hover_text(t("It waits in Settings, Home sharing"))
                                 .clicked()
                             {
                                 answer = Some(KnockAnswer::Later);
                             }
                             if more > 0 {
                                 ui.label(
-                                    RichText::new(format!("{more} more waiting"))
+                                    RichText::new(tf(format!("{more} more waiting")))
                                         .size(12.0)
                                         .color(theme::muted()),
                                 );
@@ -381,7 +386,11 @@ pub fn known_device_row(
                     .size(13.0)
                     .color(theme::text()),
             );
-            let what = if device.blocked { "Blocked" } else { "Allowed" };
+            let what = if device.blocked {
+                t("Blocked")
+            } else {
+                t("Allowed")
+            };
             ui.label(
                 RichText::new(format!("{} · {what} {}", device.address, ago(device.at)))
                     .size(11.5)
@@ -389,16 +398,16 @@ pub fn known_device_row(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::secondary_button(ui, "Forget")
-                .on_hover_text("It must ask again next time")
+            if theme::secondary_button(ui, t("Forget"))
+                .on_hover_text(t("It must ask again next time"))
                 .clicked()
             {
                 verdict = Some(Verdict::Forget);
             }
             let (text, then) = if device.blocked {
-                ("Unblock", Verdict::Allow)
+                (t("Unblock"), Verdict::Allow)
             } else {
-                ("Block", Verdict::Block)
+                (t("Block"), Verdict::Block)
             };
             if theme::secondary_button(ui, text).clicked() {
                 verdict = Some(then);
@@ -414,7 +423,9 @@ pub fn device_row(ui: &mut egui::Ui, device: &torrent::controller::DeviceView) {
         let (dot, _) = ui.allocate_exact_size(vec2(26.0, 26.0), egui::Sense::hover());
         let fill = match (device.guest, device.avatar) {
             (true, _) | (_, None) => theme::border(),
-            (false, Some(i)) => profiles::COLORS[usize::from(i) % profiles::COLORS.len()],
+            (false, Some(i)) => {
+                super::theme::PROFILE_COLORS[usize::from(i) % super::theme::PROFILE_COLORS.len()]
+            }
         };
         ui.painter().rect_filled(dot, 7.0, fill);
         ui.painter().text(
@@ -440,13 +451,17 @@ pub fn device_row(ui: &mut egui::Ui, device: &torrent::controller::DeviceView) {
             let doing = match &device.watching {
                 Some(what) if device.duration_secs > 0.0 => format!(
                     "{} {what} · {} of {}",
-                    if device.paused { "Paused" } else { "Watching" },
+                    if device.paused {
+                        t("Paused")
+                    } else {
+                        t("Watching")
+                    },
                     theme::format_time(device.position_secs),
                     theme::format_time(device.duration_secs),
                 ),
-                Some(what) => format!("Watching {what}"),
-                None if device.connected => "Looking through the library".to_owned(),
-                None => format!("Last seen {}", ago(device.last_seen)),
+                Some(what) => tf(format!("Watching {what}")),
+                None if device.connected => t("Looking through the library").to_owned(),
+                None => tf(format!("Last seen {}", ago(device.last_seen))),
             };
             ui.label(RichText::new(doing).size(11.5).color(theme::muted()));
         });
@@ -458,8 +473,8 @@ pub(super) fn ago(at: u64) -> String {
     let secs = torrent::library::now_secs().saturating_sub(at);
     match secs {
         0..60 => "just now".to_owned(),
-        60..3600 => format!("{} min ago", secs / 60),
-        3600..86_400 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86_400),
+        60..3600 => tf(format!("{} min ago", secs / 60)),
+        3600..86_400 => tf(format!("{} h ago", secs / 3600)),
+        _ => tf(format!("{} days ago", secs / 86_400)),
     }
 }

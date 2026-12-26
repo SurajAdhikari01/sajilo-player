@@ -2,6 +2,8 @@
 //! episode to air, Up next, one card per followed show, the watchlist, then
 //! rows to browse from TMDB and your add-ons.
 
+use crate::ui::access::Named as _;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Label, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{ShowView, Snapshot, TitleView, UpcomingView};
 
@@ -20,16 +22,16 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             ui.add_space(16.0);
             egui::Frame::new()
                 .fill(theme::surface())
-                .corner_radius(10.0)
+                .corner_radius(theme::RADIUS_MD)
                 .inner_margin(vec2(14.0, 10.0))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new(icons::with_label(
                             Icon::HardDrive,
                             if snap.settings.offline_mode {
-                                "Offline Mode — showing titles ready on this device."
+                                t("Offline Mode — showing titles ready on this device.")
                             } else {
-                                "No internet connection detected — showing titles ready offline."
+                                t("No internet connection detected — showing titles ready offline.")
                             },
                         ))
                         .size(13.0)
@@ -80,13 +82,15 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         })
         .collect();
     watchlist.sort_by_key(|t| std::cmp::Reverse(t.added_at));
-    poster_row(ui, "Your watchlist", &watchlist, actions);
+    poster_row(ui, t("Your watchlist"), &watchlist, actions);
+    let again = watch_again(&snap.titles, torrent::library::now_secs(), offline);
+    poster_row(ui, t("Watch again"), &again, actions);
 
     for name in &snap.adding {
         indented(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(format!("Adding {name}…")).color(theme::muted()));
+                ui.label(RichText::new(tf(format!("Adding {name}…"))).color(theme::muted()));
             });
         });
     }
@@ -114,6 +118,23 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     storage_strip(ui, snap);
     ui.add_space(48.0);
 }
+
+/// Titles seen to the end a month or more ago: favorites first, then those not
+/// seen for longest.
+fn watch_again(titles: &[TitleView], now: u64, offline: bool) -> Vec<&TitleView> {
+    const LONG_AGO: u64 = 30 * 24 * 3600;
+    const MOST: usize = 15;
+    let mut seen: Vec<&TitleView> = titles
+        .iter()
+        .filter(|t| t.total > 0 && t.watched >= t.total && t.last_watched_at > 0)
+        .filter(|t| now.saturating_sub(t.last_watched_at) >= LONG_AGO)
+        .filter(|t| !offline || t.bytes_on_disk > 0)
+        .collect();
+    seen.sort_by_key(|t| (!t.favorite, t.last_watched_at));
+    seen.truncate(MOST);
+    seen
+}
+
 fn storage_strip_text(
     used_bytes: u64,
     limit_gb: u32,
@@ -126,20 +147,20 @@ fn storage_strip_text(
     let mut parts = Vec::new();
     let used = theme::format_bytes(used_bytes);
     if limit_gb > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "Sajilo is using {used} of your {limit_gb} GB limit"
-        ));
+        )));
     } else {
-        parts.push(format!("Sajilo is using {used}"));
+        parts.push(tf(format!("Sajilo is using {used}")));
     }
     if bytes_freed > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "saved {} by deleting watched episodes",
             theme::format_bytes(bytes_freed)
-        ));
+        )));
     }
     if let Some(free) = free_space {
-        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+        parts.push(tf(format!("{} free on disk", theme::format_bytes(free))));
     }
     Some(format!("{}.", parts.join(" · ")))
 }
@@ -206,12 +227,13 @@ pub fn show_kind(
             .chain(&snap.addon_shelves)
             .flat_map(|(_, cards)| cards.iter())
             .filter(|c| c.kind == kind && !snap.titles.iter().any(|t| t.id == c.id))
+            .filter(|c| !snap.not_interested(c))
             .collect();
         spotlight(ui, kind, &trending, actions);
     }
     let heading = match kind {
-        torrent::library::TitleKind::Series => "Your series",
-        torrent::library::TitleKind::Movie => "Your movies",
+        torrent::library::TitleKind::Series => t("Your series"),
+        torrent::library::TitleKind::Movie => t("Your movies"),
     };
     let mut owned: Vec<&TitleView> = snap
         .titles
@@ -224,17 +246,18 @@ pub fn show_kind(
     if !offline {
         let width = super::posters::row_width(ui.available_width(), 20.0);
         for (title, cards) in snap.addon_shelves.iter().chain(&snap.discover.shelves) {
-            let matching: Vec<&torrent::discovery::TitleCard> =
-                cards.iter().filter(|c| c.kind == kind).collect();
+            let matching: Vec<&torrent::discovery::TitleCard> = cards
+                .iter()
+                .filter(|c| c.kind == kind && !snap.not_interested(c))
+                .collect();
             if matching.is_empty() {
                 continue;
             }
             widgets::section_header(ui, title, None);
             super::carousel::show(ui, ("kind-row", title), 20.0, width * 0.75, |ui| {
                 for card in matching {
-                    if super::posters::sized(ui, title, card, width).clicked() {
-                        actions.push(Action::OpenTitle(Box::new(card.clone())));
-                    }
+                    let response = super::posters::sized(ui, title, card, width);
+                    super::detail::card_clicks(ui, &response, card, actions);
                 }
             });
             ui.add_space(28.0);
@@ -355,7 +378,7 @@ fn spotlight(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.label(
-            RichText::new(format!("TRENDING NOW · {}", index + 1))
+            RichText::new(tf(format!("TRENDING NOW · {}", index + 1)))
                 .size(12.0)
                 .family(theme::semibold())
                 .extra_letter_spacing(1.2)
@@ -381,8 +404,8 @@ fn spotlight(
         }
         facts.push(
             match card.kind {
-                torrent::library::TitleKind::Movie => "Film",
-                torrent::library::TitleKind::Series => "Series",
+                torrent::library::TitleKind::Movie => t("Movie"),
+                torrent::library::TitleKind::Series => t("Series"),
             }
             .to_owned(),
         );
@@ -424,24 +447,26 @@ fn spotlight(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         row.spacing_mut().item_spacing.x = 10.0;
-        if theme::primary_button(&mut row, &icons::with_label(Icon::Play, "Play"))
-            .on_hover_text("Play the best stream")
+        if theme::primary_button(&mut row, &icons::with_label(Icon::Play, t("Play")))
+            .on_hover_text(t("Play the best stream"))
             .clicked()
         {
             actions.push(Action::QuickPlay(Box::new(card.clone())));
         }
-        if theme::secondary_button(&mut row, &icons::with_label(Icon::Info, "Details")).clicked() {
+        if theme::secondary_button(&mut row, &icons::with_label(Icon::Info, t("Details"))).clicked()
+        {
             actions.push(Action::OpenTitle(Box::new(card.clone())));
         }
         if cards.len() > 1 {
             row.add_space(18.0);
-            for i in 0..cards.len() {
+            for (i, shown) in cards.iter().enumerate() {
                 let on = i == index;
                 let (dot, response) =
                     row.allocate_exact_size(vec2(if on { 22.0 } else { 8.0 }, 8.0), Sense::click());
+                let response = crate::ui::access::button(response, &shown.name);
                 row.painter().rect_filled(
                     dot,
-                    4,
+                    dot.height() / 2.0,
                     if on {
                         theme::text()
                     } else if response.hovered() {
@@ -541,8 +566,7 @@ pub fn banner_text(ui: &mut Ui, show: &ShowView, overview_lines: usize, title_si
     }
 }
 
-/// Corner radius of Home's cards: nearly square, as in the design.
-const CARD_RADIUS: u8 = 4;
+const CARD_RADIUS: u8 = theme::RADIUS_PANEL;
 
 /// `max` scaled by an animation's 0–1 progress, as an alpha.
 pub(super) fn fade(max: f32, t: f32) -> u8 {
@@ -616,6 +640,9 @@ fn paint_two_tone(
     width: f32,
 ) -> f32 {
     let line = size * 1.15;
+    // Said as one, since another language may put the words the other way round.
+    let both = format!("{top}|{bottom}");
+    let (top, bottom) = t(&both).split_once('|').unwrap_or((top, bottom));
     if let Some(g) = fit(ui, top, FontId::new(size, theme::bold()), ink.0, width) {
         ui.painter().galley(at, g, ink.0);
     }
@@ -762,8 +789,9 @@ fn continue_card(
         );
         let melt = Rect::from_min_size(still.min, vec2(still_w * 0.45, still.height()));
         theme::horizontal_gradient(ui, melt, theme::surface(), Color32::TRANSPARENT);
+        // The still's soft edge reaches a pixel to its left, and showed as a line.
         ui.painter().rect_filled(
-            Rect::from_min_size(still.min, vec2(1.0, still.height())),
+            Rect::from_x_y_ranges(still.left() - 1.0..=still.left() + 1.0, still.y_range()),
             0,
             theme::surface(),
         );
@@ -821,10 +849,16 @@ fn continue_card(
     theme::dot_line(ui, line, resume_fraction(next), theme::text());
     let time = continue_time(next);
     if !time.is_empty() {
-        ui.painter().text(
+        theme::play_mark(
+            ui.painter(),
             pos2(text.left(), time_y),
+            13.0,
+            theme::muted(),
+        );
+        ui.painter().text(
+            pos2(text.left() + theme::play_room(13.0), time_y),
             egui::Align2::LEFT_TOP,
-            format!("▸ {time}"),
+            t(&time),
             FontId::proportional(13.0),
             theme::muted(),
         );
@@ -835,12 +869,8 @@ fn continue_card(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 8.0;
-    let label = if next.resume {
-        "▶  Resume"
-    } else {
-        "▶  Play"
-    };
-    if theme::Btn::new(label, theme::Kind::Primary)
+    let label = format!("▶  {}", t(if next.resume { "Resume" } else { "Play" }));
+    if theme::Btn::new(&label, theme::Kind::Primary)
         .size(theme::Size::Hero)
         .min_width(140.0)
         .show(&mut row)
@@ -851,14 +881,14 @@ fn continue_card(
     if row
         .add(
             egui::Button::new(
-                RichText::new("Episodes")
+                RichText::new(t(more_label(title.kind)))
                     .size(15.0)
                     .family(theme::semibold())
                     .color(theme::text()),
             )
             .fill(theme::sunken())
             .stroke(egui::Stroke::NONE)
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_MD)
             .min_size(vec2(0.0, 52.0)),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -875,10 +905,13 @@ fn continue_card(
             )
             .fill(theme::text())
             .stroke(egui::Stroke::NONE)
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_MD)
             .min_size(vec2(52.0, 52.0)),
         )
-        .on_hover_text("Remove from Continue watching (comes back when you play it)")
+        .on_hover_text(t(
+            "Remove from Continue watching (comes back when you play it)",
+        ))
+        .pipe_name("Remove from Continue watching")
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -905,7 +938,8 @@ fn next_card(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Open this episode");
+        .on_hover_text(t("Open this episode"));
+    let response = crate::ui::access::button(response, t("Open this episode"));
     let lift = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
@@ -943,9 +977,9 @@ fn next_card(
             )
             .fill(Color32::from_white_alpha(41))
             .stroke(egui::Stroke::NONE)
-            .corner_radius(12),
+            .corner_radius(theme::RADIUS_MD),
         )
-        .on_hover_text("Open the calendar")
+        .on_hover_text(t("Open the calendar"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -997,7 +1031,7 @@ fn next_card(
     // This week, today first, a dot under days something airs.
     let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 66.0), inner.max);
     let painter = ui.painter();
-    painter.rect_filled(strip, 12, Color32::from_white_alpha(36));
+    painter.rect_filled(strip, theme::RADIUS_LG, Color32::from_white_alpha(36));
     let cell = (strip.width() - 12.0) / 7.0;
     for i in 0..7 {
         let day = today + i;
@@ -1074,7 +1108,7 @@ pub(super) fn next_to_air(upcoming: &[UpcomingView], now: i64) -> Option<&Upcomi
 /// Time until something airs: `2h 14m`, `3d 4h`, `45m`.
 pub(super) fn countdown(secs: i64) -> String {
     if secs <= 0 {
-        return "Now".to_owned();
+        return t("Now").to_owned();
     }
     let minutes = (secs + 59) / 60;
     let hours = minutes / 60;
@@ -1093,7 +1127,7 @@ fn weekday_letter(day: i64) -> &'static str {
     ["S", "M", "T", "W", "T", "F", "S"][usize::try_from((day + 4).rem_euclid(7)).unwrap_or(0)]
 }
 
-fn hide_from_continue(title: &TitleView) -> Action {
+pub(super) fn hide_from_continue(title: &TitleView) -> Action {
     Action::Send(torrent::controller::Command::HideFromContinue(
         title.id.clone(),
     ))
@@ -1122,16 +1156,24 @@ pub(super) fn continue_episode(next: &torrent::controller::VideoRef) -> String {
     }
 }
 
+/// The button beside Resume: a series has episodes to pick from, a movie a page.
+const fn more_label(kind: torrent::library::TitleKind) -> &'static str {
+    match kind {
+        torrent::library::TitleKind::Series => "Episodes",
+        torrent::library::TitleKind::Movie => "Details",
+    }
+}
+
 /// "32 min left" part-way through; the length of a next episode; else empty.
 fn continue_time(next: &torrent::controller::VideoRef) -> String {
     if next.duration_secs <= 0.0 {
         return String::new();
     }
     if next.resume && next.position_secs > 0.0 {
-        format!(
+        tf(format!(
             "{} left",
             super::player_view::format_minutes(next.duration_secs - next.position_secs)
-        )
+        ))
     } else {
         super::player_view::format_minutes(next.duration_secs)
     }
@@ -1161,6 +1203,7 @@ fn poster_row(ui: &mut Ui, heading: &str, titles: &[&TitleView], actions: &mut V
             let card = super::library::card_of(title);
             let response = super::posters::sized(ui, heading, &card, width);
             progress_under(ui, title, response.rect);
+            response.context_menu(|ui| super::library::menu(ui, title, actions));
             if response.clicked() {
                 // Resume where it left off; else open it.
                 actions.push(if title.up_next.is_some() {

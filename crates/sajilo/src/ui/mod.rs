@@ -2,6 +2,7 @@
 
 mod access;
 mod addon_link;
+mod big_screen;
 mod calendar;
 mod carousel;
 mod charts;
@@ -10,11 +11,16 @@ mod discover;
 mod downloads;
 mod episode_tile;
 mod error_fix;
+mod filters;
+mod flight;
 mod following;
 #[cfg(test)]
 mod frame_bench;
+mod free_films;
 mod genre;
+mod history;
 mod home;
+mod i18n;
 pub mod icons;
 mod launch;
 mod library;
@@ -22,17 +28,21 @@ mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
+mod review;
 mod scroll_lock;
 mod search;
 mod settings;
 mod settings_index;
 mod sleep;
+mod splash;
 pub mod stats;
 mod stream_picker;
 pub mod theme;
 mod title_page;
 mod together;
+mod tonight;
 mod tv;
+mod tv_guide;
 mod watch_view;
 mod welcome;
 mod widgets;
@@ -44,10 +54,10 @@ use eframe::egui::{
     TextEdit, ViewportCommand, Window, vec2,
 };
 
+use crate::remote::Remote;
 use crate::video::VideoSurface;
 use access::Named as _;
 use icons::Icon;
-use libmpv2::Mpv;
 use player_view::{PlayerAction, VideoFrame};
 use tokio::sync::{mpsc, watch};
 use torrent::controller::{Command, Snapshot};
@@ -60,6 +70,7 @@ mod actions;
 mod dialogs;
 mod frame;
 mod notices;
+mod palette;
 use frame::{
     VolumeSaver, dim_picture, local_key_matches, next_episode, now_playing_info, playing_title_id,
     subtitle_query_for, timer_card,
@@ -71,19 +82,11 @@ mod devices;
 pub use devices::*;
 
 /// Set by View → Search to focus the search field.
-const FOCUS_SEARCH: &str = "menu-focus-search";
+const OPEN_PALETTE: &str = "menu-open-palette";
 /// Where Help → Report a Problem goes.
+/// Where Sajilo lives.
+const PROJECT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player";
 const REPORT_URL: &str = "https://github.com/SurajAdhikari01/sajilo-player/issues/new";
-
-#[cfg(target_os = "macos")]
-const fn shortcut_search_chip() -> &'static str {
-    "⌘K"
-}
-
-#[cfg(not(target_os = "macos"))]
-const fn shortcut_search_chip() -> &'static str {
-    "Ctrl K"
-}
 
 #[cfg(target_os = "macos")]
 const fn shortcut_paste_hint() -> &'static str {
@@ -107,6 +110,8 @@ pub enum Action {
     RetryLaunch,
     /// Open a title's page.
     OpenTitle(Box<torrent::discovery::TitleCard>),
+    /// Show a title's details over the page it was found on.
+    Peek(Box<torrent::discovery::TitleCard>),
     /// Open a genre's page.
     OpenGenre(String),
     QuickPlay(Box<torrent::discovery::TitleCard>),
@@ -309,6 +314,8 @@ pub enum Screen {
     Genre(String),
     /// Watch parties and the phones that are on.
     Together,
+    /// Stats: the last days, a year or everything watched.
+    Review,
 }
 
 impl Screen {
@@ -331,6 +338,7 @@ impl Screen {
             Self::Settings => "settings".to_owned(),
             Self::Genre(name) => format!("genre:{name}"),
             Self::Together => "together".to_owned(),
+            Self::Review => "review".to_owned(),
         }
     }
 }
@@ -342,6 +350,10 @@ impl Screen {
 pub struct SajiloApp {
     /// One direction per scroll gesture (see `scroll_lock`).
     scroll_lock: scroll_lock::ScrollLock,
+    /// Game controllers, listened to from the first frame on.
+    gamepads: Option<crate::gamepad::Gamepads>,
+    /// Big-screen mode as last applied to the window.
+    big_screen: Option<bool>,
     /// When loaded images were last measured against their memory budget.
     images_checked: Instant,
     /// The screen loaded images were last dropped on. They aren't dropped
@@ -370,6 +382,12 @@ pub struct SajiloApp {
     media: Option<crate::media_controls::MediaKeys>,
     /// What is being started, shown full screen until its video plays.
     launching: Option<launch::Launch>,
+    /// The title whose details show over the page.
+    peek: Option<torrent::discovery::TitleCard>,
+    /// The title whose page is open, since when, and when it was last kept warm.
+    warming: Option<(String, Instant, Instant)>,
+    /// The ⌘K box.
+    palette: palette::Palette,
     /// The Who's watching screen.
     profiles: profiles::Picker,
     /// When the viewer cancelled a start: a video that starts anyway soon
@@ -389,6 +407,8 @@ pub struct SajiloApp {
     add_open: bool,
     link: String,
     settings_draft: Option<Settings>,
+    /// The `settings_rev` that copy was made at.
+    settings_rev: u32,
     confirm_remove: Option<String>,
     toast: Option<(String, Instant)>,
     /// The controller's notice shown last, and since when.
@@ -396,7 +416,7 @@ pub struct SajiloApp {
     notice_dismissed: Option<u64>,
     mpv_warning_dismissed: bool,
     last_error_seen: Option<String>,
-    mpv: Option<&'static Mpv>,
+    mpv: Option<&'static Remote>,
     player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
     video: Option<VideoSurface>,
     /// Pixel size the video was drawn at last frame; mpv renders at this size.
@@ -437,18 +457,25 @@ pub struct SajiloApp {
     fullscreen_return: Option<(egui::Pos2, bool)>,
     updater: crate::updater::Updater,
     welcome: welcome::WelcomeState,
-    back_stack: Vec<Screen>,
-    forward_stack: Vec<Screen>,
+    history: history::History,
+    /// Titles opened lately, so Back can open them again.
+    opened: Vec<torrent::discovery::TitleCard>,
     stats_for_nerds: bool,
     /// Pending window close while macOS exits native full screen first.
     closing: Option<Instant>,
+    /// The window was closed while a TV plays: what to do is being asked.
+    quit_asked: bool,
+    /// The viewer chose to stop the TV and quit.
+    quit_anyway: bool,
+    /// The opening, until it has played.
+    splash: Option<splash::Splash>,
 }
 
 impl SajiloApp {
     pub fn new(
         commands: mpsc::Sender<Command>,
         snapshot: watch::Receiver<std::sync::Arc<Snapshot>>,
-        mpv: Option<&'static Mpv>,
+        mpv: Option<&'static Remote>,
         player_state: Option<watch::Receiver<torrent::player::PlayerState>>,
         video: Option<VideoSurface>,
         inbox: Option<crate::single_instance::Inbox>,
@@ -458,6 +485,8 @@ impl SajiloApp {
         let _full_queue_is_retried_on_next_visit = commands.try_send(Command::LoadDiscover);
         Self {
             scroll_lock: scroll_lock::ScrollLock::default(),
+            gamepads: None,
+            big_screen: None,
             updater: crate::updater::Updater::new(),
             commands,
             snapshot,
@@ -474,6 +503,9 @@ impl SajiloApp {
             inbox,
             media,
             launching: None,
+            peek: None,
+            warming: None,
+            palette: palette::Palette::default(),
             profiles: profiles::Picker::default(),
             cancelled_launch: None,
             detail_focus: None,
@@ -484,6 +516,7 @@ impl SajiloApp {
             add_open: false,
             link: String::new(),
             settings_draft: None,
+            settings_rev: 0,
             confirm_remove: None,
             toast: None,
             notice_seen: None,
@@ -514,10 +547,13 @@ impl SajiloApp {
             knock_alerted: None,
             fullscreen_return: None,
             welcome: welcome::WelcomeState::default(),
-            back_stack: Vec::new(),
-            forward_stack: Vec::new(),
+            history: history::History::default(),
+            opened: Vec::new(),
             stats_for_nerds: false,
             closing: None,
+            quit_asked: false,
+            quit_anyway: false,
+            splash: Some(splash::Splash::default()),
         }
     }
 
@@ -557,7 +593,7 @@ impl SajiloApp {
                 let urls = addon_link::offered_urls(urls);
                 if urls.is_empty() {
                     self.toast = Some((
-                        "That link has no add-ons Sajilo can add.".to_owned(),
+                        i18n::t("That link has no add-ons Sajilo can add.").to_owned(),
                         Instant::now(),
                     ));
                 } else {
@@ -566,7 +602,7 @@ impl SajiloApp {
             }
             Some(DeepLink::Party(_)) => {
                 self.toast = Some((
-                    "Watch parties aren't in this version of Sajilo yet.".to_owned(),
+                    i18n::t("Watch parties aren't in this version of Sajilo yet.").to_owned(),
                     Instant::now(),
                 ));
             }
@@ -586,12 +622,8 @@ impl SajiloApp {
         let card = known.unwrap_or_else(|| torrent::discovery::TitleCard {
             id: id.to_owned(),
             kind: kind.unwrap_or_else(|| link_kind_guess(id)),
-            name: String::new(),
-            year: None,
-            poster: None,
-            overview: String::new(),
             source: "a link".to_owned(),
-            rating: None,
+            ..torrent::discovery::TitleCard::default()
         });
         self.go(Screen::Detail(id.to_owned()));
         self.send(Command::OpenTitle(Box::new(card)));
@@ -659,7 +691,7 @@ impl SajiloApp {
         };
         if player_state.duration > 0.0 {
             if let Some(at) = watch.at {
-                let _ignored = mpv.set_property("time-pos", at);
+                mpv.set_property("time-pos", at);
             }
             self.link_watch = None;
         }
@@ -680,8 +712,10 @@ impl eframe::App for SajiloApp {
     }
 
     /// Locks each scroll gesture to one direction before egui sees it.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    /// Game controllers speak through the keys.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.scroll_lock.apply(raw_input);
+        self.take_presses(ctx, raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -689,19 +723,33 @@ impl eframe::App for SajiloApp {
         let cpu_before = stats::thread_cpu();
         self.draw(ui, frame);
         self.knock_prompt(ui.ctx());
+        if let Some(splash) = &mut self.splash {
+            let loaded = {
+                let snap = self.snapshot.borrow();
+                snap.ready || !snap.titles.is_empty()
+            };
+            if splash.show(ui.ctx(), loaded) {
+                self.splash = None;
+            }
+        }
         if started.duration_since(self.images_checked) >= IMAGE_CHECK_EVERY {
             self.images_checked = started;
             let held = crate::artwork::loaded_bytes(ui.ctx());
             if held > crate::artwork::LOADED_BUDGET
                 && self.images_dropped_on.as_ref() != Some(&self.screen)
             {
-                self.images_dropped_on = Some(self.screen.clone());
                 tracing::info!(mib = held / (1024 * 1024), "dropping loaded images");
-                ui.ctx().forget_all_images();
+                if !crate::artwork::drop_unused(ui.ctx()) {
+                    // Everything held is on this page: once is enough for it.
+                    self.images_dropped_on = Some(self.screen.clone());
+                    ui.ctx().forget_all_images();
+                }
             }
         }
         let took = started.elapsed();
         stats::record_frame(ui.ctx(), took);
+        // Taken every frame, so it is this frame's.
+        let video_ms = self.video.as_mut().map(|v| v.take_last_draw().as_millis());
         if cfg!(debug_assertions) {
             let ctx = ui.ctx();
             let readout = egui::Id::NULL.with("frame-readout-on");
@@ -722,6 +770,7 @@ impl eframe::App for SajiloApp {
             tracing::warn!(
                 ms = took.as_millis(),
                 ?cpu_ms,
+                ?video_ms,
                 screen = ?self.screen,
                 frame = ui.ctx().cumulative_frame_nr(),
                 "slow frame"

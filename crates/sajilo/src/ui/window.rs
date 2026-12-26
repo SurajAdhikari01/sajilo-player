@@ -2,10 +2,11 @@
 //! system media keys, the sleep timer, join requests and the phone handoff.
 
 use super::{
-    Action, Command, Duration, FOCUS_SEARCH, Icon, Instant, KnockAnswer, PlayerAction, REPORT_URL,
+    Action, Command, Duration, Icon, Instant, KnockAnswer, OPEN_PALETTE, PlayerAction, REPORT_URL,
     Rect, SajiloApp, Screen, Snapshot, ViewportCommand, WINDOW_MIN, dim_picture, egui, knock_card,
     next_episode, now_playing_info, player_view, settings, sleep, theme, timer_card,
 };
+use crate::ui::i18n::{t, tf};
 
 impl SajiloApp {
     /// Video full screen. The window itself only changes state when it was not
@@ -162,11 +163,7 @@ impl SajiloApp {
             _ => false,
         };
         if on_playing_page {
-            if self.back_stack.is_empty() {
-                self.go(Screen::Home);
-            } else {
-                self.go_back();
-            }
+            self.back_or_home();
         } else if snap.now_playing_live.is_some() {
             self.go(Screen::Tv);
         } else if let Some((show, _)) = &snap.now_playing {
@@ -178,6 +175,7 @@ impl SajiloApp {
     pub(super) fn menu_command(
         &mut self,
         ctx: &egui::Context,
+        snap: &Snapshot,
         active: bool,
         command: crate::menubar::MenuCommand,
         actions: &mut Vec<Action>,
@@ -198,7 +196,7 @@ impl SajiloApp {
             M::Library => self.go(Screen::Library),
             M::Downloads => self.go(Screen::Downloads),
             M::Search => {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(FOCUS_SEARCH), true));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(OPEN_PALETTE), true));
             }
             M::FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -212,15 +210,65 @@ impl SajiloApp {
                 let Some(mpv) = self.mpv.filter(|_| active) else {
                     return;
                 };
+                if snap.cast.covers_player {
+                    use torrent::controller::CastControlAction;
+                    self.send(Command::CastControl(match command {
+                        M::PlayPause => player_view::cast_toggle(&snap.cast),
+                        M::NextEpisode => CastControlAction::Next,
+                        M::Back10 => player_view::cast_jump(&snap.cast, -10.0),
+                        _ => player_view::cast_jump(&snap.cast, 10.0),
+                    }));
+                    return;
+                }
                 match command {
                     M::PlayPause => {
-                        let _ignored = mpv.command("cycle", &["pause"]);
+                        mpv.command("cycle", &["pause"]);
                     }
                     M::NextEpisode => actions.push(Action::Video(PlayerAction::NextEpisode)),
                     M::Back10 => player_view::seek_relative(mpv, -10.0),
                     _ => player_view::seek_relative(mpv, 10.0),
                 }
             }
+        }
+    }
+
+    /// Closing the window would stop the TV: asks first, and can leave the
+    /// window out of the way instead.
+    pub(super) fn quit_while_casting(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let Some(device) = &snap.cast.active_device else {
+            self.quit_asked = false;
+            return;
+        };
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway {
+            self.closing = None;
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quit_asked = true;
+        }
+        if !self.quit_asked {
+            return;
+        }
+        let text = tf(format!("{} is still playing", device.friendly_name));
+        match timer_card(
+            ctx,
+            "cast-quit",
+            Icon::Cast,
+            &text,
+            t("Keep playing"),
+            t("Stop and quit"),
+        ) {
+            Some(true) => {
+                self.quit_asked = false;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+            Some(false) => {
+                self.quit_asked = false;
+                self.quit_anyway = true;
+                self.send(Command::CastControl(
+                    torrent::controller::CastControlAction::Stop,
+                ));
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            None => {}
         }
     }
 
@@ -248,7 +296,7 @@ impl SajiloApp {
         self.follow_link_watch(snap, player_state);
         let mut actions = Vec::new();
         for command in crate::menubar::take() {
-            self.menu_command(ctx, active, command, &mut actions);
+            self.menu_command(ctx, snap, active, command, &mut actions);
         }
         let Some(mpv) = self.mpv else {
             return actions;
@@ -263,14 +311,34 @@ impl SajiloApp {
                 Remote::Raise => crate::media_controls::raise(ctx),
                 Remote::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
                 _ if !active => {}
+                Remote::Play
+                | Remote::Pause
+                | Remote::Toggle
+                | Remote::Next
+                | Remote::Restart
+                | Remote::SeekBy(_)
+                | Remote::SeekTo(_)
+                    if snap.cast.covers_player =>
+                {
+                    use torrent::controller::CastControlAction;
+                    self.send(Command::CastControl(match press {
+                        Remote::Play => CastControlAction::Play,
+                        Remote::Pause => CastControlAction::Pause,
+                        Remote::Next => CastControlAction::Next,
+                        Remote::Restart => CastControlAction::Seek(0.0),
+                        Remote::SeekBy(secs) => player_view::cast_jump(&snap.cast, secs),
+                        Remote::SeekTo(secs) => CastControlAction::Seek(secs),
+                        _ => player_view::cast_toggle(&snap.cast),
+                    }));
+                }
                 Remote::Play => {
-                    let _ignored = mpv.set_property("pause", false);
+                    mpv.set_property("pause", false);
                 }
                 Remote::Pause => {
-                    let _ignored = mpv.set_property("pause", true);
+                    mpv.set_property("pause", true);
                 }
                 Remote::Toggle => {
-                    let _ignored = mpv.command("cycle", &["pause"]);
+                    mpv.command("cycle", &["pause"]);
                 }
                 Remote::Next => {
                     if let Some((show, file_id)) = next_episode(snap) {
@@ -278,15 +346,15 @@ impl SajiloApp {
                     }
                 }
                 Remote::Restart => {
-                    let _ignored = mpv.command("seek", &["0", "absolute"]);
+                    mpv.command("seek", &["0", "absolute"]);
                 }
                 Remote::Stop => actions.push(Action::Video(PlayerAction::Close)),
                 Remote::SeekBy(secs) => player_view::seek_relative(mpv, secs),
                 Remote::SeekTo(secs) => {
-                    let _ignored = mpv.command("seek", &[&format!("{secs:.1}"), "absolute"]);
+                    mpv.command("seek", &[&format!("{secs:.1}"), "absolute"]);
                 }
                 Remote::Volume(volume) => {
-                    let _ignored = mpv.set_property("volume", volume);
+                    mpv.set_property("volume", volume);
                 }
             }
         }
@@ -336,7 +404,7 @@ impl SajiloApp {
             interacted,
             snap.settings.still_there_after,
         ) {
-            let _ignored = mpv.set_property("pause", true);
+            mpv.set_property("pause", true);
         }
         let position = player_state.position;
         let duration = player_state.duration;
@@ -344,17 +412,24 @@ impl SajiloApp {
         match self.sleep.tick(now, position, end) {
             sleep::SleepTick::Nothing => {}
             sleep::SleepTick::Pause => {
-                let _ignored = mpv.set_property("pause", true);
+                mpv.set_property("pause", true);
                 self.sleep = sleep::SleepTimer::Off;
-                self.toast = Some(("Sleep timer paused the video".to_owned(), now));
+                self.toast = Some((t("Sleep timer paused the video").to_owned(), now));
             }
             sleep::SleepTick::Warn(left) => {
                 dim_picture(ctx, sleep::dim_amount(left));
-                let text = format!(
+                let text = tf(format!(
                     "Pausing in {}",
                     theme::format_time(left.as_secs_f64().ceil())
-                );
-                match timer_card(ctx, "sleep-card", Icon::Moon, &text, "+10 min", "Turn off") {
+                ));
+                match timer_card(
+                    ctx,
+                    "sleep-card",
+                    Icon::Moon,
+                    &text,
+                    "+10 min",
+                    t("Turn off"),
+                ) {
                     Some(true) => self.sleep = self.sleep.snooze(now),
                     Some(false) => self.sleep = sleep::SleepTimer::Off,
                     None => ctx.request_repaint_after(Duration::from_millis(250)),
@@ -373,11 +448,11 @@ impl SajiloApp {
             let show = now_playing_info(snap, 0.0)
                 .and_then(|p| p.show.or(Some(p.title)))
                 .unwrap_or_default();
-            let text = format!("Still watching {show}?");
-            match timer_card(ctx, "still-card", Icon::Tv, &text, "Continue", "Stop") {
+            let text = tf(format!("Still watching {show}?"));
+            match timer_card(ctx, "still-card", Icon::Tv, &text, t("Continue"), t("Stop")) {
                 Some(true) => {
                     self.still_there.answered();
-                    let _ignored = mpv.set_property("pause", false);
+                    mpv.set_property("pause", false);
                 }
                 Some(false) => {
                     self.still_there.answered();
@@ -435,7 +510,7 @@ impl SajiloApp {
         &mut self,
         ctx: &egui::Context,
         snap: &Snapshot,
-        mpv: &libmpv2::Mpv,
+        mpv: &crate::remote::Remote,
         player_state: &torrent::player::PlayerState,
         now: Instant,
     ) {
@@ -444,9 +519,7 @@ impl SajiloApp {
         let started = self.handoff_was_paused && !player_state.paused;
         self.handoff_was_paused = player_state.paused;
         if started && snap.cast.active_device.is_none() {
-            let remote = (snap.cast.phone_video.is_some()
-                && snap.cast.phone_video == snap.now_playing)
-                .then_some(snap.cast.position_secs);
+            let remote = snap.cast.phone_here;
             if let Resume::Offer { remote_secs } =
                 resume_choice(player_state.position, remote, player_state.duration)
                 && self.handoff_declined != Some(remote_secs)
@@ -461,17 +534,20 @@ impl SajiloApp {
             self.handoff_offer = None;
             return;
         }
-        let text = format!("Your phone got to {}", theme::format_time(remote_secs));
+        let text = tf(format!(
+            "Your phone got to {}",
+            theme::format_time(remote_secs)
+        ));
         match timer_card(
             ctx,
             "handoff-card",
             Icon::Smartphone,
             &text,
-            "Continue from there",
-            "Stay here",
+            t("Continue from there"),
+            t("Stay here"),
         ) {
             Some(true) => {
-                let _ignored = mpv.command("seek", &[&format!("{remote_secs:.3}"), "absolute"]);
+                mpv.command("seek", &[&format!("{remote_secs:.3}"), "absolute"]);
                 self.handoff_offer = None;
             }
             Some(false) => {

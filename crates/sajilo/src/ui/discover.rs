@@ -3,10 +3,11 @@
 //! Titles already in the library are marked wherever they appear. Searching is
 //! on the Search page.
 
+use crate::ui::i18n::{t, tf};
 use std::collections::HashSet;
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, vec2};
-use torrent::controller::{Snapshot, TitleView};
+use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 use torrent::indexer::aggregate::words;
 use torrent::library::TitleKind;
@@ -76,6 +77,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     for (index, (heading, cards)) in shelves.iter().enumerate() {
         let cards: Vec<TitleCard> = cards
             .iter()
+            .filter(|c| !snap.not_interested(c))
             .filter(|c| ids.insert(c.id.clone()) && seen.insert(Same::of(c)))
             .cloned()
             .collect();
@@ -100,14 +102,14 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let count = prefs.hidden.len();
             ui.label(
                 RichText::new(if count == 1 {
-                    "1 row hidden.".to_owned()
+                    t("1 row hidden.").to_owned()
                 } else {
-                    format!("{count} rows hidden.")
+                    tf(format!("{count} rows hidden."))
                 })
                 .color(theme::muted()),
             );
             if ui
-                .button(icons::with_label(Icon::Eye, "Show them"))
+                .button(icons::with_label(Icon::Eye, t("Show them")))
                 .clicked()
             {
                 let mut settings = (*snap.settings).clone();
@@ -118,14 +120,46 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.add_space(10.0);
     }
 
+    let hidden = snap
+        .settings
+        .not_interested
+        .iter()
+        .filter(|n| n.profile == snap.active_profile.id)
+        .count();
+    if hidden > 0 {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            ui.label(
+                RichText::new(if hidden == 1 {
+                    t("1 title you're not interested in is left out.").to_owned()
+                } else {
+                    tf(format!(
+                        "{hidden} titles you're not interested in are left out."
+                    ))
+                })
+                .color(theme::muted()),
+            );
+            if ui
+                .button(icons::with_label(Icon::Eye, t("Show them")))
+                .clicked()
+            {
+                actions.push(Action::Send(Command::ForgetNotInterested));
+            }
+        });
+        ui.add_space(10.0);
+    }
+
     if let Some(error) = &snap.discover.error {
         note(ui, error);
+        if noted_button(ui, t("Try again"), theme::secondary_button) {
+            actions.push(Action::Send(Command::LoadDiscover));
+        }
     }
     if snap.discover.loading {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spinner();
-            ui.label(RichText::new("Loading TMDB…").color(theme::muted()));
+            ui.label(RichText::new(t("Loading more to browse…")).color(theme::muted()));
         });
     }
     let no_tmdb = snap.settings.tmdb_api_key.trim().is_empty()
@@ -135,8 +169,13 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     if no_tmdb && snap.addon_shelves.is_empty() {
         note(
             ui,
-            "Nothing to browse yet. Add a TMDB key or a Stremio add-on with a catalog in Settings.",
+            t(
+                "Nothing to browse yet. Add a TMDB key or a Stremio add-on with a catalog in Settings.",
+            ),
         );
+        if noted_button(ui, t("Add a TMDB key"), theme::primary_button) {
+            actions.push(Action::OpenSettings("TMDB".to_owned()));
+        }
     }
 }
 
@@ -161,14 +200,14 @@ fn row_controls(ui: &mut Ui, heading: &str, place: (bool, bool)) -> Option<RowCh
         ui.add_space(8.0);
         let (up, down) = place;
         for (icon, enabled, tip, what) in [
-            (Icon::ChevronUp, up, "Move this row up", RowChange::Up),
+            (Icon::ChevronUp, up, t("Move this row up"), RowChange::Up),
             (
                 Icon::ChevronDown,
                 down,
-                "Move this row down",
+                t("Move this row down"),
                 RowChange::Down,
             ),
-            (Icon::EyeOff, true, "Hide this row", RowChange::Hide),
+            (Icon::EyeOff, true, t("Hide this row"), RowChange::Hide),
         ] {
             let color = theme::muted().gamma_multiply(shown);
             let button =
@@ -227,9 +266,20 @@ pub fn poster(
             Color32::WHITE,
         );
     }
-    if response.clicked() {
-        actions.push(Action::OpenTitle(Box::new(card.clone())));
-    }
+    super::detail::card_clicks(ui, &response, card, actions);
+}
+
+/// The one thing to do about a note, under it; returns whether it was pressed.
+fn noted_button(ui: &mut Ui, label: &str, button: fn(&mut Ui, &str) -> egui::Response) -> bool {
+    ui.add_space(10.0);
+    let pressed = ui
+        .horizontal(|ui| {
+            ui.add_space(MARGIN);
+            button(ui, label).clicked()
+        })
+        .inner;
+    ui.add_space(10.0);
+    pressed
 }
 
 fn note(ui: &mut Ui, text: &str) {

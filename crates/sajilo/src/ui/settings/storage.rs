@@ -5,6 +5,7 @@ use super::{
     ACCENT, Action, Command, Icon, RichText, Settings, Snapshot, Ui, divider, egui, icons, row,
     sized_field, stacked_row, theme,
 };
+use crate::ui::i18n::{t, tf};
 
 #[expect(
     clippy::cast_precision_loss,
@@ -22,26 +23,26 @@ pub(super) fn storage_usage_bar(
     let limit_bytes = u64::from(draft.cache_limit_gb) * 1_000_000_000;
     let mut parts = Vec::new();
     if limit_bytes > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "{used_text} used of {} GB limit",
             draft.cache_limit_gb
-        ));
+        )));
     } else {
-        parts.push(format!("{used_text} used (no limit)"));
+        parts.push(tf(format!("{used_text} used (no limit)")));
     }
     if snap.bytes_freed > 0 {
-        parts.push(format!(
+        parts.push(tf(format!(
             "saved {} total",
             theme::format_bytes(snap.bytes_freed)
-        ));
+        )));
     }
     if let Some(free) = snap.free_space {
-        parts.push(format!("{} free on disk", theme::format_bytes(free)));
+        parts.push(tf(format!("{} free on disk", theme::format_bytes(free))));
     }
     let subtitle = parts.join(" · ");
-    row(ui, "Space used", &subtitle, |ui| {
+    row(ui, t("Space used"), &subtitle, |ui| {
         if theme::Btn::new(
-            &icons::with_label(Icon::Trash2, "Free up space now"),
+            &icons::with_label(Icon::Trash2, t("Free up space now")),
             theme::Kind::Secondary,
         )
         .enabled(used_bytes > 0)
@@ -78,8 +79,10 @@ pub(super) fn storage_usage_bar(
 pub(super) fn space_limit(ui: &mut Ui, draft: &mut Settings) {
     row(
         ui,
-        "Limit",
-        "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.",
+        t("Limit"),
+        t(
+            "When downloads pass this, the ones you used least recently are deleted. Saved offline titles are never touched; progress is always kept.",
+        ),
         |ui| {
             let was_limited = draft.cache_limit_gb > 0;
             let mut limited = was_limited;
@@ -108,8 +111,10 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
 
     row(
         ui,
-        "Download schedule",
-        "Only download ahead in the background during these local hours (supports overnight windows like 23:00 -> 06:00).",
+        t("Download schedule"),
+        t(
+            "Only download ahead in the background during these local hours (supports overnight windows like 23:00 -> 06:00).",
+        ),
         |ui| {
             let mut scheduled = draft.download_schedule.is_some();
             if theme::switch(ui, &mut scheduled) {
@@ -119,9 +124,9 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
                 });
             }
             if let Some(sched) = &mut draft.download_schedule {
-                ui.label(RichText::new("From").size(13.0).color(theme::muted()));
+                ui.label(RichText::new(t("From")).size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-start", &mut sched.start_hour);
-                ui.label(RichText::new("to").size(13.0).color(theme::muted()));
+                ui.label(RichText::new(t("to")).size(13.0).color(theme::muted()));
                 hour_combo(ui, "sched-end", &mut sched.end_hour);
             }
         },
@@ -129,8 +134,8 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
     divider(ui);
     row(
         ui,
-        "Pause on metered connections",
-        "Hold background downloads when the OS reports a metered Wi-Fi or cellular link.",
+        t("Pause on metered connections"),
+        t("Hold background downloads when the OS reports a metered Wi-Fi or cellular link."),
         |ui| {
             theme::switch(ui, &mut draft.pause_on_metered);
         },
@@ -138,13 +143,15 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
     divider(ui);
     stacked_row(
         ui,
-        "Seeding policy",
-        "Automatically pause seeding finished torrents after reaching a share ratio or time limit.",
+        t("Seeding policy"),
+        t(
+            "Automatically pause seeding finished torrents after reaching a share ratio or time limit.",
+        ),
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 if theme::pill(
                     ui,
-                    "Off",
+                    t("Off"),
                     matches!(draft.seeding_policy, SeedingPolicy::Off),
                 )
                 .clicked()
@@ -153,7 +160,7 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
                 }
                 if theme::pill(
                     ui,
-                    "Until ratio",
+                    t("Until ratio"),
                     matches!(draft.seeding_policy, SeedingPolicy::UntilRatio(_)),
                 )
                 .clicked()
@@ -163,7 +170,7 @@ pub(super) fn schedule_and_seeding(ui: &mut Ui, draft: &mut Settings) {
                 }
                 if theme::pill(
                     ui,
-                    "For hours",
+                    t("For hours"),
                     matches!(draft.seeding_policy, SeedingPolicy::ForHours(_)),
                 )
                 .clicked()
@@ -217,13 +224,15 @@ pub(super) fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     use torrent::local::{Folder, FolderKind};
     row(
         ui,
-        "Your folders",
-        "Videos on this computer, a drive or a mounted network share (SMB, NFS) show up in your library with posters, like everything else. Sajilo never changes or deletes them.",
+        t("Your folders"),
+        t(
+            "Videos on this computer, a drive or a mounted network share (SMB, NFS) show up in your library with posters, like everything else. Sajilo never changes or deletes them.",
+        ),
         |ui| {
             let label = if snap.scanning {
-                "Looking…"
+                t("Looking…")
             } else {
-                "Scan now"
+                t("Scan now")
             };
             let scan = theme::Btn::new(label, theme::Kind::Secondary)
                 .size(theme::Size::Small)
@@ -239,24 +248,26 @@ pub(super) fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             |n| n.to_string_lossy().into_owned(),
         );
         let detail = if folder.connected {
-            format!(
+            tf(format!(
                 "{} · {} videos in {} titles · {}",
                 folder.kind.name(),
                 folder.videos,
                 folder.titles,
                 folder.path.display()
-            )
+            ))
         } else {
-            format!(
+            tf(format!(
                 "Not connected: its titles stay until it is back · {}",
                 folder.path.display()
-            )
+            ))
         };
         row(ui, &name, &detail, |ui| {
-            let remove = theme::Btn::new("Remove", theme::Kind::Quiet)
+            let remove = theme::Btn::new(t("Remove"), theme::Kind::Quiet)
                 .size(theme::Size::Small)
                 .show(ui)
-                .on_hover_text("Its videos leave the library; the files stay where they are");
+                .on_hover_text(t(
+                    "Its videos leave the library; the files stay where they are",
+                ));
             if remove.clicked() {
                 actions.push(Action::Send(Command::RemoveFolder(folder.path.clone())));
             }
@@ -265,7 +276,7 @@ pub(super) fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let kind_id = egui::Id::NULL.with("new-folder-kind");
     let mut kind: FolderKind = ui.data(|d| d.get_temp(kind_id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Holds").size(12.5).color(theme::muted()));
+        ui.label(RichText::new(t("Holds")).size(12.5).color(theme::muted()));
         egui::ComboBox::from_id_salt("new-folder-kind")
             .selected_text(kind.name())
             .show_ui(ui, |ui| {
@@ -274,7 +285,7 @@ pub(super) fn folders(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 }
             });
         let add = theme::Btn::new(
-            &icons::with_label(Icon::FolderOpen, "Add a folder…"),
+            &icons::with_label(Icon::FolderOpen, t("Add a folder…")),
             theme::Kind::Secondary,
         )
         .size(theme::Size::Small)
@@ -295,11 +306,13 @@ pub(super) fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
 
     row(
         ui,
-        "Backup & Restore",
-        "Export library, add-ons, and settings to a .sajilo-backup file, or merge one in.",
+        t("Backup & Restore"),
+        t(
+            "Save your library, add-ons and settings to a file, or merge one in. Add-on links are kept as they are, and some hold a debrid key: keep the file private.",
+        ),
         |ui| {
-            ui.checkbox(&mut include_secrets, "Include tokens & API keys");
-            if theme::Btn::new("Export…", theme::Kind::Secondary)
+            ui.checkbox(&mut include_secrets, t("Include tokens & API keys"));
+            if theme::Btn::new(t("Export…"), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
                 .clicked()
@@ -313,7 +326,7 @@ pub(super) fn backup_and_sync_ui(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec
                     include_secrets,
                 }));
             }
-            if theme::Btn::new("Import…", theme::Kind::Secondary)
+            if theme::Btn::new(t("Import…"), theme::Kind::Secondary)
                 .size(theme::Size::Small)
                 .show(ui)
                 .clicked()
@@ -352,24 +365,32 @@ pub(super) fn cloud_sync_row(ui: &mut Ui, actions: &mut Vec<Action>) {
 
     stacked_row(
         ui,
-        "Encrypted Cloud Sync (GitHub Gist)",
-        "Encrypts your backup client-side with ChaCha20-Poly1305 and stores it in your own secret GitHub Gist.",
+        t("Encrypted Cloud Sync (GitHub Gist)"),
+        t(
+            "Encrypts your backup client-side with ChaCha20-Poly1305 and stores it in your own secret GitHub Gist.",
+        ),
         |ui| {
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    sized_field(ui, &mut passphrase, "Encryption passphrase", true, 160.0);
+                    sized_field(ui, &mut passphrase, t("Encryption passphrase"), true, 160.0);
                     sized_field(
                         ui,
                         &mut gist_token,
-                        "GitHub token (gist scope)",
+                        t("GitHub token (gist scope)"),
                         true,
                         175.0,
                     );
-                    sized_field(ui, &mut gist_id, "Gist ID (blank to create)", false, 165.0);
+                    sized_field(
+                        ui,
+                        &mut gist_id,
+                        t("Gist ID (blank to create)"),
+                        false,
+                        165.0,
+                    );
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if theme::Btn::new("Push", theme::Kind::Primary)
+                    if theme::Btn::new(t("Push"), theme::Kind::Primary)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
@@ -380,7 +401,7 @@ pub(super) fn cloud_sync_row(ui: &mut Ui, actions: &mut Vec<Action>) {
                             gist_id: (!gist_id.trim().is_empty()).then(|| gist_id.clone()),
                         }));
                     }
-                    if theme::Btn::new("Pull", theme::Kind::Secondary)
+                    if theme::Btn::new(t("Pull"), theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
@@ -415,8 +436,10 @@ pub(super) fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
 
     stacked_row(
         ui,
-        "LAN Device Sync (Wi-Fi)",
-        "Share progress, watchlist, and follows directly with another Sajilo device on your local network.",
+        t("LAN Device Sync (Wi-Fi)"),
+        t(
+            "Share progress, watchlist, and follows directly with another Sajilo device on your local network.",
+        ),
         |ui| {
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -427,14 +450,14 @@ pub(super) fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
                                 .strong()
                                 .color(ACCENT),
                         );
-                        if theme::Btn::new("Stop sharing", theme::Kind::Secondary)
+                        if theme::Btn::new(t("Stop sharing"), theme::Kind::Secondary)
                             .size(theme::Size::Small)
                             .show(ui)
                             .clicked()
                         {
                             actions.push(Action::Send(Command::StopLanSync));
                         }
-                    } else if theme::Btn::new("Share on Wi-Fi", theme::Kind::Secondary)
+                    } else if theme::Btn::new(t("Share on Wi-Fi"), theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
@@ -446,7 +469,7 @@ pub(super) fn lan_sync_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Actio
                 ui.horizontal_wrapped(|ui| {
                     sized_field(ui, &mut addr, "Device host:port", false, 150.0);
                     sized_field(ui, &mut pin, "6-digit PIN", false, 95.0);
-                    if theme::Btn::new("Receive", theme::Kind::Primary)
+                    if theme::Btn::new(t("Receive"), theme::Kind::Primary)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()

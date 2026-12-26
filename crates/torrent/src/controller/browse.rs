@@ -50,7 +50,12 @@ impl Controller {
                 self.genre.films = films;
                 self.genre.series = series;
             }
-            Err(e) => self.genre.error = Some(format!("Couldn't reach TMDB: {e:#}")),
+            Err(e) => {
+                self.genre.error = Some(format!(
+                    "Couldn't load titles from TMDB: {}",
+                    crate::plain::cause(&e)
+                ));
+            }
         }
     }
 

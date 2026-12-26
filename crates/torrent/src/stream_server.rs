@@ -39,6 +39,7 @@ use tokio_util::io::ReaderStream;
 use crate::cast::web_player::{ProgressUpdate, WebPlayerParams, render_html};
 use crate::engine::{Engine, TorrentHandle};
 use crate::rar;
+use crate::read_ahead::{self, ReadAhead};
 
 /// Starts the server on a free localhost port and returns its address.
 ///
@@ -130,6 +131,7 @@ async fn stream_file(
         method == Method::HEAD,
         &headers,
         None,
+        false,
     )
     .await
     {
@@ -148,6 +150,7 @@ async fn serve(
     head_only: bool,
     headers: &HeaderMap,
     dlna_caption: Option<&str>,
+    for_device: bool,
 ) -> anyhow::Result<Response> {
     let handle = engine.get(torrent_id).context("unknown torrent")?;
     let name = handle
@@ -244,10 +247,8 @@ async fn serve(
         file_id,
         offset: start,
     };
-    let body = Body::from_stream(ReaderStream::with_capacity(
-        tracked.take(body_len),
-        64 * 1024,
-    ));
+    let part = tracked.take(body_len);
+    let body = body_for(part, for_device, complete);
     Ok(builder
         .header(header::CONTENT_LENGTH, body_len)
         .body(body)?)
@@ -442,7 +443,8 @@ pub struct LanServer {
     port: u16,
     /// Per-session random token required on every LAN URL.
     pub token: String,
-    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
+    subtitles: Arc<RwLock<HashMap<String, String>>>,
+    media: Arc<RwLock<Vec<String>>>,
     caption_url: Arc<RwLock<Option<String>>>,
     watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
     progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
@@ -458,28 +460,44 @@ impl Drop for LanServer {
 }
 
 impl LanServer {
-    /// Registers a subtitle file under `id` and returns its LAN SRT and VTT URLs.
+    /// Serves the video at `source`, a file or an address, to devices that
+    /// can't open it themselves, and returns its LAN URL.
     #[must_use]
-    pub fn register_subtitle(&self, id: &str, path: PathBuf) -> (String, String) {
+    pub fn register_media(&self, source: &str) -> String {
+        let index = self.media.write().map_or(0, |mut media| {
+            media.iter().position(|m| m == source).unwrap_or_else(|| {
+                media.push(source.to_owned());
+                media.len() - 1
+            })
+        });
+        let name = source.split(['?', '#']).next().unwrap_or(source);
+        let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        format!(
+            "http://{}/media/{}/{index}/{}",
+            self.addr(),
+            self.token,
+            crate::webseed::encode_segment(name)
+        )
+    }
+
+    /// Sets the subtitles named in the headers of videos, which Samsung TVs
+    /// read.
+    pub fn set_caption(&self, srt_url: Option<String>) {
+        if let Ok(mut caption) = self.caption_url.write() {
+            *caption = srt_url;
+        }
+    }
+
+    /// Registers a subtitle file or address under `id` and returns its LAN
+    /// SRT and VTT URLs.
+    #[must_use]
+    pub fn register_subtitle(&self, id: &str, source: &str) -> (String, String) {
         if let Ok(mut map) = self.subtitles.write() {
-            map.insert(id.to_owned(), path);
+            map.insert(id.to_owned(), source.to_owned());
         }
         let srt = format!("http://{}/subtitles/{}/{id}.srt", self.addr(), self.token);
         let vtt = format!("http://{}/subtitles/{}/{id}.vtt", self.addr(), self.token);
-        if let Ok(mut cap) = self.caption_url.write() {
-            *cap = Some(srt.clone());
-        }
         (srt, vtt)
-    }
-
-    /// Clears registered subtitles and the active `CaptionInfo.sec` URL.
-    pub fn clear_subtitles(&self) {
-        if let Ok(mut map) = self.subtitles.write() {
-            map.clear();
-        }
-        if let Ok(mut cap) = self.caption_url.write() {
-            *cap = None;
-        }
     }
 
     /// Builds the tokenized LAN stream URL for a torrent file.
@@ -561,7 +579,8 @@ impl LanServer {
 struct LanState {
     engine: Option<Engine>,
     token: String,
-    subtitles: Arc<RwLock<HashMap<String, PathBuf>>>,
+    subtitles: Arc<RwLock<HashMap<String, String>>>,
+    media: Arc<RwLock<Vec<String>>>,
     caption_url: Arc<RwLock<Option<String>>>,
     watch_params: Arc<RwLock<Option<WebPlayerParams>>>,
     progress_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ProgressUpdate>>>>,
@@ -624,6 +643,7 @@ pub async fn start_lan(
     let port = listener.local_addr()?.port();
     let token = crate::torznab_server::new_api_key();
     let subtitles = Arc::new(RwLock::new(HashMap::new()));
+    let media = Arc::new(RwLock::new(Vec::new()));
     let caption_url = Arc::new(RwLock::new(None));
     let watch_params = Arc::new(RwLock::new(None));
     let progress_tx = Arc::new(RwLock::new(None));
@@ -631,6 +651,7 @@ pub async fn start_lan(
         engine: Some(engine),
         token: token.clone(),
         subtitles: Arc::clone(&subtitles),
+        media: Arc::clone(&media),
         caption_url: Arc::clone(&caption_url),
         watch_params: Arc::clone(&watch_params),
         progress_tx: Arc::clone(&progress_tx),
@@ -650,6 +671,7 @@ pub async fn start_lan(
         port,
         token,
         subtitles,
+        media,
         caption_url,
         watch_params,
         progress_tx,
@@ -671,6 +693,7 @@ fn lan_router(state: LanState) -> Router {
             get(lan_stream_named_file),
         )
         .route("/subtitles/{token}/{id}", get(lan_subtitle))
+        .route("/media/{token}/{index}/{name}", get(lan_media))
         // Chromecast's player fetches subtitles (and some media) cross-origin.
         .route_layer(axum::middleware::map_response(allow_any_origin))
         .route("/watch/{token}", get(lan_watch))
@@ -734,6 +757,10 @@ fn token_matches(given: &str, expected: &str) -> bool {
 
 fn apply_dlna_headers(headers: &mut HeaderMap, caption_url: Option<&str>) {
     headers.insert(
+        HeaderName::from_static("contentfeatures.dlna.org"),
+        HeaderValue::from_static(crate::cast::dlna::FEATURES),
+    );
+    headers.insert(
         HeaderName::from_static("transfermode.dlna.org"),
         HeaderValue::from_static("Streaming"),
     );
@@ -779,6 +806,7 @@ async fn lan_stream_file(
         method == Method::HEAD,
         &headers,
         caption.as_deref(),
+        true,
     )
     .await
     {
@@ -791,6 +819,114 @@ async fn lan_stream_file(
             (StatusCode::NOT_FOUND, e.to_string()).into_response()
         }
     }
+}
+
+async fn read_subtitle(source: &str) -> anyhow::Result<String> {
+    let bytes = if source.starts_with("http://") || source.starts_with("https://") {
+        let response = reqwest::get(source).await?.error_for_status()?;
+        response.bytes().await?.to_vec()
+    } else {
+        tokio::fs::read(source).await?
+    };
+    Ok(crate::cast::subtitle::decode(&bytes))
+}
+
+/// A video registered with [`LanServer::register_media`].
+async fn lan_media(
+    State(state): State<LanState>,
+    Path((token, index, name)): Path<(String, usize, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if !token_matches(&token, &state.token) {
+        return (StatusCode::FORBIDDEN, "invalid token").into_response();
+    }
+    let source = state.media.read().ok().and_then(|m| m.get(index).cloned());
+    let Some(source) = source else {
+        return (StatusCode::NOT_FOUND, "video not found").into_response();
+    };
+    let caption = state.caption_url.read().ok().and_then(|c| c.clone());
+    let served = if source.starts_with("http://") || source.starts_with("https://") {
+        proxy(&source, &headers).await
+    } else {
+        serve_path(&source, &name, method == Method::HEAD, &headers).await
+    };
+    match served {
+        Ok(mut response) => {
+            apply_dlna_headers(response.headers_mut(), caption.as_deref());
+            response
+        }
+        Err(e) => {
+            tracing::warn!(error = format!("{e:#}"), "a video for a device");
+            (StatusCode::NOT_FOUND, "video unreadable").into_response()
+        }
+    }
+}
+
+/// Serves a file of the viewer's, or the part of it asked for.
+async fn serve_path(
+    path: &str,
+    name: &str,
+    head: bool,
+    headers: &HeaderMap,
+) -> anyhow::Result<Response> {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    let mut file = tokio::fs::File::open(path).await?;
+    let len = file.metadata().await?.len();
+    let asked = headers.get(header::RANGE).and_then(|r| r.to_str().ok());
+    let range = asked.map(|r| parse_range(r, len));
+    if range == Some(None) {
+        return Ok(Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+            .body(Body::empty())?);
+    }
+    let (start, end) = range
+        .flatten()
+        .unwrap_or_else(|| (0, len.saturating_sub(1)));
+    let size = if len == 0 { 0 } else { end - start + 1 };
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, content_type(name))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, size);
+    if asked.is_some() {
+        builder = builder
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    if head {
+        return Ok(builder.body(Body::empty())?);
+    }
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    file.set_max_buf_size(1024 * 1024);
+    Ok(builder.body(device_body(file.take(size), true))?)
+}
+
+/// A TV or phone keeps little itself, so Sajilo reads ahead for it.
+fn device_body(reader: impl AsyncRead + Send + Unpin + 'static, complete: bool) -> Body {
+    let ready = if complete {
+        read_ahead::COMPLETE
+    } else {
+        read_ahead::DOWNLOADING
+    };
+    body_of(ReadAhead::new(reader, ready))
+}
+
+/// mpv reads ahead by itself; a device needs it done here.
+fn body_for(
+    reader: impl AsyncRead + Send + Unpin + 'static,
+    for_device: bool,
+    complete: bool,
+) -> Body {
+    if for_device {
+        device_body(reader, complete)
+    } else {
+        body_of(reader)
+    }
+}
+
+fn body_of(reader: impl AsyncRead + Send + 'static) -> Body {
+    Body::from_stream(ReaderStream::with_capacity(reader, 64 * 1024))
 }
 
 async fn lan_subtitle(
@@ -815,8 +951,12 @@ async fn lan_subtitle(
     let Some(path) = path else {
         return (StatusCode::NOT_FOUND, "subtitle not found").into_response();
     };
-    let Ok(raw) = tokio::fs::read_to_string(&path).await else {
-        return (StatusCode::NOT_FOUND, "subtitle unreadable").into_response();
+    let raw = match read_subtitle(&path).await {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::warn!(error = format!("{e:#}"), "subtitles for a device");
+            return (StatusCode::NOT_FOUND, "subtitle unreadable").into_response();
+        }
     };
     if want_vtt {
         let vtt = if raw.trim_start().starts_with("WEBVTT") {
@@ -859,6 +999,7 @@ mod tests {
             engine: None,
             token: "t".to_owned(),
             subtitles: std::sync::Arc::default(),
+            media: std::sync::Arc::default(),
             caption_url: std::sync::Arc::default(),
             watch_params: std::sync::Arc::default(),
             progress_tx: std::sync::Arc::default(),
@@ -913,6 +1054,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_here_plays_on_a_tv() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let film = dir.path().join("My film.mkv");
+        std::fs::write(&film, b"0123456789")?;
+        let state = LanState {
+            engine: None,
+            token: "secret".to_owned(),
+            subtitles: std::sync::Arc::default(),
+            media: Arc::new(RwLock::new(vec![film.to_string_lossy().into_owned()])),
+            caption_url: std::sync::Arc::default(),
+            watch_params: std::sync::Arc::default(),
+            progress_tx: std::sync::Arc::default(),
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move { axum::serve(listener, lan_router(state)).await });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/media/secret/0/My%20film.mkv");
+
+        let whole = client.get(&url).send().await?;
+        assert_eq!(whole.status(), 200);
+        assert_eq!(whole.bytes().await?.as_ref(), b"0123456789");
+        let part = client.get(&url).header("Range", "bytes=3-5").send().await?;
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.headers()["content-range"], "bytes 3-5/10");
+        assert_eq!(part.bytes().await?.as_ref(), b"345");
+        let head = client.head(&url).send().await?;
+        assert_eq!(head.headers()["content-length"], "10");
+        for wrong in ["wrong/0", "secret/7"] {
+            let url = format!("http://{addr}/media/{wrong}/a.mkv");
+            assert!(client.get(url).send().await?.status().is_client_error());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn lan_routes_enforce_token_and_serve_subtitles_and_dlna_headers() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let srt_path = dir.path().join("en.srt");
@@ -921,7 +1098,11 @@ mod tests {
         let state = LanState {
             engine: None,
             token: "secret-token".to_owned(),
-            subtitles: Arc::new(RwLock::new(HashMap::from([("en".to_owned(), srt_path)]))),
+            subtitles: Arc::new(RwLock::new(HashMap::from([(
+                "en".to_owned(),
+                srt_path.to_string_lossy().into_owned(),
+            )]))),
+            media: Arc::default(),
             caption_url: Arc::new(RwLock::new(None)),
             watch_params: Arc::new(RwLock::new(None)),
             progress_tx: Arc::new(RwLock::new(None)),
@@ -984,6 +1165,13 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("Streaming")
         );
+        let features = headers.get("contentFeatures.dlna.org");
+        assert!(
+            features
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("DLNA.ORG_OP=01")),
+            "without it a Samsung TV can't jump"
+        );
         assert_eq!(
             headers.get("CaptionInfo.sec").and_then(|v| v.to_str().ok()),
             Some("http://192.168.1.10:9000/subtitles/t/en.srt")
@@ -1008,6 +1196,7 @@ mod tests {
             engine: None,
             token: "secret".to_owned(),
             subtitles: Arc::new(RwLock::new(HashMap::new())),
+            media: Arc::default(),
             caption_url: Arc::new(RwLock::new(None)),
             watch_params: Arc::new(RwLock::new(Some(params))),
             progress_tx: Arc::new(RwLock::new(Some(tx))),

@@ -1,6 +1,7 @@
 //! Title page: a backdrop banner (or the playing video) with what is playing,
 //! the episodes as a grid of stills, and the stream's details folded away.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
 };
@@ -54,7 +55,7 @@ pub fn show(
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new("This torrent has no playable video files.").color(theme::muted()),
+                RichText::new(t("This torrent has no playable video files.")).color(theme::muted()),
             );
         });
         return;
@@ -66,9 +67,14 @@ pub fn show(
         episodes(ui, snap, show, season, thumbs, actions);
     } else if !show.is_series
         && !playing
-        && let Some(ep) = show.episodes.first()
+        && let Some((film, extras)) = show.episodes.split_first()
     {
-        movie_file(ui, snap, show, ep, thumbs, actions);
+        movie_files(ui, snap, show, t("Your copy"), &[film], thumbs, actions);
+        if !extras.is_empty() {
+            ui.add_space(28.0);
+            let extras: Vec<&EpisodeView> = extras.iter().collect();
+            movie_files(ui, snap, show, t("Extras"), &extras, thumbs, actions);
+        }
     }
     other_streams(ui, snap, show, actions);
     ui.add_space(28.0);
@@ -116,8 +122,8 @@ fn other_streams(ui: &mut Ui, snap: &Snapshot, show: &ShowView, actions: &mut Ve
             ui.set_max_width(width);
             section_heading(
                 ui,
-                "Other versions",
-                "Switch if this one is slow or doesn't look right.",
+                t("Other versions"),
+                t("Switch if this one is slow or doesn't look right."),
             );
             ui.add_space(12.0);
             super::stream_picker::show(ui, snap, &request, actions);
@@ -138,14 +144,14 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
         .or_else(|| show.episodes.first());
     let mut summary = Vec::new();
     if let Some(ep) = focus.filter(|e| e.size > 0) {
-        summary.push(format!(
+        summary.push(tf(format!(
             "{:.0}% downloaded",
             theme::ratio(ep.downloaded, ep.size) * 100.0
-        ));
+        )));
     }
     summary.push(match show.peers {
         1 => "1 peer".to_owned(),
-        n => format!("{n} peers"),
+        n => tf(format!("{n} peers")),
     });
     summary.push(format!(
         "↓ {:.1}  ↑ {:.1} MiB/s",
@@ -155,6 +161,7 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
         .horizontal(|ui| {
             ui.add_space(MARGIN);
             let (rect, response) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+            let response = crate::ui::access::button(response, t("Activity"));
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let hover =
                 ui.ctx()
@@ -162,7 +169,7 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
             let painter = ui.painter();
             painter.rect_filled(
                 rect,
-                14,
+                theme::RADIUS_LG,
                 theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
             );
             painter.text(
@@ -173,7 +180,7 @@ fn stream_details(ui: &mut Ui, show: &ShowView) {
                 theme::muted(),
             );
             let title = painter.layout_no_wrap(
-                "Stream details".to_owned(),
+                t("Stream details").to_owned(),
                 FontId::proportional(15.0),
                 theme::text(),
             );
@@ -228,22 +235,22 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
             let tile_width = 3.0f32.mul_add(-gap, width) / 4.0;
             let downloaded = focus.map_or_else(|| (String::from("—"), String::new()), |ep| {
                 let pct = if ep.size == 0 { 0.0 } else { ep.downloaded as f64 / ep.size as f64 * 100.0 };
-                (format!("{pct:.0}%"), format!("{} of {}", theme::format_bytes(ep.downloaded), theme::format_bytes(ep.size)))
+                (format!("{pct:.0}%"), tf(format!("{} of {}", theme::format_bytes(ep.downloaded), theme::format_bytes(ep.size))))
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                stat_tile(ui, tile_width, "Downloaded", &downloaded.0, &downloaded.1, ACCENT);
-                stat_tile(ui, tile_width, "Download", &format!("{:.1}", latest.down_mibps), "MiB/s", ACCENT);
-                stat_tile(ui, tile_width, "Upload", &format!("{:.1}", latest.up_mibps), "MiB/s", upload());
+                stat_tile(ui, tile_width, t("Downloaded"), &downloaded.0, &downloaded.1, ACCENT);
+                stat_tile(ui, tile_width, t("Download"), &format!("{:.1}", latest.down_mibps), "MiB/s", ACCENT);
+                stat_tile(ui, tile_width, t("Upload"), &format!("{:.1}", latest.up_mibps), "MiB/s", upload());
                 let seeders = if show.peers == 0 { String::from("no seeders") } else { format!("{} seeding", show.seeders) };
-                stat_tile(ui, tile_width, "Peers", &show.peers.to_string(), &format!("{seeders} · {} known", show.seen), theme::good());
+                stat_tile(ui, tile_width, t("Peers"), &show.peers.to_string(), &format!("{seeders} · {} known", show.seen), theme::good());
             });
             ui.add_space(gap);
 
             if let Some(ep) = focus {
                 panel(ui, width, |ui, inner| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Pieces").size(14.0).strong());
+                        ui.label(RichText::new(t("Pieces")).size(14.0).strong());
                         ui.label(RichText::new(&ep.label).size(13.0).color(theme::muted()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ep.piece_count > 0 {
@@ -253,14 +260,14 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                     });
                     ui.add_space(10.0);
                     if ep.pieces.is_empty() {
-                        ui.label(RichText::new("The piece map appears while this episode is downloading or playing.").size(13.0).color(theme::muted()));
+                        ui.label(RichText::new(if show.is_series { t("The piece map appears while this episode is downloading or playing.") } else { t("The piece map appears while this movie is downloading or playing.") }).size(13.0).color(theme::muted()));
                     } else {
                         charts::piece_grid(ui, &ep.pieces, ep.read_head, inner);
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            legend(ui, ACCENT, "Downloaded");
-                            legend(ui, charts::empty(), "Missing");
-                            legend(ui, Color32::WHITE, "Player position");
+                            legend(ui, ACCENT, t("Downloaded"));
+                            legend(ui, charts::empty(), t("Missing"));
+                            legend(ui, Color32::WHITE, t("Player position"));
                         });
                     }
                 });
@@ -273,7 +280,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                 ui.spacing_mut().item_spacing.x = gap;
                 charts::line_chart(
                     ui,
-                    "Speed",
+                    t("Speed"),
                     half,
                     190.0,
                     torrent::controller::HISTORY_SECS,
@@ -290,9 +297,9 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                     190.0,
                     torrent::controller::HISTORY_SECS,
                     &[
-                        Series { name: "Peers", color: theme::good(), values: history.iter().map(|h| f64::from(h.peers)).collect() },
+                        Series { name: t("Peers"), color: theme::good(), values: history.iter().map(|h| f64::from(h.peers)).collect() },
                         Series { name: "Seeders", color: ACCENT, values: history.iter().map(|h| f64::from(h.seeders)).collect() },
-                        Series { name: "Connecting", color: theme::muted(), values: history.iter().map(|h| f64::from(h.connecting)).collect() },
+                        Series { name: t("Connecting"), color: theme::muted(), values: history.iter().map(|h| f64::from(h.connecting)).collect() },
                     ],
                     "",
                 );
@@ -311,7 +318,7 @@ fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
     let padding = 18.0;
     egui::Frame::new()
         .fill(theme::surface())
-        .corner_radius(14)
+        .corner_radius(theme::RADIUS_LG)
         .inner_margin(padding)
         .show(ui, |ui| {
             let inner = 2.0f32.mul_add(-padding, width);
@@ -324,7 +331,7 @@ fn panel(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
 fn stat_tile(ui: &mut Ui, width: f32, caption: &str, value: &str, note: &str, accent: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 86.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 14, theme::surface());
+    painter.rect_filled(rect, theme::RADIUS_LG, theme::surface());
     painter.circle_filled(pos2(rect.left() + 20.0, rect.top() + 22.0), 3.5, accent);
     painter.text(
         pos2(rect.left() + 30.0, rect.top() + 22.0),
@@ -378,8 +385,8 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
         let text = show.check_progress.map_or_else(
-            || "Loading…".to_owned(),
-            |p| format!("Checking files on disk…  {:.0}%", p * 100.0),
+            || t("Loading…").to_owned(),
+            |p| tf(format!("Checking files on disk…  {:.0}%", p * 100.0)),
         );
         ui.label(RichText::new(text).color(theme::muted()));
     });
@@ -398,7 +405,7 @@ fn loading_status(ui: &mut Ui, show: &ShowView) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.label(
-                RichText::new("Episodes on disk play once the check finishes.")
+                RichText::new(t("What is on disk plays once the check finishes."))
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -414,7 +421,7 @@ fn load_failed(ui: &mut Ui, show: &ShowView, error: &str, actions: &mut Vec<Acti
         ui.label(
             RichText::new(icons::with_label(
                 Icon::TriangleAlert,
-                "Couldn't load this torrent",
+                t("Couldn't load this torrent"),
             ))
             .size(15.0)
             .color(theme::error()),
@@ -427,7 +434,7 @@ fn load_failed(ui: &mut Ui, show: &ShowView, error: &str, actions: &mut Vec<Acti
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        if theme::primary_button(ui, &icons::with_label(Icon::RotateCw, "Retry")).clicked() {
+        if theme::primary_button(ui, &icons::with_label(Icon::RotateCw, t("Retry"))).clicked() {
             actions.push(Action::Send(torrent::controller::Command::RetryLoad(
                 show.id.clone(),
             )));
@@ -444,8 +451,10 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
     if ui
         .place(
             back,
-            egui::Button::new(RichText::new(icons::with_label(Icon::ArrowLeft, "Back")).size(15.0))
-                .fill(Color32::from_black_alpha(120)),
+            egui::Button::new(
+                RichText::new(icons::with_label(Icon::ArrowLeft, t("Back"))).size(15.0),
+            )
+            .fill(Color32::from_black_alpha(120)),
         )
         .clicked()
     {
@@ -474,7 +483,7 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
                 file_id: ep.file_id,
             });
         }
-        if round_button(ui, Icon::Trash2, "Remove from library").clicked() {
+        if round_button(ui, Icon::Trash2, t("Remove from library")).clicked() {
             actions.push(Action::ConfirmRemove(show.id.clone()));
         }
     });
@@ -489,13 +498,13 @@ fn banner(ui: &mut Ui, show: &ShowView, actions: &mut Vec<Action>) {
             reason = "minutes left of a video"
         )]
         let left = ((ep.duration_secs - ep.position_secs) / 60.0).ceil() as u32;
-        notes.push(format!("{left} min left"));
+        notes.push(tf(format!("{left} min left")));
     }
     if show.down_mibps >= 0.05 {
-        notes.push(format!(
+        notes.push(tf(format!(
             "Downloading  ↓ {:.1} MiB/s from {} peers",
             show.down_mibps, show.peers
-        ));
+        )));
     }
     if let Some(error) = &show.error {
         notes.push(error.clone());
@@ -559,14 +568,14 @@ pub fn season_header(
             .max_rect(row)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.label(theme::display("Episodes", 22.0, theme::semibold()).color(theme::text()));
+    child.label(theme::display(t("Episodes"), 22.0, theme::semibold()).color(theme::text()));
     if seasons.len() > 1 {
         child.add_space(16.0);
         let labels: Vec<String> = seasons
             .iter()
             .map(|s| {
                 if *s == current {
-                    format!("Season {s}")
+                    tf(format!("Season {s}"))
                 } else {
                     format!("S{s}")
                 }
@@ -602,12 +611,12 @@ pub fn season_header(
         } else {
             // Too many seasons for pills: one picker, as Netflix and Plex do.
             egui::ComboBox::from_id_salt(child.scope_id().with("season-pick"))
-                .selected_text(RichText::new(format!("Season {current}")).size(13.0))
+                .selected_text(RichText::new(tf(format!("Season {current}"))).size(13.0))
                 .height(420.0)
                 .show_ui(&mut child, |ui| {
                     for &number in seasons {
                         if ui
-                            .selectable_label(number == current, format!("Season {number}"))
+                            .selectable_label(number == current, tf(format!("Season {number}")))
                             .clicked()
                         {
                             picked = Some(number);
@@ -636,7 +645,7 @@ pub fn season_header(
         }
         if total > 0 {
             ui.label(
-                RichText::new(format!("{watched} of {total} watched"))
+                RichText::new(tf(format!("{watched} of {total} watched")))
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -676,13 +685,13 @@ fn tile_for<'a>(
     let state = if ep.playing || ep.deleted {
         None
     } else if ep.size > 0 && ep.downloaded >= ep.size {
-        Some(("Downloaded".to_owned(), theme::good()))
+        Some((t("Downloaded").to_owned(), theme::good()))
     } else if ep.wanted {
         Some((
-            format!(
+            tf(format!(
                 "Downloading {:.0}%",
                 theme::ratio(ep.downloaded, ep.size) * 100.0
-            ),
+            )),
             ACCENT,
         ))
     } else {
@@ -693,7 +702,7 @@ fn tile_for<'a>(
     let named = ep.title.is_some() && !(spoiler_hidden && snap.settings.spoiler_hide_titles);
     let fallback_name = ep
         .episode
-        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
+        .map_or_else(|| ep.label.clone(), |n| tf(format!("Episode {n}")));
     episode_tile::Tile {
         still,
         artwork: show.backdrop_url.as_deref().or(show.poster_url.as_deref()),
@@ -744,22 +753,23 @@ fn episode_clicked(
     }
 }
 
-/// For a movie: its file as one tile, with its download state and progress.
-fn movie_file(
+/// For a movie: its file, or the extras beside it, as tiles with their download
+/// state and progress.
+fn movie_files(
     ui: &mut Ui,
     snap: &Snapshot,
     show: &ShowView,
-    ep: &EpisodeView,
+    heading: &str,
+    files: &[&EpisodeView],
     thumbs: &Thumbnailer,
     actions: &mut Vec<Action>,
 ) {
     ui.horizontal(|ui| {
         ui.add_space(MARGIN);
-        section_heading(ui, "Your copy", "");
+        section_heading(ui, heading, "");
     });
     ui.add_space(14.0);
-    let one = [ep];
-    episode_tile::grid(ui, &one, |ui, ep, width| {
+    episode_tile::grid(ui, files, |ui, ep, width| {
         let tile = tile_for(ui, snap, show, ep, false, thumbs);
         episode_clicked(
             show,

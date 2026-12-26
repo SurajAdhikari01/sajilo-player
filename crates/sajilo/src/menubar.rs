@@ -167,7 +167,7 @@ mod mac {
                 &item("Library", MenuCommand::Library, None),
                 &item("Downloads", MenuCommand::Downloads, None),
                 &sep(),
-                &item("Search", MenuCommand::Search, Some(cmd(Code::KeyK))),
+                &item("Go To…", MenuCommand::Search, Some(cmd(Code::KeyK))),
                 &sep(),
                 &item("Switch Light/Dark", MenuCommand::Appearance, None),
                 &item(

@@ -638,9 +638,17 @@ impl Controller {
             };
             let title = self.library.title(&download.title_id);
             let torrent_id = loaded.handle.id();
-            let single = loaded.videos.len() == 1;
+            let film = title
+                .is_some_and(|t| t.kind == crate::library::TitleKind::Movie)
+                .then(|| crate::library::film_file(&loaded.videos))
+                .flatten();
+            let single = loaded.videos.len() == 1 || film.is_some();
             for video in &loaded.videos {
                 if self.library.is_deleted(download_id, video.file_id) {
+                    continue;
+                }
+                // A film's extras would show there as its episodes.
+                if film.is_some_and(|film| film != video.file_id) {
                     continue;
                 }
                 let mut item = media_item(
@@ -651,7 +659,7 @@ impl Controller {
                     stream_server::url(self.stream_addr, torrent_id, video.file_id, &video.path),
                     media::item_key(download_id, video.file_id),
                 );
-                if single && video.number.is_none() {
+                if single && (film.is_some() || video.number.is_none()) {
                     item.episode.clear();
                 } else if let Some(number) = video.number {
                     item.season = Some(number.season);
@@ -729,6 +737,18 @@ impl Controller {
         }
     }
 
+    /// Whether a device plays what is open in the player here: a download, or
+    /// a file of the viewer's.
+    fn is_open_here(&self, played: &Played) -> bool {
+        match (&played.download, &self.playing_direct) {
+            (Some(_), _) => played.download == self.playing,
+            (None, Some((title, key))) => {
+                self.playing.is_none() && *title == played.title_id && *key == played.video_key
+            }
+            (None, None) => false,
+        }
+    }
+
     /// Someone signed in on a device got to a point in a video.
     fn on_home_progress(&mut self, played: &Played) {
         let Who::Profile(profile) = &played.who else {
@@ -754,13 +774,9 @@ impl Controller {
         // offer the phone's place when they come back.
         let mine = *profile == self.library.active_profile;
         // In a watch party the computer plays along on purpose.
-        if mine
-            && self.party_here.is_none()
-            && played.download.is_some()
-            && played.download == self.playing
-        {
-            self.cast.position_secs = played.position_secs;
-            self.cast.phone_video.clone_from(&played.download);
+        if mine && self.party_here.is_none() && self.is_open_here(played) {
+            self.cast.phone_secs = played.position_secs;
+            self.cast.phone_video = self.playing_token();
             if !played.paused
                 && self.cast.active_device.is_none()
                 && let Some(player) = &self.player

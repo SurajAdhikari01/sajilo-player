@@ -138,7 +138,7 @@ pub struct Media {
 }
 
 /// A command for a running session.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Control {
     /// Resume.
     Play,
@@ -146,6 +146,12 @@ pub enum Control {
     Pause,
     /// Go to a second.
     Seek(f64),
+    /// Play this instead, such as the same video with other subtitles.
+    Load(Media),
+    /// As loud as this, 0 to 100.
+    Volume(u8),
+    /// Muted or not.
+    Mute(bool),
     /// Stop playing and end the session.
     Stop,
 }
@@ -155,6 +161,8 @@ pub enum Control {
 pub enum Event {
     /// Playback position and state.
     Status(MediaStatus),
+    /// How loud it is.
+    Volume(super::Volume),
     /// The session ended: the video finished, was stopped on the TV, or the
     /// connection dropped (with why, for the viewer).
     Ended(Option<String>),
@@ -245,9 +253,15 @@ pub async fn start(
         )
         .await?;
 
+    // Its answer says how loud the device is.
+    let status = json!({"type": "GET_STATUS", "requestId": link.next_id()});
+    link.send(NS_RECEIVER, &status).await?;
+
     let (controls, control_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let ended = link.run(media_session, control_rx, &events).await;
+        let ended = link
+            .run(session_id, media_session, control_rx, &events)
+            .await;
         events(Event::Ended(ended));
     });
     Ok(Session { controls })
@@ -325,37 +339,64 @@ impl Link {
     /// returns why it ended when that's worth telling.
     async fn run(
         mut self,
-        media_session: i64,
+        session_id: String,
+        mut media_session: i64,
         mut controls: mpsc::UnboundedReceiver<Control>,
         events: &(impl Fn(Event) + Send + Sync),
     ) -> Option<String> {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
+        // The video this one is being replaced with isn't playing yet, so the
+        // old one ending is no news.
+        let mut loading = false;
         loop {
             tokio::select! {
                 frame = self.frames.recv() => {
                     let Some((namespace, payload)) = frame else {
                         return Some(LOST.to_owned());
                     };
+                    if let Some(volume) = read_volume(&namespace, &payload) {
+                        events(Event::Volume(volume));
+                    }
                     match read_reply(&namespace, &payload) {
                         Reply::Ping => {
                             if self.send(NS_HEARTBEAT, &pong()).await.is_err() {
                                 return Some(LOST.to_owned());
                             }
                         }
-                        Reply::Media(_, Some(status), _) => events(Event::Status(status)),
+                        Reply::Media(id, Some(_), _) if loading && id == Some(media_session) => {}
+                        Reply::Media(id, Some(status), _) => {
+                            loading = false;
+                            media_session = id.unwrap_or(media_session);
+                            events(Event::Status(status));
+                        }
+                        Reply::Media(id, None, Some(idle))
+                            if idle == "INTERRUPTED" || (loading && id == Some(media_session)) => {}
                         Reply::Media(_, None, Some(idle)) => {
                             return (idle == "ERROR")
                                 .then(|| "The Chromecast stopped with an error.".to_owned());
                         }
                         Reply::Closed => return None,
+                        Reply::Failed(why) if loading && why.starts_with("LOAD_FAILED") => {
+                            return Some("The Chromecast couldn't play this video.".to_owned());
+                        }
                         Reply::Failed(why) => tracing::debug!(why, "chromecast request failed"),
                         Reply::Media(..) | Reply::AppReady { .. } | Reply::Other => {}
                     }
                 }
                 control = controls.recv() => {
                     let control = control.unwrap_or(Control::Stop);
-                    let request = control_request(control, media_session, self.next_id());
-                    let sent = self.send(NS_MEDIA, &request).await;
+                    let id = self.next_id();
+                    let (namespace, request) = match &control {
+                        Control::Load(media) => {
+                            loading = true;
+                            (NS_MEDIA, load_request(media, &session_id, id))
+                        }
+                        Control::Volume(_) | Control::Mute(_) => {
+                            (NS_RECEIVER, volume_request(&control, id))
+                        }
+                        _ => (NS_MEDIA, control_request(&control, media_session, id)),
+                    };
+                    let sent = self.send(namespace, &request).await;
                     if control == Control::Stop {
                         let _closing_is_best_effort =
                             self.send(NS_CONNECTION, &json!({"type": "CLOSE"})).await;
@@ -369,7 +410,6 @@ impl Link {
                     let status = json!({
                         "type": "GET_STATUS",
                         "requestId": self.next_id(),
-                        "mediaSessionId": media_session,
                     });
                     if self.send(NS_HEARTBEAT, &json!({"type": "PING"})).await.is_err()
                         || self.send(NS_MEDIA, &status).await.is_err()
@@ -513,11 +553,14 @@ fn load_request(media: &Media, session_id: &str, request_id: u64) -> Value {
     load
 }
 
-fn control_request(control: Control, media_session: i64, request_id: u64) -> Value {
+fn control_request(control: &Control, media_session: i64, request_id: u64) -> Value {
     let kind = match control {
         Control::Play => "PLAY",
         Control::Pause => "PAUSE",
         Control::Seek(_) => "SEEK",
+        // Sent by `load_request` and `volume_request`.
+        Control::Load(_) => "LOAD",
+        Control::Volume(_) | Control::Mute(_) => "SET_VOLUME",
         Control::Stop => "STOP",
     };
     let mut request =
@@ -526,6 +569,36 @@ fn control_request(control: Control, media_session: i64, request_id: u64) -> Val
         request["currentTime"] = json!(at.max(0.0));
     }
     request
+}
+
+/// The volume belongs to the device, not to the video.
+fn volume_request(control: &Control, request_id: u64) -> Value {
+    let volume = match control {
+        Control::Volume(level) => json!({"level": f64::from(*level) / 100.0}),
+        Control::Mute(muted) => json!({"muted": muted}),
+        _ => json!({}),
+    };
+    json!({"type": "SET_VOLUME", "requestId": request_id, "volume": volume})
+}
+
+/// How loud the device says it is.
+fn read_volume(namespace: &str, payload: &str) -> Option<super::Volume> {
+    if namespace != NS_RECEIVER {
+        return None;
+    }
+    let message: Value = serde_json::from_str(payload).ok()?;
+    let volume = &message["status"]["volume"];
+    let level = volume["level"].as_f64()?.clamp(0.0, 1.0) * 100.0;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0 to 100"
+    )]
+    let level = level.round() as u8;
+    Some(super::Volume {
+        level,
+        muted: volume["muted"].as_bool().unwrap_or(false),
+    })
 }
 
 /// The MIME type the receiver needs, from the URL's extension.
@@ -781,13 +854,74 @@ mod tests {
         assert_eq!(load["currentTime"], 95.0);
         assert_eq!(load["activeTrackIds"], json!([1]));
         assert_eq!(load["media"]["tracks"][0]["trackContentType"], "text/vtt");
-        let seek = control_request(Control::Seek(-4.0), 3, 8);
+        let seek = control_request(&Control::Seek(-4.0), 3, 8);
         assert_eq!(
             seek,
             json!({"type":"SEEK","requestId":8,"mediaSessionId":3,"currentTime":0.0})
         );
         assert_eq!(content_type("http://h/a.MP4"), "video/mp4");
         assert_eq!(content_type("http://h/stream"), "video/mp4");
+    }
+
+    #[test]
+    fn sets_and_reads_the_volume_of_the_device() {
+        let request = volume_request(&Control::Volume(40), 7);
+        assert_eq!(request["type"], "SET_VOLUME");
+        assert!((request["volume"]["level"].as_f64().unwrap_or_default() - 0.4).abs() < 1e-9);
+        let muted = volume_request(&Control::Mute(true), 8);
+        assert_eq!(muted["volume"], json!({"muted": true}));
+        let said = r#"{"type":"RECEIVER_STATUS","status":{"volume":{"level":0.35,"muted":true}}}"#;
+        let volume = super::super::Volume {
+            level: 35,
+            muted: true,
+        };
+        assert_eq!(read_volume(NS_RECEIVER, said), Some(volume));
+        assert_eq!(read_volume(NS_MEDIA, said), None);
+    }
+
+    /// Other subtitles mean loading the video again: the old one ending on the
+    /// way must not end the cast.
+    #[tokio::test]
+    async fn loading_again_keeps_the_cast_going() {
+        let (frames_tx, frames) = mpsc::unbounded_channel();
+        let link = Link {
+            writer: Box::new(tokio::io::sink()),
+            frames,
+            last_id: 0,
+            transport: "app".to_owned(),
+        };
+        let (controls, control_rx) = mpsc::unbounded_channel();
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let running = tokio::spawn(async move {
+            link.run("s".to_owned(), 1, control_rx, &move |event| {
+                let _ = seen_tx.send(event);
+            })
+            .await
+        });
+        let say = |id: i64, state: &str, idle: &str, at: f64| {
+            let status = json!({"type": "MEDIA_STATUS", "status": [{
+                "mediaSessionId": id, "playerState": state,
+                "idleReason": idle, "currentTime": at,
+            }]});
+            let _ = frames_tx.send((NS_MEDIA.to_owned(), status.to_string()));
+        };
+        let _ = controls.send(Control::Load(Media {
+            url: "http://tv/a.mkv".to_owned(),
+            title: "A".to_owned(),
+            subtitles: None,
+            start: 60.0,
+        }));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        say(1, "PLAYING", "", 59.0);
+        say(1, "IDLE", "INTERRUPTED", 0.0);
+        say(2, "PLAYING", "", 60.0);
+        let Some(Event::Status(status)) = seen.recv().await else {
+            unreachable!("the new video's status");
+        };
+        assert!((status.position - 60.0).abs() < 0.01, "{status:?}");
+        assert!(!running.is_finished());
+        say(2, "IDLE", "FINISHED", 0.0);
+        assert_eq!(running.await.ok(), Some(None), "the video's own end");
     }
 
     #[test]

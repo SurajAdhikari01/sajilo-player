@@ -5,6 +5,288 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
+### Added
+
+- <kbd>⌘K</kbd> (<kbd>Ctrl K</kbd>) opens one box that goes to any title, page,
+  setting or profile, forgives typing slips and starts with what you watched
+  last. <kbd>/</kbd> still puts the cursor in the sidebar's search.
+- **Details without leaving the page.** Point at a poster and press the round
+  button, or right-click it: what it is, the trailer, Play and your lists.
+- **A TV guide.** What is on now and next on each channel, and a grid of the day.
+  It comes from the playlist, or from an XMLTV address you add in Settings.
+- **Stats of what you watch**, a year in review included: hours, films, episodes, favourite titles and genres,
+  the busiest day and the longest streak, to save as a picture. It is made on
+  this computer from your own history.
+- **What fits tonight?** in the Library: say how much time you have and get three
+  titles that fit, each with why. A **Watch again** row on Home brings back what
+  you finished a while ago.
+- **Not interested** on any poster's right-click menu leaves a title out of
+  suggestions, and "Because you watched" now follows what you finished, not what
+  you gave up on.
+- **Subtitles after jumping back**: with subtitles off, a short jump back can show
+  them for ten seconds. Turn it on in the subtitles menu.
+- **Sound delay per headphones.** Under Sound in the player, "Always on" keeps the
+  delay for the headphones or speakers in use, on top of each video's own.
+- A list of chapters in the player's settings, and <kbd>?</kbd> shows the keyboard
+  shortcuts on every page.
+- **Make a clip.** The last 10, 30 or 60 seconds as a video, or 6 as a GIF, with
+  the subtitles you were reading.
+- **Learn a language from subtitles.** Click a word for what it means, keep it,
+  pause after each line, and take the words to Anki.
+- **Big-screen mode** for a TV: full screen, larger, and moved with the arrow
+  keys or a game controller. A controller works without it too.
+- **Ambient light**: the black bars around a video glow softly with its colours.
+- **Open in another player**: IINA, VLC, PotPlayer or mpv, from where you are.
+- **Trailers and extras** of a title in one menu: teasers, scenes, making-of.
+- `4K`, `HDR`, `Dolby Vision` and `Atmos` badges on what you have.
+- **Show on Discord** what you're watching, only if you turn it on, and never
+  from a private session or a Kids profile.
+- **Sajilo in Nepali.** Choose the language in Settings, General. Settings and
+  <kbd>⌘K</kbd> are searched in Nepali and English.
+- First start: a free film (Big Buck Bunny or Sintel) in one click, before any
+  set-up.
+- **An opening.** "Sajilo" writes itself and slides into the S while Home loads
+  underneath. A click or a key skips it, and reduced motion turns it off.
+- **Wait and watch without stops.** When a video downloads slower than it
+  plays, the player says how long to wait, plays by itself when it is ready,
+  and offers a lighter version of the same video.
+- **Leaves a version nobody has all of** shortly before the missing part, and
+  says why it switched.
+- **The TV's sound from here**: a volume bar and mute on the remote, with the
+  Up, Down and M keys.
+- **A better screen while casting**: the poster and artwork, the real name and
+  episode instead of the file's, and plain words when the TV refuses something.
+- **A remote while casting.** The TV's position, play, pause, jump, next
+  episode, subtitles and stop take the place of the picture, and the keyboard
+  and media keys drive the TV too.
+- **Casting in the background.** Watch the same video or another one here, or
+  close the player: the TV goes on, with its controls in the bar at the bottom.
+  The next episode follows on the TV by itself.
+- **Close the lid while casting** on a Mac or Linux laptop: the TV keeps
+  playing. Ten minutes after it stops, the lid puts the computer to sleep again.
+  Closing the window asks whether to keep the TV playing.
+- The bar at the bottom shows the version and who made Sajilo, and opens its
+  page on GitHub.
+- **Every player key shows what it did**: volume, speed, subtitles and their
+  timing.
+- Hold the mouse on the video for double speed, hold an arrow key to skip in
+  growing steps, and press U to undo a jump. "Play from the beginning" sits
+  beside Continue on a title's page.
+- **Search understands what you type**: "dune 2021", "90s comedy", "horror
+  movies". Typing slips, accents and "spiderman" for "Spider-Man" are fine.
+- **Filters** for type, genre, years, rating and "In my library" in search and
+  on genre pages, and for type and genre in the Library. Matching Live TV
+  channels show in search once the channel list has loaded.
+- **Undo.** Removing a title, or marking a whole one watched, can be taken back
+  for 20 seconds. Files are only deleted after that.
+
+### Changed
+
+- **Arrow keys work on every page**: they start on the page, the ring shows where
+  you are, and rows and pages scroll along.
+- A poster you click flies to its place on the title's page, and a poster still
+  loading shows in its own main colour.
+- **Nothing to do means doing nothing.** The window draws only when something
+  changed, and only the part of the library that changed is worked out again.
+- **Far less written to the disk while you watch.** Only your place is saved every
+  few seconds, on one short line, instead of the whole library. A crash loses at
+  most the last few seconds, and a private session still leaves nothing.
+- The window opens while the player and your library load, and a title's page
+  takes on a little of its poster's colour.
+- A film uses about 230 MB less memory: the player reads 90 seconds ahead
+  instead of always filling its 256 MB buffer.
+- **A TV no longer stops to load when the drive is busy.** Sajilo read the video
+  for it in small pieces, so each pause of a slow USB drive reached the TV; now
+  up to 24 MB are kept ready.
+- **A busy TV gets the video too.** One still busy with the last video refused the
+  next, and Sajilo let go of it, leaving nothing to control it with; now it
+  waits its turn and asks again.
+- **The TV's controls stay in reach.** Leave the player and they sit in the bar
+  at the bottom of every page; click the title there to open the full remote.
+- **Samsung TVs can jump.** Sajilo didn't tell them that a video can be skipped
+  through, so they refused, and a film you resumed began at the start.
+- **A TV that starts slowly still gets to your place.** Many refuse to jump
+  until they really play; Sajilo now asks again once they do.
+- **Other downloads wait before a video freezes**, not only once it has: they
+  pause while it downloads slower than it plays with little buffered.
+- The loading screen says about how long is left, and a video that stops to
+  buffer shows who is sharing it and how fast.
+- **The player's buttons and keys never wait for the video.** Seeking, pausing
+  and changing the volume used to hold up the whole window until the video
+  player answered. Dragging along the seek bar goes straight to where you let go.
+- **Few seeders:** a seeder that drops while you watch is tried again within 30
+  seconds. It used to take up to an hour.
+- **Less memory.** Every poster was kept in memory twice; now once. On a Mac
+  short of memory, those copies went to disk and helped freeze the app.
+
+### Fixed when moving around
+
+- A long download folder is no longer drawn over the text beside it in Settings.
+- Watch together: "Connected" no longer runs off the right edge of the window.
+- The number of downloads at once says "All" when there is no limit, not
+  "0 episodes".
+- **A film you left while it was still loading never starts later.** With no
+  peers, the app went on trying its other versions after you had gone, and one of
+  them could start while you were looking for something else.
+- **The loading screen goes as soon as the video plays.** With a busy or slow
+  drive, sound could start several seconds before the picture was shown.
+- Pages that found nothing or couldn't load say so in plain words and offer the
+  next step, such as "Try again" or "Look again".
+- A slow download drive no longer holds up the rest of the app.
+- A download that has shared as much as you chose stays stopped; it started
+  sharing again within seconds.
+- **Switching subtitles or sound no longer stops the video.** It said
+  "Buffering" for a moment each time, though the video was already loaded.
+- **The episode you watch downloads first.** The next one waits until all of it is
+  here, or until you near its end, so the two no longer share the connection.
+- Downloads shows one card for each title, with its episodes by season, however
+  many parts they came in. Deleting asks which part, or all of it.
+- The window no longer waits for mpv while drawing a picture, which could hold it
+  up when the computer was busy.
+- What was made ready on a title's page is kept while you read it, instead of
+  for 20 seconds.
+- Home no longer shows the picture of an episode you haven't begun when spoilers
+  are hidden.
+- The last video's picture gives its memory back when you close it.
+- Words on Home, Library and the tabs that stayed English in Nepali.
+- The keyboard shortcuts are in Nepali too, and scroll in a small window.
+- In a small window, Play is no longer cut off in a title's quick details, and
+  <kbd>⌘K</kbd> no longer runs past the bottom.
+- In the light look, the player's menus were white on white. Everything over the
+  video is dark now, in either look.
+- Buttons in the Live TV toolbar keep their margin when they wrap to a second line.
+- Screen readers hear the name of every switch, card and slider.
+- Posters without artwork: no thick frame, a readable name, and captions that
+  aren't squashed. The empty box before "min left" is a play sign again.
+- Back returns to the page a title was opened from. It used to be greyed out or
+  skip a page, because opening a title wasn't remembered.
+- Cancelling a video that is still loading returns to where it was started.
+- On the first page, a note no longer runs under the Start watching button.
+- Going into and out of full screen no longer squeezes or stretches the picture:
+  it glides there in its own shape while the page darkens behind it.
+- Size and quality labels on posters can be read in the light look.
+- On the Watch party page, "Start party" no longer lands on top of the text of
+  the card that is playing.
+- Level loudness, Smooth motion and Blend frames in the player are switches, as
+  they turn on and off. The round dots are kept for choosing one of several.
+- Progress lines in Live TV and Downloads can be seen in the light look.
+- Choosing a version of a film shows a few plain choices, with what each means
+  and how soon it starts. The full list, filters and file names are one click
+  away. File sizes show for more add-ons.
+- Year in review is now **Stats**: the last 7 or 30 days, any year or all time.
+  It counts everything watched here. It missed what was watched before the
+  history began, and counted hours spent on pause.
+- Resuming a video brings back the subtitles it had, without searching for them
+  or announcing them again.
+- Notes under the player's menus no longer have a crooked first line.
+- The small play sign on Home's Up next and Coming up cards no longer runs into
+  the text beside it.
+- A thin line no longer shows where a picture meets its card on Home.
+- A large interface size is held back in a small window, where the sidebar left
+  almost no room for the page.
+- Errors say what went wrong and what to do. They used to show technical text
+  and web addresses, which could hold a key.
+- Arrow keys go into an open dialog or menu. They used to stay on the page behind.
+- Empty pages offer the next step: Home, Library, Following, Live TV and Watch
+  together.
+- Pressing Play uses what the title's page already found and began to download,
+  instead of searching again.
+- A direct or debrid link that goes silent is opened again, then renewed, then
+  replaced by another version. Before, it could hang for ever.
+- A torrent that can't restart is no longer retried every 30 seconds for ever.
+
+### Fixed for movies, series and Live TV
+- **A movie is never treated as a series.** A movie with a bonus clip counted as
+  one: it offered "Episodes", "Next episode" and autoplay. Its extras now have
+  their own heading and are downloaded only when you choose them, and your
+  place in the movie is kept.
+- Live TV no longer offers to sleep at "End of this video".
+- Search puts the best match first, from your library and online together.
+- "Movie" everywhere, where some pages said "Film".
+
+### Fixed in accounts and imports
+- The loading screen picks a title's logo or its name in plain letters once,
+  and keeps it until the video plays.
+- Debrid: "Off" and a cleared token really stop Sajilo using the account. A
+  second service is asked when the first lacks the release or has a problem,
+  and clean-up goes to the service that holds the file.
+- Moving from Stremio brings every watched episode, the place in the last one,
+  posters and titles you only started. Titles already here are joined, not
+  added twice.
+- **Trakt and Simkl work both ways, by themselves.** What you watch, your place
+  and your Watchlist go out within a minute and come in every 15 minutes, and a
+  sign-in renews itself. Before, nothing was ever sent. Simkl can't drop a
+  title from its list without its history, so removals go to Trakt only.
+- **Plex, Jellyfin and Emby** hear how far you got, and an older place there no
+  longer replaces a newer one here. Jellyfin accounts without a password work.
+- Network folders (WebDAV) are read with all their subfolders and again every
+  30 minutes.
+- Changing a setting no longer signs you out of services or removes servers
+  added while the page was open.
+- MDBList lists load. Anime lists hear about an episode left during its credits.
+
+### Fixed in sources and subtitles
+- Results from a Prowlarr or Jackett on your own computer can be played. Their
+  download links were refused as "a local address".
+- Subtitle languages match by the whole language, so Spanish, Portuguese and
+  Chinese are found. A season pack gives the episode you are watching.
+- "Find subtitles" uses its whole width, with every button in line.
+- **"Find subtitles" finds the right film.** It searched by words and put the most
+  downloaded first, so "Dune: Part Two" listed subtitles for the first Dune. It
+  now asks for exactly the film, or the season and episode, you are watching.
+- A movie no longer offers "One episode" there.
+- Channel logos keep their shape and take a fraction of the memory.
+
+### Fixed in casting
+- **The subtitles you pick show on the TV**, and change there when you change
+  them here. Before, the TV was given an address with no file behind it. The
+  ones inside a video work once it has downloaded; until then Sajilo looks for
+  separate ones in the same language.
+- The remote no longer disappears while the TV plays on: a TV that refused to
+  jump to your place counted as a failed cast.
+- Your own files, and links only this computer can open, play on a TV.
+- MKV files are announced as what they are, so more TVs accept them.
+- The synopsis under the player no longer runs beneath the buttons.
+
+### Fixed in profiles, phone and speech-to-text
+- Changing profile while something plays or casts keeps your place with the
+  person who was watching.
+- Your own files can move to the phone, and a place reached on the phone no
+  longer mixes with the TV's.
+- Subtitles made from speech load only into the video they were made for, and
+  the small gaps at the end of a video no longer stop them. Only the Small
+  model can translate to English; the others now say so.
+
+### Fixed in Live TV
+- Playlists at home, behind a redirect or in an older encoding load.
+- Only public channels are checked for being on. Checking a paid playlist
+  opened many streams at once, which some providers block.
+
+### Fixed in privacy and updates
+- The VPN guard holds downloads from the first moment, not only after the VPN
+  was seen once.
+- Someone on a preview is offered the finished version.
+
+### Fixed in backup and sync
+- A backup made without tokens holds none: server and playlist addresses with a
+  password inside are left out too.
+- Importing brings settings you haven't changed here, every profile and the
+  watching history. The same film saved under two ids is joined, not doubled.
+- Cloud backups over 1 MB come back whole.
+- Sharing with another device stops after ten wrong PINs.
+
+### Fixed in playing
+- **Hours watched are right.** Time on pause counted, and videos you stopped or
+  skipped out of didn't count at all.
+- A film could be deleted the moment it started, and then never play
+  ("torrent is in empty state"). See 0.7.2.
+
+### Settings
+- "Reset" sits beside the tabs, and only when something was changed. "Advanced"
+  is a card like the others and lists what is inside.
+
 ## [0.7.2] - 2026-12-25
 
 ### Changed
@@ -879,7 +1161,9 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.1...v0.7.0
 [0.5.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.5.0...v0.5.1

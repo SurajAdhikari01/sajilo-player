@@ -44,6 +44,10 @@ pub struct TitleCard {
     /// Rating out of 10 in tenths (74 is 7.4): the `IMDb` rating from an add-on,
     /// else TMDB's score.
     pub rating: Option<u8>,
+    /// Genres, by the names in [`crate::genres`]; empty when unknown.
+    pub genres: Vec<&'static str>,
+    /// How well known it is by TMDB's count; 0 when unknown.
+    pub popularity: u32,
 }
 
 impl TitleCard {
@@ -60,10 +64,40 @@ impl TitleCard {
                 overview: self.overview.clone(),
                 poster_url: self.poster.clone(),
                 year: self.year,
+                genres: self.genres.iter().map(|g| (*g).to_owned()).collect(),
                 ..Metadata::default()
             }),
             ..Title::default()
         }
+    }
+}
+
+/// A title the viewer doesn't want suggested.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotInterested {
+    /// Its id where it was seen.
+    pub id: String,
+    /// Its name and year: the same title has another id in another row.
+    pub name: String,
+    /// Year, when known.
+    pub year: Option<u16>,
+    /// Film or series.
+    pub kind: TitleKind,
+    /// The profile that said so.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+}
+
+impl NotInterested {
+    /// Whether `card` is this title.
+    #[must_use]
+    pub fn is(&self, card: &TitleCard) -> bool {
+        self.id == card.id
+            || (self.kind == card.kind
+                && self.year.is_some()
+                && self.year == card.year
+                && self.name.eq_ignore_ascii_case(&card.name))
     }
 }
 
@@ -162,6 +196,24 @@ fn kind_from(stremio: &str) -> Option<TitleKind> {
     }
 }
 
+/// Minutes in an add-on's running time: `136 min`, `2h 16min` or `136`.
+fn runtime_minutes(text: &str) -> Option<u32> {
+    let mut minutes = 0;
+    let mut number = String::new();
+    for c in text.chars().chain([' ']) {
+        if c.is_ascii_digit() {
+            number.push(c);
+        } else if c == 'h' {
+            minutes += number.parse::<u32>().ok()?.checked_mul(60)?;
+            number.clear();
+        } else if !c.is_whitespace() && !number.is_empty() {
+            break;
+        }
+    }
+    minutes += number.parse::<u32>().unwrap_or(0);
+    (1..=24 * 60).contains(&minutes).then_some(minutes)
+}
+
 /// The year a `releaseInfo` like `2011-2019` starts.
 fn year_of(release: Option<&str>) -> Option<u16> {
     release?.get(..4)?.parse().ok()
@@ -171,6 +223,8 @@ fn card_from_meta(meta: MetaPreview, source: &str) -> Option<TitleCard> {
     Some(TitleCard {
         kind: kind_from(&meta.kind)?,
         year: year_of(meta.release_info.as_deref()),
+        genres: crate::genres::from_names(&meta.genres),
+        popularity: 0,
         id: meta.id,
         name: meta.name,
         poster: meta.poster,
@@ -206,6 +260,8 @@ struct MultiHit {
     known_for: Vec<Self>,
     #[serde(default)]
     popularity: f32,
+    #[serde(default)]
+    genre_ids: Vec<u32>,
     /// A person's portrait.
     profile_path: Option<String>,
     /// What a person is known for: `Acting`, `Directing`.
@@ -356,7 +412,20 @@ pub async fn genre_titles(
 ) -> anyhow::Result<(Vec<TitleCard>, Vec<TitleCard>)> {
     let list = |media: &'static str| async move {
         match crate::genres::discover_path(genre, media, kids) {
-            Some(path) => tmdb_list(api_key, &path, media).await,
+            Some(path) => {
+                // Enough to filter by year and rating; the first page decides
+                // whether it worked.
+                let (second, third) = (format!("{path}&page=2"), format!("{path}&page=3"));
+                let (first, second, third) = tokio::join!(
+                    tmdb_list(api_key, &path, media),
+                    tmdb_list(api_key, &second, media),
+                    tmdb_list(api_key, &third, media),
+                );
+                let mut cards = first?;
+                cards.extend(second.unwrap_or_default());
+                cards.extend(third.unwrap_or_default());
+                Ok(dedupe(cards))
+            }
             None => Ok(Vec::new()),
         }
     };
@@ -419,9 +488,17 @@ fn card_from_hit(hit: MultiHit, media: Option<&str>) -> Option<TitleCard> {
         Some("tv") => (TitleKind::Series, "tv"),
         _ => return None,
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to what fits"
+    )]
+    let popularity = hit.popularity.clamp(0.0, 1e6) as u32;
     Some(TitleCard {
         id: format!("tmdb:{tmdb}:{}", hit.id),
         kind,
+        genres: crate::genres::from_ids(&hit.genre_ids, kind),
+        popularity,
         name: hit.title.or(hit.name)?,
         year: year_of(hit.release_date.or(hit.first_air_date).as_deref()),
         poster: hit
@@ -448,7 +525,18 @@ pub struct Found {
 
 /// Searches TMDB (when there is a key) for titles and people, and every
 /// add-on catalog that takes a search, at once.
-pub async fn search(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -> Found {
+///
+/// "dune 2021" also asks for "dune", "90s horror movies" for TMDB's list of
+/// those, and a name nobody knows is asked for once more with less of it, so a
+/// typo still finds its title. For a `kids` profile, lists hold only children's
+/// titles.
+pub async fn search(
+    tmdb_key: Option<String>,
+    addons: Vec<Addon>,
+    query: &str,
+    kids: bool,
+) -> Found {
+    let ask = crate::search::Ask::read(query, crate::calendar::this_year());
     let people = async {
         let Some(key) = tmdb_key.as_deref() else {
             return Vec::new();
@@ -462,9 +550,73 @@ pub async fn search(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -
             Err(_) => Vec::new(),
         }
     };
-    let (mut found, people) = tokio::join!(search_titles(tmdb_key.clone(), addons, query), people);
+    let hinted = async {
+        if ask.browses() {
+            match tmdb_key.as_deref() {
+                Some(key) => browse(key, &ask, kids).await,
+                None => Vec::new(),
+            }
+        } else if ask.has_hints() {
+            search_titles(tmdb_key.clone(), addons.clone(), &ask.text)
+                .await
+                .results
+        } else {
+            Vec::new()
+        }
+    };
+    let typed = search_titles(tmdb_key.clone(), addons.clone(), query);
+    let (mut found, hinted, people) = tokio::join!(typed, hinted, people);
+    found.results.extend(hinted);
+    let answers = |cards: &[TitleCard]| cards.iter().any(|c| ask.score(c, false).is_some());
+    if !answers(&found.results)
+        && people.is_empty()
+        && let Some(looser) = crate::search::looser(if ask.text.is_empty() {
+            &ask.typed
+        } else {
+            &ask.text
+        })
+    {
+        let near = search_titles(tmdb_key.clone(), addons, &looser).await;
+        found.results.extend(
+            near.results
+                .into_iter()
+                .filter(|c| ask.score(c, false).is_some()),
+        );
+    }
+    found.results = dedupe(found.results);
+    rank(&mut found.results, &ask);
     found.people = people;
     found
+}
+
+/// Best answers first. What a source found under another name (a translation)
+/// stays, in the source's order, after the rest.
+fn rank(cards: &mut [TitleCard], ask: &crate::search::Ask) {
+    cards.sort_by_cached_key(|c| std::cmp::Reverse(ask.score(c, false).unwrap_or(0)));
+}
+
+/// TMDB's popular titles that fit a search made only of hints.
+async fn browse(api_key: &str, ask: &crate::search::Ask, kids: bool) -> Vec<TitleCard> {
+    let list = |kind: TitleKind| async move {
+        let media = kind.tmdb();
+        if ask.kind.is_some_and(|k| k != kind) {
+            return Vec::new();
+        }
+        let Some(path) = crate::genres::browse_path(ask, media, kids) else {
+            return Vec::new();
+        };
+        match tokio::time::timeout(TIMEOUT, tmdb_list(api_key, &path, media)).await {
+            Ok(Ok(cards)) => cards,
+            Ok(Err(e)) => {
+                tracing::warn!(error = format!("{e:#}"), media, "browsing by hints");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+    let (mut films, series) = tokio::join!(list(TitleKind::Movie), list(TitleKind::Series));
+    films.extend(series);
+    films
 }
 
 async fn search_titles(tmdb_key: Option<String>, addons: Vec<Addon>, query: &str) -> Found {
@@ -698,6 +850,12 @@ pub async fn tmdb_shelves(
     Ok(rows.into_iter().map(|(_, h, cards)| (h, cards)).collect())
 }
 
+/// A row of titles to browse: its heading and cards.
+pub type Row = (String, Vec<TitleCard>);
+
+/// How the heading of a row of recommendations begins.
+pub const BECAUSE: &str = "Because you watched ";
+
 /// TMDB's recommendations for `title`, as a "Because you watched" row; `None`
 /// when TMDB doesn't know it.
 ///
@@ -744,7 +902,7 @@ pub async fn because_you_watched(
         .map(|m| m.title.as_str())
         .filter(|n| !n.is_empty())
         .unwrap_or(&title.name);
-    Ok(Some((format!("Because you watched {name}"), cards)))
+    Ok(Some((format!("{BECAUSE}{name}"), cards)))
 }
 
 #[derive(Deserialize)]
@@ -774,6 +932,8 @@ struct TmdbDetails {
     release_dates: Option<TmdbResults<TmdbReleases>>,
     /// Series' ratings, per country.
     content_ratings: Option<TmdbResults<TmdbRating>>,
+    /// A film's length in minutes.
+    runtime: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -925,6 +1085,8 @@ struct TmdbVideo {
     key: String,
     #[serde(default)]
     official: bool,
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -1062,12 +1224,9 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         .filter(|i| i.starts_with("tt"));
     title.name.clone_from(&name);
     title.imdb_id = title.imdb_id.or_else(|| imdb.clone());
-    let (cast, recommendations, trailer_key) = extract_extras(
-        details.credits,
-        details.recommendations,
-        details.videos,
-        title.kind.tmdb(),
-    );
+    let (cast, recommendations) =
+        extract_extras(details.credits, details.recommendations, title.kind.tmdb());
+    let extras = details.videos.map(extras_of).unwrap_or_default();
     title.metadata = Some(Metadata {
         title: name,
         overview: details.overview,
@@ -1085,10 +1244,15 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
         episodes,
         cast,
         recommendations,
-        trailer_key,
+        trailer_key: extras
+            .iter()
+            .find(|e| matches!(e.kind.as_str(), "Trailer" | "Teaser"))
+            .map(|e| e.key.clone()),
+        extras,
         certification,
         genres,
         original_language: details.original_language.filter(|l| !l.is_empty()),
+        runtime: details.runtime.filter(|m| *m > 0),
     });
     Ok(title)
 }
@@ -1096,12 +1260,10 @@ async fn from_tmdb(mut title: Title, key: &str, tmdb_id: u64) -> anyhow::Result<
 fn extract_extras(
     credits: Option<TmdbCredits>,
     recommendations: Option<MultiResponse>,
-    videos: Option<TmdbVideos>,
     default_media: &str,
 ) -> (
     Vec<crate::metadata::CastMember>,
     Vec<crate::metadata::RelatedTitle>,
-    Option<String>,
 ) {
     let cast = credits
         .map(|c| {
@@ -1138,19 +1300,40 @@ fn extract_extras(
                 .collect()
         })
         .unwrap_or_default();
-    let trailer_key = videos.and_then(|v| {
-        v.results
-            .into_iter()
-            .filter(|vid| {
-                vid.site.eq_ignore_ascii_case("YouTube")
-                    && !vid.key.is_empty()
-                    && (vid.kind.eq_ignore_ascii_case("Trailer")
-                        || vid.kind.eq_ignore_ascii_case("Teaser"))
-            })
-            .max_by_key(|vid| (vid.kind.eq_ignore_ascii_case("Trailer"), vid.official))
-            .map(|vid| vid.key)
+    (cast, recs)
+}
+
+/// Extras kept for a title; some series have hundreds.
+const EXTRAS: usize = 24;
+
+/// TMDB's videos on `YouTube`: trailers first, then teasers, then the rest,
+/// official ones before others.
+fn extras_of(videos: TmdbVideos) -> Vec<metadata::Extra> {
+    let mut found: Vec<TmdbVideo> = videos
+        .results
+        .into_iter()
+        .filter(|v| v.site.eq_ignore_ascii_case("YouTube") && !v.key.is_empty())
+        .collect();
+    found.sort_by_key(|v| {
+        let order = match v.kind.as_str() {
+            "Trailer" => 0,
+            "Teaser" => 1,
+            "Featurette" => 2,
+            "Behind the Scenes" => 3,
+            "Clip" => 4,
+            _ => 5,
+        };
+        (order, !v.official)
     });
-    (cast, recs, trailer_key)
+    found.truncate(EXTRAS);
+    found
+        .into_iter()
+        .map(|v| metadata::Extra {
+            name: v.name,
+            kind: v.kind,
+            key: v.key,
+        })
+        .collect()
 }
 
 /// A title from an add-on's meta; its `videos` become the episode list.
@@ -1200,6 +1383,11 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
             .or(previous.logo_url),
         year: year_of(meta.release_info.as_deref()).or(previous.year),
         imdb_id: title.imdb_id.clone(),
+        runtime: meta
+            .runtime
+            .as_deref()
+            .and_then(runtime_minutes)
+            .or(previous.runtime),
         rating: meta
             .imdb_rating
             .as_deref()
@@ -1220,6 +1408,21 @@ fn from_meta(mut title: Title, meta: Meta) -> Title {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extras_start_with_the_official_trailer() -> anyhow::Result<()> {
+        let videos: TmdbVideos = serde_json::from_value(serde_json::json!({"results": [
+            {"site": "YouTube", "type": "Bloopers", "key": "e", "name": "Bloopers"},
+            {"site": "YouTube", "type": "Trailer", "key": "b", "name": "Fan cut"},
+            {"site": "Vimeo", "type": "Trailer", "key": "x", "name": "Elsewhere", "official": true},
+            {"site": "YouTube", "type": "Behind the Scenes", "key": "d", "official": true},
+            {"site": "YouTube", "type": "Trailer", "key": "a", "official": true},
+            {"site": "YouTube", "type": "Teaser", "key": "c", "official": true}
+        ]}))?;
+        let keys: Vec<String> = extras_of(videos).into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, ["a", "b", "c", "d", "e"]);
+        Ok(())
+    }
 
     #[test]
     fn people_search_keeps_matching_names_and_their_best_known_work() -> anyhow::Result<()> {
@@ -1313,6 +1516,25 @@ mod tests {
         );
         assert_eq!(cards[1].id, "tmdb:movie:45745");
         Ok(())
+    }
+
+    #[test]
+    fn ranks_the_film_asked_for_first() {
+        let card = |id: &str, name: &str, year: u16| TitleCard {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            year: Some(year),
+            ..TitleCard::default()
+        };
+        let mut cards = vec![
+            card("other", "Duna", 2021),
+            card("two", "Dune: Part Two", 2024),
+            card("new", "Dune", 2021),
+            card("old", "Dune", 1984),
+        ];
+        rank(&mut cards, &crate::search::Ask::read("dune 1984", 2026));
+        let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["old", "new", "two", "other"]);
     }
 
     #[test]
@@ -1430,5 +1652,36 @@ mod tests {
         assert_eq!(tmdb_id_of("tt1632701"), None);
         assert_eq!(year_of(Some("2011-2019")), Some(2011));
         assert_eq!(year_of(Some("soon")), None);
+    }
+
+    #[test]
+    fn an_addons_running_time_is_read_however_it_is_written() {
+        assert_eq!(runtime_minutes("136 min"), Some(136));
+        assert_eq!(runtime_minutes("2h 16min"), Some(136));
+        assert_eq!(runtime_minutes("136"), Some(136));
+        assert_eq!(runtime_minutes("2h"), Some(120));
+        assert_eq!(runtime_minutes(""), None);
+        assert_eq!(runtime_minutes("N/A"), None);
+    }
+
+    #[test]
+    fn a_title_not_wanted_is_known_by_another_id_too() {
+        let not = NotInterested {
+            id: "tmdb:movie:1".to_owned(),
+            name: "Sintel".to_owned(),
+            year: Some(2010),
+            kind: TitleKind::Movie,
+            profile: String::new(),
+        };
+        let card = |id: &str, year| TitleCard {
+            id: id.to_owned(),
+            name: "SINTEL".to_owned(),
+            year,
+            kind: TitleKind::Movie,
+            ..TitleCard::default()
+        };
+        assert!(not.is(&card("tmdb:movie:1", None)));
+        assert!(not.is(&card("tt1727587", Some(2010))));
+        assert!(!not.is(&card("tt9", Some(1999))));
     }
 }

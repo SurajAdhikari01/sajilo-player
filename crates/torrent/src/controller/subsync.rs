@@ -91,7 +91,8 @@ impl Controller {
                 if let Some(player) = &self.player
                     && let Err(e) = player.set_sub_delay(offset_secs)
                 {
-                    self.subsync_status = Some(format!("Couldn't apply delay: {e}"));
+                    self.subsync_status =
+                        Some(format!("Couldn't apply delay: {}", crate::plain::why(&e)));
                 } else {
                     self.subsync_status = Some(format!("Synced ({offset_secs:+.1} s)"));
                 }
@@ -104,14 +105,17 @@ impl Controller {
                 if let Some(player) = &self.player {
                     let _ = player.set_sub_delay(0.0);
                     if let Err(e) = player.add_subtitle(&path) {
-                        self.subsync_status = Some(format!("Couldn't load synced subtitle: {e}"));
+                        self.subsync_status = Some(format!(
+                            "Couldn't load synced subtitle: {}",
+                            crate::plain::why(&e)
+                        ));
                         return;
                     }
                 }
                 self.subsync_status = Some(format!("Synced ({slope:.3}x, {offset_secs:+.1} s)"));
             }
             Err(err) => {
-                self.subsync_status = Some(format!("Sync failed: {err:#}"));
+                self.subsync_status = Some(format!("Sync failed: {}", crate::plain::why(&err)));
             }
         }
     }

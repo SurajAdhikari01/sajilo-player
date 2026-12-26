@@ -106,7 +106,7 @@ impl Client {
             self.wait_turn().await;
             let mut request = self
                 .http
-                .post(API)
+                .post(crate::endpoint::at(API))
                 .json(&json!({ "query": query, "variables": variables }));
             if let Some(token) = token {
                 request = request.bearer_auth(token);
@@ -337,6 +337,30 @@ fn list_state(data: &serde_json::Value) -> (u32, Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn moves_the_list_forward_and_never_back() -> anyhow::Result<()> {
+        let fake = crate::endpoint::fake::Fake::start(API, |asked| {
+            let data = if asked.body.contains("mediaListEntry") {
+                json!({"Media": {"episodes": 12, "mediaListEntry": {"progress": 4}}})
+            } else {
+                json!({"SaveMediaListEntry": {"id": 1}})
+            };
+            (200, json!({ "data": data }))
+        })
+        .await;
+        let client = Client::new()?;
+        assert_eq!(client.record_episode("tok", 9, 3).await?, ListUpdate::Skip);
+        assert_eq!(fake.asked().len(), 1);
+        assert_eq!(
+            client.record_episode("tok", 9, 5).await?,
+            ListUpdate::Watching(5)
+        );
+        let asked = fake.asked();
+        assert_eq!(asked[2].auth, "Bearer tok");
+        assert!(asked[2].body.contains("\"progress\":5"));
+        Ok(())
+    }
 
     #[test]
     fn reads_a_search_hit_and_its_sequel() -> anyhow::Result<()> {

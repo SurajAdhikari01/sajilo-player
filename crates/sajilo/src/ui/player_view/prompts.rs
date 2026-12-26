@@ -1,9 +1,10 @@
 //! Chapters, the next-episode countdown and the skip-intro prompt.
 
 use super::{
-    ACCENT, Align2, Color32, FontId, Icon, Mpv, PlayerAction, Rect, Sense, Status, Stroke, Ui,
+    ACCENT, Align2, Color32, FontId, Icon, PlayerAction, Rect, Remote, Sense, Status, Stroke, Ui,
     access, egui, icons, pos2, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
 
 /// Chapter start times and titles, if the file has chapters.
 pub(super) fn chapters(state: &torrent::player::PlayerState) -> Vec<(f64, String)> {
@@ -80,39 +81,39 @@ pub(super) fn next_episode_prompt(
     // the credits are left (seeking back, or the next video).
     let stopped_id = ui.scope_id().with("next-countdown-stopped");
     let mut stopped = showing && ui.ctx().data(|d| d.get_temp(stopped_id).unwrap_or(false));
-    let t = ui
+    let shown = ui
         .ctx()
         .animate_bool_with_time(ui.scope_id().with("next-prompt"), showing, 0.24);
-    if t <= 0.0 {
+    if shown <= 0.0 {
         ui.ctx().data_mut(|d| d.insert_temp(stopped_id, false));
         return;
     }
     let seconds_left =
         countdown_left(status.position, start, prompt.countdown).filter(|_| !stopped);
     let label = seconds_left.map_or_else(
-        || "Next episode".to_owned(),
-        |n| format!("Next episode in {n}"),
+        || t("Next episode").to_owned(),
+        |n| tf(format!("Next episode in {n}")),
     );
     let size = vec2(if seconds_left.is_some() { 236.0 } else { 196.0 }, 48.0);
     let lift = 96.0f32.mul_add(controls, 28.0);
     let min = pos2(
         rect.right() - size.x - 28.0,
-        12.0f32.mul_add(1.0 - t, rect.bottom() - size.y - lift),
+        12.0f32.mul_add(1.0 - shown, rect.bottom() - size.y - lift),
     );
     let button = Rect::from_min_size(min, size);
     let response = ui
         .interact(button, ui.scope_id().with("next-episode"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Play the next episode now");
-    let response = access::button(response, "Play the next episode now");
+        .on_hover_text(t("Play the next episode now"));
+    let response = access::button(response, t("Play the next episode now"));
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
     painter.rect_filled(
         button,
-        12,
-        Color32::from_rgb(20, 20, 24).gamma_multiply(0.92 * t),
+        theme::RADIUS_MD,
+        theme::OVER_VIDEO.gamma_multiply(0.92 * shown),
     );
     let span = if seconds_left.is_some() {
         f64::from(prompt.countdown)
@@ -130,13 +131,13 @@ pub(super) fn next_episode_prompt(
     );
     painter.rect_filled(
         fill,
-        12,
-        ACCENT.gamma_multiply(0.25f32.mul_add(hover, 0.45) * t),
+        theme::RADIUS_MD,
+        ACCENT.gamma_multiply(0.25f32.mul_add(hover, 0.45) * shown),
     );
     painter.rect_stroke(
         button,
-        12,
-        Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.25 * t)),
+        theme::RADIUS_MD,
+        Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.25 * shown)),
         egui::StrokeKind::Inside,
     );
     painter.text(
@@ -144,14 +145,14 @@ pub(super) fn next_episode_prompt(
         Align2::CENTER_CENTER,
         icons::icon(Icon::SkipForward),
         FontId::proportional(18.0),
-        Color32::WHITE.gamma_multiply(t),
+        Color32::WHITE.gamma_multiply(shown),
     );
     painter.text(
         pos2(button.left() + 46.0, button.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(16.0),
-        Color32::WHITE.gamma_multiply(t),
+        Color32::WHITE.gamma_multiply(shown),
     );
     let clicked_elsewhere = ui.input(|i| {
         i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
@@ -197,7 +198,7 @@ pub(super) fn auto_skip_target(marks: torrent::player::Marks, position: f64) -> 
 pub(super) fn skip_prompt(
     ui: &Ui,
     rect: Rect,
-    mpv: &Mpv,
+    mpv: &Remote,
     range: Option<(f64, f64)>,
     label: &str,
     tip: &str,
@@ -232,12 +233,12 @@ pub(super) fn skip_prompt(
     let painter = ui.painter();
     painter.rect_filled(
         button,
-        12,
-        Color32::from_rgb(20, 20, 24).gamma_multiply((0.08f32.mul_add(hover, 0.92)) * t),
+        theme::RADIUS_MD,
+        theme::OVER_VIDEO.gamma_multiply((0.08f32.mul_add(hover, 0.92)) * t),
     );
     painter.rect_stroke(
         button,
-        12,
+        theme::RADIUS_MD,
         Stroke::new(
             1.0,
             Color32::WHITE.gamma_multiply(0.25f32.mul_add(hover, 0.25) * t),
@@ -259,6 +260,6 @@ pub(super) fn skip_prompt(
         Color32::WHITE.gamma_multiply(t),
     );
     if showing && response.clicked() {
-        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
+        mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
 }

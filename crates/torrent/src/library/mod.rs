@@ -16,6 +16,7 @@
 //! versions are migrated on load (see [`v1`]), after a one-time backup.
 
 pub mod choices;
+pub mod journal;
 pub mod look;
 pub mod profiles;
 pub mod torrent_files;
@@ -39,6 +40,9 @@ pub const MAX_HISTORY_ENTRIES: usize = 50_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WatchEvent {
+    /// Profile id. Empty in entries from before profiles were kept apart here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub profile: String,
     /// Title id (`tmdb:movie:123`, `tmdb:tv:456`, etc.).
     pub title: String,
     /// Video key (`1:2`, `movie`).
@@ -109,6 +113,14 @@ pub struct Settings {
     pub auto_subtitles: bool,
     /// Which Discover rows to hide, and their order.
     pub discover_rows: crate::discovery::DiscoverRows,
+    /// Titles left out of suggestions, by whom.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_interested: Vec<crate::discovery::NotInterested>,
+    /// Show subtitles for ten seconds after a short jump back, when they are off.
+    pub catch_up_subtitles: bool,
+    /// How many seconds the sound waits on each output, by its name.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub output_delays: std::collections::BTreeMap<String, f64>,
     /// Optional TMDB API key for posters and descriptions. Empty means off.
     pub tmdb_api_key: String,
     /// Preferred subtitle languages in order, comma separated (e.g. `en,eng`).
@@ -133,6 +145,9 @@ pub struct Settings {
     /// Configured `WebDAV` network shares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webdav_shares: Vec<crate::webdav::WebDavShare>,
+    /// Show what is being watched on the viewer's Discord profile.
+    #[serde(default)]
+    pub discord: bool,
     /// Trakt OAuth and sync state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trakt: Option<crate::trackers::TraktAuth>,
@@ -224,6 +239,13 @@ pub struct Settings {
     /// Skip slides and fades: pages, posters and the player switch at once.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// For a TV across the room: full screen, larger, moved with the arrow
+    /// keys or a game controller.
+    #[serde(default)]
+    pub big_screen: bool,
+    /// Language of the interface, as a code (`ne`); empty for English.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     /// How the picture fills the player.
     pub video_fit: VideoFit,
     /// Bundled MIT shader preset (`Off`, `Sharp`, `Anime`) (`E1`).
@@ -243,6 +265,9 @@ pub struct Settings {
     /// Whether to include NSFW channels from `iptv-org`.
     #[serde(default)]
     pub iptv_show_nsfw: bool,
+    /// A TV guide (XMLTV) of the viewer's own, besides those playlists name.
+    #[serde(default)]
+    pub iptv_guide: String,
     /// Whether the first-run welcome wizard has been completed or skipped.
     #[serde(default)]
     pub onboarding_done: bool,
@@ -254,6 +279,10 @@ pub struct Settings {
     pub tv_country: Option<String>,
     /// Scrolling over the video changes the volume.
     pub wheel_volume: bool,
+    /// The black bars around a video glow softly with its colours.
+    pub ambient_light: bool,
+    /// Learning a language from subtitles.
+    pub learning: Learning,
     /// Player volume, 0–130, as left last time.
     pub volume: f64,
     /// The player was muted last time.
@@ -280,6 +309,16 @@ pub struct Settings {
     pub jump_secs: u32,
     /// Sharing the library with phones, tablets and TVs in the house.
     pub home_sharing: crate::home::HomeSharing,
+}
+
+/// Learning a language from subtitles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Learning {
+    /// Words in the subtitles can be clicked for what they mean.
+    pub on: bool,
+    /// Playback pauses after each line.
+    pub each_line: bool,
 }
 
 /// Which screen video full screen fills.
@@ -336,6 +375,9 @@ impl Default for Settings {
             lan_streaming: false,
             auto_subtitles: true,
             discover_rows: crate::discovery::DiscoverRows::default(),
+            not_interested: Vec::new(),
+            catch_up_subtitles: false,
+            output_delays: std::collections::BTreeMap::new(),
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),
@@ -346,6 +388,7 @@ impl Default for Settings {
             debrid_accounts: Vec::new(),
             servers: Vec::new(),
             webdav_shares: Vec::new(),
+            discord: false,
             trakt: None,
             simkl: None,
             anilist: None,
@@ -378,6 +421,8 @@ impl Default for Settings {
             compact: false,
             light_theme: false,
             reduce_motion: false,
+            big_screen: false,
+            language: String::new(),
             video_fit: VideoFit::Fit,
             shader_preset: crate::player::ShaderPreset::Off,
             smooth_motion: false,
@@ -385,10 +430,13 @@ impl Default for Settings {
             hover_previews: false,
             iptv_sources: Vec::new(),
             iptv_show_nsfw: false,
+            iptv_guide: String::new(),
             onboarding_done: false,
             offline_mode: false,
             tv_country: None,
             wheel_volume: true,
+            ambient_light: true,
+            learning: Learning::default(),
             volume: 100.0,
             muted: false,
             fullscreen_screen: FullscreenScreen::Current,
@@ -428,29 +476,26 @@ impl Settings {
 }
 
 impl Settings {
-    /// Ordered debrid accounts with non-empty tokens, falling back to the legacy
-    /// single `debrid_service` / `debrid_token` fields when `debrid_accounts` is empty.
+    /// The debrid accounts to ask, in order: the one chosen in Settings, then
+    /// its backups. None when debrid is off or the first has no token, which is
+    /// when Settings doesn't show the backups either.
     #[must_use]
     pub fn active_debrid_accounts(&self) -> Vec<DebridAccount> {
-        let mut out: Vec<DebridAccount> = self
-            .debrid_accounts
-            .iter()
-            .filter(|a| !a.token.trim().is_empty())
-            .map(|a| DebridAccount {
-                service: a.service,
-                token: a.token.trim().to_owned(),
-            })
-            .collect();
-        if out.is_empty()
-            && let Some(service) = self.debrid_service
-            && !self.debrid_token.trim().is_empty()
-        {
-            out.push(DebridAccount {
-                service,
-                token: self.debrid_token.trim().to_owned(),
-            });
-        }
-        out
+        let first = self.debrid_service.map(|service| DebridAccount {
+            service,
+            token: self.debrid_token.trim().to_owned(),
+        });
+        let Some(first) = first.filter(|a| !a.token.is_empty()) else {
+            return Vec::new();
+        };
+        // `debrid_accounts[0]` is a copy of the first.
+        let backups = self.debrid_accounts.iter().skip(1).map(|a| DebridAccount {
+            service: a.service,
+            token: a.token.trim().to_owned(),
+        });
+        std::iter::once(first)
+            .chain(backups.filter(|a| !a.token.is_empty()))
+            .collect()
     }
 
     /// The quality profile `id`, else the default one (built in when missing).
@@ -509,6 +554,10 @@ pub struct Progress {
     /// Subtitle timing and audio sync set while watching it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<SyncOffsets>,
+    /// The tracking services that know it was watched
+    /// ([`crate::trackers::Service::bit`]).
+    #[serde(skip_serializing_if = "is_no_bits")]
+    pub on_trackers: u8,
 }
 
 /// Subtitle timing and audio sync, in seconds (mpv's `sub-delay` and
@@ -585,12 +634,26 @@ impl Progress {
         !self.finished() && self.position_secs >= 15.0
     }
 
-    /// Keeps whichever of the two was played more recently.
+    /// Keeps whichever of the two was played more recently. Of the same date, or
+    /// none, the one that is watched or has a place wins over an empty one.
     pub const fn merge(&mut self, other: Self) {
+        let empty = !self.watched && self.position_secs <= 0.0;
         if other.last_watched_at > self.last_watched_at
-            || (other.last_watched_at == self.last_watched_at && other.watched && !self.watched)
+            || (other.last_watched_at == self.last_watched_at
+                && ((other.watched && !self.watched) || (empty && other.position_secs > 0.0)))
         {
+            let before = (self.on_trackers, self.sync, self.duration_secs);
             *self = other;
+            self.on_trackers |= before.0;
+            // A server or service knows neither.
+            if self.sync.is_none() {
+                self.sync = before.1;
+            }
+            if self.duration_secs <= 0.0 {
+                self.duration_secs = before.2;
+            }
+        } else {
+            self.on_trackers |= other.on_trackers;
         }
     }
 }
@@ -652,6 +715,10 @@ pub struct Title {
     pub offline_until: Option<u64>,
     /// On the viewer's Watchlist.
     pub watchlist: bool,
+    /// The tracking services whose watchlist has it
+    /// ([`crate::trackers::Service::bit`]).
+    #[serde(skip_serializing_if = "is_no_bits")]
+    pub listed_on: u8,
     /// One of the viewer's Favorites.
     pub favorite: bool,
     /// Followed: new episodes show in Upcoming and are fetched as they air.
@@ -737,6 +804,14 @@ impl Library {
 )]
 const fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_no_bits(bits: &u8) -> bool {
+    *bits == 0
 }
 
 /// Local-time hour window (`0..=23`) for background downloads (`C3`).
@@ -879,25 +954,45 @@ pub fn parse_episode_key(key: &str) -> Option<(u32, u32)> {
     Some((season.parse().ok()?, episode.parse().ok()?))
 }
 
-/// Film or series, judged from the files: one video without an episode number is
-/// a film.
+/// Film or series, judged from the files: a video without an episode number is a
+/// film, alone or beside clips under a third of its size (trailers, interviews).
 #[must_use]
 pub fn kind_of(videos: &[VideoFile]) -> TitleKind {
-    if videos.len() == 1 && videos.iter().all(|v| v.number.is_none()) {
+    let mut sizes: Vec<u64> = videos.iter().map(|v| v.len).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let one_film = match sizes.as_slice() {
+        [] => false,
+        [_] => true,
+        [film, extra, ..] => extra.saturating_mul(3) < *film,
+    };
+    if one_film && videos.iter().all(|v| v.number.is_none()) {
         TitleKind::Movie
     } else {
         TitleKind::Series
     }
 }
 
-/// The detected video key of each file.
+/// The film among a film torrent's videos: the largest.
+#[must_use]
+pub fn film_file(videos: &[VideoFile]) -> Option<usize> {
+    // The first of equals: `max_by_key` alone would take the last.
+    videos
+        .iter()
+        .max_by_key(|v| (v.len, std::cmp::Reverse(v.file_id)))
+        .map(|v| v.file_id)
+}
+
+/// The detected video key of each file. A film's torrent holds the film and maybe
+/// extras, never episodes, whatever numbers their names carry.
 #[must_use]
 pub fn detect_keys(videos: &[VideoFile], kind: TitleKind) -> BTreeMap<usize, String> {
+    let film = film_file(videos);
     videos
         .iter()
         .map(|v| {
             let key = match (kind, v.number) {
-                (TitleKind::Movie, _) if videos.len() == 1 => MOVIE_KEY.to_owned(),
+                (TitleKind::Movie, _) if film == Some(v.file_id) => MOVIE_KEY.to_owned(),
+                (TitleKind::Movie, _) => file_key(v.file_id),
                 (_, Some(n)) => episode_key(n.season, n.episode),
                 _ => file_key(v.file_id),
             };
@@ -953,6 +1048,9 @@ pub struct Library {
     /// The viewer's own video files, from the folders in Settings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<LocalFile>,
+    /// Words kept while learning a language from subtitles, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<crate::words::SavedWord>,
 }
 
 /// Where a [`LocalFile`] lives: on disk or on a media server / `WebDAV` share.
@@ -1026,6 +1124,7 @@ impl Default for Library {
             active_profile: String::new(),
             debrid_added: Vec::new(),
             files: Vec::new(),
+            words: Vec::new(),
         }
     }
 }
@@ -1339,6 +1438,13 @@ impl Library {
         };
         let pending = std::mem::take(&mut download.pending);
         let changed = download.episodes != keys || !pending.is_empty();
+        // Before 0.8 a film beside extras was kept under its file number.
+        let film = keys
+            .iter()
+            .find(|(file, key)| {
+                *key == MOVIE_KEY && download.episodes.get(file) == Some(&file_key(**file))
+            })
+            .map(|(file, _)| file_key(*file));
         download.episodes = keys;
         let moved: Vec<(String, Progress)> = pending
             .into_iter()
@@ -1347,6 +1453,13 @@ impl Library {
         if let Some(title) = self.title_mut(&title_id) {
             if title_id.starts_with("local:") {
                 title.kind = kind;
+            }
+            if let Some(progress) = film.and_then(|key| title.progress.remove(&key)) {
+                title
+                    .progress
+                    .entry(MOVIE_KEY.to_owned())
+                    .or_default()
+                    .merge(progress);
             }
             for (key, progress) in moved {
                 title.progress.entry(key).or_default().merge(progress);
@@ -1675,6 +1788,37 @@ mod tests {
         assert!(old.live(u64::MAX) && !old.demoted);
     }
 
+    #[test]
+    fn debrid_accounts_follow_the_switch_in_settings() {
+        use crate::debrid::Service;
+        let account = |service, token: &str| DebridAccount {
+            service,
+            token: token.to_owned(),
+        };
+        let mut settings = Settings {
+            debrid_service: Some(Service::RealDebrid),
+            debrid_token: " rd ".to_owned(),
+            debrid_accounts: vec![
+                account(Service::RealDebrid, "rd"),
+                account(Service::TorBox, "tb"),
+                account(Service::AllDebrid, " "),
+            ],
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.active_debrid_accounts(),
+            [
+                account(Service::RealDebrid, "rd"),
+                account(Service::TorBox, "tb")
+            ]
+        );
+        settings.debrid_token.clear();
+        assert!(settings.active_debrid_accounts().is_empty(), "no token");
+        settings.debrid_token = "rd".to_owned();
+        settings.debrid_service = None;
+        assert!(settings.active_debrid_accounts().is_empty(), "off");
+    }
+
     fn library_with(download: &str) -> Library {
         let mut library = Library::default();
         library.add_download(
@@ -1704,6 +1848,7 @@ mod tests {
         let mut lib = Library::default();
         lib.record_watch_event(
             WatchEvent {
+                profile: String::new(),
                 title: "tmdb:movie:1".to_owned(),
                 key: MOVIE_KEY.to_owned(),
                 at: 100,
@@ -1717,6 +1862,7 @@ mod tests {
         for idx in 0..=MAX_HISTORY_ENTRIES {
             lib.record_watch_event(
                 WatchEvent {
+                    profile: String::new(),
                     title: format!("tmdb:movie:{idx}"),
                     key: MOVIE_KEY.to_owned(),
                     at: idx as u64,
@@ -1794,6 +1940,49 @@ mod tests {
         assert_eq!(
             library.title_of("cd").map(|t| t.kind),
             Some(TitleKind::Movie)
+        );
+    }
+
+    #[test]
+    fn a_film_beside_its_extras_is_still_a_film() {
+        let mut files = videos(&["Dune.2021.mkv", "Extras/Interview.mkv"]);
+        files[0].len = 9_000;
+        files[1].len = 300;
+        assert_eq!(kind_of(&files), TitleKind::Movie);
+        let mut library = library_with("ef");
+        let main = files[0].file_id;
+        // The place kept by an older version, under the file's number.
+        if let Some(d) = library.download_mut("ef") {
+            d.episodes.insert(main, file_key(main));
+        }
+        if let Some(t) = library.titles.first_mut() {
+            t.progress.insert(
+                file_key(main),
+                Progress {
+                    position_secs: 600.0,
+                    ..Progress::default()
+                },
+            );
+        }
+        library.map_files("ef", &files);
+        assert_eq!(
+            library.download("ef").map(|d| d.video_key(main)).as_deref(),
+            Some(MOVIE_KEY)
+        );
+        let place = library
+            .title_of("ef")
+            .and_then(|t| t.progress.get(MOVIE_KEY))
+            .map(|p| p.position_secs);
+        assert_eq!(place, Some(600.0));
+        // Two films of a size, or numbered files, are not one film.
+        files[1].len = 8_000;
+        assert_eq!(kind_of(&files), TitleKind::Series);
+        let numbered = videos(&["Show.S01E01.mkv"]);
+        assert_eq!(kind_of(&numbered), TitleKind::Series);
+        // A film's number in its name is not an episode.
+        assert_eq!(
+            detect_keys(&numbered, TitleKind::Movie).values().next(),
+            Some(&MOVIE_KEY.to_owned())
         );
     }
 

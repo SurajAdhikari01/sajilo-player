@@ -1,6 +1,7 @@
 //! Theater video stage, compact episode details bar, and collapsible right-hand
 //! episode queue drawer.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
@@ -130,7 +131,7 @@ pub fn show(
     });
 }
 
-fn details_bar(
+pub(super) fn details_bar(
     ui: &mut Ui,
     snap: &Snapshot,
     show: &ShowView,
@@ -158,10 +159,79 @@ fn details_bar(
             .layout(Layout::left_to_right(Align::Center)),
     );
 
-    // Left: Title + badge + time left + 1-line overview.
-    let left_w = (inner.width() - 320.0).max(180.0);
-    child.allocate_ui(vec2(left_w, inner.height()), |ui| {
-        ui.vertical(|ui| {
+    // Right: Quick actions (Streams, Watchlist, Mark Watched).
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some(ep) = playing_ep {
+            let watched = ep.watched;
+            if theme::pill(
+                ui,
+                &icons::with_label(
+                    Icon::CheckCheck,
+                    if watched {
+                        t("Watched")
+                    } else {
+                        t("Mark Watched")
+                    },
+                ),
+                watched,
+            )
+            .clicked()
+            {
+                actions.push(Action::SetWatched {
+                    show: show.id.clone(),
+                    file_id: ep.file_id,
+                    watched: !watched,
+                });
+            }
+        }
+        if let Some(t) = title_view
+            && theme::pill(
+                ui,
+                &icons::with_label(Icon::Bookmark, crate::ui::i18n::t("Watchlist")),
+                t.watchlist,
+            )
+            .clicked()
+        {
+            actions.push(Action::Send(Command::SetTitleList {
+                title: t.id.clone(),
+                list: TitleList::Watchlist,
+                on: !t.watchlist,
+            }));
+        }
+        if show.title_id.is_some() {
+            let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
+            let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
+            let is_open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false)
+                && ui.data(|d| d.get_temp::<DrawerTab>(tab_id)) == Some(DrawerTab::Streams);
+            if theme::pill(
+                ui,
+                &icons::with_label(Icon::ListVideo, t("Streams")),
+                is_open,
+            )
+            .clicked()
+            {
+                if is_open {
+                    ui.data_mut(|d| {
+                        if show.is_series {
+                            d.insert_temp(tab_id, DrawerTab::Episodes);
+                        } else {
+                            d.insert_temp(open_id, false);
+                        }
+                    });
+                } else {
+                    ui.data_mut(|d| {
+                        d.insert_temp(open_id, true);
+                        d.insert_temp(tab_id, DrawerTab::Streams);
+                    });
+                }
+            }
+        }
+
+        // Left, in what the buttons leave: Title + badge + time left + overview.
+        ui.add_space(16.0);
+        let left = vec2(ui.available_width(), inner.height());
+        ui.allocate_ui_with_layout(left, Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -187,7 +257,7 @@ fn details_bar(
                     if show.is_series {
                         egui::Frame::new()
                             .fill(theme::surface())
-                            .corner_radius(5)
+                            .corner_radius(theme::RADIUS_XS)
                             .inner_margin(vec2(7.0, 2.0))
                             .show(ui, |ui| {
                                 ui.label(
@@ -201,7 +271,7 @@ fn details_bar(
                         let left =
                             theme::format_time((ep.duration_secs - ep.position_secs).max(0.0));
                         ui.label(
-                            RichText::new(format!("{left} left"))
+                            RichText::new(tf(format!("{left} left")))
                                 .font(FontId::monospace(11.5))
                                 .color(ACCENT),
                         );
@@ -228,66 +298,6 @@ fn details_bar(
                     });
             }
         });
-    });
-
-    // Right: Quick actions (Streams, Watchlist, Mark Watched).
-    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if let Some(ep) = playing_ep {
-            let watched = ep.watched;
-            if theme::pill(
-                ui,
-                &icons::with_label(
-                    Icon::CheckCheck,
-                    if watched { "Watched" } else { "Mark Watched" },
-                ),
-                watched,
-            )
-            .clicked()
-            {
-                actions.push(Action::SetWatched {
-                    show: show.id.clone(),
-                    file_id: ep.file_id,
-                    watched: !watched,
-                });
-            }
-        }
-        if let Some(t) = title_view
-            && theme::pill(
-                ui,
-                &icons::with_label(Icon::Bookmark, "Watchlist"),
-                t.watchlist,
-            )
-            .clicked()
-        {
-            actions.push(Action::Send(Command::SetTitleList {
-                title: t.id.clone(),
-                list: TitleList::Watchlist,
-                on: !t.watchlist,
-            }));
-        }
-        if show.title_id.is_some() {
-            let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
-            let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
-            let is_open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false)
-                && ui.data(|d| d.get_temp::<DrawerTab>(tab_id)) == Some(DrawerTab::Streams);
-            if theme::pill(ui, &icons::with_label(Icon::ListVideo, "Streams"), is_open).clicked() {
-                if is_open {
-                    ui.data_mut(|d| {
-                        if show.is_series {
-                            d.insert_temp(tab_id, DrawerTab::Episodes);
-                        } else {
-                            d.insert_temp(open_id, false);
-                        }
-                    });
-                } else {
-                    ui.data_mut(|d| {
-                        d.insert_temp(open_id, true);
-                        d.insert_temp(tab_id, DrawerTab::Streams);
-                    });
-                }
-            }
-        }
     });
 }
 
@@ -378,7 +388,8 @@ fn episode_drawer(
     );
     // Title and how much of the season is watched, the season arrows on the right.
     let (head, _) = child.allocate_exact_size(vec2(inner.width(), 44.0), Sense::hover());
-    let heading = current_season.map_or_else(|| "Episodes".to_owned(), |s| format!("Season {s}"));
+    let heading =
+        current_season.map_or_else(|| t("Episodes").to_owned(), |s| tf(format!("Season {s}")));
     child.painter().text(
         pos2(head.left() + 2.0, head.top() + 13.0),
         egui::Align2::LEFT_CENTER,
@@ -403,7 +414,7 @@ fn episode_drawer(
     child.painter().text(
         pos2(track.right() + 10.0, track.center().y),
         egui::Align2::LEFT_CENTER,
-        format!("{watched} of {} watched", visible.len()),
+        tf(format!("{watched} of {} watched", visible.len())),
         FontId::proportional(12.0),
         theme::muted(),
     );
@@ -416,8 +427,13 @@ fn episode_drawer(
         let to_previous = idx.checked_sub(1);
         let to_next = Some(idx + 1).filter(|&i| i < seasons.len());
         for (button, icon, tip, to) in [
-            (previous, Icon::ChevronLeft, "Previous season", to_previous),
-            (next, Icon::ChevronRight, "Next season", to_next),
+            (
+                previous,
+                Icon::ChevronLeft,
+                t("Previous season"),
+                to_previous,
+            ),
+            (next, Icon::ChevronRight, t("Next season"), to_next),
         ] {
             if round_arrow(&child, button, icon, tip, to.is_some()).clicked()
                 && let Some(to) = to
@@ -513,7 +529,7 @@ fn streams_drawer(
             child.spinner();
         } else {
             child.label(
-                RichText::new("No alternative streams found for this file.")
+                RichText::new(t("No alternative streams found for this file."))
                     .size(13.0)
                     .color(theme::muted()),
             );
@@ -560,6 +576,7 @@ fn drawer_row(
     const THUMB_H: f32 = 63.0;
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    let response = crate::ui::access::button(response, &ep.label);
     let response = if ep.playing {
         response
     } else {
@@ -571,9 +588,13 @@ fn drawer_row(
     let painter = ui.painter();
 
     if ep.playing {
-        painter.rect_filled(rect, 10, ACCENT.gamma_multiply(0.12));
+        painter.rect_filled(rect, theme::RADIUS_MD, ACCENT.gamma_multiply(0.12));
     } else if hover > 0.0 {
-        painter.rect_filled(rect, 10, theme::surface_hover().gamma_multiply(hover));
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_MD,
+            theme::surface_hover().gamma_multiply(hover),
+        );
     }
     let faded = ep.watched && !ep.playing;
 
@@ -583,7 +604,7 @@ fn drawer_row(
         vec2(THUMB_W, THUMB_H),
     );
     let (top, bottom) = theme::title_colors(&format!("{}{}", show.title, ep.label));
-    painter.rect_filled(thumb, 6, bottom);
+    painter.rect_filled(thumb, theme::RADIUS_XS, bottom);
     match &ep.still_url {
         Some(url) => theme::paint_cover(ui, url, thumb, 16.0 / 9.0, 6),
         None => theme::vertical_gradient(ui, thumb.shrink(6.0), top, bottom),
@@ -596,7 +617,7 @@ fn drawer_row(
         0
     };
     if shade > 0 {
-        painter.rect_filled(thumb, 6, Color32::from_black_alpha(shade));
+        painter.rect_filled(thumb, theme::RADIUS_XS, Color32::from_black_alpha(shade));
     }
     let middle_icon = if ep.playing {
         Some((Icon::AudioLines, ACCENT))
@@ -709,15 +730,15 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
         ep.runtime_mins.map(|m| f64::from(m) * 60.0)
     };
     let left = (!ep.watched && ep.position_secs > 0.0 && ep.duration_secs > 0.0).then(|| {
-        format!(
+        tf(format!(
             "{} left",
             player_view::format_minutes(ep.duration_secs - ep.position_secs)
-        )
+        ))
     });
     let time = left.or_else(|| length.map(player_view::format_minutes));
     let number = ep
         .episode
-        .map_or_else(|| ep.label.clone(), |n| format!("Episode {n}"));
+        .map_or_else(|| ep.label.clone(), |n| tf(format!("Episode {n}")));
     let font = FontId::proportional(12.0);
     let muted = egui::TextFormat::simple(
         font.clone(),
@@ -726,7 +747,7 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     if ep.playing {
         job.append(
-            "Now playing",
+            t("Now playing"),
             0.0,
             egui::TextFormat::simple(font, theme::text()),
         );

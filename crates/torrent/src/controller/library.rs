@@ -11,6 +11,7 @@ use crate::episode::match_subtitles;
 use crate::library::{Download, now_secs};
 use crate::planner::{self, EpisodeState, Policy};
 
+use super::picks::Pick;
 use super::{
     Added, ChoiceFile, Controller, FileChoice, Loaded, TitleList, remove_saved_torrent, shorten,
 };
@@ -81,7 +82,7 @@ impl Controller {
                     .map(|s| s.id.clone());
                 if let Some(id) = known {
                     self.loading.remove(&id);
-                    self.load_errors.insert(id, format!("{e:#}"));
+                    self.load_errors.insert(id, crate::plain::why(&e));
                 }
                 self.stream_targets.remove(&added.source);
                 return Err(e.context(format!("couldn't add {}", shorten(&added.source))));
@@ -148,7 +149,13 @@ impl Controller {
             // Another stream was chosen, or took over from this stalled one.
             if self.library.download(&id).is_none() {
                 tracing::info!(torrent = %id, "dropping a stream replaced while it loaded");
-                return self.engine.remove(&handle, true).await;
+                let engine = self.engine.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = engine.remove(&handle, true).await {
+                        tracing::warn!(error = format!("{e:#}"), "dropping a stream");
+                    }
+                });
+                return Ok(());
             }
             stream_target = None;
         }
@@ -215,7 +222,7 @@ impl Controller {
             },
         );
         self.request_metadata(&id);
-        self.apply_plan(&id).await?;
+        self.apply_plan(&id);
         if let Some(target) = stream_target {
             return self.finish_stream(&id, source, target).await;
         }
@@ -273,28 +280,20 @@ impl Controller {
         }
     }
 
-    pub(super) async fn apply_all_plans(&mut self) -> anyhow::Result<()> {
+    pub(super) fn apply_all_plans(&mut self) {
         if self.vpn_state == crate::planner::VpnState::PausedByVpn {
-            return Ok(());
+            return;
         }
+        self.planned_at = Some(std::time::Instant::now());
         let ids: Vec<String> = self.loaded.keys().cloned().collect();
-        let mut first_error = None;
         for id in ids {
-            if let Err(e) = self.apply_plan(&id).await {
-                first_error.get_or_insert(e);
-            }
+            self.apply_plan(&id);
         }
-        first_error.map_or(Ok(()), Err)
     }
 
-    /// Selects the files the planner wants and deletes the ones it is done with.
-    pub(super) async fn apply_plan(&mut self, show_id: &str) -> anyhow::Result<()> {
-        let (Some(loaded), Some(title)) =
-            (self.loaded.get(show_id), self.library.title_of(show_id))
-        else {
-            return Ok(());
-        };
-        let states: Vec<EpisodeState> = loaded
+    /// What the planner needs to know of each video in `loaded`.
+    fn episode_states(&self, show_id: &str, loaded: &Loaded) -> Vec<EpisodeState> {
+        loaded
             .videos
             .iter()
             .map(|v| EpisodeState {
@@ -306,7 +305,29 @@ impl Controller {
                 deleted: self.library.is_deleted(show_id, v.file_id),
                 pieces: Engine::piece_range(&loaded.handle, v.file_id).unwrap_or((0, 0)),
             })
-            .collect();
+            .collect()
+    }
+
+    /// A film's extras aren't "the next episodes": unless the viewer chose them,
+    /// only the film is fetched.
+    fn fetches_only_the_film(&self, show_id: &str, kind: crate::library::TitleKind) -> bool {
+        kind == crate::library::TitleKind::Movie
+            && self
+                .library
+                .download(show_id)
+                .is_some_and(|d| d.files.is_none())
+    }
+
+    /// Selects the files the planner wants and deletes the ones it is done with.
+    pub(super) fn apply_plan(&mut self, show_id: &str) {
+        let (Some(loaded), Some(title)) =
+            (self.loaded.get(show_id), self.library.title_of(show_id))
+        else {
+            return;
+        };
+        let states = self.episode_states(show_id, loaded);
+        // A TV may play one episode while another, or another title, plays here.
+        let cast = self.cast_file(show_id);
         // An episode waiting to play (its torrent is reloading) counts as playing, so
         // it is downloaded rather than cleaned up again.
         let playing = self
@@ -314,18 +335,26 @@ impl Controller {
             .as_ref()
             .or(self.pending_play.as_ref())
             .filter(|(s, _)| s == show_id)
-            .map(|(_, f)| *f);
+            .map(|(_, f)| *f)
+            .or(cast);
         let settings = &self.library.settings;
-        let lookahead = title.lookahead.unwrap_or(if settings.prefetch_whole_show {
-            usize::MAX
-        } else {
-            settings.lookahead
-        });
         // While the episode on screen starts or stalls, it gets all the bandwidth:
         // nothing ahead of it, and no other show, downloads meanwhile.
         let yielding = self.prefetch_yield;
-        let lookahead = if yielding { 0 } else { lookahead };
-        let plan = planner::plan(
+        // So does the rest of its title until all of it is here.
+        let first = self.comes_first.as_ref();
+        let watched_first = playing.is_some() && first.is_some_and(|(_, first)| first == show_id);
+        let lookahead = if yielding || watched_first {
+            0
+        } else {
+            self.wanted_ahead(title)
+        };
+        let states = if self.fetches_only_the_film(show_id, title.kind) {
+            planner::film_only(&states, crate::library::film_file(&loaded.videos), playing)
+        } else {
+            states
+        };
+        let mut plan = planner::plan(
             &states,
             playing,
             Policy {
@@ -333,6 +362,10 @@ impl Controller {
                 delete_watched: settings.delete_watched && !title.keep_downloaded,
             },
         );
+        if let Some(cast) = cast {
+            plan.delete.remove(&cast);
+            plan.download.insert(cast);
+        }
         let handle = loaded.handle.clone();
 
         // A cleaned-up episode only comes back when the viewer plays it (see `play`);
@@ -383,38 +416,21 @@ impl Controller {
         {
             download.clear();
         }
-        self.engine.select_files(&handle, &download).await?;
-        self.enforce_seeding_policy(
+        let rest = self.seeded_enough(show_id, &transfer, remaining, planned.1, playing.is_some());
+        let delete = plan
+            .delete
+            .iter()
+            .map(|&f| (f, transfer.file_progress.get(f).copied().unwrap_or(0)))
+            .collect();
+        self.pick_files(
             show_id,
             &handle,
-            &transfer,
-            remaining,
-            planned.1,
-            playing.is_some(),
-        )
-        .await?;
-        self.delete_planned_files(show_id, &handle, &transfer, &plan.delete)
-            .await
-    }
-
-    async fn delete_planned_files(
-        &mut self,
-        show_id: &str,
-        handle: &TorrentHandle,
-        transfer: &crate::engine::TransferStats,
-        delete: &BTreeSet<usize>,
-    ) -> anyhow::Result<()> {
-        for &file_id in delete {
-            let freed = transfer.file_progress.get(file_id).copied().unwrap_or(0);
-            Engine::delete_file(handle, file_id).await?;
-            tracing::info!(show = show_id, file_id, freed, "deleted watched episode");
-            if let Some(download) = self.library.download_mut(show_id) {
-                download.deleted.insert(file_id);
-            }
-            self.library.bytes_freed = self.library.bytes_freed.saturating_add(freed);
-            self.dirty = true;
-        }
-        Ok(())
+            Pick {
+                files: download,
+                rest,
+                delete,
+            },
+        );
     }
 
     fn background_download_allowed(&self) -> bool {
@@ -426,15 +442,15 @@ impl Controller {
         )
     }
 
-    async fn enforce_seeding_policy(
+    /// Whether a finished torrent has shared all the viewer's settings ask for.
+    fn seeded_enough(
         &mut self,
         show_id: &str,
-        handle: &TorrentHandle,
         transfer: &crate::engine::TransferStats,
         remaining: u64,
         planned_total: u64,
         is_playing: bool,
-    ) -> anyhow::Result<()> {
+    ) -> bool {
         let now = now_secs();
         if remaining == 0
             && planned_total > 0
@@ -444,25 +460,34 @@ impl Controller {
             dl.completed_at = Some(now);
             self.dirty = true;
         }
+        let policy = self.library.settings.seeding_policy;
+        let finished = transfer.finished && remaining == 0;
+        if is_playing || !finished {
+            self.rested.remove(show_id);
+            return false;
+        }
+        // What it uploaded is forgotten once it is paused, so remember the answer.
+        if self.rested.get(show_id) == Some(&policy) {
+            return true;
+        }
         let completed_at = self
             .library
             .download(show_id)
             .and_then(|d| d.completed_at.or(Some(d.added_at)))
             .unwrap_or(now);
-        let seeded_secs = now.saturating_sub(completed_at);
-        if !is_playing
-            && !handle.is_paused()
-            && planner::should_stop_seeding(
-                self.library.settings.seeding_policy,
-                transfer.finished && remaining == 0,
-                transfer.uploaded_bytes,
-                transfer.downloaded_bytes,
-                seeded_secs,
-            )
-        {
-            self.engine.pause(handle).await?;
+        let enough = planner::should_stop_seeding(
+            policy,
+            finished,
+            transfer.uploaded_bytes,
+            transfer.downloaded_bytes,
+            now.saturating_sub(completed_at),
+        );
+        if enough {
+            self.rested.insert(show_id.to_owned(), policy);
+        } else {
+            self.rested.remove(show_id);
         }
-        Ok(())
+        enough
     }
 
     /// librqbit still believes it has a deleted file's pieces, so to download it again
@@ -486,7 +511,7 @@ impl Controller {
         let source = self
             .library
             .download(show_id)
-            .context("show is not in the library")?
+            .context("it isn't in your library any more")?
             .source
             .clone();
         self.spawn_add(source);
@@ -527,17 +552,24 @@ impl Controller {
                 Some((id.clone(), loaded.handle.clone(), error))
             })
             .collect();
+        // One that ran well since starts from the beginning.
+        self.last_revive.retain(|id, (at, _)| {
+            at.elapsed() < Duration::from_secs(15 * 60) || failed.iter().any(|(f, ..)| f == id)
+        });
         for (id, handle, error) in failed {
-            let due = now
-                || self
-                    .last_revive
-                    .get(&id)
-                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
-            if !due {
+            let disk_full = error.contains("ENOSPC") || error.contains("No space left");
+            let last = self.last_revive.get(&id).copied();
+            let tries = last.map_or(0, |(_, tries)| tries);
+            let due = last.is_none_or(|(at, _)| {
+                crate::planner::revive_wait(tries).is_some_and(|wait| at.elapsed() >= wait)
+            });
+            if !now && !due {
                 continue;
             }
-            self.last_revive.insert(id.clone(), Instant::now());
-            let disk_full = error.contains("ENOSPC") || error.contains("No space left");
+            // Space may be freed at any time, so a full disk never counts.
+            let tries = if now || disk_full { 1 } else { tries + 1 };
+            self.last_revive.insert(id.clone(), (Instant::now(), tries));
+            let last_try = crate::planner::revive_wait(tries).is_none();
             self.last_error = Some(if disk_full {
                 format!(
                     "Your disk is full, so downloading stopped. Free some space on the drive with {} and Sajilo carries on by itself.",
@@ -548,7 +580,11 @@ impl Controller {
                 let name = self
                     .display_name(&id)
                     .unwrap_or_else(|| "A download".to_owned());
-                format!("{name} stopped downloading. Trying again…")
+                if last_try {
+                    format!("{name} can't go on downloading. Play it again to try once more.")
+                } else {
+                    format!("{name} stopped downloading. Trying again…")
+                }
             });
             match self.engine.resume(&handle).await {
                 Ok(()) => tracing::info!(show = %id, "restarted a torrent after an error"),
@@ -569,6 +605,9 @@ impl Controller {
             let mut title = title.clone();
             title.added_at = now_secs();
             self.library.add_title(title);
+        }
+        if matches!(list, TitleList::Watchlist) && !on {
+            self.library.note_unlisted(title_id);
         }
         let Some(title) = self.library.title_mut(title_id) else {
             return;
@@ -631,6 +670,7 @@ impl Controller {
         for id in ids {
             self.remove_show(&id, delete_files).await?;
         }
+        self.library.note_unlisted(title_id);
         self.library.remove_title(title_id);
         self.dirty = true;
         Ok(())
@@ -683,6 +723,7 @@ impl Controller {
             .iter()
             .chain(self.pending_play.iter())
             .map(|(s, _)| s.as_str())
+            .chain(self.cast_show())
             .chain(self.loading.iter().map(String::as_str))
             .collect();
         let cached: Vec<planner::Cached<'_>> = self
@@ -757,6 +798,6 @@ impl Controller {
     ) -> anyhow::Result<&mut crate::library::Progress> {
         self.library
             .progress_mut(show, file_id)
-            .context("show is not in the library")
+            .context("it isn't in your library any more")
     }
 }

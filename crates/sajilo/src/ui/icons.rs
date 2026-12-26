@@ -42,10 +42,12 @@ pub fn install(ctx: &egui::Context) {
         "lucide".to_owned(),
         // Inter's tall x-height made the icons look small beside words: scale them
         // up a touch and nudge them down so they sit on the text's centre line.
+        // egui puts them on Inter's baseline, which the icons' own box rests on:
+        // most of the nudge brings that box back to the middle of the line.
         Arc::new(
             FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES).tweak(egui::FontTweak {
                 scale: 1.18,
-                y_offset_factor: 0.07,
+                y_offset_factor: 0.225,
                 ..Default::default()
             }),
         ),
@@ -95,6 +97,7 @@ pub fn icon(icon: Icon) -> String {
 /// Icon followed by a label, e.g. for buttons.
 #[must_use]
 pub fn with_label(icon: Icon, label: &str) -> String {
+    let label = crate::ui::i18n::t(label);
     format!("{}  {label}", char::from(icon))
 }
 

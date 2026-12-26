@@ -1,12 +1,15 @@
 //! The Library page: every saved title as a poster grid, sortable, with a Random
 //! Pick for when nothing comes to mind.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 use torrent::controller::{Command, Snapshot, TitleView};
 use torrent::discovery::TitleCard;
 
+use super::filters::What;
 use super::icons::{self, Icon};
 use super::theme::{self, ACCENT, MARGIN};
+use super::tonight::Tonight;
 use super::{Action, posters};
 
 const GAP: f32 = 22.0;
@@ -162,6 +165,8 @@ pub fn card_of(title: &TitleView) -> TitleCard {
         overview: title.overview.clone(),
         source: "your library".to_owned(),
         rating: title.rating,
+        genres: title.genres.clone(),
+        popularity: 0,
     }
 }
 
@@ -172,6 +177,46 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 /// Shows a dedicated collection (`Watchlist`, `Favorites`, or `Following`).
 pub fn show_shelf(ui: &mut Ui, snap: &Snapshot, shelf: Shelf, actions: &mut Vec<Action>) {
     show_with_default(ui, snap, None, Some(shelf), actions);
+}
+
+/// Pickers for movies or series and for a genre, of those the library has.
+fn kind_and_genre(
+    ui: &mut Ui,
+    id: egui::Id,
+    titles: &[TitleView],
+    what: &mut What,
+    genre: &mut Option<&'static str>,
+) {
+    let kinds = [
+        (What::All, t("Movies and series")),
+        (What::Movies, t("Movies")),
+        (What::Series, t("Series")),
+    ];
+    let shown = kinds
+        .iter()
+        .find(|(w, _)| w == what)
+        .map_or("", |(_, name)| name);
+    egui::ComboBox::from_id_salt(id.with("kind"))
+        .selected_text(RichText::new(shown).size(14.0))
+        .show_ui(ui, |ui| {
+            for (option, name) in kinds {
+                ui.selectable_value(what, option, name);
+            }
+        });
+    egui::ComboBox::from_id_salt(id.with("genre"))
+        .selected_text(RichText::new(genre.unwrap_or(t("Any genre"))).size(14.0))
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(genre, None, t("Any genre"));
+            for g in torrent::genres::ALL {
+                let there = titles
+                    .iter()
+                    .any(|t| what.keeps(t.kind) && t.genres.contains(&g.name));
+                if there || *genre == Some(g.name) {
+                    ui.selectable_value(genre, Some(g.name), t(g.name));
+                }
+            }
+        });
 }
 
 fn show_with_default(
@@ -194,11 +239,18 @@ fn show_with_default(
     } else {
         ui.data_mut(|d| d.get_temp(src_id)).unwrap_or_default()
     };
+    let kind_id = id.with("kind-genre");
+    let (mut what, mut genre): (What, Option<&'static str>) = if dedicated {
+        (What::All, None)
+    } else {
+        ui.data(|d| d.get_temp(kind_id)).unwrap_or_default()
+    };
     let offline = snap.settings.offline_mode || snap.auto_offline;
     let mut titles: Vec<&TitleView> = snap
         .titles
         .iter()
         .filter(|t| shelf.keeps(t) && source_filter.keeps(t) && (!offline || t.bytes_on_disk > 0))
+        .filter(|t| what.keeps(t.kind) && genre.is_none_or(|g| t.genres.contains(&g)))
         .collect();
     sort.apply(&mut titles);
 
@@ -208,12 +260,13 @@ fn show_with_default(
             shelf,
             forced_sort == Some(Sort::OnDisk),
             snap.titles.is_empty(),
+            actions,
         );
         return;
     }
 
     let pick_id = id.with("pick");
-    let mut pick: Option<String> = ui.data_mut(|d| d.get_temp(pick_id)).flatten();
+    let mut pick: Option<Tonight> = ui.data_mut(|d| d.get_temp(pick_id)).flatten();
     let unfinished: Vec<&TitleView> = titles
         .iter()
         .copied()
@@ -221,11 +274,11 @@ fn show_with_default(
         .collect();
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width()).max(320.0);
     let heading = if forced_sort == Some(Sort::OnDisk) {
-        "Downloaded"
+        t("Downloaded")
     } else if dedicated {
-        shelf.label()
+        t(shelf.label())
     } else {
-        "Library"
+        t("Library")
     };
     let on_disk: u64 = titles.iter().map(|t| t.bytes_on_disk).sum();
     let going = titles
@@ -248,26 +301,28 @@ fn show_with_default(
             ui.set_width(width);
             let numbers = |ui: &mut Ui| {
                 let word = if titles.len() == 1 { "title" } else { "titles" };
-                theme::two_tone(ui, heading, &format!("{} {word}", titles.len()), 40.0);
+                theme::two_tone(ui, heading, &tf(format!("{} {word}", titles.len())), 40.0);
             };
             let tools = |ui: &mut Ui,
                          sort: &mut Sort,
                          source: &mut SourceFilter,
-                         pick: &mut Option<String>| {
+                         pick: &mut Option<Tonight>| {
                 if !dedicated {
                     egui::ComboBox::from_id_salt(src_id.with("combo"))
-                        .selected_text(RichText::new(source.label()).size(14.0))
+                        .selected_text(RichText::new(t(source.label())).size(14.0))
                         .height(400.0)
                         .show_ui(ui, |ui| {
                             for (option, name) in SourceFilter::ALL {
-                                ui.selectable_value(source, option, name);
+                                ui.selectable_value(source, option, t(name));
                             }
                         });
                     egui::ComboBox::from_id_salt(id.with("combo"))
-                        .selected_text(RichText::new(format!("Sort: {}", sort.label())).size(14.0))
+                        .selected_text(
+                            RichText::new(tf(format!("Sort: {}", t(sort.label())))).size(14.0),
+                        )
                         .show_ui(ui, |ui| {
                             for (option, name) in Sort::ALL {
-                                ui.selectable_value(sort, option, name);
+                                ui.selectable_value(sort, option, t(name));
                             }
                         });
                 }
@@ -275,21 +330,24 @@ fn show_with_default(
                     && ui
                         .add(
                             egui::Button::new(
-                                RichText::new(icons::with_label(Icon::Shuffle, "Surprise me"))
-                                    .size(14.0)
-                                    .family(theme::semibold())
-                                    .color(theme::bg()),
+                                RichText::new(icons::with_label(
+                                    Icon::Moon,
+                                    t("What fits tonight?"),
+                                ))
+                                .size(14.0)
+                                .family(theme::semibold())
+                                .color(theme::bg()),
                             )
                             .fill(theme::text())
                             .stroke(egui::Stroke::NONE)
                             .corner_radius(theme::CONTROL_RADIUS)
                             .min_size(vec2(0.0, theme::CONTROL_H)),
                         )
-                        .on_hover_text("Pick something you haven't finished")
+                        .on_hover_text(t("Three picks for the time you have"))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                 {
-                    *pick = pick_random(&unfinished).map(|t| t.id.clone());
+                    *pick = pick.is_none().then(Tonight::default);
                 }
             };
             theme::header_row(ui, 1000.0, numbers, |ui| {
@@ -327,14 +385,12 @@ fn show_with_default(
                     ) {
                         shelf = shelves[i].0;
                     }
+                    kind_and_genre(ui, kind_id, &snap.titles, &mut what, &mut genre);
                 });
             }
-            if let Some(chosen) = pick
-                .as_ref()
-                .and_then(|p| snap.titles.iter().find(|t| &t.id == p))
-            {
+            if let Some(asked) = pick.as_mut() {
                 ui.add_space(20.0);
-                if !pick_banner(ui, chosen, &unfinished, &mut pick, actions) {
+                if !super::tonight::show(ui, &unfinished, asked, actions) {
                     pick = None;
                 }
             }
@@ -349,13 +405,24 @@ fn show_with_default(
         }
         if !dedicated {
             d.insert_temp(src_id, source_filter);
+            d.insert_temp(kind_id, (what, genre));
         }
         d.insert_temp(pick_id, pick);
     });
     ui.add_space(28.0);
 
+    if titles.is_empty() && (what != What::All || genre.is_some()) {
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(t("Nothing fits these filters")).size(18.0));
+            ui.add_space(12.0);
+            if theme::secondary_button(ui, t("Clear filters")).clicked() {
+                ui.data_mut(|d| d.remove::<(What, Option<&'static str>)>(kind_id));
+            }
+        });
+        return;
+    }
     if titles.is_empty() {
-        empty_state(ui, shelf, false, snap.titles.is_empty());
+        empty_state(ui, shelf, false, snap.titles.is_empty(), actions);
         return;
     }
     let width = 2.0f32.mul_add(-MARGIN, ui.available_width());
@@ -383,7 +450,7 @@ fn library_card(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
         response.rect.min,
         vec2(posters::WIDTH, posters::WIDTH * 1.5),
     );
-    badges(ui, title, image);
+    theme::on_dark(|| badges(ui, title, image));
     if response.clicked() {
         actions.push(Action::OpenLibraryTitle(title.id.clone()));
     }
@@ -403,11 +470,14 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
         theme::progress_line(ui, line, fraction, ACCENT);
     }
     let chip = if title.keep_downloaded {
-        Some((icons::with_label(Icon::Pin, "Kept"), theme::good()))
+        Some((icons::with_label(Icon::Pin, t("Kept")), theme::good()))
     } else if title.has_local_file {
-        Some((icons::with_label(Icon::FolderOpen, "File"), theme::good()))
+        Some((
+            icons::with_label(Icon::FolderOpen, t("File")),
+            theme::good(),
+        ))
     } else if title.has_server {
-        Some((icons::with_label(Icon::ServerCog, "Server"), ACCENT))
+        Some((icons::with_label(Icon::ServerCog, t("Server")), ACCENT))
     } else if title.bytes_on_disk > 0 {
         Some((
             icons::with_label(Icon::HardDrive, &theme::format_bytes(title.bytes_on_disk)),
@@ -416,19 +486,67 @@ fn badges(ui: &Ui, title: &TitleView, image: Rect) {
     } else {
         None
     };
+    // The best there is, in the other corner; plain 1080p is no news.
+    if let Some(best) = title.quality.first().filter(|q| **q != "1080p") {
+        let galley = painter.layout_no_wrap(
+            (*best).to_owned(),
+            FontId::proportional(11.5),
+            theme::text(),
+        );
+        let size = galley.size() + vec2(14.0, 8.0);
+        let rect = Rect::from_min_size(pos2(image.right() - 8.0 - size.x, image.top() + 8.0), size);
+        painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_black_alpha(190));
+        painter.galley(rect.min + vec2(7.0, 4.0), galley, theme::text());
+    }
     if let Some((text, color)) = chip {
         let galley = painter.layout_no_wrap(text, FontId::proportional(11.5), color);
         let rect = Rect::from_min_size(image.min + vec2(8.0, 8.0), galley.size() + vec2(14.0, 8.0));
-        painter.rect_filled(rect, 8, Color32::from_black_alpha(190));
+        painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_black_alpha(190));
         painter.galley(rect.min + vec2(7.0, 4.0), galley, color);
     }
 }
 
-fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
-    let keep_text = if title.keep_downloaded {
-        "Stop keeping downloaded"
+/// The right-click menu of a title in the library, the same wherever it shows.
+pub fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
+    if ui
+        .button(icons::with_label(Icon::Info, t("Details")))
+        .clicked()
+    {
+        actions.push(Action::OpenLibraryTitle(title.id.clone()));
+        ui.close();
+    }
+    let watchlist = if title.watchlist {
+        t("Remove from Watchlist")
     } else {
-        "Keep downloaded"
+        t("Add to Watchlist")
+    };
+    if ui
+        .button(icons::with_label(Icon::Star, watchlist))
+        .clicked()
+    {
+        actions.push(Action::Send(Command::SetTitleList {
+            title: title.id.clone(),
+            list: torrent::controller::TitleList::Watchlist,
+            on: !title.watchlist,
+        }));
+        ui.close();
+    }
+    if title.up_next.is_some()
+        && !title.hidden_from_continue
+        && ui
+            .button(icons::with_label(
+                Icon::EyeOff,
+                t("Remove from Continue watching"),
+            ))
+            .clicked()
+    {
+        actions.push(super::home::hide_from_continue(title));
+        ui.close();
+    }
+    let keep_text = if title.keep_downloaded {
+        t("Stop keeping downloaded")
+    } else {
+        t("Keep downloaded")
     };
     if ui.button(icons::with_label(Icon::Pin, keep_text)).clicked() {
         actions.push(Action::Send(Command::SetKeepDownloaded {
@@ -439,9 +557,9 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     }
     let finished = title.total > 0 && title.watched >= title.total;
     let watched_text = if finished {
-        "Mark all unwatched"
+        t("Mark all unwatched")
     } else {
-        "Mark all watched"
+        t("Mark all watched")
     };
     if ui
         .button(icons::with_label(Icon::Check, watched_text))
@@ -456,8 +574,10 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     }
     ui.separator();
     if ui
-        .button(icons::with_label(Icon::X, "Remove from library"))
-        .on_hover_text("Forget the title and its progress; downloaded files stay on disk")
+        .button(icons::with_label(Icon::X, t("Remove from library")))
+        .on_hover_text(t(
+            "Forget the title and its progress; downloaded files stay on disk",
+        ))
         .clicked()
     {
         actions.push(Action::Send(Command::RemoveTitle {
@@ -469,8 +589,11 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
     if title.bytes_on_disk > 0
         && ui
             .button(
-                RichText::new(icons::with_label(Icon::Trash2, "Remove and delete files"))
-                    .color(theme::error()),
+                RichText::new(icons::with_label(
+                    Icon::Trash2,
+                    t("Remove and delete files"),
+                ))
+                .color(theme::error()),
             )
             .clicked()
     {
@@ -483,42 +606,48 @@ fn menu(ui: &mut Ui, title: &TitleView, actions: &mut Vec<Action>) {
 }
 
 /// Centered blank state for empty collections or library views.
-fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: bool) {
+fn empty_state(
+    ui: &mut Ui,
+    shelf: Shelf,
+    downloads_only: bool,
+    library_empty: bool,
+    actions: &mut Vec<Action>,
+) {
     let (icon, title, subtitle) = match (downloads_only, library_empty, shelf) {
         (true, _, _) => (
             Icon::Download,
-            "No downloads yet",
-            "Seems empty here. Download a movie or episode to watch it offline.",
+            t("No downloads yet"),
+            t("Download a movie or episode to watch it offline."),
         ),
         (_, _, Shelf::Watchlist) => (
             Icon::Star,
-            "Your Watchlist is empty",
-            "Seems empty here. Add a movie or series from Home or Search to save it for later.",
+            t("Your Watchlist is empty"),
+            t("Add a movie or series from Home or Search to save it for later."),
         ),
         (_, _, Shelf::Favorites) => (
             Icon::Heart,
-            "No favorites yet",
-            "Seems empty here. Use the heart on a movie or series page to add it to Favorites.",
+            t("No favorites yet"),
+            t("Use the heart on a movie or series page to add it to Favorites."),
         ),
         (_, _, Shelf::Following) => (
             Icon::Bell,
-            "Not following any series",
-            "Seems empty here. Open a series page and click Follow to track new episodes.",
+            t("Not following any series"),
+            t("Open a series page and click Follow to track new episodes."),
         ),
         (_, _, Shelf::NeedsMatch) => (
             Icon::Check,
-            "Every local folder is matched",
-            "All your local files are matched to TMDB titles.",
+            t("Every local folder is matched"),
+            t("All your local files are matched to TMDB titles."),
         ),
         (_, true, Shelf::All) => (
             Icon::Film,
-            "Your library is empty",
-            "Seems empty here. Add a movie or series from Home or Search to get started.",
+            t("Your library is empty"),
+            t("Add a movie or series from Home or Search to get started."),
         ),
         (_, false, Shelf::All) => (
             Icon::Download,
-            "Nothing downloaded right now",
-            "Download a movie or episode to keep it cached for offline playback.",
+            t("Nothing downloaded right now"),
+            t("Download a movie or episode to keep it cached for offline playback."),
         ),
     };
 
@@ -549,127 +678,13 @@ fn empty_state(ui: &mut Ui, shelf: Shelf, downloads_only: bool, library_empty: b
         );
         ui.add_space(6.0);
         ui.label(RichText::new(subtitle).size(13.5).color(theme::muted()));
+        // Matched folders are good news: nothing to do.
+        if shelf == Shelf::NeedsMatch && !downloads_only {
+            return;
+        }
+        ui.add_space(16.0);
+        if theme::primary_button(ui, t("Find something to watch")).clicked() {
+            actions.push(Action::Home);
+        }
     });
-}
-
-/// The red bar for Surprise me: the pick, Play, another, or close. Returns
-/// false when closed.
-fn pick_banner(
-    ui: &mut Ui,
-    title: &TitleView,
-    unfinished: &[&TitleView],
-    pick: &mut Option<String>,
-    actions: &mut Vec<Action>,
-) -> bool {
-    let white = Color32::WHITE;
-    let mut open = true;
-    egui::Frame::new()
-        .fill(ACCENT)
-        .corner_radius(4.0)
-        .inner_margin(vec2(24.0, 20.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                let (poster, _) = ui.allocate_exact_size(vec2(52.0, 76.0), egui::Sense::hover());
-                let (top, bottom) = theme::title_colors(&title.name);
-                theme::cover_or_colors(
-                    ui,
-                    title.poster_url.as_deref(),
-                    poster,
-                    2.0 / 3.0,
-                    4,
-                    (top, bottom),
-                );
-                ui.vertical(|ui| {
-                    ui.add_space(14.0);
-                    theme::two_tone_in(
-                        ui,
-                        &title.name,
-                        "Tonight\u{2019}s pick from your library",
-                        18.0,
-                        white,
-                        Color32::from_white_alpha(180),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(icons::icon(Icon::X)).size(16.0).color(white),
-                            )
-                            .fill(Color32::from_white_alpha(40))
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(12)
-                            .min_size(vec2(48.0, 48.0)),
-                        )
-                        .on_hover_text("Close")
-                        .clicked()
-                    {
-                        open = false;
-                    }
-                    if unfinished.len() > 1
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(icons::icon(Icon::Shuffle))
-                                        .size(16.0)
-                                        .color(white),
-                                )
-                                .fill(Color32::from_white_alpha(40))
-                                .stroke(egui::Stroke::NONE)
-                                .corner_radius(12)
-                                .min_size(vec2(48.0, 48.0)),
-                            )
-                            .on_hover_text("Pick another")
-                            .clicked()
-                    {
-                        let others: Vec<&TitleView> = unfinished
-                            .iter()
-                            .copied()
-                            .filter(|t| t.id != title.id)
-                            .collect();
-                        *pick = pick_random(&others).map(|t| t.id.clone());
-                    }
-                    let play = title.up_next.is_some();
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(if play { "\u{25B6}  Play" } else { "Open" })
-                                    .size(15.0)
-                                    .strong()
-                                    .color(ACCENT),
-                            )
-                            .fill(white)
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(12)
-                            .min_size(vec2(110.0, 48.0)),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        actions.push(if play {
-                            Action::ResumeTitle(title.id.clone())
-                        } else {
-                            Action::OpenLibraryTitle(title.id.clone())
-                        });
-                        open = false;
-                    }
-                });
-            });
-        });
-    open
-}
-
-/// One title at random, seeded from the clock.
-fn pick_random<'a>(titles: &[&'a TitleView]) -> Option<&'a TitleView> {
-    if titles.is_empty() {
-        return None;
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let index = usize::try_from(nanos).unwrap_or(0) % titles.len();
-    Some(titles[index])
 }

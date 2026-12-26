@@ -15,6 +15,14 @@ env:
   # Built into the app so posters and episode names work without setup. Set it as
   # a repository secret; builds without it fall back to TVmaze and Wikipedia.
   SAJILO_TMDB_KEY: ${{ secrets.TMDB_API_KEY }}
+  # Ids of the apps registered with these services. Optional: without one the
+  # viewer enters their own in Settings, and Discord stays off.
+  SAJILO_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+  SAJILO_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+  SAJILO_TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+  SAJILO_SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+  SAJILO_ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+  SAJILO_MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
   # Windows libmpv (shinchiro's builds); bump together with its checksum-free URL.
   MPV_WINDOWS_DEV: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
   # LGPL ffmpeg and ffprobe for Windows (BtbN's shared builds, newest 8.1.x),
@@ -233,7 +241,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
+          sudo apt-get install -y libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev libudev-dev pkg-config
       - run: cargo build --release --locked -p sajilo
       - name: Package
         run: |

@@ -196,7 +196,13 @@ pub struct Engine {
     speculative: Arc<Mutex<Speculative>>,
     /// How many streams are open and how long opening them waited.
     streams: Arc<StreamCounters>,
+    /// The VPN guard paused everything: nothing may start until it is over.
+    held: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// Why nothing starts while the VPN guard holds the engine.
+const HELD: &str =
+    "Your VPN is off, so Sajilo is not connecting to anyone. Turn it on and try again.";
 
 /// Streams open in the session, for diagnosing waits on librqbit's permits.
 #[derive(Debug, Default)]
@@ -523,6 +529,7 @@ impl Engine {
             primed: Arc::default(),
             state_dir,
             speculative: Arc::default(),
+            held: Arc::default(),
             streams: Arc::default(),
         })
     }
@@ -599,6 +606,8 @@ impl Engine {
     /// # Errors
     /// Fails when the source cannot be read or parsed, or metadata never arrives.
     pub async fn add(&self, source: &str) -> anyhow::Result<TorrentHandle> {
+        // A magnet asks other people for its file list.
+        anyhow::ensure!(!(self.is_held() && source.starts_with("magnet:")), HELD);
         let add = if source.starts_with("magnet:")
             || source.starts_with("http://")
             || source.starts_with("https://")
@@ -622,7 +631,7 @@ impl Engine {
             .add_torrent(add, Some(opts))
             .await?
             .into_handle()
-            .context("torrent was not added")?;
+            .context("the torrent couldn't be added. Try another version")?;
         self.adopt(&handle);
         handle.wait_until_initialized().await?;
         Ok(handle)
@@ -634,6 +643,7 @@ impl Engine {
     /// # Errors
     /// Fails when the source cannot be read or parsed.
     pub async fn add_for_race(&self, source: &str) -> anyhow::Result<TorrentHandle> {
+        anyhow::ensure!(!self.is_held(), HELD);
         let add = if source.starts_with("magnet:")
             || source.starts_with("http://")
             || source.starts_with("https://")
@@ -655,10 +665,27 @@ impl Engine {
         let (handle, fresh) = match self.session.add_torrent(add, Some(opts)).await? {
             AddTorrentResponse::Added(_, handle) => (handle, true),
             AddTorrentResponse::AlreadyManaged(_, handle) => (handle, false),
-            AddTorrentResponse::ListOnly(_) => anyhow::bail!("torrent was not added"),
+            AddTorrentResponse::ListOnly(_) => {
+                anyhow::bail!("the torrent couldn't be added. Try another version")
+            }
         };
         self.speculative().added(handle.id(), fresh);
         Ok(handle)
+    }
+
+    /// Whether the VPN guard holds the engine.
+    fn is_held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Keeps every torrent from starting until [`Self::release_hold`].
+    pub fn hold(&self) {
+        self.held.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lets torrents start again.
+    pub fn release_hold(&self) {
+        self.held.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn speculative(&self) -> std::sync::MutexGuard<'_, Speculative> {
@@ -888,6 +915,7 @@ impl Engine {
     /// # Errors
     /// Fails when librqbit cannot restart it.
     pub async fn resume(&self, handle: &TorrentHandle) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.is_held(), HELD);
         self.session.unpause(handle).await
     }
 
@@ -902,8 +930,10 @@ impl Engine {
         self.session.pause(handle).await
     }
 
-    /// Pauses every currently active (unpaused) torrent and returns their session IDs.
+    /// Pauses every active torrent and keeps all from starting (the VPN guard).
+    /// Returns the ids of the ones it paused, for [`Self::resume_ids`].
     pub async fn pause_all(&self) -> Vec<usize> {
+        self.hold();
         let active: Vec<(usize, TorrentHandle)> = self.session.with_torrents(|torrents| {
             torrents
                 .filter(|(_, t)| !t.is_paused())
@@ -923,6 +953,7 @@ impl Engine {
 
     /// Resumes torrents in `ids` that are still paused and have at least one selected file.
     pub async fn resume_ids(&self, ids: &[usize]) {
+        self.release_hold();
         for &id in ids {
             let Some(handle) = self.get(id) else {
                 continue;
@@ -977,6 +1008,38 @@ impl Engine {
         handle: &TorrentHandle,
         files: &HashSet<usize>,
     ) -> anyhow::Result<()> {
+        self.settle(handle, files, false).await
+    }
+
+    /// Whether [`Engine::settle`] would change anything.
+    #[must_use]
+    pub fn needs_settling(
+        &self,
+        handle: &TorrentHandle,
+        files: &HashSet<usize>,
+        rest: bool,
+    ) -> bool {
+        let files = with_rar_volumes(files, &Self::files(handle).unwrap_or_default());
+        let current: HashSet<usize> = handle
+            .only_files()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let pause = files.is_empty() || rest;
+        current != files || (pause != handle.is_paused() && (pause || !self.is_held()))
+    }
+
+    /// Downloads just `files`, pausing the torrent when there are none or it is to
+    /// `rest` (it seeded enough). Can wait on the drive.
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot change the selection or pause state.
+    pub async fn settle(
+        &self,
+        handle: &TorrentHandle,
+        files: &HashSet<usize>,
+        rest: bool,
+    ) -> anyhow::Result<()> {
         let files = &with_rar_volumes(files, &Self::files(handle).unwrap_or_default());
         let current: HashSet<usize> = handle
             .only_files()
@@ -986,9 +1049,9 @@ impl Engine {
         if &current != files {
             self.session.update_only_files(handle, files).await?;
         }
-        match (files.is_empty(), handle.is_paused()) {
+        match (files.is_empty() || rest, handle.is_paused()) {
             (true, false) => self.session.pause(handle).await?,
-            (false, true) => self.session.unpause(handle).await?,
+            (false, true) if !self.is_held() => self.session.unpause(handle).await?,
             _ => {}
         }
         Ok(())
@@ -1163,6 +1226,29 @@ impl Engine {
             .unwrap_or(0)
     }
 
+    /// Where in one file, from byte `from` on, the first piece is that neither
+    /// this computer nor anyone connected has. `None` when there is none, or
+    /// nobody connected has said what they hold.
+    #[must_use]
+    pub fn missing_from_everyone(handle: &TorrentHandle, file_id: usize, from: u64) -> Option<u64> {
+        let live = handle.live()?;
+        let (offset, len, piece_len) = handle
+            .with_metadata(|meta| {
+                let file = meta.file_infos.get(file_id)?;
+                let piece_len = u64::from(meta.info.lengths().default_piece_length());
+                Some((file.offset_in_torrent, file.len, piece_len))
+            })
+            .ok()
+            .flatten()?;
+        if len == 0 || piece_len == 0 {
+            return None;
+        }
+        let first = u32::try_from((offset + from.min(len - 1)) / piece_len).ok()?;
+        let last = u32::try_from((offset + len - 1) / piece_len).ok()?;
+        let piece = live.first_unavailable(first..=last)?;
+        Some((u64::from(piece) * piece_len).saturating_sub(offset))
+    }
+
     /// HTTP mirrors of one file, from the torrent's web seeds (BEP 19).
     #[must_use]
     pub fn web_seed_urls(handle: &TorrentHandle, file_id: usize) -> Vec<String> {
@@ -1185,6 +1271,12 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Whether everything wanted of a torrent is on disk.
+    #[must_use]
+    pub fn finished(handle: &TorrentHandle) -> bool {
+        handle.stats().finished
     }
 
     /// Current transfer numbers for a torrent.
@@ -1716,6 +1808,11 @@ mod tests {
             let files = Engine::files(handle).expect("files");
             assert_eq!(files[0].1, format!("{n}.mkv"), "and is the one asked for");
         }
+
+        engine.hold();
+        assert!(engine.add_for_race(&sources[0]).await.is_err());
+        assert!(engine.resume(&handles[0]).await.is_err());
+        engine.release_hold();
 
         engine.adopt(&handles[0]);
         for loser in &handles {

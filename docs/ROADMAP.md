@@ -1,4 +1,4 @@
-# Roadmap: 0.4 → 1.0
+# Roadmap: 0.4 → 0.8
 
 Goal: the app people choose over Stremio and Nuvio. The evidence and the
 full feature list are in docs/market-research.md, which also lists everything
@@ -74,21 +74,15 @@ Plan: docs/v0.8-plan.md. The picture and subtitle work below was built early.
 - ★ **Subtitles that just work:** auto-sync to audio, local AI subtitles
   (Whisper) when none match, and translate any subtitle.
 
-## 0.9: Polish
-- Shared-element transitions, blurred artwork placeholders, 120 fps
-  everywhere; published benchmarks.
-
-## 0.10: Everywhere you are
-- ★ **Continue on phone** (handoff to the LAN web player) and phone as a remote.
-- ★ **Sync between your own devices** on the same Wi-Fi, no account.
-
-## 0.11: Beta
-- Signed and notarised builds (macOS, Windows, Linux), crash reports
-  (opt-in), localisation, accessibility pass.
-- A website with the comparison table and benchmarks.
-
-## 1.0
-Bugs only. Mobile and TV apps follow as their own track.
+### Moved in from 0.9–1.0 (owner, 2026-12-25)
+Everything planned later is now in 0.8, released in previews. Plan: Part G.
+- Shared-element transitions, artwork placeholders, 120 fps everywhere,
+  published benchmarks; Discord presence.
+- Signed and notarised builds, crash reports (opt-in), localisation,
+  accessibility pass, a website with the comparison table and benchmarks.
+- A last stretch of bug fixes only.
+- Already built: ★ **Continue on phone**, phone as a remote, and ★ **Sync
+  between your own devices** on the same Wi-Fi.
 
 ## Not planned
 - A plugin system of our own: Stremio addons already fill that role.

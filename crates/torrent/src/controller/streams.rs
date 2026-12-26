@@ -4,6 +4,7 @@ use crate::engine::Engine;
 use crate::indexer;
 use crate::library::now_secs;
 
+use super::prewarm::Promoted;
 use super::{
     CatalogReply, ChoiceFile, Controller, FileChoice, StreamRequest, StreamTarget, StreamsView,
     episode_label,
@@ -11,6 +12,18 @@ use super::{
 
 /// Most episodes fetched ahead of a single-episode binge, whatever the look-ahead.
 const MAX_BINGE_AHEAD: usize = 6;
+
+/// How long the streams found for a video are good to play without asking again:
+/// torrents last, but an add-on's direct links can run out.
+const STREAMS_FRESH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Whether playing from what was already found worked.
+enum Found {
+    /// A source plays, or a race for one began.
+    Started,
+    /// Nothing fits yet; `warm`: a warm-up's search is still out.
+    Nothing { warm: bool },
+}
 
 /// Where to look for one video's streams.
 pub(super) struct Search {
@@ -120,51 +133,114 @@ impl Controller {
             .title(&request.title.id)
             .cloned()
             .unwrap_or(request.title);
+        // The page's own search for this video, done or still out, serves Play
+        // too: nothing is asked twice.
+        let listed = self.listed_streams(&title.id, &request.video_key);
+        let underway = self.streams.loading && self.streams_pending > 0 && listed.is_some();
         // A link found now helps the next search (names releases go by).
         self.ensure_anime_link_for(&title.id);
+        let request = StreamRequest { title, ..request };
+        self.auto_play = request.auto_play.then(|| request.clone());
+        if !(underway && request.auto_play) {
+            self.streams_search += 1;
+            self.streams_pending = 0;
+            self.streams = StreamsView {
+                title_id: request.title.id.clone(),
+                video_key: request.video_key.clone(),
+                loading: true,
+                candidates: self.local_candidates(&request.title.id, &request.video_key),
+                profile: self.library.profile_for(&request.title.id).name,
+                ..StreamsView::default()
+            };
+        }
+        self.streams.auto_play = request.auto_play;
+        self.warm_search = None;
+        let mut warm = false;
+        if request.auto_play {
+            self.play_pressed();
+            warm = match self.play_found(&request, listed).await? {
+                Found::Started => return Ok(()),
+                Found::Nothing { warm } => warm,
+            };
+            if underway {
+                // The answers still out start the race.
+                if warm {
+                    self.streams_pending += 1;
+                    self.warm_search = Some(self.streams_search);
+                }
+                return Ok(());
+            }
+        }
+        self.search_streams(&request, warm);
+        Ok(())
+    }
+
+    /// Plays `request` from what is already known: a warmed-up source, or the
+    /// streams `listed` on its page or found by the warm-up.
+    async fn play_found(
+        &mut self,
+        request: &StreamRequest,
+        listed: Option<Vec<crate::streams::Candidate>>,
+    ) -> anyhow::Result<Found> {
+        // Another video still playing would go on under the loading
+        // screen, sound and all, and its frames would end it early.
+        let other_playing = self.playing.is_some()
+            || self.playing_live.is_some()
+            || self
+                .playing_direct
+                .as_ref()
+                .is_some_and(|(t, k)| *t != request.title.id || *k != request.video_key);
+        if other_playing {
+            self.stop_playing()?;
+        }
+        self.begin_loading_state(request);
+        let mut found = listed.unwrap_or_default();
+        match self.try_promote_prewarm(request).await? {
+            Promoted::Playing => {
+                self.auto_play = None;
+                self.streams.auto_play = false;
+                return Ok(Found::Started);
+            }
+            Promoted::Found(more) => found.extend(more),
+            Promoted::Searching => return self.race_found(request, found, true).await,
+            Promoted::Nothing => {}
+        }
+        self.race_found(request, found, false).await
+    }
+
+    /// Races `found` when one of them fits.
+    async fn race_found(
+        &mut self,
+        request: &StreamRequest,
+        found: Vec<crate::streams::Candidate>,
+        warm: bool,
+    ) -> anyhow::Result<Found> {
+        let loading = self.streams.loading;
+        self.show_found(found);
+        if crate::streams::best(&self.streams.candidates).is_none() {
+            self.streams.loading = loading;
+            self.drop_adopted();
+            return Ok(Found::Nothing { warm });
+        }
+        self.streams.loading = self.streams_pending > 0 && loading;
+        self.auto_play = None;
+        self.streams.auto_play = false;
+        self.last_error = None;
+        tracing::info!(title = %request.title.name, video = %request.video_key, "racing streams already found");
+        let ranked = self.streams.candidates.clone();
+        Box::pin(self.start_stream_race(request.clone(), ranked)).await?;
+        Ok(Found::Started)
+    }
+
+    /// Asks the add-ons and indexers for `request`'s video; `warm` when a
+    /// warm-up's own search is still out and answers too.
+    fn search_streams(&mut self, request: &StreamRequest, warm: bool) {
+        let title = &request.title;
         let Search {
             target,
             addons,
             indexers,
-        } = self.search_for(&title, &request.video_key);
-        self.streams = StreamsView {
-            title_id: title.id.clone(),
-            video_key: request.video_key.clone(),
-            loading: true,
-            candidates: self.local_candidates(&title.id, &request.video_key),
-            auto_play: request.auto_play,
-            profile: self.library.profile_for(&title.id).name,
-            ..StreamsView::default()
-        };
-        self.auto_play = request.auto_play.then(|| StreamRequest {
-            title: title.clone(),
-            video_key: request.video_key.clone(),
-            auto_play: true,
-        });
-        if request.auto_play {
-            let req = StreamRequest {
-                title: title.clone(),
-                video_key: request.video_key.clone(),
-                auto_play: true,
-            };
-            // Another video still playing would go on under the loading
-            // screen, sound and all, and its frames would end it early.
-            let other_playing = self.playing.is_some()
-                || self.playing_live.is_some()
-                || self
-                    .playing_direct
-                    .as_ref()
-                    .is_some_and(|(t, k)| *t != title.id || *k != request.video_key);
-            if other_playing {
-                self.stop_playing()?;
-            }
-            self.begin_loading_state(&req);
-            if self.try_promote_prewarm(&req).await? {
-                self.auto_play = None;
-                self.streams = StreamsView::default();
-                return Ok(());
-            }
-        }
+        } = self.search_for(title, &request.video_key);
         // Add-ons usually answer in a second or two, indexers can take much
         // longer: asked apart, the add-ons' streams show (and play) first.
         tracing::info!(
@@ -176,7 +252,7 @@ impl Controller {
             auto_play = request.auto_play,
             "finding streams"
         );
-        let lookup = self.imdb_lookup(&title, &target);
+        let lookup = self.imdb_lookup(title, &target);
         self.streams_search += 1;
         let search = self.streams_search;
         let mut halves = vec![(Vec::new(), indexers, None)];
@@ -189,7 +265,8 @@ impl Controller {
                     .map(|addon| (vec![addon], Vec::new(), None)),
             );
         }
-        self.streams_pending = halves.len();
+        self.streams_pending = halves.len() + usize::from(warm);
+        self.warm_search = warm.then_some(search);
         for (addons, indexers, lookup) in halves {
             let (tx, mut target) = (self.catalog_tx.clone(), target.clone());
             let (title_id, key) = (title.id.clone(), request.video_key.clone());
@@ -203,7 +280,17 @@ impl Controller {
                 let _closed_receiver_is_fine = tx.send(reply).await;
             });
         }
-        Ok(())
+    }
+
+    /// The streams on show for this video: those in so far while its search is
+    /// still out, all of them while they are fresh.
+    fn listed_streams(&self, title: &str, key: &str) -> Option<Vec<crate::streams::Candidate>> {
+        let fresh = self.streams.loading
+            || self
+                .streams_at
+                .is_some_and(|at| at.elapsed() < STREAMS_FRESH);
+        (fresh && self.streams.title_id == title && self.streams.video_key == key)
+            .then(|| self.streams.candidates.clone())
     }
 
     /// How to find the `IMDb` id add-ons need, when `target` lacks it and the
@@ -322,6 +409,7 @@ impl Controller {
         self.attempts += 1;
         self.watch_stream(&request, &candidate);
         let binge = crate::streams::binge_of(&candidate);
+        let watched = candidate.clone();
         match candidate.source {
             crate::streams::Source::Http { url } => {
                 let allow_local = self
@@ -330,7 +418,9 @@ impl Controller {
                     .iter()
                     .any(|a| a.allow_local && candidate.sources.contains(&a.manifest.name));
                 self.play_direct(&title, &request.video_key, &url, allow_local)
-                    .await
+                    .await?;
+                self.watch_direct(&request, &watched);
+                Ok(())
             }
             crate::streams::Source::Torrent {
                 infohash,
@@ -381,8 +471,9 @@ impl Controller {
             self.add_stream_source(link, target);
         } else {
             let tx = self.catalog_tx.clone();
+            let own = indexer::origins(&self.library.settings.indexers);
             tokio::spawn(async move {
-                let resolved = indexer::resolve(&link).await;
+                let resolved = indexer::resolve(&link, &own).await;
                 let _closed_receiver_is_fine = tx
                     .send(CatalogReply::StreamLink(Box::new(target), resolved))
                     .await;
@@ -465,17 +556,20 @@ impl Controller {
         held
     }
 
+    /// How many episodes ahead the viewer wants of `title`: its own number, else
+    /// that in Settings.
+    pub(super) fn wanted_ahead(&self, title: &crate::library::Title) -> usize {
+        let settings = &self.library.settings;
+        title.lookahead.unwrap_or(if settings.prefetch_whole_show {
+            usize::MAX
+        } else {
+            settings.lookahead
+        })
+    }
+
     /// How many episodes to fetch ahead for `title`, capped for background fetches.
     pub(super) fn lookahead_for(&self, title: &crate::library::Title) -> usize {
-        let settings = &self.library.settings;
-        title
-            .lookahead
-            .unwrap_or(if settings.prefetch_whole_show {
-                usize::MAX
-            } else {
-                settings.lookahead
-            })
-            .min(MAX_BINGE_AHEAD)
+        self.wanted_ahead(title).min(MAX_BINGE_AHEAD)
     }
 
     /// Looks for streams of episode `key` to fetch in the background: the same
@@ -638,7 +732,10 @@ impl Controller {
                 return Ok(());
             }
             Err(e) => {
-                self.streams.message = Some(format!("Couldn't load that stream: {e:#}"));
+                self.streams.message = Some(format!(
+                    "Couldn't load that stream: {}",
+                    crate::plain::why(&e)
+                ));
                 return Ok(());
             }
         };
@@ -683,6 +780,10 @@ impl Controller {
             }
         }
         self.streams.loading = !done;
+        if done {
+            self.streams_at = Some(std::time::Instant::now());
+            self.warm_debrid();
+        }
         let wanted = self
             .auto_play
             .as_ref()
@@ -716,7 +817,7 @@ impl Controller {
         tracing::info!(title = %request.title.name, episode = %video_key, release = %best.title, "racing top streams");
         self.last_error = None;
         let ranked = self.streams.candidates.clone();
-        self.start_stream_race(request, ranked).await
+        Box::pin(self.start_stream_race(request, ranked)).await
     }
 
     pub(super) fn add_stream_source(&mut self, source: String, target: StreamTarget) {
@@ -829,7 +930,8 @@ impl Controller {
                 .collect();
         }
         if !target.play {
-            return self.apply_plan(download_id).await;
+            self.apply_plan(download_id);
+            return Ok(());
         }
         self.stream_loaded(target.attempt, download_id, file);
         self.streams.message = None;

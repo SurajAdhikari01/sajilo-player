@@ -1,6 +1,6 @@
 //! Posters, placeholders and gradients.
 
-use super::{Color32, CornerRadius, Image, Mesh, Rect, Ui, egui, pos2, reduce_motion};
+use super::{Color32, Image, Mesh, Rect, Ui, egui, pos2, reduce_motion};
 
 /// Two colours derived from the title, so every placeholder poster looks distinct
 /// but stays the same between runs.
@@ -14,6 +14,21 @@ pub fn title_colors(title: &str) -> (Color32, Color32) {
     (top.into(), bottom.into())
 }
 
+/// The artwork's own colours once they are known, else [`title_colors`]: dark
+/// enough to read white on.
+pub fn art_colors(url: Option<&str>, title: &str) -> (Color32, Color32) {
+    url.and_then(crate::artwork::tone)
+        .map_or_else(|| title_colors(title), shades)
+}
+
+fn shades([r, g, b]: [u8; 3]) -> (Color32, Color32) {
+    let tone = egui::ecolor::Hsva::from(Color32::from_rgb(r, g, b));
+    let saturation = tone.s.min(0.75);
+    let top = egui::ecolor::Hsva::new(tone.h, saturation, tone.v.clamp(0.25, 0.45), 1.0);
+    let bottom = egui::ecolor::Hsva::new(tone.h, saturation, 0.16, 1.0);
+    (top.into(), bottom.into())
+}
+
 /// Fills `rect` with a gradient from `top` to `bottom`.
 pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     gradient(ui, rect, [top, top, bottom, bottom]);
@@ -22,38 +37,86 @@ pub fn vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
 /// A top-to-bottom gradient with rounded corners: the placeholder under a
 /// rounded cover, so no square corner shows past the artwork's.
 pub fn rounded_gradient(ui: &Ui, rect: Rect, radius: u8, top: Color32, bottom: Color32) {
-    let r = f32::from(radius).min(rect.height() / 2.0);
+    let r = f32::from(radius).min(rect.size().min_elem() / 2.0);
     if r <= 0.0 {
         vertical_gradient(ui, rect, top, bottom);
         return;
     }
-    let corners_top = CornerRadius {
-        nw: radius,
-        ne: radius,
-        sw: 0,
-        se: 0,
+    let soft = 0.5 / ui.ctx().pixels_per_point();
+    let color = |at: egui::Pos2| {
+        let down = (at.y - rect.top()) / rect.height();
+        top.lerp_to_gamma(bottom, down.clamp(0.0, 1.0))
     };
-    let corners_bottom = CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: radius,
-        se: radius,
+    ui.painter().add(rounded_mesh(rect, r, soft, color));
+}
+
+/// [`rounded_gradient`] from left to right.
+pub fn rounded_sideways(ui: &Ui, rect: Rect, radius: u8, left: Color32, right: Color32) {
+    let r = f32::from(radius).min(rect.size().min_elem() / 2.0);
+    let soft = 0.5 / ui.ctx().pixels_per_point();
+    let color = |at: egui::Pos2| {
+        let along = (at.x - rect.left()) / rect.width();
+        left.lerp_to_gamma(right, along.clamp(0.0, 1.0))
     };
-    let painter = ui.painter();
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, pos2(rect.max.x, rect.top() + r)),
-        corners_top,
-        top,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(pos2(rect.min.x, rect.bottom() - r), rect.max),
-        corners_bottom,
-        bottom,
-    );
-    vertical_gradient(ui, rect.shrink2(egui::vec2(0.0, r)), top, bottom);
+    ui.painter().add(rounded_mesh(rect, r, soft, color));
+}
+
+/// One mesh for the whole shape: pieces laid side by side show a line between
+/// them. `color` must change evenly across it. Its edge fades over `soft`
+/// points on both sides.
+fn rounded_mesh(rect: Rect, r: f32, soft: f32, color: impl Fn(egui::Pos2) -> Color32) -> Mesh {
+    /// Steps around each corner.
+    const STEPS: u8 = 8;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), color(rect.center()));
+    let inner = rect.shrink(r);
+    let corners = [
+        inner.right_bottom(),
+        inner.left_bottom(),
+        inner.left_top(),
+        inner.right_top(),
+    ];
+    for (corner, quarter) in corners.into_iter().zip(0u8..) {
+        for step in 0..=STEPS {
+            let turn = f32::from(quarter) + f32::from(step) / f32::from(STEPS);
+            let out = egui::Vec2::angled(turn * std::f32::consts::FRAC_PI_2);
+            let edge = corner + out * (r - soft);
+            mesh.colored_vertex(edge, color(edge));
+            mesh.colored_vertex(corner + out * (r + soft), Color32::TRANSPARENT);
+        }
+    }
+    let around = 4 * (u32::from(STEPS) + 1);
+    for i in 0..around {
+        let (here, next) = (1 + 2 * i, 1 + 2 * ((i + 1) % around));
+        mesh.add_triangle(0, here, next);
+        mesh.add_triangle(here, here + 1, next);
+        mesh.add_triangle(next, here + 1, next + 1);
+    }
+    mesh
 }
 
 /// Fills `rect` with a gradient from `left` to `right`.
+/// Room a [`play_mark`] beside text of `size` takes, with the gap after it.
+pub fn play_room(size: f32) -> f32 {
+    size.mul_add(0.62, 6.0).round()
+}
+
+/// A small solid play sign before a line of text of `size` whose top left is
+/// `at`, level with its capitals. The text starts [`play_room`] further on.
+pub fn play_mark(painter: &egui::Painter, at: egui::Pos2, size: f32, color: Color32) {
+    let height = size * 0.7;
+    let middle = size.mul_add(0.605, at.y);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(at.x, height.mul_add(-0.5, middle)),
+            egui::pos2(height.mul_add(0.86, at.x), middle),
+            egui::pos2(at.x, height.mul_add(0.5, middle)),
+        ],
+        color,
+        egui::Stroke::new(1.0, color),
+    ));
+}
+
 pub fn horizontal_gradient(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     gradient(ui, rect, [left, right, right, left]);
 }
@@ -108,12 +171,15 @@ fn paint_cover_tinted(ui: &Ui, url: &str, rect: Rect, aspect: f32, radius: u8, t
     };
     // No spinner while it decodes: egui sizes it to the image, so a full-screen
     // backdrop showed a circle as big as the screen.
-    Image::new(uri)
+    let image = Image::new(uri)
         .uv(uv)
         .corner_radius(radius)
         .tint(tint)
-        .show_loading_spinner(false)
-        .paint_at(ui, rect);
+        .show_loading_spinner(false);
+    // Artwork that can't be shown leaves the placeholder, not a warning sign.
+    if image.load_for_size(ui.ctx(), rect.size()).is_ok() {
+        image.paint_at(ui, rect);
+    }
 }
 
 /// The size of the artwork at `url` in points, once it is decoded.
@@ -134,6 +200,20 @@ pub fn paint_whole(ui: &Ui, url: &str, rect: Rect, tint: Color32) {
             .tint(tint)
             .show_loading_spinner(false)
             .paint_at(ui, rect);
+    }
+}
+
+/// Paints a small logo whole in the middle of `rect`, never stretched. Nothing
+/// until it loads.
+pub fn paint_logo(ui: &Ui, url: &str, rect: Rect) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let url = format!("{url}{}", crate::artwork::SMALL);
+    if let Some(size) = artwork_size(ui, &url) {
+        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+        let inside = Rect::from_center_size(rect.center(), size * scale);
+        paint_whole(ui, &url, inside, Color32::WHITE);
     }
 }
 
@@ -162,6 +242,9 @@ pub fn cover_or_colors(
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let (top, bottom) = url
+        .and_then(crate::artwork::tone)
+        .map_or((top, bottom), shades);
     let Some(url) = url.filter(|url| cover_ready(ui, url, rect)) else {
         rounded_gradient(ui, rect, radius, top, bottom);
         return;
@@ -207,7 +290,7 @@ fn cover_fade(ctx: &egui::Context, url: &str) -> f32 {
 
 /// `elapsed` over `secs`, eased and held in 0..=1.
 #[expect(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
-pub(super) fn fade_fraction(elapsed: f64, secs: f64) -> f32 {
+pub fn fade_fraction(elapsed: f64, secs: f64) -> f32 {
     let t = (elapsed / secs).clamp(0.0, 1.0) as f32;
     t * t * 2.0f32.mul_add(-t, 3.0)
 }

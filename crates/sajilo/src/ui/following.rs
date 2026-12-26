@@ -1,6 +1,7 @@
 //! Following: every followed series as a card that says where it stands (new
 //! episode out, airing, or no date yet), how far you are, and what to press.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use torrent::controller::{Command, Snapshot, TitleList, TitleView, UpcomingView};
 
@@ -115,7 +116,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 let shows_word = if shows.len() == 1 { "show" } else { "shows" };
                 theme::two_tone(
                     ui,
-                    "Following",
+                    t("Following"),
                     &format!("{} {shows_word}", shows.len()),
                     40.0,
                 );
@@ -144,7 +145,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     }
                 }
                 if super::calendar::square(ui, Icon::Plus, true)
-                    .on_hover_text("Find a series to follow")
+                    .on_hover_text(t("Find a series to follow"))
                     .clicked()
                 {
                     actions.push(Action::Go(super::Screen::Series));
@@ -161,10 +162,14 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 shows.iter().filter(|(_, s)| filter.keeps(s)).collect();
             if visible.is_empty() {
                 ui.label(
-                    RichText::new("No shows here right now.")
+                    RichText::new(t("No shows here right now."))
                         .size(14.0)
                         .color(theme::muted()),
                 );
+                ui.add_space(10.0);
+                if theme::secondary_button(ui, t("Show all")).clicked() {
+                    filter = Filter::All;
+                }
                 return;
             }
             let columns = columns_for(width + 16.0, 356.0, 4);
@@ -206,23 +211,24 @@ fn show_card(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::button(response, &title.name);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let is_new = matches!(standing, Standing::New(..));
     if is_new {
-        theme::rose_panel(ui, rect);
+        theme::rose_panel(ui, rect, theme::RADIUS_PANEL);
     } else {
         ui.painter().rect_filled(
             rect,
-            4,
+            theme::RADIUS_PANEL,
             theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
         );
     }
     if hover > 0.0 {
         ui.painter().rect_stroke(
             rect,
-            4,
+            theme::RADIUS_PANEL,
             Stroke::new(1.0, theme::border().gamma_multiply(hover)),
             egui::StrokeKind::Inside,
         );
@@ -279,10 +285,12 @@ fn show_card(
     let small = FontId::proportional(12.5);
     let painter = ui.painter();
     if title.total > 0 {
+        let at = pos2(inner.left(), line.bottom() + 4.0);
+        theme::play_mark(painter, at, 12.5, theme::muted());
         painter.text(
-            pos2(inner.left(), line.bottom() + 4.0),
+            at + vec2(theme::play_room(12.5), 0.0),
             egui::Align2::LEFT_TOP,
-            format!("▸ {} of {} watched", title.watched, title.total),
+            tf(format!("{} of {} watched", title.watched, title.total)),
             small.clone(),
             theme::muted(),
         );
@@ -313,7 +321,7 @@ fn show_card(
             egui::Button::new(RichText::new(label).size(15.0).strong().color(ink))
                 .fill(fill)
                 .stroke(Stroke::NONE)
-                .corner_radius(12),
+                .corner_radius(theme::RADIUS_MD),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
@@ -328,14 +336,14 @@ fn show_card(
     }
     response.context_menu(|ui| {
         if ui
-            .button(icons::with_label(Icon::Info, "Go to show"))
+            .button(icons::with_label(Icon::Info, t("Details")))
             .clicked()
         {
             actions.push(Action::OpenLibraryTitle(title.id.clone()));
             ui.close();
         }
         if ui
-            .button(icons::with_label(Icon::BellOff, "Unfollow"))
+            .button(icons::with_label(Icon::BellOff, t("Unfollow")))
             .clicked()
         {
             actions.push(Action::Send(Command::SetTitleList {
@@ -359,7 +367,7 @@ fn tag_pill(ui: &Ui, at: egui::Pos2, text: &str, red: bool) -> Rect {
         .painter()
         .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), ink);
     let rect = Rect::from_min_size(at, galley.size() + vec2(16.0, 8.0));
-    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_XS, fill);
     ui.painter().galley(rect.min + vec2(8.0, 4.0), galley, ink);
     rect
 }
@@ -375,7 +383,7 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
             };
             format!("{} {when}", episode_code(&e.label))
         }
-        Standing::New(n, _) => format!("{n} new episodes"),
+        Standing::New(n, _) => tf(format!("{n} new episodes")),
         Standing::Airing(e) => {
             let when = e
                 .time
@@ -384,12 +392,12 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
             format!("{} · {when}", episode_code(&e.label))
         }
         Standing::NoDate if title.total > 0 && title.watched >= title.total => {
-            "Up to date".to_owned()
+            t("Up to date").to_owned()
         }
         Standing::NoDate if title.total > title.watched => {
-            format!("{} left to watch", title.total - title.watched)
+            tf(format!("{} left to watch", title.total - title.watched))
         }
-        Standing::NoDate => "Waiting for news".to_owned(),
+        Standing::NoDate => t("Waiting for news").to_owned(),
     }
 }
 
@@ -397,15 +405,15 @@ fn sub_line(title: &TitleView, standing: &Standing<'_>) -> String {
 fn action_label(title: &TitleView, standing: &Standing<'_>) -> (String, bool) {
     if let Some(next) = &title.up_next {
         let code = episode_code(&next.label);
-        let verb = if next.resume { "Resume" } else { "Play" };
+        let verb = if next.resume { t("Resume") } else { t("Play") };
         let verb = if matches!(standing, Standing::NoDate) && !next.resume && title.watched > 0 {
-            "Continue"
+            t("Continue")
         } else {
             verb
         };
         return (format!("{verb} {code}").trim().to_owned(), true);
     }
-    ("Open show".to_owned(), false)
+    (t("Open show").to_owned(), false)
 }
 
 /// `S02E08` → `E8`, for the small "next" note.
@@ -419,22 +427,22 @@ fn short_code(label: &str) -> String {
 fn empty(ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::Frame::new()
         .fill(theme::surface())
-        .corner_radius(4.0)
+        .corner_radius(theme::RADIUS_PANEL)
         .inner_margin(28.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
-            theme::two_tone(ui, "Follow a series", "and never miss an episode", 22.0);
+            theme::two_tone(ui, t("Follow a series"), "and never miss an episode", 22.0);
             ui.add_space(10.0);
             ui.label(
-                RichText::new(
+                RichText::new(t(
                     "Open a series and press Follow. New episodes show up here and on the \
                      calendar, and Sajilo fetches each one as it airs.",
-                )
+                ))
                 .size(14.0)
                 .color(theme::text_soft()),
             );
             ui.add_space(16.0);
-            if theme::Btn::new("Find a series", theme::Kind::Primary)
+            if theme::Btn::new(t("Find a series"), theme::Kind::Primary)
                 .size(theme::Size::Medium)
                 .show(ui)
                 .clicked()

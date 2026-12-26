@@ -163,7 +163,10 @@ impl Controller {
                         .to_owned(),
                 );
             }
-            Err(e) => self.anime_status = Some(format!("Couldn't start sign-in: {e:#}")),
+            Err(e) => {
+                self.anime_status =
+                    Some(format!("Couldn't start sign-in: {}", crate::plain::why(&e)));
+            }
         }
     }
 
@@ -174,7 +177,7 @@ impl Controller {
         let code = match mal::code_from_paste(pasted, &pending) {
             Ok(code) => code,
             Err(e) => {
-                self.anime_status = Some(format!("{e:#}"));
+                self.anime_status = Some(crate::plain::why(&e));
                 return;
             }
         };
@@ -400,7 +403,10 @@ impl Controller {
                         self.dirty = true;
                     }
                     Err(e) => {
-                        self.anime_status = Some(format!("MyAnimeList sign-in failed: {e:#}"));
+                        self.anime_status = Some(format!(
+                            "MyAnimeList sign-in failed: {}",
+                            crate::plain::why(&e)
+                        ));
                     }
                 }
             }

@@ -165,7 +165,7 @@ pub async fn resolve(
         &format!("sajilo{hash}"),
     );
     let created = client
-        .post(format!("{API}/createusenetdownload"))
+        .post(crate::endpoint::at(&format!("{API}/createusenetdownload")))
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(body)
@@ -189,7 +189,7 @@ pub async fn resolve(
         };
         let file = &files[index];
         let link = client
-            .get(format!("{API}/requestdl"))
+            .get(crate::endpoint::at(&format!("{API}/requestdl")))
             .query(&[
                 ("token", token),
                 ("usenet_id", id.as_str()),
@@ -207,6 +207,7 @@ pub async fn resolve(
             return Ok(None);
         }
         Ok(Some(Ready {
+            service: debrid::Service::TorBox,
             url,
             file_name: file.path.rsplit('/').next().unwrap_or_default().to_owned(),
             added: Some(format!("{ADDED_PREFIX}{id}")),
@@ -225,7 +226,7 @@ pub async fn resolve(
 /// Fails on network errors.
 pub async fn remove(token: &str, id: &str) -> anyhow::Result<()> {
     debrid::client()?
-        .post(format!("{API}/controlusenetdownload"))
+        .post(crate::endpoint::at(&format!("{API}/controlusenetdownload")))
         .bearer_auth(token)
         .json(&serde_json::json!({
             "operation": "delete",
@@ -240,6 +241,49 @@ pub async fn remove(token: &str, id: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn plays_a_cached_release_and_leaves_others_alone() -> anyhow::Result<()> {
+        let nzb = "https://indexer.test/1.nzb?apikey=k";
+        let hash = md5_hex(nzb.as_bytes());
+        let fake = crate::endpoint::fake::Fake::start("https://api.torbox.app", move |asked| {
+            let line = &asked.line;
+            let answer = if line.contains(&format!("checkcached?hash={hash}")) {
+                serde_json::json!({"success": true, "data": [{"name": "x", "size": 1, "hash": hash}]})
+            } else if line.contains("checkcached") {
+                serde_json::json!({"success": true, "data": []})
+            } else if line.contains("createusenetdownload") {
+                serde_json::json!({"success": true, "data": {"usenetdownload_id": 42}})
+            } else if line.contains("mylist?id=42") {
+                serde_json::json!({"success": true, "data": {"files": [
+                    {"id": 1, "name": "Show/readme.nfo", "size": 1},
+                    {"id": 7, "name": "Show/Show.S01E02.mkv", "size": 900}]}})
+            } else if line.contains("requestdl") && line.contains("file_id=7") {
+                serde_json::json!({"success": true, "data": "https://cdn.test/show.mkv"})
+            } else {
+                serde_json::json!({"success": true})
+            };
+            (200, answer)
+        })
+        .await;
+        let ready = resolve("tok", nzb, "Show", None, "1:2").await?;
+        let ready = ready.ok_or_else(|| anyhow::anyhow!("it is cached"))?;
+        assert_eq!(ready.url, "https://cdn.test/show.mkv");
+        assert_eq!(ready.file_name, "Show.S01E02.mkv");
+        assert_eq!(ready.added.as_deref(), Some("usenet:42"));
+        remove("tok", "42").await?;
+        assert!(
+            fake.asked()
+                .last()
+                .is_some_and(|a| a.body.contains("\"usenet_id\":42"))
+        );
+
+        let before = fake.asked().len();
+        let other = resolve("tok", "https://indexer.test/2.nzb", "Other", None, "1:1").await?;
+        assert!(other.is_none());
+        assert_eq!(fake.asked().len(), before + 1, "nothing is added");
+        Ok(())
+    }
 
     #[test]
     fn md5_matches_rfc_1321() {

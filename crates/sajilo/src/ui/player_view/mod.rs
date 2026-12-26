@@ -3,8 +3,9 @@
 //! Controls talk to mpv directly (pause, seek, volume, tracks); everything that
 //! affects downloading goes through the controller.
 
+use crate::remote::Remote;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use libmpv2::Mpv;
 
 use super::access;
 use super::icons::{self, Icon};
@@ -13,20 +14,32 @@ use super::theme::{self, ACCENT};
 
 mod controls;
 use controls::{FLOAT_BAR, compact_controls, float_controls, full_controls};
+mod ambient;
 mod cast;
+pub(super) mod clip;
+pub(super) mod outside;
 pub(in crate::ui) use cast::*;
 mod episodes;
 pub(in crate::ui) use episodes::*;
 mod menus;
 pub(in crate::ui) use menus::*;
 mod prompts;
+
+mod pace;
+pub(in crate::ui) use pace::pace_card;
 use prompts::{
     NextPrompt, auto_skip_target, chapters, next_episode_prompt, skip_prompt, skip_target,
 };
 mod seek;
-use seek::{SKIP_SECS, note_skip, seek_bar, seek_flash};
+pub use seek::meaningful_chapter;
+use seek::{SKIP_SECS, catch_up_subtitles, note_skip, seek_bar, seek_flash};
 mod keys;
+mod learn;
 pub use keys::*;
+pub(super) use learn::menu as learn_menu;
+mod feel;
+mod glide;
+use feel::{Note, arrow_skip, hold_for_speed, show_note, tell, undo_jump, watch_jumps};
 
 /// What the viewer asked the player to do that the app must handle.
 pub enum PlayerAction {
@@ -48,6 +61,20 @@ pub enum PlayerAction {
     SyncSubtitles,
     /// Make subtitles from the video's speech (`E5`).
     MakeSubtitles(torrent::transcribe::Output),
+    /// Learn a language from the subtitles, or stop.
+    SetLearning(torrent::library::Learning),
+    /// Show subtitles for a moment after a short jump back, or not.
+    SetCatchUp(bool),
+    /// Keep the sound delay for the speakers or headphones in use.
+    KeepOutputDelay(bool),
+    /// Look up a word: the word, its line and the subtitles' language.
+    LookUpWord(String, String, String),
+    /// Hide the word looked up.
+    CloseLookup,
+    /// Keep the word looked up.
+    KeepWord,
+    /// Drop a kept word.
+    ForgetWord(String),
     /// Play the next episode of the series.
     NextEpisode,
     /// Play another episode of the series, by file id.
@@ -83,6 +110,12 @@ pub enum PlayerAction {
     CastControl(torrent::controller::CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Play here as well, while the TV goes on.
+    WatchHereToo,
+    /// Wait for a slow download, or play on.
+    Pace(torrent::controller::PaceChoice),
+    /// Play the smaller version on offer.
+    PlayLighter,
     /// Open the Streams drawer to switch to another source.
     SwitchSource,
     /// Show or hide the episode panel beside the player.
@@ -107,11 +140,17 @@ pub type Picture = torrent::library::look::Look;
     reason = "independent per-frame facts the window passes in"
 )]
 pub struct VideoFrame<'a> {
-    pub mpv: &'static Mpv,
+    pub mpv: &'static Remote,
     /// Live playback properties from `mpv-events` (never blocks on `mpv`).
     pub state: &'a torrent::player::PlayerState,
     pub texture: Option<egui::TextureId>,
+    /// The picture's colours, for the black bars around it.
+    pub ambient: Option<crate::video::Ambient>,
+    /// The size mpv draws at; the texture is this big until it is changed.
     pub render_px: &'a mut [i32; 2],
+    /// How black the box behind the picture is, 0 to 1. Less on the way into and
+    /// out of full screen, where the whole page darkens instead.
+    pub box_shade: f32,
     /// Seek-bar preview frames.
     pub thumbnails: &'a crate::thumbnails::Thumbnailer,
     /// Piece map of the playing file (0–255 per cell), to know what is downloaded.
@@ -168,10 +207,44 @@ pub struct VideoFrame<'a> {
     pub subsync_busy: bool,
     /// Status message from the last speech-to-subtitle alignment.
     pub subsync_status: Option<&'a str>,
+    /// The download can't keep up: what the player offers.
+    pub pace: Option<&'a torrent::controller::PaceView>,
     /// Subtitles from speech: models and progress.
     pub whisper: &'a torrent::controller::WhisperView,
     /// What is playing, shown beside Back while the controls are up.
     pub heading: &'a PlayerHeading,
+    /// Learning a language from the subtitles.
+    pub learn: Learn<'a>,
+    /// Subtitles show for a moment after a short jump back.
+    pub catch_up: bool,
+    /// Where the sound goes, once the system said.
+    pub sound_output: Option<&'a torrent::controller::SoundOutput>,
+}
+
+impl VideoFrame<'_> {
+    /// Seconds of the sound delay that belong to the output, not the video.
+    fn output_delay(&self) -> f64 {
+        self.sound_output.and_then(|o| o.delay).unwrap_or(0.0)
+    }
+}
+
+/// Learning a language from the subtitles: the choices, the word looked up and
+/// the words kept.
+#[derive(Clone, Copy)]
+pub struct Learn<'a> {
+    pub choice: torrent::library::Learning,
+    pub lookup: Option<&'a torrent::words::Lookup>,
+    pub words: &'a [torrent::words::SavedWord],
+}
+
+impl<'a> Learn<'a> {
+    pub fn of(snap: &'a torrent::controller::Snapshot) -> Self {
+        Self {
+            choice: snap.settings.learning,
+            lookup: snap.lookup.as_ref(),
+            words: &snap.words,
+        }
+    }
 }
 
 /// The name of what is playing, for the top of the player.
@@ -308,7 +381,7 @@ fn loading_pill(ui: &mut Ui, rect: Rect, compact: bool) {
     ui.painter().text(
         pos2(pill.left() + 42.0, pill.center().y),
         Align2::LEFT_CENTER,
-        "Loading…",
+        t("Loading…"),
         FontId::proportional(13.0),
         Color32::WHITE,
     );
@@ -334,6 +407,10 @@ pub fn show(
     size: Vec2,
     place: Place,
 ) -> Vec<PlayerAction> {
+    theme::over_video(ui, |ui| draw(ui, video, size, place))
+}
+
+fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Vec<PlayerAction> {
     let compact = place == Place::Mini;
     let fullscreen = place == Place::Full;
     // The floating window is small: it gets its own controls and no prompts.
@@ -356,17 +433,45 @@ pub fn show(
     // Keep mpv's render size while the video glides between places: resizing its
     // framebuffer every frame of the move made the animation stutter. The frame is
     // scaled meanwhile and re-rendered sharp once it lands.
+    #[expect(clippy::cast_precision_loss, reason = "a screen's pixels")]
+    let made = vec2(video.render_px[0] as f32, video.render_px[1] as f32);
     if !video.moving {
         let ppp = ui.ctx().pixels_per_point();
         *video.render_px = [px(rect.width() * ppp), px(rect.height() * ppp)];
     }
 
+    if video.cast.covers_player {
+        if response.double_clicked() {
+            actions.push(match place {
+                Place::Mini => PlayerAction::Expand,
+                Place::Floating => PlayerAction::TogglePopOut,
+                Place::Page | Place::Full => PlayerAction::ToggleFullscreen,
+            });
+        }
+        let video: &VideoFrame<'_> = video;
+        let mut menu = |ui: &mut Ui, page: egui::Id, actions: &mut Vec<PlayerAction>| {
+            player_menu::subtitles_menu(ui, page, video, actions);
+        };
+        let mut area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        cast_screen(&mut area, rect, video.cast, place, &mut menu, &mut actions);
+        return actions;
+    }
+
     let radius = if compact { 12 } else { 0 };
-    ui.painter().rect_filled(rect, radius, Color32::BLACK);
+    let shade = Color32::BLACK.gamma_multiply(video.box_shade);
+    ui.painter().rect_filled(rect, radius, shade);
     if let Some(texture) = video.texture {
-        egui::Image::new((texture, rect.size()))
+        let (place, part) = glide::placed(rect, made, video.state.aspect, video.picture.0.fit);
+        egui::Image::new((texture, place.size()))
+            .uv(part)
             .corner_radius(radius)
-            .paint_at(ui, rect);
+            .paint_at(ui, place);
+    }
+    if let Some(ambient) = &video.ambient
+        && video.picture.0.fit == torrent::library::VideoFit::Fit
+        && !small
+    {
+        ambient::paint(ui, rect, ambient, video.state.aspect);
     }
 
     if !compact {
@@ -374,6 +479,10 @@ pub fn show(
     }
     let mpv = video.mpv;
     let status = Status::from_state(video.state);
+    if video.live.is_none() {
+        watch_jumps(ui.ctx(), video.state);
+    }
+    let speeding = hold_for_speed(ui, &response, mpv, &status, !small && video.live.is_none());
     if !compact && !video.moving && video.texture.is_some() {
         pause_indicator(ui, rect, &status);
     }
@@ -390,7 +499,7 @@ pub fn show(
                 .rect_filled(rect, 0, Color32::from_black_alpha(51));
             let now_secs = ui.input(|i| i.time);
             let rebuf_id = egui::Id::NULL.with("rebuffer-history");
-            let rebuffer_count = ui.ctx().data_mut(|d| {
+            let (rebuffer_count, waited) = ui.ctx().data_mut(|d| {
                 let (was_waiting, mut times): (bool, Vec<f64>) =
                     d.get_temp(rebuf_id).unwrap_or((false, Vec::new()));
                 times.retain(|t| now_secs - *t <= 60.0);
@@ -398,9 +507,25 @@ pub fn show(
                     times.push(now_secs);
                 }
                 let count = times.len();
+                // A start older than the minute kept has waited at least that.
+                let waited = times.last().map_or(60.0, |t| now_secs - *t);
                 d.insert_temp(rebuf_id, (true, times));
-                count
+                (count, waited)
             });
+            #[expect(clippy::cast_possible_truncation, reason = "seconds waited")]
+            let line = video.transfer.and_then(|t| {
+                let peers = usize::try_from(t.peers).unwrap_or(usize::MAX);
+                super::launch::swarm_line(waited as f32, peers, t.down_mibps)
+            });
+            if let Some(line) = line {
+                ui.painter().text(
+                    rect.center() + vec2(0.0, 32.0),
+                    egui::Align2::CENTER_TOP,
+                    line,
+                    egui::FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+            }
             let pill_w = if rebuffer_count >= 2 { 258.0 } else { 148.0 };
             let pill_rect = Rect::from_center_size(rect.center(), vec2(pill_w, 36.0));
             ui.painter()
@@ -412,14 +537,14 @@ pub fn show(
             );
             pill_ui.add_space(14.0);
             let label = if status.buffering_pct > 0 {
-                format!("Buffering {}%", status.buffering_pct.clamp(0, 100))
+                tf(format!("Buffering {}%", status.buffering_pct.clamp(0, 100)))
             } else {
-                "Buffering…".to_owned()
+                t("Buffering…").to_owned()
             };
             pill_ui.label(egui::RichText::new(label).size(13.0).color(Color32::WHITE));
             if rebuffer_count >= 2 {
                 pill_ui.add_space(10.0);
-                if theme::pill(&mut pill_ui, "Switch Source", false).clicked() {
+                if theme::pill(&mut pill_ui, t("Switch Source"), false).clicked() {
                     actions.push(PlayerAction::SwitchSource);
                 }
             }
@@ -441,7 +566,7 @@ pub fn show(
         if let Some(state) = video.loading_state {
             super::launch::paint_stats_for_nerds(ui, rect, state);
         } else {
-            super::stats::paint(ui, rect, video.mpv, video.transfer);
+            super::stats::paint(ui, rect, video.mpv.mpv(), video.transfer);
         }
     }
 
@@ -451,7 +576,7 @@ pub fn show(
             Place::Floating => PlayerAction::TogglePopOut,
             Place::Page | Place::Full => PlayerAction::ToggleFullscreen,
         });
-    } else if response.clicked() && !compact {
+    } else if response.clicked() && !compact && !speeding {
         toggle_pause(mpv, status.paused);
     }
 
@@ -471,7 +596,14 @@ pub fn show(
         Place::Floating => FLOAT_BAR,
         Place::Page | Place::Full => 110.0,
     };
+    catch_up_subtitles(ui.ctx(), video);
+    if matches!(place, Place::Page | Place::Full) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(player_drawn_id(), frame));
+    }
     lift_subtitles(ui, mpv, rect, lift * opacity);
+    learn::show(ui, rect, video, lift * opacity, small, &mut actions);
     // What N and S may do this frame; the prompts below fill in the intro.
     ui.ctx().data_mut(|d| {
         d.insert_temp(next_available_id(), video.has_next && !compact);
@@ -491,7 +623,7 @@ pub fn show(
         && !video.moving
         && let Some(end) = auto_skip_target(video.marks, status.position)
     {
-        let _ignored = mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
+        mpv.command("seek", &[&format!("{end:.3}"), "absolute"]);
     }
     if !small && !video.moving {
         ui.ctx().data_mut(|d| {
@@ -507,8 +639,8 @@ pub fn show(
             rect,
             mpv,
             video.marks.recap,
-            "Skip recap",
-            "Jump past the recap",
+            t("Skip recap"),
+            t("Jump past the recap"),
             &status,
             opacity,
         );
@@ -517,11 +649,20 @@ pub fn show(
             rect,
             mpv,
             video.marks.intro,
-            "Skip intro",
-            "Jump past the opening",
+            t("Skip intro"),
+            t("Jump past the opening"),
             &status,
             opacity,
         );
+    }
+    if !small
+        && !video.moving
+        && let Some(offer) = video.pace
+    {
+        pace_card(ui, rect, offer, opacity, &mut actions);
+    }
+    if !compact && !video.moving {
+        show_note(ui, rect, mpv, video.state);
     }
     if opacity <= 0.0 {
         if fullscreen {
@@ -537,14 +678,7 @@ pub fn show(
     } else if place == Place::Floating {
         float_controls(&controls, rect, video, &status, &mut actions);
     } else {
-        full_controls(
-            &mut controls,
-            rect,
-            video,
-            &status,
-            fullscreen,
-            &mut actions,
-        );
+        full_controls(&controls, rect, video, &status, fullscreen, &mut actions);
         let help_id = egui::Id::NULL.with("player-shortcuts-open");
         if ui
             .ctx()
@@ -558,16 +692,17 @@ pub fn show(
 
 /// Scrolling over the video turns the volume up or down, and the page does not
 /// scroll with it.
-fn wheel_volume(ui: &Ui, mpv: &Mpv, status: &Status) {
+fn wheel_volume(ui: &Ui, mpv: &Remote, status: &Status) {
     let delta = ui.input_mut(|i| {
         let delta = i.smooth_scroll_delta.y;
         i.smooth_scroll_delta = Vec2::ZERO;
         delta
     });
     if let Some(volume) = wheel_step(status.volume, delta) {
-        let _ignored = mpv.set_property("volume", volume);
+        mpv.set_property("volume", volume);
+        tell(ui.ctx(), Note::Volume);
         if status.muted && volume > 0.0 {
-            let _ignored = mpv.set_property("mute", false);
+            mpv.set_property("mute", false);
         }
     }
 }
@@ -616,6 +751,51 @@ fn pointer_resting(ui: &Ui, rect: Rect) -> bool {
     !on_bar && idle >= HIDE_AFTER_SECS
 }
 
+/// The last frame the full player drew in.
+fn player_drawn_id() -> egui::Id {
+    egui::Id::NULL.with("player-drawn-frame")
+}
+
+/// The shortcuts sheet over any page but the full player, which draws its own;
+/// `?` opens it there too, and Esc closes it. While something plays, `playing`,
+/// the player's own keys see to `?`.
+pub fn page_shortcuts(ctx: &egui::Context, playing: bool) {
+    let help_id = egui::Id::NULL.with("player-shortcuts-open");
+    let drawn = ctx.data(|d| d.get_temp::<u64>(player_drawn_id()));
+    if drawn.is_some_and(|frame| frame + 1 >= ctx.cumulative_frame_nr()) {
+        return;
+    }
+    let typing = ctx.memory(|m| m.focused().is_some());
+    let asked = !typing
+        && !playing
+        && ctx.input(|i| {
+            i.key_pressed(egui::Key::Questionmark)
+                || (i.key_pressed(egui::Key::Slash) && i.modifiers.shift)
+        });
+    if asked {
+        toggle_shortcuts(ctx);
+    }
+    if !ctx.data(|d| d.get_temp::<bool>(help_id).unwrap_or(false)) {
+        return;
+    }
+    if !asked && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        toggle_shortcuts(ctx);
+        return;
+    }
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::NULL.with("page-shortcuts"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            // Nothing under the sheet can be clicked; a click beside it closes it.
+            let behind = ui.allocate_rect(screen, Sense::click());
+            theme::over_video(ui, |ui| shortcuts_overlay(ui, screen, help_id));
+            if behind.clicked() {
+                toggle_shortcuts(ctx);
+            }
+        });
+}
+
 /// Opens or closes the keyboard shortcuts sheet.
 pub(super) fn toggle_shortcuts(ctx: &egui::Context) {
     let help_id = egui::Id::NULL.with("player-shortcuts-open");
@@ -640,14 +820,14 @@ pub(super) fn intro_marker_rows(
         match start {
             Some(start) if position > start + 1.0 => {
                 let detail = format!("{} – {now}", theme::format_time(start));
-                if menu_row(ui, false, Some(Icon::Flag), "Intro ends here", &detail).clicked() {
+                if menu_row(ui, false, Some(Icon::Flag), t("Intro ends here"), &detail).clicked() {
                     actions.push(PlayerAction::SetIntroMarker(Some((start, position))));
                     ui.ctx().data_mut(|d| d.remove::<f64>(start_id));
                     ui.close();
                 }
             }
             _ => {
-                if menu_row(ui, false, Some(Icon::Flag), "Intro starts here", &now).clicked() {
+                if menu_row(ui, false, Some(Icon::Flag), t("Intro starts here"), &now).clicked() {
                     ui.ctx().data_mut(|d| d.insert_temp(start_id, position));
                 }
             }
@@ -657,7 +837,7 @@ pub(super) fn intro_marker_rows(
                 ui,
                 false,
                 Some(Icon::X),
-                "Forget marked intro",
+                t("Forget marked intro"),
                 &format!("{} – {}", theme::format_time(from), theme::format_time(to)),
             )
             .clicked()
@@ -669,7 +849,7 @@ pub(super) fn intro_marker_rows(
 }
 
 /// Saves the current frame (without subtitles) to `~/Pictures/Sajilo`.
-pub(super) fn screenshot(mpv: &Mpv) {
+pub(super) fn screenshot(mpv: &Remote) {
     let dir = torrent::library::home_dir().join("Pictures").join("Sajilo");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -678,7 +858,7 @@ pub(super) fn screenshot(mpv: &Mpv) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let path = dir.join(format!("Sajilo-{stamp}.png"));
-    let _ignored = mpv.command("screenshot-to-file", &[&path.to_string_lossy(), "video"]);
+    mpv.command("screenshot-to-file", &[&path.to_string_lossy(), "video"]);
 }
 
 pub(super) fn format_speed(speed: f64) -> String {
@@ -731,23 +911,23 @@ fn round_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
 }
 
 /// Gives mpv the picture fit: whole picture, cropped to fill, or stretched.
-pub fn apply_fit(mpv: &Mpv, fit: torrent::library::VideoFit) {
+pub fn apply_fit(mpv: &Remote, fit: torrent::library::VideoFit) {
     use torrent::library::VideoFit;
     let (keep_aspect, panscan) = match fit {
         VideoFit::Fit => ("yes", 0.0),
         VideoFit::Fill => ("yes", 1.0),
         VideoFit::Stretch => ("no", 0.0),
     };
-    let _ignored = mpv.set_property("keepaspect", keep_aspect);
-    let _ignored = mpv.set_property("panscan", panscan);
+    mpv.set_property("keepaspect", keep_aspect);
+    mpv.set_property("panscan", panscan);
 }
 
-pub fn toggle_pause(mpv: &Mpv, paused: bool) {
-    let _ignored = mpv.set_property("pause", !paused);
+pub fn toggle_pause(mpv: &Remote, paused: bool) {
+    mpv.set_property("pause", !paused);
 }
 
-pub fn seek_relative(mpv: &Mpv, secs: f64) {
-    let _ignored = mpv.command("seek", &[&format!("{secs}"), "relative"]);
+pub fn seek_relative(mpv: &Remote, secs: f64) {
+    mpv.command("seek", &[&format!("{secs}"), "relative"]);
 }
 
 #[expect(
@@ -781,10 +961,11 @@ fn px(value: f32) -> i32 {
 
 /// A slim volume bar: white fill on a faint track, with a knob that grows on hover.
 /// Click or drag to set; muted shows as empty.
-fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
+fn volume_slider(ui: &Ui, rect: Rect, mpv: &Remote, status: &Status) {
     let response = ui
         .interact(rect, ui.scope_id().with("volume"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ui::access::slider(response, t("Volume"));
     let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 12.0, 4.0));
     let mut volume = status.volume.clamp(0.0, 100.0);
     if let Some(pointer) = response
@@ -793,9 +974,9 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
     {
         volume =
             f64::from(((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) * 100.0).round();
-        let _ignored = mpv.set_property("volume", volume);
+        mpv.set_property("volume", volume);
         if status.muted {
-            let _ignored = mpv.set_property("mute", false);
+            mpv.set_property("mute", false);
         }
     }
 
@@ -825,7 +1006,7 @@ fn volume_slider(ui: &Ui, rect: Rect, mpv: &Mpv, status: &Status) {
     let knob = pos2(filled.right(), track.center().y);
     painter.circle_filled(knob, 2.5f32.mul_add(active, 4.5), Color32::WHITE);
     if response.hovered() || response.dragged() {
-        response.on_hover_text(format!("Volume {shown:.0}%"));
+        response.on_hover_text(tf(format!("Volume {shown:.0}%")));
     }
 }
 
@@ -984,9 +1165,9 @@ fn play_triangle(painter: &egui::Painter, center: egui::Pos2, height: f32, color
 /// It matches the close button in the other corner.
 fn back_button(ui: &Ui, min: egui::Pos2, fullscreen: bool) -> egui::Response {
     let (icon, label) = if fullscreen {
-        (Icon::Minimize2, "Exit full screen")
+        (Icon::Minimize2, t("Exit full screen"))
     } else {
-        (Icon::ArrowLeft, "Back")
+        (Icon::ArrowLeft, t("Back"))
     };
     round_button(
         ui,
@@ -1002,7 +1183,7 @@ const SUB_MARGIN: f32 = 12.0;
 
 /// Raises subtitles by `lift` points above the bottom while the control bar
 /// shows, so they never sit under the seek bar.
-fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, lift: f32) {
+fn lift_subtitles(ui: &Ui, mpv: &Remote, rect: Rect, lift: f32) {
     let lift = lift / rect.height().max(1.0) * 720.0;
     let margin = (SUB_MARGIN + lift).round();
     let id = egui::Id::NULL.with("sajilo-sub-margin");
@@ -1013,7 +1194,7 @@ fn lift_subtitles(ui: &Ui, mpv: &Mpv, rect: Rect, lift: f32) {
             clippy::cast_possible_truncation,
             reason = "a margin of a few hundred units"
         )]
-        let _ignored = mpv.set_property("sub-margin-y", margin as i64);
+        mpv.set_property("sub-margin-y", margin as i64);
     }
 }
 

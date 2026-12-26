@@ -10,7 +10,7 @@ Built in Rust with [egui](https://github.com/emilk/egui) and
 [mpv](https://mpv.io). Runs on macOS (Apple silicon), Windows and
 Linux.
 
-![Sajilo's home screen: Continue watching, Because you watched, and trending rows](docs/images/home.jpg)
+![Sajilo's home screen: Continue watching with Sintel, and Up next](docs/images/home.jpg)
 
 > Sajilo ships with **no** content sources: no indexers, no add-ons and no
 > torrent sites. It plays what you point it at. Only play content you have the
@@ -66,16 +66,27 @@ Your library and your sources in one place. **Continue watching** picks up
 where you stopped; **Because you watched** and the trending rows come from
 TMDB and your add-ons' catalogs. Everything in the sidebar (Series, Movies,
 Live TV, Library, Downloads, your lists and the calendar) is one click or a
-keyboard shortcut away; <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> searches by title,
-actor or genre.
+keyboard shortcut away.
+
+![The Library page: posters with year and rating, and filters for lists, type and genre](docs/images/library.jpg)
+
+### Finding something
+<kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> goes straight to any title, page, setting or
+profile. The search box (<kbd>/</kbd>) searches your library, movies, series and
+Live TV channels together. It understands what you type: "dune 2021", "90s
+comedy" or "horror series" work, and so do small typing slips. Narrow the
+results by type, genre, years, rating or what is already in your library.
+
+![Search results with type, genre, rating and sort filters](docs/images/search.jpg)
 
 ### A title
-Each film or series gets a page with artwork, rating, genres, trailer, cast
+Each movie or series gets a page with artwork, rating, genres, trailer, cast
 and every stream Sajilo found for it, ranked by your quality profile. **Play**
 (or **Continue**) starts the top pick; **More streams** lets you choose by
 resolution, size or source. Titles you already have show as **On disk**.
+A movie stays a movie: no episode lists or "next episode" where there are none.
 
-![Title page for Sintel with Continue, More streams and the ranked stream list](docs/images/title.jpg)
+![Title page for Sintel with Continue, More streams and a version to choose](docs/images/title.jpg)
 
 ### The player
 mpv inside the app: video plays while it downloads, usually within a few
@@ -97,14 +108,49 @@ Anything you judge by eye or ear is changed while you watch: the player's
 drawn shows) and smooth motion; **Sound** has loudness levelling and audio
 sync.
 
-![The Audio & subtitles menu over the playing film](docs/images/subtitles.jpg)
+![The Audio & subtitles menu over the playing movie](docs/images/subtitles.jpg)
+
+### When a torrent is slow
+The loading screen says who is sharing the video, how fast it comes in and
+about how long is left. If a video downloads slower than it plays, the player
+offers to wait a few minutes and then play without stops, or to switch to a
+lighter version. Other downloads pause meanwhile, and people who shared with
+you before are asked again quickly.
+
+![The loading screen: the film's artwork and logo, and where it resumes](docs/images/loading.jpg)
+
+### Downloads
+One card per film or series, however many episodes it has. The episode you are
+watching always downloads first; the next one waits its turn.
+
+![The Downloads page with a film saved on this device](docs/images/downloads.jpg)
+
+### On the TV
+**Cast** sends the video to a Chromecast or DLNA TV with the subtitles you
+picked, and the player turns into a remote: jump, pause, next episode and the
+TV's own volume. Watch something else on the computer meanwhile, or, on a Mac
+or Linux laptop, close the lid; the TV keeps playing.
+
+### On your phone, and together
+Turn on sharing and phones on your Wi-Fi can open your library, take over what
+is playing, or act as a remote. In a **watch party** everyone scans one code and
+stays in step.
+
+![The Watch together page: pick a film to start a watch party](docs/images/together.jpg)
 
 ### Live TV
 Add an M3U playlist, or the public [iptv-org](https://github.com/iptv-org/iptv)
 directory of free-to-air channels. Filter by country or category, keep
-favorites, and hide channels that are offline.
+favorites, hide channels that are offline, and see what is on now and next in
+the guide.
 
 ![Live TV: a grid of channels with country, category and offline filters](docs/images/live-tv.jpg)
+
+### Stats
+What you watched in the last week, month, year or ever: hours, films and
+episodes finished, and what you watched most. Save it as a picture to share.
+
+![The Stats page: hours watched, films finished and most watched titles](docs/images/stats.jpg)
 
 ### Settings
 Four tabs (Playback, Sources, Downloads, General) show the handful of
@@ -129,11 +175,11 @@ Advanced.
 
 ### First start
 One page, two questions: which language you want subtitles in, and where
-your films and shows come from (Stremio, an add-on link, a folder on your
+your movies and shows come from (Stremio, an add-on link, a folder on your
 computer, or free live TV). Quality and disk space start on sensible
 defaults you can change in Settings.
 
-![The welcome screen: subtitle language, then four source cards and Start watching](docs/images/welcome.jpg)
+![The welcome screen: two free films to try, subtitle language, then where your movies come from](docs/images/welcome.jpg)
 
 ## How it works
 
@@ -145,8 +191,9 @@ defaults you can change in Settings.
 3. **It streams while downloading.** A small local server feeds mpv; the
    pieces the player needs next are fetched first, from several peers at once
    when one is slow, and the next 30 seconds or so are read ahead.
-4. **The next episode is ready early.** Near the end of an episode Sajilo
-   starts the next one in the background, so **Next** plays at once.
+4. **The next episode is ready early.** Once all of the one you watch is here,
+   or you near its end, Sajilo fetches the next in the background, so **Next**
+   plays at once.
 5. **Watched episodes clean themselves up**, within the space limit you set.
    Progress, history and your lists are kept.
 
@@ -168,22 +215,31 @@ showing an endless spinner.
 - Two subtitle languages at once; subtitle timing and audio sync remembered
   per video and release; adjustable jump length.
 - Automatic subtitles (with your own OpenSubtitles key), per-profile styling.
+- Every key shows what it did; hold the mouse for double speed, hold an arrow to
+  jump further each time, and <kbd>U</kbd> to go back to before a jump.
 - Full keyboard control, media keys and system Now Playing, mini-player, float
   on top, choice of screen for full screen.
 - Picture presets (sharpening, Anime4K for anime), HDR tone-mapping and smooth
   motion.
+- **Clips**: the last 10, 30 or 60 seconds as a video, or 6 as a GIF, with subtitles.
+- **Learn a language**: click a word in the subtitles for its meaning, keep it,
+  pause after each line, and export the words to Anki.
+- Ambient light around the video; trailers and extras; open in IINA, VLC,
+  PotPlayer or mpv.
 - Subtitle auto-sync to speech, SubDL, and optional on-device Whisper
   subtitles with translation through your own key.
 
 **Finding things**
 - Home rows from your library, TMDB and your add-ons' catalogs; "Because you
-  watched"; genre pages; search by title, actor or genre with typo tolerance.
+  watched"; genre pages.
+- Search by title, actor, genre, year or type with typo tolerance, and filters
+  for type, genre, years, rating and your library.
 - Your own indexers: Torznab (Jackett, Prowlarr), RSS and JSON APIs, searched
   together and de-duplicated. Sajilo can also serve that merged search as a
   Torznab API for Sonarr and Radarr.
 - Follow a series to fetch new episodes as they air.
 - Calendar (week agenda and month) with local air times and desktop
-  notifications; search filters for films and series.
+  notifications; search filters for movies and series.
 - Anime mode: AniList and MyAnimeList sync, AniSkip, season and episode
   numbering that matches releases, Sub/Dub preference.
 - Stream rules (quality profiles with conditions), several debrid services
@@ -193,13 +249,20 @@ showing an endless spinner.
 - Jellyfin, Emby and Plex servers, WebDAV and local folders in one library
   with source badges; Fix match for anything unmatched.
 - Move from Stremio: import add-ons, library and progress in one click.
-- Trakt and Simkl two-way sync, MDBList ratings and lists.
+- Trakt and Simkl sync both ways by themselves: watched videos, where you left
+  off, and the Watchlist.
+- MDBList ratings and lists.
 
 **Living-room**
 - Cast to **Chromecast / Google TV** and **DLNA TVs**, or open a LAN web player
-  on a phone by QR code.
+  on a phone by QR code. The TV shows the subtitles you pick, goes on while you
+  watch something else here, and keeps playing with the laptop's lid shut
+  (macOS and Linux).
 - **Live TV** from M3U playlists or the public iptv-org directory of
-  free-to-air channels, with dead-stream detection.
+  free-to-air channels, with dead-stream detection and a **TV guide** (from the
+  playlist or an XMLTV address).
+- **Big-screen mode**: larger, full screen, and moved with the arrow keys or a
+  game controller.
 
 **Household**
 - Local profiles with separate history and lists, Kids profiles filtered by age
@@ -211,13 +274,16 @@ showing an endless spinner.
 - Storage meter, "keep X GB free", download schedule, seeding limits and a
   VPN guard.
 - Spoiler shield and a "Previously on" recap.
+- **Your year in review**, made on your computer from your own history.
+- Show on Discord what you're watching, if you turn it on.
 
-**Accessibility**: screen-reader names for every icon control and a visible
-focus ring for keyboard navigation.
+**Accessibility and language**: screen-reader names for every icon control,
+arrow keys and a visible focus ring on every page, and the interface in English
+or Nepali.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan to 0.9.
+See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Build from source
 
@@ -227,7 +293,7 @@ Requires Rust (see `rust-toolchain.toml`) and mpv development files.
 # macOS
 brew install mpv
 # Debian/Ubuntu
-sudo apt install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
+sudo apt install libmpv-dev libgtk-3-dev libxkbcommon-dev libwayland-dev libudev-dev pkg-config
 
 cargo run --release -p sajilo
 ```
@@ -238,7 +304,11 @@ Windows: download a libmpv dev build (see `MPV_WINDOWS_DEV` in
 
 Optional: set `SAJILO_TMDB_KEY` at build time for posters and metadata out of
 the box; without it Sajilo falls back to TVmaze and Wikipedia, or you can enter a
-TMDB key in Settings.
+TMDB key in Settings. `SAJILO_DISCORD_CLIENT_ID`, `SAJILO_TRAKT_CLIENT_ID`,
+`SAJILO_TRAKT_CLIENT_SECRET`, `SAJILO_SIMKL_CLIENT_ID`, `SAJILO_ANILIST_CLIENT_ID`
+and `SAJILO_MAL_CLIENT_ID` do the same for those services: each is the id of an
+app you register with them. Without its id, Discord is off, and the others ask
+for one in Settings.
 
 ## Architecture
 
@@ -296,7 +366,7 @@ Sajilo is a general-purpose media player and BitTorrent client, like VLC or
 qBittorrent. It does not host, index, link to or recommend any copyrighted
 content, and it includes no indexers, add-ons or torrent sites. You are
 responsible for what you add and play, and for following the copyright law
-where you live. Good legal sources include public-domain films (Internet
+where you live. Good legal sources include public-domain movies (Internet
 Archive), Creative Commons releases (Blender open movies) and free-to-air
 channels.
 

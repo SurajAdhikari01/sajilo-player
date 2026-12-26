@@ -64,6 +64,13 @@ impl WhisperModel {
         }
     }
 
+    /// Whether it can turn other languages into English. The turbo model was
+    /// never taught to: it writes down what was said.
+    #[must_use]
+    pub const fn translates(self) -> bool {
+        matches!(self, Self::Small)
+    }
+
     /// Where it downloads from.
     #[must_use]
     pub fn url(self) -> String {

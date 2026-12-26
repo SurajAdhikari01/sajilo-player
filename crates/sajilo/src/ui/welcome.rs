@@ -2,6 +2,7 @@
 //! from). Quality and disk space start on sensible defaults and live in
 //! Settings.
 
+use crate::ui::i18n::t;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use torrent::controller::{Command, Snapshot};
 use torrent::iptv::IptvSource;
@@ -80,24 +81,37 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
         ui.add_space(indent);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(RichText::new("Welcome to Sajilo").size(30.0).strong().color(theme::text()));
+            ui.label(
+                RichText::new(t("Welcome to Sajilo"))
+                    .size(30.0)
+                    .strong()
+                    .color(theme::text()),
+            );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Two quick questions, then you're watching.")
+                RichText::new(t("Two quick questions, then you're watching."))
                     .size(15.0)
                     .color(theme::muted()),
             );
+            ui.add_space(20.0);
+            super::free_films::heading(ui);
+            ui.add_space(8.0);
+            let film = ui.horizontal_wrapped(super::free_films::buttons).inner;
+            if let Some(play) = film {
+                finish(state, snap, actions);
+                actions.push(play);
+            }
             ui.add_space(28.0);
 
-            question(ui, "1", "Subtitles in");
+            question(ui, "1", t("Subtitles in"));
             ui.add_space(10.0);
             languages(ui, state);
             ui.add_space(30.0);
 
-            question(ui, "2", "Where do your films and shows come from?");
+            question(ui, "2", t("Where do your movies and series come from?"));
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Pick any. You can add more later in Settings → Sources.")
+                RichText::new(t("Pick any. You can add more later in Settings → Sources."))
                     .size(13.0)
                     .color(theme::muted()),
             );
@@ -110,14 +124,16 @@ pub fn show(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mu
             ui.horizontal(|ui| {
                 let connected = connected_count(state, snap);
                 let note = if connected == 0 {
-                    "Nothing added yet: you can still browse, and add a source when you want to watch."
-                        .to_owned()
+                    t("Nothing added yet. You can browse now and add a source later.").to_owned()
                 } else {
                     String::new()
                 };
-                ui.label(RichText::new(note).size(12.5).color(theme::muted()));
+                // Room for the button: long words wrap instead of running under it.
+                ui.allocate_ui(vec2((width - 160.0).max(120.0), 44.0), |ui| {
+                    ui.label(RichText::new(note).size(12.5).color(theme::muted()));
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary_button(ui, "Start watching").clicked() {
+                    if theme::primary_button(ui, t("Start watching")).clicked() {
                         finish(state, snap, actions);
                     }
                 });
@@ -146,7 +162,7 @@ fn save_to(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot) {
                 );
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Downloads are saved to")
+                        RichText::new(t("Downloads are saved to"))
                             .size(12.5)
                             .color(theme::muted()),
                     );
@@ -158,7 +174,7 @@ fn save_to(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot) {
                     .on_hover_text(dir.display().to_string());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::Btn::new("Change…", theme::Kind::Secondary)
+                    if theme::Btn::new(t("Change…"), theme::Kind::Secondary)
                         .size(theme::Size::Small)
                         .show(ui)
                         .clicked()
@@ -207,7 +223,7 @@ fn languages(ui: &mut Ui, state: &mut WelcomeState) {
                 state.language = Some(i);
             }
         }
-        if theme::pill(ui, "No subtitles", state.language.is_none()).clicked() {
+        if theme::pill(ui, t("No subtitles"), state.language.is_none()).clicked() {
             state.language = None;
         }
     });
@@ -221,29 +237,29 @@ fn sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut
             Source::Stremio,
             Icon::Download,
             "I use Stremio",
-            "Bring over your add-ons, library and where you left off.",
+            t("Bring over your add-ons, library and where you left off."),
             (addons > 0).then(|| plural(addons, "add-on")),
         ),
         (
             Source::AddonLink,
             Icon::Plus,
             "I have an add-on link",
-            "Paste a link that ends in manifest.json.",
+            t("Paste the link from the add-on's page."),
             None,
         ),
         (
             Source::Folder,
             Icon::FolderOpen,
-            "Videos on this computer",
-            "Pick a folder; Sajilo finds the films and shows inside.",
+            t("Videos on this computer"),
+            t("Pick a folder; Sajilo finds the movies and series inside."),
             (folders > 0).then(|| plural(folders, "folder")),
         ),
         (
             Source::LiveTv,
             Icon::Tv,
-            "Free live TV",
-            "Thousands of public channels from around the world.",
-            state.iptv_enabled.then(|| "On".to_owned()),
+            t("Free live TV"),
+            t("Thousands of public channels from around the world."),
+            state.iptv_enabled.then(|| t("On").to_owned()),
         ),
     ];
     for (source, icon, title, line, done) in cards {
@@ -274,6 +290,7 @@ fn sources(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &mut
 fn card(ui: &mut Ui, icon: Icon, title: &str, line: &str, done: Option<&str>, open: bool) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 62.0), Sense::click());
+    let response = crate::ui::access::button(response, title);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter();
     let stroke = if open || response.hovered() {
@@ -333,12 +350,12 @@ fn addon_link(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &
     ui.horizontal(|ui| {
         ui.add(
             TextEdit::singleline(&mut state.addon_url)
-                .hint_text("https://…/manifest.json")
+                .hint_text(t("The add-on's link"))
                 .desired_width((ui.available_width() - 80.0).max(160.0)),
         );
         let busy = !snap.addons.busy.is_empty();
         let can_add = !state.addon_url.trim().is_empty() && !busy;
-        let label = if busy { "Adding…" } else { "Add" };
+        let label = if busy { "Adding…" } else { t("Add") };
         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
             actions.push(Action::Send(Command::InstallAddon {
                 url: state.addon_url.trim().to_owned(),
@@ -358,7 +375,7 @@ fn addon_link(ui: &mut Ui, state: &mut WelcomeState, snap: &Snapshot, actions: &
 
 fn folder(ui: &mut Ui, actions: &mut Vec<Action>) {
     let pick = theme::Btn::new(
-        &icons::with_label(Icon::FolderOpen, "Choose a folder…"),
+        &icons::with_label(Icon::FolderOpen, t("Choose a folder…")),
         theme::Kind::Secondary,
     )
     .size(theme::Size::Small)
@@ -377,7 +394,11 @@ fn folder(ui: &mut Ui, actions: &mut Vec<Action>) {
 fn live_tv(ui: &mut Ui, state: &mut WelcomeState) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        let label = if state.iptv_enabled { "On" } else { "Turn on" };
+        let label = if state.iptv_enabled {
+            t("On")
+        } else {
+            "Turn on"
+        };
         if theme::pill(ui, label, state.iptv_enabled).clicked() {
             state.iptv_enabled = !state.iptv_enabled;
         }
@@ -385,7 +406,7 @@ fn live_tv(ui: &mut Ui, state: &mut WelcomeState) {
     if state.iptv_enabled {
         ui.add_space(8.0);
         ui.label(
-            RichText::new("Channels from")
+            RichText::new(t("Channels from"))
                 .size(12.5)
                 .color(theme::muted()),
         );

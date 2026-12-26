@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::library::TitleKind;
 
-use super::{MediaServer, ServerKind};
+use super::{MediaServer, PlayState, ServerEpisode, ServerItem, ServerKind, ServerVideo};
 
 const PLEX_TV: &str = "https://plex.tv";
 
@@ -23,47 +23,9 @@ pub struct PlexPin {
     pub auth_url: String,
 }
 
-/// A movie or series synced from Plex.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlexItem {
-    /// Plex `ratingKey`.
-    pub rating_key: String,
-    /// Canonical title id (`tmdb:movie:...`, `tmdb:tv:...`, or `plex:...`).
-    pub title_id: String,
-    /// Film or series.
-    pub kind: TitleKind,
-    /// Display title.
-    pub name: String,
-    /// Optional `IMDb` id.
-    pub imdb_id: Option<String>,
-    /// Direct play part path (`/library/parts/.../file.mkv`) for movies.
-    pub part_key: Option<String>,
-    /// Whether the movie is watched.
-    pub played: bool,
-    /// Resume position in seconds.
-    pub position_secs: f64,
-}
-
-/// One episode of a Plex series.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlexEpisode {
-    /// Plex `ratingKey`.
-    pub rating_key: String,
-    /// Season number.
-    pub season: u32,
-    /// Episode number.
-    pub episode: u32,
-    /// Direct play part path (`/library/parts/.../file.mkv`).
-    pub part_key: String,
-    /// Whether watched.
-    pub played: bool,
-    /// Resume position in seconds.
-    pub position_secs: f64,
-}
-
 fn client() -> anyhow::Result<reqwest::Client> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(60))
         .user_agent(concat!("Sajilo/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("building Plex HTTP client")
@@ -75,7 +37,9 @@ fn client() -> anyhow::Result<reqwest::Client> {
 /// Fails when Plex.tv cannot be reached or returns an invalid PIN payload.
 pub async fn start_pin_auth(client_id: &str) -> anyhow::Result<PlexPin> {
     let resp = client()?
-        .post(format!("{PLEX_TV}/api/v2/pins?strong=true"))
+        .post(crate::endpoint::at(&format!(
+            "{PLEX_TV}/api/v2/pins?strong=true"
+        )))
         .header("Accept", "application/json")
         .header("X-Plex-Product", "Sajilo")
         .header("X-Plex-Client-Identifier", client_id)
@@ -100,7 +64,9 @@ pub async fn poll_pin_auth(client_id: &str, pin_id: u64) -> anyhow::Result<Optio
     }
 
     let resp = client()?
-        .get(format!("{PLEX_TV}/api/v2/pins/{pin_id}"))
+        .get(crate::endpoint::at(&format!(
+            "{PLEX_TV}/api/v2/pins/{pin_id}"
+        )))
         .header("Accept", "application/json")
         .header("X-Plex-Product", "Sajilo")
         .header("X-Plex-Client-Identifier", client_id)
@@ -119,9 +85,9 @@ pub async fn poll_pin_auth(client_id: &str, pin_id: u64) -> anyhow::Result<Optio
 /// Fails when Plex.tv rejects the token or returns malformed JSON.
 pub async fn discover_servers(client_id: &str, token: &str) -> anyhow::Result<Vec<MediaServer>> {
     let resp = client()?
-        .get(format!(
+        .get(crate::endpoint::at(&format!(
             "{PLEX_TV}/api/v2/resources?includeHttps=1&includeRelay=1"
-        ))
+        )))
         .header("Accept", "application/json")
         .header("X-Plex-Product", "Sajilo")
         .header("X-Plex-Client-Identifier", client_id)
@@ -139,7 +105,7 @@ pub async fn discover_servers(client_id: &str, token: &str) -> anyhow::Result<Ve
 ///
 /// # Errors
 /// Fails when the server is unreachable or returns an error status.
-pub async fn list_items(server: &MediaServer) -> anyhow::Result<Vec<PlexItem>> {
+pub async fn list_items(server: &MediaServer) -> anyhow::Result<Vec<ServerItem>> {
     let base = server.url.trim_end_matches('/');
     let http = client()?;
     let sections_text = http
@@ -168,7 +134,7 @@ pub async fn list_items(server: &MediaServer) -> anyhow::Result<Vec<PlexItem>> {
             .with_context(|| format!("Plex section {key} rejected"))?
             .text()
             .await?;
-        out.extend(parse_items_response(&items_text)?);
+        out.extend(parse_items_response(server, &items_text)?);
     }
     Ok(out)
 }
@@ -180,7 +146,7 @@ pub async fn list_items(server: &MediaServer) -> anyhow::Result<Vec<PlexItem>> {
 pub async fn list_episodes(
     server: &MediaServer,
     show_rating_key: &str,
-) -> anyhow::Result<Vec<PlexEpisode>> {
+) -> anyhow::Result<Vec<ServerEpisode>> {
     let base = server.url.trim_end_matches('/');
     let text = client()?
         .get(format!(
@@ -195,7 +161,7 @@ pub async fn list_episodes(
         .context("Plex episodes rejected")?
         .text()
         .await?;
-    parse_episodes_response(&text)
+    parse_episodes_response(server, &text)
 }
 
 /// Builds a direct-play HTTP/HTTPS stream URL for a Plex media part.
@@ -206,67 +172,91 @@ pub fn direct_play_url(server: &MediaServer, part_key: &str) -> String {
     format!("{base}{part_key}{sep}X-Plex-Token={}", server.token)
 }
 
-/// Reports playback progress to Plex `/:/timeline`.
+/// Tells Plex where the viewer is in `rating_key`: `/:/timeline`, and
+/// `/:/scrobble` once it was watched.
 ///
 /// # Errors
-/// Fails when the server rejects or fails the timeline update.
-pub async fn report_timeline(
+/// Fails when the server can't be reached or turns it down.
+pub async fn report(
     server: &MediaServer,
     rating_key: &str,
-    state: &str,
+    state: PlayState,
     position_secs: f64,
     duration_secs: f64,
 ) -> anyhow::Result<()> {
     let base = server.url.trim_end_matches('/');
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Plex timeline uses integer milliseconds"
-    )]
-    let time_ms = (position_secs.max(0.0) * 1000.0).round() as u64;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Plex timeline uses integer milliseconds"
-    )]
-    let dur_ms = (duration_secs.max(0.0) * 1000.0).round() as u64;
+    let millis = |secs: f64| format!("{:.0}", secs.max(0.0) * 1000.0);
+    let item = format!("/library/metadata/{rating_key}");
+    let (path, query) = if state == PlayState::Finished {
+        let library = "com.plexapp.plugins.library".to_owned();
+        let query = vec![("identifier", library), ("key", rating_key.to_owned())];
+        ("scrobble", query)
+    } else {
+        let state = if state == PlayState::Stopped {
+            "stopped"
+        } else {
+            "playing"
+        };
+        let query = vec![
+            ("ratingKey", rating_key.to_owned()),
+            ("key", item),
+            ("state", state.to_owned()),
+            ("time", millis(position_secs)),
+            ("duration", millis(duration_secs)),
+        ];
+        ("timeline", query)
+    };
     client()?
-        .get(format!("{base}/:/timeline"))
+        .get(format!("{base}/:/{path}"))
         .header("X-Plex-Token", &server.token)
-        .query(&[
-            ("ratingKey", rating_key),
-            ("key", &format!("/library/metadata/{rating_key}")),
-            ("state", state),
-            ("time", &time_ms.to_string()),
-            ("duration", &dur_ms.to_string()),
-        ])
+        .header("X-Plex-Product", "Sajilo")
+        .header("X-Plex-Client-Identifier", "sajilo-desktop")
+        .query(&query)
         .send()
         .await
-        .context("reporting Plex timeline")?
+        .context("telling Plex where you are")?
         .error_for_status()
-        .context("Plex timeline rejected")?;
+        .context("Plex turned the update down")?;
     Ok(())
 }
 
-/// Marks a Plex item watched via `/:/scrobble`.
-///
-/// # Errors
-/// Fails when the server rejects or fails the scrobble request.
-pub async fn scrobble(server: &MediaServer, rating_key: &str) -> anyhow::Result<()> {
-    let base = server.url.trim_end_matches('/');
-    client()?
-        .get(format!("{base}/:/scrobble"))
-        .header("X-Plex-Token", &server.token)
-        .query(&[
-            ("identifier", "com.plexapp.plugins.library"),
-            ("key", rating_key),
-        ])
-        .send()
-        .await
-        .context("scrobbling Plex item")?
-        .error_for_status()
-        .context("Plex scrobble rejected")?;
-    Ok(())
+/// Points `server` at the first of its addresses that answers: the one at home
+/// doesn't from outside. Kept as it is when none does.
+pub async fn reach(server: &mut MediaServer) {
+    let Ok(http) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return;
+    };
+    let mut addresses = vec![server.url.clone()];
+    addresses.extend(server.other_urls.iter().cloned());
+    addresses.dedup();
+    let asked: Vec<_> = addresses
+        .iter()
+        .map(|url| {
+            let url = format!("{}/identity", url.trim_end_matches('/'));
+            tokio::spawn(http.get(url).send())
+        })
+        .collect();
+    let mut found = None;
+    for (address, answer) in addresses.iter().zip(asked) {
+        // In order of preference: a slow answer at home beats the relay.
+        if matches!(answer.await, Ok(Ok(a)) if a.status().is_success()) {
+            found = Some(address.clone());
+            break;
+        }
+    }
+    if let Some(url) = found {
+        addresses.retain(|a| *a != url);
+        server.url = url;
+        server.other_urls = addresses;
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "a video's length in ms")]
+fn secs(millis: u64) -> f64 {
+    millis as f64 / 1000.0
 }
 
 fn parse_pin_response(json: &str, client_id: &str) -> anyhow::Result<PlexPin> {
@@ -318,12 +308,10 @@ fn parse_resources_response(json: &str, fallback_token: &str) -> anyhow::Result<
         {
             continue;
         }
-        let best = r
-            .connections
-            .iter()
-            .min_by_key(|c| (u8::from(c.relay), u8::from(!c.local)))
-            .map(|c| c.uri.clone());
-        let Some(url) = best else {
+        let mut connections = r.connections;
+        connections.sort_by_key(|c| (c.relay, !c.local));
+        let mut addresses = connections.into_iter().map(|c| c.uri);
+        let Some(url) = addresses.next() else {
             continue;
         };
         let token = r
@@ -337,6 +325,7 @@ fn parse_resources_response(json: &str, fallback_token: &str) -> anyhow::Result<
             url,
             user_id: String::new(),
             token,
+            other_urls: addresses.collect(),
         });
     }
     Ok(servers)
@@ -371,7 +360,7 @@ fn parse_sections_response(json: &str) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-fn parse_items_response(json: &str) -> anyhow::Result<Vec<PlexItem>> {
+fn parse_items_response(server: &MediaServer, json: &str) -> anyhow::Result<Vec<ServerItem>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Wrap {
@@ -394,6 +383,10 @@ fn parse_items_response(json: &str) -> anyhow::Result<Vec<PlexItem>> {
         view_offset: u64,
         #[serde(default)]
         view_count: u32,
+        #[serde(default)]
+        last_viewed_at: u64,
+        #[serde(default)]
+        duration: u64,
         #[serde(rename = "Guid", default)]
         guids: Vec<GuidEntry>,
         #[serde(rename = "Media", default)]
@@ -426,7 +419,7 @@ fn parse_items_response(json: &str) -> anyhow::Result<Vec<PlexItem>> {
             .guids
             .iter()
             .find_map(|g| g.id.strip_prefix("tmdb://"))
-            .map(str::to_owned);
+            .and_then(|id| id.parse::<u64>().ok());
         let imdb_id = m
             .guids
             .iter()
@@ -442,23 +435,30 @@ fn parse_items_response(json: &str) -> anyhow::Result<Vec<PlexItem>> {
             .flat_map(|me| me.part)
             .map(|p| p.key)
             .next();
-        #[expect(clippy::cast_precision_loss, reason = "playback offset in ms")]
-        let position_secs = m.view_offset as f64 / 1000.0;
-        out.push(PlexItem {
-            rating_key: m.rating_key,
+        let video = part_key
+            .filter(|_| kind == TitleKind::Movie)
+            .map(|part| ServerVideo {
+                item_id: m.rating_key.clone(),
+                url: direct_play_url(server, &part),
+                played: m.view_count > 0,
+                position_secs: secs(m.view_offset),
+                duration_secs: secs(m.duration),
+                seen_at: m.last_viewed_at,
+            });
+        out.push(ServerItem {
+            item_id: m.rating_key,
             title_id,
+            tmdb_id,
+            imdb_id,
             kind,
             name: m.title,
-            imdb_id,
-            part_key,
-            played: m.view_count > 0,
-            position_secs,
+            video,
         });
     }
     Ok(out)
 }
 
-fn parse_episodes_response(json: &str) -> anyhow::Result<Vec<PlexEpisode>> {
+fn parse_episodes_response(server: &MediaServer, json: &str) -> anyhow::Result<Vec<ServerEpisode>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Wrap {
@@ -482,6 +482,10 @@ fn parse_episodes_response(json: &str) -> anyhow::Result<Vec<PlexEpisode>> {
         view_offset: u64,
         #[serde(default)]
         view_count: u32,
+        #[serde(default)]
+        last_viewed_at: u64,
+        #[serde(default)]
+        duration: u64,
         #[serde(rename = "Media", default)]
         media: Vec<MediaEntry>,
     }
@@ -508,15 +512,17 @@ fn parse_episodes_response(json: &str) -> anyhow::Result<Vec<PlexEpisode>> {
         else {
             continue;
         };
-        #[expect(clippy::cast_precision_loss, reason = "playback offset in ms")]
-        let position_secs = ep.view_offset as f64 / 1000.0;
-        out.push(PlexEpisode {
-            rating_key: ep.rating_key,
+        out.push(ServerEpisode {
             season: ep.parent_index,
             episode: ep.index,
-            part_key,
-            played: ep.view_count > 0,
-            position_secs,
+            video: ServerVideo {
+                item_id: ep.rating_key,
+                url: direct_play_url(server, &part_key),
+                played: ep.view_count > 0,
+                position_secs: secs(ep.view_offset),
+                duration_secs: secs(ep.duration),
+                seen_at: ep.last_viewed_at,
+            },
         });
     }
     Ok(out)
@@ -526,6 +532,7 @@ fn parse_episodes_response(json: &str) -> anyhow::Result<Vec<PlexEpisode>> {
 #[expect(clippy::expect_used, reason = "test fixtures and assertions")]
 mod tests {
     use super::*;
+    use crate::endpoint::fake::Fake;
 
     #[test]
     fn parses_plex_pin_and_resources() {
@@ -559,6 +566,11 @@ mod tests {
         let sections = r#"{"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"artist"}]}}"#;
         assert_eq!(parse_sections_response(sections).expect("sections"), ["1"]);
 
+        let server = MediaServer {
+            url: "https://plex.local:32400/".to_owned(),
+            token: "tok".to_owned(),
+            ..MediaServer::default()
+        };
         let items = r#"{
             "MediaContainer": {
                 "Metadata": [{
@@ -566,17 +578,20 @@ mod tests {
                     "title": "Inception",
                     "type": "movie",
                     "viewOffset": 90000,
-                    "viewCount": 0,
+                    "duration": 8880000,
+                    "lastViewedAt": 1746093600,
                     "Guid": [{"id":"imdb://tt1375666"},{"id":"tmdb://27205"}],
                     "Media": [{"Part": [{"key": "/library/parts/55/1/Inception.mkv"}]}]
                 }]
             }
         }"#;
-        let parsed = parse_items_response(items).expect("items");
+        let parsed = parse_items_response(&server, items).expect("items");
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].title_id, "tmdb:movie:27205");
         assert_eq!(parsed[0].imdb_id.as_deref(), Some("tt1375666"));
-        assert!((parsed[0].position_secs - 90.0).abs() < 0.01);
+        let film = parsed[0].video.as_ref().expect("a file");
+        assert!((film.position_secs - 90.0).abs() < 0.01);
+        assert_eq!(film.seen_at, 1_746_093_600);
 
         let eps = r#"{
             "MediaContainer": {
@@ -584,25 +599,42 @@ mod tests {
                     "ratingKey": "902",
                     "parentIndex": 1,
                     "index": 3,
-                    "viewOffset": 0,
                     "viewCount": 1,
                     "Media": [{"Part": [{"key": "/library/parts/77/1/S01E03.mkv"}]}]
                 }]
             }
         }"#;
-        let parsed_eps = parse_episodes_response(eps).expect("episodes");
-        assert_eq!(parsed_eps.len(), 1);
-        assert_eq!((parsed_eps[0].season, parsed_eps[0].episode), (1, 3));
-        assert!(parsed_eps[0].played);
+        let parsed = parse_episodes_response(&server, eps).expect("episodes");
+        assert_eq!((parsed[0].season, parsed[0].episode), (1, 3));
+        assert!(parsed[0].video.played);
+        assert_eq!(
+            parsed[0].video.url,
+            "https://plex.local:32400/library/parts/77/1/S01E03.mkv?X-Plex-Token=tok"
+        );
+    }
 
-        let srv = MediaServer {
-            url: "https://plex.local:32400/".to_owned(),
+    #[tokio::test]
+    async fn uses_the_address_that_answers_and_reports() {
+        let fake = Fake::start("https://away.test", |_| (200, serde_json::json!({}))).await;
+        let away = crate::endpoint::at("https://away.test");
+        let mut server = MediaServer {
+            kind: ServerKind::Plex,
+            url: "http://127.0.0.1:1".to_owned(),
+            other_urls: vec![away.clone()],
             token: "tok".to_owned(),
             ..MediaServer::default()
         };
-        assert_eq!(
-            direct_play_url(&srv, "/library/parts/77/1/S01E03.mkv"),
-            "https://plex.local:32400/library/parts/77/1/S01E03.mkv?X-Plex-Token=tok"
-        );
+        reach(&mut server).await;
+        assert_eq!(server.url, away);
+        assert_eq!(server.other_urls, ["http://127.0.0.1:1"]);
+
+        report(&server, "901", PlayState::Stopped, 90.0, 8880.0)
+            .await
+            .expect("stopped");
+        report(&server, "901", PlayState::Finished, 0.0, 8880.0)
+            .await
+            .expect("finished");
+        assert!(fake.was_asked("state=stopped&time=90000&duration=8880000"));
+        assert!(fake.was_asked("/:/scrobble?identifier=com.plexapp.plugins.library&key=901"));
     }
 }

@@ -4,6 +4,7 @@ use super::{
     ACCENT, Action, AddonView, AddonsView, Align, Command, Icon, Layout, RichText, Snapshot, Ui,
     chip, egui, hint, icons, sized_field, step_button, theme,
 };
+use crate::ui::i18n::{t, tf};
 
 /// Stremio add-ons: install by manifest URL, then switch on and off, configure,
 /// test, update or remove each one.
@@ -12,7 +13,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
     ui.add(
         egui::Label::new(
             RichText::new(
-                "Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust, or open a link a friend shared.",
+                t("Add-ons that speak the Stremio add-on protocol add catalogs, details, streams and subtitles. Sajilo doesn't include any; paste the manifest URL of one you trust, or open a link a friend shared."),
             )
             .size(12.5)
             .color(theme::muted()),
@@ -26,16 +27,10 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
         .unwrap_or_default();
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 130.0).max(240.0);
-        sized_field(
-            ui,
-            &mut url,
-            "https://…/manifest.json or stremio://…",
-            false,
-            width,
-        );
+        sized_field(ui, &mut url, t("The add-on's link"), false, width);
         let ready = !view.installing && !url.trim().is_empty();
         if theme::Btn::new(
-            &icons::with_label(Icon::Download, "Install"),
+            &icons::with_label(Icon::Download, t("Install")),
             theme::Kind::Secondary,
         )
         .enabled(ready)
@@ -51,14 +46,16 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
     });
     ui.checkbox(
         &mut allow_local,
-        "It runs on this computer or my local network",
+        t("It runs on this computer or my local network"),
     )
-    .on_hover_text("Off by default, so a pasted URL can't reach private services.");
+    .on_hover_text(t(
+        "Off by default, so a pasted URL can't reach private services.",
+    ));
     if view.installing {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(
-                RichText::new("Loading the manifest…")
+                RichText::new(t("Reading the add-on…"))
                     .size(12.5)
                     .color(theme::muted()),
             );
@@ -84,7 +81,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
     for addon in &view.installed {
         egui::Frame::new()
             .fill(theme::wash(5))
-            .corner_radius(12)
+            .corner_radius(theme::RADIUS_LG)
             .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -105,7 +102,7 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
     let mut file_err = ui.data_mut(|d| d.get_temp::<Option<String>>(file_err_id).flatten());
 
     ui.label(
-        RichText::new("Coming from Stremio? Bring your addons and library.")
+        RichText::new(t("Coming from Stremio? Bring your addons and library."))
             .size(14.5)
             .strong()
             .color(theme::text()),
@@ -113,12 +110,14 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
     ui.add_space(2.0);
     hint(
         ui,
-        "Your email and password are used once to fetch your add-ons and watch history, then discarded immediately.",
+        t(
+            "Your email and password are used once to fetch your add-ons and watch history, then discarded immediately.",
+        ),
     );
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        sized_field(ui, &mut email, "Stremio email", false, 210.0);
-        sized_field(ui, &mut password, "Password", true, 180.0);
+        sized_field(ui, &mut email, t("Stremio email"), false, 210.0);
+        sized_field(ui, &mut password, t("Password"), true, 180.0);
         let ready = !snap.stremio_import.busy && !email.trim().is_empty() && !password.is_empty();
         if theme::Btn::new("Import from Stremio", theme::Kind::Primary)
             .size(theme::Size::Small)
@@ -133,7 +132,7 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
             file_err = None;
         }
         if theme::Btn::new(
-            &icons::with_label(Icon::Upload, "Import exported addons (.json)"),
+            &icons::with_label(Icon::Upload, t("Import exported addons (.json)")),
             theme::Kind::Secondary,
         )
         .size(theme::Size::Small)
@@ -150,7 +149,7 @@ pub(in crate::ui) fn stremio_import_block(ui: &mut Ui, snap: &Snapshot, actions:
                     file_err = None;
                 }
                 Err(err) => {
-                    file_err = Some(format!("Could not read file: {err}"));
+                    file_err = Some(tf(format!("Could not read file: {err}")));
                 }
             }
         }
@@ -184,11 +183,11 @@ pub(super) fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &m
                 ui.label(RichText::new(format!("v{}", addon.version)).size(12.0).color(theme::muted()));
             });
             ui.label(RichText::new(&addon.host).size(11.5).color(theme::muted()))
-                .on_hover_text("The full URL is kept private: it can hold the add-on's settings.");
+                .on_hover_text(t("The full URL is kept private: it can hold the add-on's settings."));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if step_button(ui, Icon::Trash2, !busy)
-                .on_hover_text("Uninstall")
+                .on_hover_text(t("Uninstall"))
                 .clicked()
             {
                 actions.push(Action::Send(Command::RemoveAddon(addon.id.clone())));
@@ -203,18 +202,18 @@ pub(super) fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &m
                 }));
             }
             ui.add_space(8.0);
-            if theme::Btn::new(&icons::with_label(Icon::RefreshCw, "Update"), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
+            if theme::Btn::new(&icons::with_label(Icon::RefreshCw, t("Update")), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
             {
                 actions.push(Action::Send(Command::UpdateAddon(addon.id.clone())));
             }
-            if theme::Btn::new(&icons::with_label(Icon::PlugZap, "Test"), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
+            if theme::Btn::new(&icons::with_label(Icon::PlugZap, t("Test")), theme::Kind::Secondary).enabled(!busy).show(ui).clicked()
             {
                 actions.push(Action::Send(Command::TestAddon(addon.id.clone())));
             }
             if let Some(url) = &addon.configure_url
                 && ui
-                    .button(icons::with_label(Icon::Settings2, "Configure"))
-                    .on_hover_text("Opens the add-on's settings page in your browser. After saving there, install the new URL it gives you.")
+                    .button(icons::with_label(Icon::Settings2, t("Configure")))
+                    .on_hover_text(t("Opens the add-on's settings page in your browser. After saving there, install the new URL it gives you."))
                     .clicked()
             {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
@@ -256,7 +255,7 @@ pub(super) fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &m
         ui.label(
             RichText::new(icons::with_label(
                 Icon::TriangleAlert,
-                "Needs configuring first: use Configure, then install the URL it gives you.",
+                t("Needs configuring first: use Configure, then install the URL it gives you."),
             ))
             .size(12.0)
             .color(theme::warn()),
@@ -265,7 +264,11 @@ pub(super) fn addon_card(ui: &mut Ui, addon: &AddonView, busy: bool, actions: &m
     if busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("Working…").size(12.5).color(theme::muted()));
+            ui.label(
+                RichText::new(t("Working…"))
+                    .size(12.5)
+                    .color(theme::muted()),
+            );
         });
     } else {
         match &addon.test {

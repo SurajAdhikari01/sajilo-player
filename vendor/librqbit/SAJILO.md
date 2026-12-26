@@ -20,6 +20,18 @@ Sajilo's own changes on top, in the spirit of libtorrent's piece deadlines:
 - **Incoming peers** (`session::task_listener`): a peer that hangs up before
   it is accepted no longer stops all incoming connections for 10 seconds, and
   a failed handshake no longer holds up the others.
+- **A failed start** (`torrent_state::start`) leaves the torrent in an error
+  that can be retried, not in an empty state it never leaves.
+- **Pieces being checked when paused** (`ChunkTracker::requeue_missing`): they
+  are asked for again, instead of staying stuck until a restart (rqbit #773).
+- **Requests per peer** (`request_window`): about a second of the peer's speed,
+  32 to 128 chunks, so an urgent piece doesn't wait behind a slow peer's long
+  queue (rqbit #687).
+- **Dropped peers** (`reconnect_wait`): while a video is streamed with fewer
+  than five peers, one that worked before is tried again within 30 seconds
+  and any other within 2 minutes, not after 1, 6 and 36 minutes.
+- **Pausing** (`TorrentStateLive::spawn`): peers' tasks that end because the
+  torrent was paused no longer log an error each.
 
 The test helper in `src/tests/e2e_stream.rs` merges #777 and #693 by hand.
 The web UI is left out: Sajilo doesn't enable the `webui` feature.
@@ -27,3 +39,5 @@ The web UI is left out: Sajilo doesn't enable the `webui` feature.
 To update: start from the new published crate, reapply whatever these PRs
 still haven't merged, and drop this folder once a release has all three. Sajilo's own changes would
 then need a new home (an upstream PR, or keeping this copy).
+- `TorrentStateLive::first_unavailable`: the first piece neither this computer
+  nor any connected peer has, to leave a version before playback gets there.

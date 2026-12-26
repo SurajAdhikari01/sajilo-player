@@ -2,6 +2,7 @@
 //! that tab's Advanced heading, and the words that find it. The Settings page
 //! draws its rows from this table, and Settings search matches against it.
 
+use crate::ui::i18n::t;
 use torrent::library::Settings;
 
 /// A Settings tab.
@@ -46,6 +47,7 @@ pub enum Id {
     JumpLength,
     StillWatching,
     WheelVolume,
+    AmbientLight,
     FullscreenScreen,
     SubtitleLook,
     LevelLoudness,
@@ -63,6 +65,7 @@ pub enum Id {
     LiveTv,
     Debrid,
     Trackers,
+    Discord,
     Anime,
     Indexers,
     TorznabServer,
@@ -83,7 +86,9 @@ pub enum Id {
     Household,
     QualityProfiles,
     Blocklist,
+    Language,
     InterfaceSize,
+    BigScreen,
     ReduceMotion,
     Notifications,
     Updates,
@@ -263,6 +268,13 @@ pub const ENTRIES: &[Entry] = &[
         &["mouse wheel", "trackpad", "volume"],
     ),
     advanced(
+        Id::AmbientLight,
+        Tab::Playback,
+        "Ambient light",
+        "The black bars around a video glow softly with its colours.",
+        &["ambient", "ambilight", "glow", "black bars", "letterbox"],
+    ),
+    advanced(
         Id::FullscreenScreen,
         Tab::Playback,
         "Full screen on",
@@ -397,7 +409,9 @@ pub const ENTRIES: &[Entry] = &[
         Tab::Sources,
         "Live TV",
         "The free public channel directory, or your own M3U playlists.",
-        &["iptv", "m3u", "m3u8", "channels", "tv", "nsfw"],
+        &[
+            "iptv", "m3u", "m3u8", "channels", "tv", "nsfw", "guide", "epg", "xmltv",
+        ],
     ),
     basic(
         Id::Debrid,
@@ -419,6 +433,13 @@ pub const ENTRIES: &[Entry] = &[
         "Watch history sync",
         "Trakt and Simkl: send what you watch and bring your history in.",
         &["trakt", "simkl", "scrobble", "history", "trackers"],
+    ),
+    advanced(
+        Id::Discord,
+        Tab::Sources,
+        "Show on Discord",
+        "Friends see what you're watching on your profile. Never in a private session or a Kids profile.",
+        &["discord", "presence", "status", "friends", "watching"],
     ),
     advanced(
         Id::Anime,
@@ -544,7 +565,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::VpnGuard,
         Tab::Downloads,
         "VPN guard",
-        "Only download over your VPN, a SOCKS5 proxy, public trackers and an IP leak check.",
+        "Only download over your VPN, a SOCKS5 proxy, public trackers and an IP leak check. Restart Sajilo after changing the VPN or proxy.",
         &[
             "vpn",
             "proxy",
@@ -586,6 +607,20 @@ pub const ENTRIES: &[Entry] = &[
         &["blocklist", "ban", "hidden", "never"],
     ),
     basic(
+        Id::Language,
+        Tab::General,
+        "Language",
+        "The language of Sajilo's own texts. What isn't translated yet stays in English.",
+        &[
+            "language",
+            "nepali",
+            "नेपाली",
+            "english",
+            "translation",
+            "भाषा",
+        ],
+    ),
+    basic(
         Id::InterfaceSize,
         Tab::General,
         "Interface size",
@@ -600,6 +635,22 @@ pub const ENTRIES: &[Entry] = &[
             "compact",
             "density",
             "spacing",
+        ],
+    ),
+    basic(
+        Id::BigScreen,
+        Tab::General,
+        "Big-screen mode",
+        "For a TV across the room: full screen, larger, and moved with the arrow keys or a game controller.",
+        &[
+            "tv mode",
+            "ten foot",
+            "10-foot",
+            "gamepad",
+            "controller",
+            "couch",
+            "sofa",
+            "living room",
         ],
     ),
     basic(
@@ -705,6 +756,7 @@ pub fn copy_tab(tab: Tab, from: &Settings, to: &mut Settings) -> bool {
             to.jump_secs = from.jump_secs;
             to.still_there_after = from.still_there_after;
             to.wheel_volume = from.wheel_volume;
+            to.ambient_light = from.ambient_light;
             to.fullscreen_screen = from.fullscreen_screen;
             to.subtitle_style.clone_from(&from.subtitle_style);
             to.anime_upscale = from.anime_upscale;
@@ -726,6 +778,8 @@ pub fn copy_tab(tab: Tab, from: &Settings, to: &mut Settings) -> bool {
             to.ui_scale = from.ui_scale;
             to.compact = from.compact;
             to.reduce_motion = from.reduce_motion;
+            to.big_screen = from.big_screen;
+            to.language.clone_from(&from.language);
             to.notify_new_episode = from.notify_new_episode;
             to.notify_ready_download = from.notify_ready_download;
             to.notify_reminders = from.notify_reminders;
@@ -790,7 +844,7 @@ fn word_score(word: &str, entry: &Entry) -> Option<u32> {
 pub fn search(query: &str) -> Vec<&'static Entry> {
     let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
     if words.is_empty() {
-        return Vec::new();
+        return shown_as(query, t);
     }
     let mut hits: Vec<(u32, usize, &Entry)> = ENTRIES
         .iter()
@@ -804,7 +858,24 @@ pub fn search(query: &str) -> Vec<&'static Entry> {
         })
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    if hits.is_empty() {
+        return shown_as(query, t);
+    }
     hits.into_iter().map(|(_, _, entry)| entry).collect()
+}
+
+/// The settings whose words, as `translate` shows them, hold `query`: for a
+/// search in the interface's own language.
+fn shown_as(query: &str, translate: impl Fn(&'static str) -> &'static str) -> Vec<&'static Entry> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let holds = |text| translate(text).to_lowercase().contains(&query);
+    ENTRIES
+        .iter()
+        .filter(|e| holds(e.title) || holds(e.description))
+        .collect()
 }
 
 /// The title closest to `query` by edit distance, for "Did you mean …?",
@@ -822,7 +893,7 @@ pub fn did_you_mean(query: &str) -> Option<&'static str> {
                 .chain(e.synonyms.iter().copied())
                 .map(move |word| (e.title, word))
         })
-        .map(|(title, word)| (super::search::edit_distance(&query, &fold(word)), title))
+        .map(|(title, word)| (torrent::search::edit_distance(&query, &fold(word)), title))
         .filter(|(distance, _)| *distance <= limit)
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, title)| title)
@@ -909,6 +980,20 @@ mod tests {
     }
 
     #[test]
+    fn finds_settings_by_their_translated_words() {
+        let first = ENTRIES[0].title;
+        let found = shown_as(" भाषा ", |text| {
+            if text == first {
+                "मेरो भाषा"
+            } else {
+                text
+            }
+        });
+        assert_eq!(found.first().map(|e| e.title), Some(first));
+        assert!(shown_as("  ", |text| text).is_empty());
+    }
+
+    #[test]
     fn titles_are_sentence_case() {
         for e in ENTRIES {
             let mut words = e.title.split_whitespace().skip(1);
@@ -927,7 +1012,8 @@ mod tests {
     }
 
     /// Words that stay capitalised inside a title.
-    const PROPER: [&str; 12] = [
+    const PROPER: [&str; 13] = [
+        "Discord",
         "TV",
         "Live",
         "Stremio",

@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use resolve::{Resolved, resolve};
+pub use resolve::{Resolved, origins, resolve};
 
 const USER_AGENT: &str = concat!("Sajilo/", env!("CARGO_PKG_VERSION"));
 

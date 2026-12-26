@@ -4,6 +4,19 @@ use super::{
     ACCENT, Action, Align2, Color32, Command, Duration, Frame, Icon, Instant, RichText, SajiloApp,
     Snapshot, ViewportCommand, ease, egui, error_fix, icons, theme, vec2,
 };
+use crate::ui::i18n::{t, tf};
+use torrent::controller::Undo;
+
+fn said() -> egui::Id {
+    egui::Id::NULL.with("notices::said")
+}
+
+/// Shows `message` for a few seconds, for a page that has no other way to say
+/// how something went.
+pub fn say(ctx: &egui::Context, message: &str) {
+    ctx.data_mut(|d| d.insert_temp(said(), message.to_owned()));
+    ctx.request_repaint();
+}
 
 impl SajiloApp {
     /// Checks for a new version once on start, offers it in a card at the bottom
@@ -37,7 +50,7 @@ impl SajiloApp {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(theme::surface())
-                    .corner_radius(16)
+                    .corner_radius(theme::RADIUS_XL)
                     .inner_margin(18)
                     .stroke((1.0, theme::wash(18)))
                     .shadow(egui::Shadow {
@@ -53,58 +66,58 @@ impl SajiloApp {
                             ui.vertical(|ui| match &state {
                                 State::Available(release) => {
                                     ui.label(
-                                        RichText::new(format!("Sajilo {} is available", release.version))
+                                        RichText::new(tf(format!("Sajilo {} is available", release.version)))
                                             .size(15.5)
                                             .strong(),
                                     );
                                     let note = release.manual.map_or_else(
-                                        || format!("You have {VERSION}. Updating takes a minute and restarts the app."),
+                                        || tf(format!("You have {VERSION}. Updating takes a minute and restarts the app.")),
                                         |how| format!("You have {VERSION}. {how}"),
                                     );
                                     ui.add(egui::Label::new(RichText::new(note).size(12.5).color(theme::muted())).wrap());
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
                                         if release.manual.is_some() {
-                                            if theme::Btn::new("Open release page", theme::Kind::Primary)
+                                            if theme::Btn::new(t("Open release page"), theme::Kind::Primary)
                                                 .size(theme::Size::Small)
                                                 .show(ui)
                                                 .clicked()
                                             {
                                                 ui.ctx().open_url(egui::OpenUrl::new_tab(&release.page_url));
                                             }
-                                        } else if theme::Btn::new("Update & restart", theme::Kind::Primary)
+                                        } else if theme::Btn::new(t("Update & restart"), theme::Kind::Primary)
                                             .size(theme::Size::Small)
                                             .show(ui)
                                             .clicked()
                                         {
                                             install = Some(release.clone());
                                         }
-                                        let later = theme::Btn::new("Later", theme::Kind::Quiet)
+                                        let later = theme::Btn::new(t("Later"), theme::Kind::Quiet)
                                             .size(theme::Size::Small)
                                             .show(ui);
                                         if later.clicked() {
                                             self.updater.dismissed = true;
                                         }
-                                        ui.hyperlink_to(RichText::new("What's new").size(13.0), &release.page_url);
+                                        ui.hyperlink_to(RichText::new(t("What's new")).size(13.0), &release.page_url);
                                     });
                                 }
                                 State::Installing(release) => {
                                     ui.horizontal(|ui| {
                                         ui.spinner();
                                         ui.label(
-                                            RichText::new(format!("Installing Sajilo {}…", release.version))
+                                            RichText::new(tf(format!("Installing Sajilo {}…", release.version)))
                                                 .size(15.0)
                                                 .strong(),
                                         );
                                     });
                                     ui.label(
-                                        RichText::new("Sajilo will restart when it's ready.")
+                                        RichText::new(t("Sajilo will restart when it's ready."))
                                             .size(12.5)
                                             .color(theme::muted()),
                                     );
                                 }
                                 State::Failed { message, page_url } => {
-                                    ui.label(RichText::new("Update failed").size(15.0).strong());
+                                    ui.label(RichText::new(t("Update failed")).size(15.0).strong());
                                     ui.add(
                                         egui::Label::new(RichText::new(message).size(12.5).color(theme::muted()))
                                             .wrap(),
@@ -112,9 +125,9 @@ impl SajiloApp {
                                     ui.add_space(8.0);
                                     ui.horizontal(|ui| {
                                         if let Some(url) = page_url {
-                                            ui.hyperlink_to("Download it yourself", url);
+                                            ui.hyperlink_to(t("Download it yourself"), url);
                                         }
-                                        if theme::Btn::new("Close", theme::Kind::Quiet).size(theme::Size::Small).show(ui).clicked() {
+                                        if theme::Btn::new(t("Close"), theme::Kind::Quiet).size(theme::Size::Small).show(ui).clicked() {
                                             self.updater.dismissed = true;
                                         }
                                     });
@@ -142,7 +155,7 @@ impl SajiloApp {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(theme::surface())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_LG)
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .stroke((1.0, theme::error().linear_multiply(0.55)))
                     .show(ui, |ui| {
@@ -150,7 +163,7 @@ impl SajiloApp {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(icons::sized(Icon::Shield, 15.0).color(theme::error()));
                             ui.label(
-                                RichText::new("VPN is off: downloads paused")
+                                RichText::new(t("VPN is off: downloads paused"))
                                     .size(13.0)
                                     .color(theme::text()),
                             );
@@ -190,7 +203,7 @@ impl SajiloApp {
                 ui.multiply_opacity(slide);
                 let resp = Frame::new()
                     .fill(theme::surface_highest())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_LG)
                     .inner_margin(vec2(14.0, 11.0))
                     .stroke((1.0, theme::border().lerp_to_gamma(theme::warn(), 0.28)))
                     .shadow(egui::Shadow {
@@ -205,8 +218,11 @@ impl SajiloApp {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             let (badge, _) =
                                 ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(badge, 8, theme::warn().gamma_multiply(0.16));
+                            ui.painter().rect_filled(
+                                badge,
+                                theme::RADIUS_SM,
+                                theme::warn().gamma_multiply(0.16),
+                            );
                             ui.painter().text(
                                 badge.center(),
                                 Align2::CENTER_CENTER,
@@ -216,18 +232,27 @@ impl SajiloApp {
                             );
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&notice.text).size(13.0).color(theme::text()),
+                                    RichText::new(tf(notice.text.clone()))
+                                        .size(13.0)
+                                        .color(theme::text()),
                                 )
                                 .wrap(),
                             );
-                            if let Some((title, key)) = &notice.undo_block
-                                && theme::pill(ui, &icons::with_label(Icon::Undo2, "Undo"), false)
-                                    .on_hover_text("Unblock the stalled release.")
-                                    .clicked()
+                            if let Some(undo) = &notice.undo
+                                && theme::pill(
+                                    ui,
+                                    &icons::with_label(Icon::Undo2, t("Undo")),
+                                    false,
+                                )
+                                .clicked()
                             {
-                                command = Some(Command::Unblock {
-                                    title: title.clone(),
-                                    key: key.clone(),
+                                self.notice_dismissed = Some(notice.id);
+                                command = Some(match undo {
+                                    Undo::Block(title, key) => Command::Unblock {
+                                        title: title.clone(),
+                                        key: key.clone(),
+                                    },
+                                    Undo::Last => Command::UndoLast,
                                 });
                             }
                             if ui
@@ -270,13 +295,16 @@ impl SajiloApp {
                 self.toast = Some((error.clone(), Instant::now()));
             }
         }
+        if let Some(said) = ctx.data_mut(|d| d.remove_temp::<String>(said())) {
+            self.toast = Some((said, Instant::now()));
+        }
         let mpv_warning = (snap.ready
             && !snap.player_ready
             && snap.last_error.is_none()
             && !self.mpv_warning_dismissed)
-            .then_some(
+            .then_some(t(
                 "The video player didn't start: run `brew install mpv`, then restart Sajilo.",
-            );
+            ));
         let toast = self
             .toast
             .as_ref()
@@ -315,7 +343,7 @@ impl SajiloApp {
                 ui.multiply_opacity(slide);
                 let resp = Frame::new()
                     .fill(theme::surface_highest())
-                    .corner_radius(12)
+                    .corner_radius(theme::RADIUS_LG)
                     .inner_margin(vec2(14.0, 11.0))
                     .stroke((1.0, theme::border().lerp_to_gamma(accent, 0.30)))
                     .shadow(egui::Shadow {
@@ -330,8 +358,11 @@ impl SajiloApp {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             let (badge, _) =
                                 ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(badge, 8, accent.gamma_multiply(0.16));
+                            ui.painter().rect_filled(
+                                badge,
+                                theme::RADIUS_SM,
+                                accent.gamma_multiply(0.16),
+                            );
                             ui.painter().text(
                                 badge.center(),
                                 Align2::CENTER_CENTER,

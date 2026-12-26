@@ -1,6 +1,7 @@
 //! Small hand-drawn charts: line charts for swarm history and the piece map.
 
 use super::theme;
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::theme::ACCENT;
@@ -31,7 +32,7 @@ pub fn line_chart(
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 14.0, theme::surface());
+    painter.rect_filled(rect, theme::RADIUS_LG, theme::surface());
     let pad = 18.0;
 
     // Header: title on the left, latest values as dot + name + value on the right.
@@ -95,7 +96,7 @@ pub fn line_chart(
     painter.text(
         pos2(plot.left(), footer_y),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} min ago", capacity / 60),
+        tf(format!("{} min ago", capacity / 60)),
         FontId::proportional(10.0),
         theme::muted(),
     );
@@ -111,7 +112,7 @@ pub fn line_chart(
         painter.text(
             plot.center(),
             egui::Align2::CENTER_CENTER,
-            "No activity yet",
+            t("No activity yet"),
             FontId::proportional(12.0),
             theme::muted(),
         );
@@ -225,11 +226,11 @@ pub fn piece_grid(ui: &mut Ui, cells: &[u8], read_head: Option<f32>, width: f32)
             && let Some(&fill) = cells.get(row * columns_n + col)
         {
             let pct = f32::from(fill) / 255.0 * 100.0;
-            response.on_hover_text(format!(
+            response.on_hover_text(tf(format!(
                 "Part {} of {} · {pct:.0}% downloaded",
                 row * columns_n + col + 1,
                 cells.len()
-            ));
+            )));
         }
     }
 }

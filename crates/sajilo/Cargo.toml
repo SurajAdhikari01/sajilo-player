@@ -23,15 +23,20 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "links", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "links", "persistence", "wayland", "x11"] }
 glow = "0.17"
 # Keeps the screen awake while a video plays (SetThreadExecutionState, IOPMAssertion, D-Bus Inhibit).
 keepawake = "0.6"
 # Media keys and the OS now-playing controls (SMTC, MPNowPlayingInfoCenter, MPRIS).
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 libmpv2 = "7"
+# The C calls under it, for drawing without waiting (video.rs).
+libmpv2-sys = "4"
 lucide-icons = "1.83"
-egui_extras = { version = "0.37", features = ["file", "http", "image"] }
+# Game controllers, for big-screen mode (MIT/Apache-2.0). No other maintained
+# crate covers all three systems.
+gilrs = "0.11"
+egui_extras = { version = "0.38", features = ["file", "http", "image"] }
 # Already in the workspace through `torrent`; used to cache artwork on disk with OS TLS/proxy support.
 reqwest = "0.13"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }

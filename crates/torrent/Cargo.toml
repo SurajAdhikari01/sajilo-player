@@ -64,5 +64,7 @@ whisper-rs = { version = "0.16", optional = true, features = ["vulkan", "tracing
 whisper = ["dep:whisper-rs"]
 
 [dev-dependencies]
+# `test-util` lets tests move the clock instead of waiting.
+tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 tempfile = "3"

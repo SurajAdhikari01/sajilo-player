@@ -16,6 +16,7 @@
 //! torrent's file list is known. Duplicates are merged by info hash, keeping every source, and the
 //! list is ranked: already downloaded first, then quality, seeders and size.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -299,6 +300,41 @@ pub fn quality_of(name: &str) -> Option<String> {
     })
 }
 
+/// The best the releases called `names` offer, for small badges: `4K`,
+/// `Dolby Vision`, `Atmos`. Plain 720p and less isn't worth a badge.
+pub fn quality_badges<'a>(names: impl Iterator<Item = Cow<'a, str>>) -> Vec<&'static str> {
+    let (mut height, mut range, mut sound) = (0, 0, 0);
+    for name in names {
+        // A path's last part: folders are often called "HDR" or "4K" too.
+        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        height = height.max(match quality_of(name).as_deref() {
+            Some("2160p") => 2,
+            Some("1080p") => 1,
+            _ => 0,
+        });
+        let lower = name.to_ascii_lowercase();
+        let has = |tag: &str| {
+            lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == tag)
+        };
+        if has("dv") || has("dovi") || (has("dolby") && has("vision")) {
+            range = 2;
+        } else if has("hdr") || has("hdr10") || has("hdr10plus") {
+            range = range.max(1);
+        }
+        if has("atmos") {
+            sound = 1;
+        }
+    }
+    let best = [
+        ["", "1080p", "4K"][height],
+        ["", "HDR", "Dolby Vision"][range],
+        ["", "Atmos"][sound],
+    ];
+    best.into_iter().filter(|b| !b.is_empty()).collect()
+}
+
 /// An add-on's streams as candidates. Links that aren't http(s), magnets or info
 /// hashes (`ytId`, `externalUrl`, `file:`) are skipped.
 #[must_use]
@@ -340,7 +376,10 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
                 sources: vec![addon.to_owned()],
                 source,
                 quality: quality_of(&label_source),
-                size: stream.behavior_hints.video_size,
+                size: stream
+                    .behavior_hints
+                    .video_size
+                    .or_else(|| size_in(&label_source)),
                 seeders: seeders_in(&label_source),
                 local: false,
                 from_addon: true,
@@ -352,6 +391,31 @@ pub fn from_addon(streams: Vec<Stream>, addon: &str) -> Vec<Candidate> {
             })
         })
         .collect()
+}
+
+/// "💾 1.2 GB" in an add-on's text: many give the size only there.
+fn size_in(text: &str) -> Option<u64> {
+    let after = text[text.find('💾')? + '💾'.len_utf8()..].trim_start();
+    let digits = after
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(after.len());
+    let amount: f64 = after[..digits].parse().ok()?;
+    let unit = after[digits..].trim_start().to_ascii_uppercase();
+    let bytes = if unit.starts_with('T') {
+        1e12
+    } else if unit.starts_with('G') {
+        1e9
+    } else if unit.starts_with('M') {
+        1e6
+    } else {
+        return None;
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a file size, never negative"
+    )]
+    Some((amount * bytes) as u64)
 }
 
 /// "👤 42" or "Seeders: 42" in an add-on's text, which is how many add-ons give it.
@@ -1066,6 +1130,19 @@ pub fn best(candidates: &[Candidate]) -> Option<&Candidate> {
         .find(|c| c.rejected.is_none() && c.blocked.is_none())
 }
 
+/// The best accepted version of clearly smaller size than `now`, for a
+/// connection that can't keep up with it.
+#[must_use]
+pub fn lighter<'a>(candidates: &'a [Candidate], now: &Candidate) -> Option<&'a Candidate> {
+    let size = now.size?;
+    candidates.iter().find(|c| {
+        c.blocked.is_none()
+            && c.key() != now.key()
+            && c.size.is_some_and(|s| s > 0 && s <= size / 10 * 6)
+            && c.seeders != Some(0)
+    })
+}
+
 /// Marks the blocked candidates, with why (`why_blocked` says), and moves them
 /// last, keeping the rest in order.
 pub fn mark_blocked(
@@ -1315,6 +1392,25 @@ mod tests {
                 ("Sousou no Frieren 2nd Season".to_owned(), 3),
             ]),
         }
+    }
+
+    #[test]
+    fn badges_name_the_best_of_what_is_there() {
+        let badges =
+            |names: &[&'static str]| quality_badges(names.iter().map(|n| Cow::Borrowed(*n)));
+        assert_eq!(
+            badges(&[
+                "Film.2024.1080p.WEB.x264",
+                "Film.2024.2160p.DV.HDR10.Atmos-X"
+            ]),
+            ["4K", "Dolby Vision", "Atmos"]
+        );
+        assert_eq!(badges(&["Film.2024.1080p.HDR.x265"]), ["1080p", "HDR"]);
+        // The folder isn't the film, and DVDRip isn't Dolby Vision.
+        assert_eq!(
+            badges(&["/Films 4K HDR/Old.Film.DVDRip.avi"]),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
@@ -1701,6 +1797,9 @@ mod tests {
     #[test]
     fn finds_seeders_in_addon_text() {
         assert_eq!(seeders_in("👤 12 💾 3 GB"), Some(12));
+        assert_eq!(size_in("👤 12 💾 1.5 GB ⚙️ Site"), Some(1_500_000_000));
+        assert_eq!(size_in("💾 700 MB"), Some(700_000_000));
+        assert_eq!(size_in("👤 12"), None);
         assert_eq!(seeders_in("Seeders: 7"), Some(7));
         assert_eq!(seeders_in("nothing"), None);
     }

@@ -1,8 +1,9 @@
 //! The stream picker: every way to watch one film or episode, from add-ons and
 //! indexers in one list, with copies already downloaded pinned first.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
-use torrent::controller::{Snapshot, StreamRequest};
+use torrent::controller::{Command, Snapshot, StreamRequest};
 use torrent::streams::{Candidate, Source};
 
 use super::Action;
@@ -10,7 +11,7 @@ use super::icons::{self, Icon};
 use super::theme::{self, ACCENT};
 
 const ROW_HEIGHT: f32 = 64.0;
-const ROW_RADIUS: u8 = 12;
+const ROW_RADIUS: u8 = theme::RADIUS_LG;
 
 /// Which streams to show.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -49,8 +50,82 @@ impl Filter {
     }
 }
 
-/// The picker for `request`, once a search for it has started.
+/// One version for each picture quality, for choosing without knowing what a
+/// release is. The first is the one Sajilo would play.
+fn choices(candidates: &[Candidate]) -> Vec<&Candidate> {
+    let usable = |c: &&Candidate| c.blocked.is_none();
+    let ready = |c: &Candidate| {
+        c.local || matches!(c.source, Source::Http { .. }) || c.seeders.is_none_or(|n| n >= 8)
+    };
+    let mut picked: Vec<&Candidate> = candidates
+        .iter()
+        .filter(usable)
+        .find(|c| c.rejected.is_none())
+        .into_iter()
+        .collect();
+    for quality in ["2160p", "1080p", "720p"] {
+        if picked.iter().any(|c| c.quality.as_deref() == Some(quality)) {
+            continue;
+        }
+        let same = || {
+            candidates
+                .iter()
+                .filter(usable)
+                .filter(|c| c.quality.as_deref() == Some(quality) && !c.is_pack())
+        };
+        picked.extend(same().find(|c| ready(c)).or_else(|| same().next()));
+    }
+    if picked.is_empty() {
+        picked.extend(candidates.iter().find(usable));
+    }
+    picked
+}
+
+/// The picker for `request`, once a search for it has started: a few plain
+/// choices, and every version behind a button.
 pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut Vec<Action>) {
+    let streams = &snap.streams;
+    let all_id = egui::Id::NULL.with("streams-show-all");
+    let mut all: bool = ui.data(|d| d.get_temp(all_id)).unwrap_or(false);
+    heading(ui, snap, request, all, actions);
+    if let Some(message) = &streams.message {
+        ui.label(
+            RichText::new(icons::with_label(Icon::Info, message))
+                .size(13.0)
+                .color(ACCENT),
+        );
+    }
+    ui.add_space(14.0);
+    let choices = choices(&streams.candidates);
+    if !choices.is_empty() {
+        cards(ui, request, &choices, actions);
+        ui.add_space(14.0);
+        let label = if all {
+            t("Show fewer").to_owned()
+        } else {
+            tf(format!("See all {} versions", streams.candidates.len()))
+        };
+        if streams.candidates.len() > choices.len() && theme::pill(ui, &label, all).clicked() {
+            all = !all;
+            ui.data_mut(|d| d.insert_temp(all_id, all));
+        }
+    }
+    if choices.is_empty() && !streams.loading {
+        nothing(ui, snap, request, actions);
+    } else if all {
+        ui.add_space(14.0);
+        every_version(ui, snap, request, actions);
+    }
+}
+
+/// The episode or "Choose a version", and how the search is going.
+fn heading(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    request: &StreamRequest,
+    all: bool,
+    actions: &mut Vec<Action>,
+) {
     let streams = &snap.streams;
     let label = episode_label(&request.video_key);
     ui.horizontal_wrapped(|ui| {
@@ -59,15 +134,12 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         if streams.loading && streams.auto_play {
             ui.spinner();
             ui.label(
-                RichText::new(format!(
-                    "Finding the best stream for your “{}” profile…",
-                    streams.profile
-                ))
-                .size(12.5)
-                .color(theme::muted()),
+                RichText::new(t("Finding the best version…"))
+                    .size(13.0)
+                    .color(theme::muted()),
             );
-            if theme::pill(ui, "Let me choose", false)
-                .on_hover_text("Keep this list open instead of playing the best stream.")
+            if theme::pill(ui, t("Let me choose"), false)
+                .on_hover_text(t("Keep this list open instead of playing the best stream."))
                 .clicked()
             {
                 actions.push(Action::Send(torrent::controller::Command::ChooseStream));
@@ -75,28 +147,34 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         } else if streams.loading {
             ui.spinner();
             ui.label(
-                RichText::new("Asking add-ons and indexers…")
-                    .size(12.5)
+                RichText::new(t("Looking for versions…"))
+                    .size(13.0)
                     .color(theme::muted()),
             );
-        } else {
+        } else if all {
             let fits = streams
                 .candidates
                 .iter()
                 .filter(|c| c.rejected.is_none() && c.blocked.is_none())
                 .count();
             let text = if fits == streams.candidates.len() {
-                format!("{fits} found")
+                tf(format!("{fits} found"))
             } else {
-                format!(
+                tf(format!(
                     "{} found · {fits} fit the “{}” profile",
                     streams.candidates.len(),
                     streams.profile
-                )
+                ))
             };
-            ui.label(RichText::new(text).size(12.5).color(theme::muted()));
+            ui.label(RichText::new(text).size(13.0).color(theme::muted()));
+        } else if !streams.candidates.is_empty() {
+            ui.label(
+                RichText::new(t("Pick one and it plays."))
+                    .size(13.0)
+                    .color(theme::muted()),
+            );
         }
-        if !streams.failures.is_empty() {
+        if !streams.failures.is_empty() && (all || streams.candidates.is_empty()) {
             let names: Vec<&str> = streams.failures.iter().map(|(n, _)| n.as_str()).collect();
             let why: Vec<String> = streams
                 .failures
@@ -106,7 +184,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             ui.label(
                 RichText::new(icons::with_label(
                     Icon::TriangleAlert,
-                    &format!("{} didn't answer", names.join(", ")),
+                    &tf(format!("{} didn't answer", names.join(", "))),
                 ))
                 .size(12.5)
                 .color(theme::error()),
@@ -114,15 +192,195 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
             .on_hover_text(why.join("\n"));
         }
     });
-    if let Some(message) = &streams.message {
-        ui.label(
-            RichText::new(icons::with_label(Icon::Info, message))
-                .size(13.0)
-                .color(ACCENT),
+}
+
+/// What a quality means, and how soon a version starts, in plain words.
+fn in_words(c: &Candidate) -> (&'static str, &'static str, (&'static str, Color32)) {
+    let (name, means) = match c.quality.as_deref() {
+        Some("2160p") => ("4K", "The sharpest picture. Needs fast internet."),
+        Some("1080p") => ("Full HD", "A sharp picture on any screen."),
+        Some("720p") => ("HD", "Uses less data. Good on slow internet."),
+        _ => ("Standard", "A simple picture that plays anywhere."),
+    };
+    let start = if c.local {
+        ("Ready on this computer", theme::good())
+    } else if matches!(c.source, Source::Http { .. }) {
+        ("Starts right away", theme::good())
+    } else {
+        match c.seeders {
+            Some(25..) => ("Starts fast", theme::good()),
+            Some(..8) => ("May be slow", theme::warn()),
+            _ => ("Starts in a moment", theme::text_soft()),
+        }
+    };
+    (name, means, start)
+}
+
+const CARD_H: f32 = 124.0;
+
+/// The plain choices side by side, as many as fit.
+fn cards(ui: &mut Ui, request: &StreamRequest, choices: &[&Candidate], actions: &mut Vec<Action>) {
+    const GAP: f32 = 12.0;
+    let width = ui.available_width();
+    let columns = super::home::columns_for(width + GAP, 252.0, choices.len().max(1));
+    #[expect(clippy::cast_precision_loss, reason = "1–4 columns")]
+    let each = (GAP.mul_add(-(columns as f32 - 1.0), width) / columns as f32).min(360.0);
+    let mut index = 0;
+    for row in choices.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for candidate in row {
+                if card(ui, candidate, index, each) {
+                    actions.push(Action::PlayStream {
+                        request: Box::new(request.clone()),
+                        candidate: Box::new((*candidate).clone()),
+                    });
+                }
+                index += 1;
+            }
+        });
+        ui.add_space(GAP);
+    }
+}
+
+/// One choice; the whole card plays it. True when it was pressed.
+fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
+    let (name, means, (start, start_color)) = in_words(candidate);
+    let (name, means, start) = (t(name), t(means), t(start));
+    let best = index == 0 && candidate.rejected.is_none();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_H), Sense::click());
+    let spoken = format!("{name}. {start}");
+    let response = super::access::button(response, &spoken)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&candidate.title);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        ROW_RADIUS,
+        theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+    );
+    let edge = if best {
+        ACCENT.gamma_multiply(0.7)
+    } else {
+        theme::border().lerp_to_gamma(theme::muted(), hover)
+    };
+    painter.rect_stroke(
+        rect,
+        ROW_RADIUS,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    let inner = rect.shrink(16.0);
+    let title = painter.layout_no_wrap(
+        name.to_owned(),
+        FontId::new(20.0, theme::semibold()),
+        theme::text(),
+    );
+    let chip_x = inner.left() + title.size().x + 10.0;
+    painter.galley(inner.min, title, theme::text());
+    if best {
+        let chip = painter.layout_no_wrap(
+            t("Best for you").to_owned(),
+            FontId::new(11.0, theme::semibold()),
+            ACCENT,
+        );
+        let at = Rect::from_min_size(
+            pos2(chip_x, inner.top() + 3.0),
+            chip.size() + vec2(14.0, 6.0),
+        );
+        if at.right() < inner.right() - 38.0 {
+            painter.rect_filled(at, at.height() / 2.0, ACCENT.gamma_multiply(0.14));
+            painter.galley(at.min + vec2(7.0, 3.0), chip, ACCENT);
+        }
+    }
+    // The play sign: filled on the best one, and on the one pointed at.
+    let round = pos2(inner.right() - 15.0, inner.top() + 14.0);
+    let lit = if best { 1.0 } else { hover };
+    painter.circle_filled(
+        round,
+        15.0,
+        theme::surface_highest().lerp_to_gamma(ACCENT, lit),
+    );
+    theme::play_mark(
+        painter,
+        round - vec2(3.0, 8.5),
+        14.0,
+        theme::text().lerp_to_gamma(Color32::WHITE, lit),
+    );
+    let mut means = egui::text::LayoutJob::simple(
+        means.to_owned(),
+        FontId::proportional(13.0),
+        theme::muted(),
+        inner.width(),
+    );
+    means.wrap.max_rows = 2;
+    let means = painter.layout_job(means);
+    painter.galley(
+        pos2(inner.left(), inner.top() + 34.0),
+        means,
+        theme::muted(),
+    );
+    let mut foot = egui::text::LayoutJob::simple_singleline(
+        start.to_owned(),
+        FontId::proportional(13.0),
+        start_color,
+    );
+    if let Some(size) = candidate.size {
+        foot.append(
+            &format!("  ·  {}", theme::format_bytes(size)),
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(13.0), theme::muted()),
         );
     }
-    ui.add_space(8.0);
+    foot.wrap = egui::text::TextWrapping::truncate_at_width(inner.width());
+    let foot = painter.layout_job(foot);
+    painter.galley(
+        pos2(inner.left(), inner.bottom() - foot.size().y),
+        foot,
+        theme::muted(),
+    );
+    response.clicked()
+}
 
+/// Nothing was found, and what to do about it.
+fn nothing(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut Vec<Action>) {
+    let can_look = snap.addons.installed.iter().any(|a| a.enabled)
+        || snap
+            .settings
+            .indexers
+            .iter()
+            .any(torrent::indexer::Indexer::usable);
+    let hint = if can_look {
+        t("Nothing found. Look again, or add another source.")
+    } else {
+        t("Install a stream add-on or add an indexer in Settings to find streams.")
+    };
+    ui.label(RichText::new(hint).color(theme::muted()));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if can_look {
+            if theme::secondary_button(ui, t("Look again")).clicked() {
+                actions.push(Action::Send(Command::FindStreams(Box::new(
+                    StreamRequest {
+                        auto_play: false,
+                        ..request.clone()
+                    },
+                ))));
+            }
+            ui.add_space(8.0);
+        }
+        if theme::secondary_button(ui, t("Open sources")).clicked() {
+            actions.push(Action::OpenSettings("add-ons".to_owned()));
+        }
+    });
+}
+
+/// Every version found, with filters, for those who know what to look for.
+fn every_version(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut Vec<Action>) {
+    let streams = &snap.streams;
     let id = ui.scope_id().with("stream-filter");
     let mut filter: Filter = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let raw_id = ui.scope_id().with("stream-raw-names");
@@ -159,10 +417,10 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         }
         if theme::pill(
             ui,
-            &icons::with_label(Icon::FileText, "File names"),
+            &icons::with_label(Icon::FileText, t("File names")),
             show_raw,
         )
-        .on_hover_text("Show each release's full file name")
+        .on_hover_text(t("Show each release's full file name"))
         .clicked()
         {
             show_raw = !show_raw;
@@ -184,24 +442,8 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         row(ui, request, candidate, index, width, show_raw, actions);
         ui.add_space(8.0);
     }
-    if shown.is_empty() && !streams.loading {
-        ui.add_space(12.0);
-        let hint = if snap.addons.installed.iter().any(|a| a.enabled)
-            || snap
-                .settings
-                .indexers
-                .iter()
-                .any(torrent::indexer::Indexer::usable)
-        {
-            "Nothing here. Try another filter, or check your add-ons and indexers in Settings."
-        } else {
-            "Install a stream add-on or add an indexer in Settings to find streams."
-        };
-        ui.label(RichText::new(hint).color(theme::muted()));
-        ui.add_space(8.0);
-        if theme::secondary_button(ui, "Open sources").clicked() {
-            actions.push(Action::OpenSettings("add-ons".to_owned()));
-        }
+    if shown.is_empty() {
+        ui.label(RichText::new(t("Nothing here. Try another filter.")).color(theme::muted()));
     }
 }
 
@@ -210,9 +452,12 @@ fn clean_summary(summary: &str, quality: &str) -> String {
     for raw in summary.split(" · ") {
         let part = raw.trim();
         if part.is_empty()
-            || part.eq_ignore_ascii_case("Ready offline")
+            || part.eq_ignore_ascii_case(t("Ready offline"))
             || part.eq_ignore_ascii_case(quality)
-            || matches!(part, "4K" | "1080p" | "720p" | "480p" | "SD")
+            || matches!(
+                part,
+                "4K" | "1080p" | "720p" | "480p" | "SD" | "Add-on" | "Indexer"
+            )
         {
             continue;
         }
@@ -240,7 +485,7 @@ fn row(
         .as_ref()
         .map(|why| {
             (
-                format!("Blocked: {why} (right-click to unblock)"),
+                tf(format!("Blocked: {why} (right-click to unblock)")),
                 theme::error(),
             )
         })
@@ -248,7 +493,7 @@ fn row(
             candidate
                 .rejected
                 .as_ref()
-                .map(|why| (format!("Not in profile: {why}"), theme::warn()))
+                .map(|why| (tf(format!("Not in profile: {why}")), theme::warn()))
         });
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
@@ -256,7 +501,7 @@ fn row(
     response.context_menu(|ui| {
         let (label, command) = if candidate.blocked.is_some() {
             (
-                icons::with_label(Icon::Undo2, "Unblock this release"),
+                icons::with_label(Icon::Undo2, t("Unblock this release")),
                 torrent::controller::Command::Unblock {
                     title: request.title.id.clone(),
                     key: candidate.key(),
@@ -267,9 +512,9 @@ fn row(
                 icons::with_label(
                     Icon::Ban,
                     if candidate.is_pack() {
-                        "Block this release for every episode"
+                        t("Block this release for every episode")
                     } else {
-                        "Block this release"
+                        t("Block this release")
                     },
                 ),
                 torrent::controller::Command::BlockStream {
@@ -311,7 +556,8 @@ fn row(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Play this one");
+        .on_hover_text(t("Play this one"));
+    let button = crate::ui::access::button(button, t("Play this one"));
     let hover = ui.ctx().animate_bool_with_time(
         ui.scope_id().with(("stream", index)),
         response.hovered() || button.hovered(),
@@ -348,7 +594,7 @@ fn row(
         pos2(rect.left() + 12.0, rect.center().y - 20.0),
         vec2(if compact { 50.0 } else { 58.0 }, 40.0),
     );
-    painter.rect_filled(tile, 9, tile_color.gamma_multiply(0.13));
+    painter.rect_filled(tile, theme::RADIUS_SM, tile_color.gamma_multiply(0.13));
     painter.text(
         tile.center(),
         egui::Align2::CENTER_CENTER,
@@ -375,13 +621,13 @@ fn row(
     }
     let mut chips: Vec<(&str, Color32)> = Vec::new();
     if top_pick {
-        chips.push(("Top pick", ACCENT));
+        chips.push((t("Top pick"), ACCENT));
     }
     if candidate.local {
-        chips.push(("On this computer", theme::good()));
+        chips.push((t("On this computer"), theme::good()));
     }
     if candidate.is_pack() {
-        chips.push(("Season pack", theme::text_soft()));
+        chips.push((t("Season pack"), theme::text_soft()));
     }
     let chip_font = FontId::new(11.0, theme::semibold());
     let chip_galleys: Vec<_> = chips
@@ -440,13 +686,13 @@ fn row(
     }
     match (&candidate.source, candidate.seeders) {
         (Source::Http { .. }, _) => {
-            meta.push((icons::with_label(Icon::Zap, "Direct"), theme::good()));
+            meta.push((icons::with_label(Icon::Zap, t("Direct")), theme::good()));
         }
         (Source::Usenet { .. }, _) => {
             meta.push((icons::with_label(Icon::Zap, "Usenet"), theme::text_soft()));
         }
         (_, Some(n)) => meta.push((
-            format!("{} {n} seeders", icons::icon(Icon::ArrowUp)),
+            tf(format!("{} {n} seeders", icons::icon(Icon::ArrowUp))),
             match n {
                 0 => theme::error(),
                 1..10 => theme::text_soft(),
@@ -514,7 +760,7 @@ fn row(
         if compact {
             icons::icon(Icon::Play)
         } else {
-            icons::with_label(Icon::Play, "Play")
+            icons::with_label(Icon::Play, t("Play"))
         },
         FontId::new(13.5, theme::semibold()),
         ink,
@@ -527,10 +773,71 @@ fn row(
     }
 }
 
-/// `4:2` → `S04E02`; a film has no episode, so its heading reads "Streams".
+/// `4:2` → `S04E02`; a film has no episode, so its heading says what the list is for.
 pub fn episode_label(video_key: &str) -> String {
     torrent::library::parse_episode_key(video_key).map_or_else(
-        || "Streams".to_owned(),
+        || t("Choose a version").to_owned(),
         |(season, episode)| format!("S{season:02}E{episode:02}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(quality: &str, seeders: u32) -> Candidate {
+        let link = format!("magnet:{quality}{seeders}");
+        Candidate {
+            quality: Some(quality.to_owned()),
+            seeders: Some(seeders),
+            source: Source::Torrent {
+                link,
+                infohash: None,
+                file_idx: None,
+                trackers: Vec::new(),
+                season_pack: false,
+            },
+            title: String::new(),
+            detail: String::new(),
+            sources: Vec::new(),
+            size: None,
+            local: false,
+            from_addon: true,
+            from_indexer: false,
+            binge_group: None,
+            rejected: None,
+            blocked: None,
+            why_won: None,
+        }
+    }
+
+    #[test]
+    fn a_few_plain_choices_out_of_many() {
+        let mut uhd = version("2160p", 90);
+        uhd.rejected = Some("too big".to_owned());
+        let mut blocked = version("720p", 500);
+        blocked.blocked = Some("it stalled".to_owned());
+        let found = [
+            uhd,
+            version("1080p", 40),
+            version("1080p", 900),
+            blocked,
+            version("720p", 2),
+            version("720p", 30),
+        ];
+        let picked: Vec<(Option<&str>, Option<u32>)> = choices(&found)
+            .iter()
+            .map(|c| (c.quality.as_deref(), c.seeders))
+            .collect();
+        // What Sajilo would play comes first; then one of each other quality.
+        assert_eq!(
+            picked,
+            [
+                (Some("1080p"), Some(40)),
+                (Some("2160p"), Some(90)),
+                (Some("720p"), Some(30)),
+            ]
+        );
+        assert_eq!(choices(&[]).len(), 0);
+    }
 }

@@ -356,6 +356,13 @@ impl TorrentStateLive {
         name: impl Into<Cow<'static, str>>,
         fut: impl std::future::Future<Output = crate::Result<()>> + Send + 'static,
     ) {
+        // Pausing takes the pieces away under every peer's task: that is no error.
+        let fut = async move {
+            match fut.await {
+                Err(Error::ChunkTrackerEmpty) => Ok(()),
+                other => other,
+            }
+        };
         spawn_with_cancel(span, name, self.cancellation_token.clone(), fut);
     }
 
@@ -740,6 +747,35 @@ impl TorrentStateLive {
         Ok(true)
     }
 
+    /// Sajilo: the first of `pieces` that isn't here and that no connected peer
+    /// has. `None` when there is none, or no peer has said what it holds.
+    pub fn first_unavailable(&self, pieces: std::ops::RangeInclusive<u32>) -> Option<u32> {
+        // The two locks are never held together: a peer's is taken before the
+        // torrent's elsewhere.
+        let mut wanted: Vec<u32> = {
+            let g = self.lock_read("first_unavailable");
+            let have = g.get_chunks().ok()?.get_have_pieces().as_slice();
+            pieces
+                .filter(|p| have.get(*p as usize).map(|b| *b) != Some(true))
+                .collect()
+        };
+        let mut told = false;
+        for peer in self.peers.states.iter() {
+            let Some(live) = peer.value().get_live() else {
+                continue;
+            };
+            if live.bitfield.is_empty() {
+                continue;
+            }
+            told = true;
+            wanted.retain(|p| live.bitfield.get(*p as usize).map(|b| *b) != Some(true));
+            if wanted.is_empty() {
+                return None;
+            }
+        }
+        told.then(|| wanted.first().copied()).flatten()
+    }
+
     pub fn stats_snapshot(&self) -> StatsSnapshot {
         use Ordering::*;
         let downloaded_bytes = self.stats.downloaded_and_checked_bytes.load(Relaxed);
@@ -845,6 +881,17 @@ impl TorrentStateLive {
             && !self.has_active_streams_unfinished_files(
                 &self.lock_read("is_finished_and_dont_need_peers"),
             )
+    }
+
+    /// Sajilo: how long a dropped peer waits, given its usual `backoff`.
+    fn reconnect_wait(&self, backoff: Duration, worked: bool) -> Duration {
+        let live = self.peers.stats.live.load(Ordering::Relaxed) as usize;
+        if live >= FEW_PEERS || backoff <= RECONNECT_SOON {
+            return backoff;
+        }
+        let streaming =
+            self.has_active_streams_unfinished_files(&self.lock_read("reconnect_wait"));
+        reconnect_wait(backoff, worked, live, streaming)
     }
 
     fn on_piece_completed(&self, id: ValidPieceIndex) -> anyhow::Result<()> {
@@ -1006,18 +1053,54 @@ impl TorrentStateLive {
 
 const DEFAULT_PEER_REQUEST_WINDOW: usize = 128;
 
+/// Sajilo: the fewest chunks asked of a peer at once, and what it starts with.
+const MIN_PEER_REQUEST_WINDOW: usize = 32;
+/// Sajilo: how often a peer's request window is sized again.
+const REQUEST_WINDOW_EVERY: Duration = Duration::from_millis(500);
+
 struct PeerFlowControl {
     i_am_choked: bool,
     request_window: usize,
+    max_request_window: usize,
+    /// Chunks received since `counted_from`.
+    received: u32,
+    counted_from: Instant,
 }
 
 impl PeerFlowControl {
     fn new(max_request_window: usize) -> Self {
         Self {
             i_am_choked: true,
-            request_window: max_request_window,
+            request_window: request_window(0.0, max_request_window),
+            max_request_window,
+            received: 0,
+            counted_from: Instant::now(),
         }
     }
+
+    /// Counts a chunk; returns whether the peer may be asked for more at once now.
+    fn on_chunk(&mut self, now: Instant) -> bool {
+        self.received += 1;
+        let took = now.duration_since(self.counted_from);
+        if took < REQUEST_WINDOW_EVERY {
+            return false;
+        }
+        let per_second = f64::from(self.received) / took.as_secs_f64();
+        let before = self.request_window;
+        self.request_window = request_window(per_second, self.max_request_window);
+        self.received = 0;
+        self.counted_from = now;
+        self.request_window > before
+    }
+}
+
+/// Sajilo: how many chunks to have asked of a peer that sends `per_second`: about
+/// a second's worth. An urgent piece waits behind all of them, so a slow peer gets
+/// few; a fast or distant one gets enough to be kept busy.
+fn request_window(per_second: f64, max: usize) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let second = per_second.ceil() as usize;
+    second.max(MIN_PEER_REQUEST_WINDOW).min(max)
 }
 
 // All peer state that would never be used by other actors should pe put here.
@@ -1176,16 +1259,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if let Some(reqq) = hs.reqq.and_then(|reqq| usize::try_from(reqq).ok())
             && reqq > 0
         {
-            let request_window = reqq.min(self.state.max_request_window());
+            let max = reqq.min(self.state.max_request_window());
             let mut flow = self.lock_flow_control("update request window");
-            if flow.request_window != request_window {
-                debug!(
-                    reqq,
-                    request_window, "updated peer request window from extended handshake"
-                );
-                flow.request_window = request_window;
-                self.notify_request_slots_changed();
-            }
+            debug!(reqq, max, "peer's own limit on requests");
+            flow.max_request_window = max;
+            flow.request_window = flow.request_window.min(max);
         }
 
         if !self.state.metadata.info.info().private && hs.m.ut_pex.is_some() {
@@ -1358,6 +1436,14 @@ impl PeerHandler {
         }
 
         let backoff = pe.value_mut().stats.backoff.next();
+        // Sajilo: it has worked before, so it is worth asking again soon.
+        let worked = pe
+            .value_mut()
+            .stats
+            .counters
+            .outgoing_connections
+            .load(Ordering::Relaxed)
+            > 0;
 
         // Prevent deadlocks.
         drop(pe);
@@ -1376,7 +1462,18 @@ impl PeerHandler {
                 format!("[{}][addr={}]wait_for_peer", self.state.shared.id, handle),
                 async move {
                     trace!("waiting to reconnect again");
-                    tokio::time::sleep(dur).await;
+                    // Sajilo: look again now and then, as a stream may start,
+                    // or the other peers leave, during a long wait.
+                    let mut waited = Duration::ZERO;
+                    loop {
+                        let left = self.state.reconnect_wait(dur, worked).saturating_sub(waited);
+                        if left.is_zero() {
+                            break;
+                        }
+                        let nap = left.min(Duration::from_secs(5));
+                        tokio::time::sleep(nap).await;
+                        waited += nap;
+                    }
                     trace!("finished waiting");
                     let should_requeue = self
                         .state
@@ -1824,6 +1921,11 @@ impl PeerHandler {
             return Ok(());
         }
 
+        let more_at_once = self.lock_flow_control("on_chunk").on_chunk(Instant::now());
+        if more_at_once {
+            self.notify_request_slots_changed();
+        }
+
         // This one is used to calculate download speed.
         self.state
             .stats
@@ -2108,4 +2210,72 @@ fn format_peer_client_name(value: &ByteBuf<'_>) -> Option<String> {
     }
 
     Some(client_name)
+}
+
+#[cfg(test)]
+mod request_window_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{PeerFlowControl, request_window};
+
+    #[test]
+    fn a_peer_is_asked_for_about_a_second_of_its_speed() {
+        assert_eq!(request_window(0.0, 128), 32);
+        assert_eq!(request_window(70.2, 128), 71);
+        assert_eq!(request_window(9000.0, 128), 128);
+        assert_eq!(request_window(9000.0, 20), 20);
+    }
+
+    #[test]
+    fn the_window_grows_with_a_fast_peer_and_shrinks_with_a_slow_one() {
+        let mut flow = PeerFlowControl::new(128);
+        let start = Instant::now();
+        flow.counted_from = start;
+        for _ in 0..99 {
+            assert!(!flow.on_chunk(start + Duration::from_millis(400)));
+        }
+        assert!(flow.on_chunk(start + Duration::from_millis(500)));
+        assert_eq!(flow.request_window, 128);
+        assert!(!flow.on_chunk(start + Duration::from_millis(2500)));
+        assert_eq!(flow.request_window, 32);
+    }
+}
+
+/// Sajilo: with fewer connected peers than this, a stream can't wait for one
+/// that dropped.
+const FEW_PEERS: usize = 5;
+/// The longest wait for a peer that worked before, and for one that never
+/// answered, while a stream is short of peers.
+const RECONNECT_SOON: Duration = Duration::from_secs(30);
+const RECONNECT_UNPROVEN: Duration = Duration::from_secs(120);
+
+/// How long a dropped peer waits: its `backoff`, cut short while a video is
+/// being streamed with few peers.
+fn reconnect_wait(backoff: Duration, worked: bool, live: usize, streaming: bool) -> Duration {
+    if !streaming || live >= FEW_PEERS {
+        return backoff;
+    }
+    backoff.min(if worked {
+        RECONNECT_SOON
+    } else {
+        RECONNECT_UNPROVEN
+    })
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    #[test]
+    fn a_lone_seeder_is_asked_again_soon() {
+        let hour = Duration::from_secs(3600);
+        assert_eq!(reconnect_wait(hour, true, 0, true), RECONNECT_SOON);
+        assert_eq!(reconnect_wait(hour, false, 0, true), RECONNECT_UNPROVEN);
+        // Plenty of peers, or nobody watching: the usual wait.
+        assert_eq!(reconnect_wait(hour, true, FEW_PEERS, true), hour);
+        assert_eq!(reconnect_wait(hour, true, 0, false), hour);
+        // Never longer than the usual wait.
+        let short = Duration::from_secs(8);
+        assert_eq!(reconnect_wait(short, true, 0, true), short);
+    }
 }

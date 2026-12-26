@@ -6,10 +6,40 @@ use crate::library::{Blocked, now_secs};
 use crate::planner::{Freeze, Stall, StreamWatch};
 use crate::streams::Candidate;
 
-use super::{Controller, Failover, Notice, StreamRequest};
+use super::{Controller, Failover, Notice, StreamRequest, Undo};
 
 /// How long a stream runs before its download rate counts as the link's.
 const LINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The watched video receiving nothing this long is worth a line in the log.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl super::Failover {
+    /// Takes in the `bytes` on disk at `now`: the smoothed rate, and when they
+    /// last grew.
+    fn measure(&mut self, bytes: u64, now: Instant) {
+        let elapsed = now.duration_since(self.checked_at).as_secs_f64();
+        if elapsed > 0.0 {
+            #[expect(clippy::cast_precision_loss, reason = "a byte rate")]
+            let sample = bytes.saturating_sub(self.bytes) as f64 / elapsed;
+            self.rate = crate::planner::smoothed_rate(self.rate, sample);
+        }
+        self.checked_at = now;
+        if bytes > self.bytes {
+            let quiet = now.duration_since(self.grew_at);
+            if self.loaded.is_some() && quiet >= QUIET {
+                tracing::info!(
+                    secs = quiet.as_secs(),
+                    peers = self.peers_now,
+                    have = self.bytes,
+                    "the video got nothing for a while"
+                );
+            }
+            self.bytes = bytes;
+            self.grew_at = now;
+        }
+    }
+}
 
 impl Controller {
     /// Starts watching a torrent stream just chosen. Direct links and copies
@@ -35,6 +65,8 @@ impl Controller {
             rate: 0.0,
             peers: 0,
             peers_now: 0,
+            behind: false,
+            pace: super::pace::Pace::default(),
         });
     }
 
@@ -95,18 +127,16 @@ impl Controller {
                     .find(|v| v.file_id == *file)
                     .map_or(u64::MAX, |v| v.len);
                 let now = Instant::now();
-                let elapsed = now.duration_since(failover.checked_at).as_secs_f64();
-                if elapsed > 0.0 {
-                    #[expect(clippy::cast_precision_loss, reason = "a byte rate")]
-                    let sample = bytes.saturating_sub(failover.bytes) as f64 / elapsed;
-                    failover.rate = crate::planner::smoothed_rate(failover.rate, sample);
-                }
-                failover.checked_at = now;
-                if bytes > failover.bytes {
-                    failover.bytes = bytes;
-                    failover.grew_at = now;
-                }
+                failover.measure(bytes, now);
                 let bitrate = crate::planner::estimated_bitrate_bps(len, Some(duration));
+                failover.behind = self.position_trusted
+                    && bytes < len
+                    && crate::planner::falls_behind(
+                        failover.behind,
+                        buffer_ahead,
+                        failover.rate,
+                        bitrate,
+                    );
                 // Set every check, not only on a change: a reload resets mpv to 1 s.
                 if let Some(player) = self.player.as_ref() {
                     let wait = crate::planner::cache_pause_wait(failover.rate, bitrate);
@@ -162,7 +192,7 @@ impl Controller {
 
     /// Blocks the stalled stream, drops its torrent and plays the next stream the
     /// profile accepts, if the picker still lists any.
-    async fn fail_over(&mut self, stall: Stall) -> anyhow::Result<()> {
+    pub(super) async fn fail_over(&mut self, stall: Stall) -> anyhow::Result<()> {
         let Some(failed) = self.failover.take() else {
             return Ok(());
         };
@@ -200,18 +230,21 @@ impl Controller {
             if failed.keep {
                 // The library's own download: keep it, just stop streaming it.
                 self.playing = self.playing.take().filter(|(s, _)| s != id);
-                self.apply_plan(id).await?;
+                self.apply_plan(id);
             } else {
                 self.remove_show(id, true).await?;
             }
         }
 
-        let undo_block = Some((failed.request.title.id.clone(), failed.candidate.key()));
+        let undo = Some(Undo::Block(
+            failed.request.title.id.clone(),
+            failed.candidate.key(),
+        ));
         let prev_progress = self.loading_race.as_ref().map_or(0.55, |r| r.max_progress);
         let switching = |this: &mut Self| {
             this.set_notice(
-                "That source stopped responding. Trying another…".to_owned(),
-                undo_block.clone(),
+                crate::planner::switch_notice(stall, failed.peers).to_owned(),
+                undo.clone(),
             );
             this.begin_loading_state(&failed.request);
             if let Some(race) = this.loading_race.as_mut() {
@@ -246,13 +279,13 @@ impl Controller {
             {
                 race.phase = super::view::LoadingPhase::Failed(text.clone());
             }
-            self.set_notice(text, undo_block);
+            self.set_notice(text, undo);
             return Ok(());
         };
         switching(self);
         // Race the next few sources rather than betting on one.
         let candidates = self.streams.candidates.clone();
-        self.start_stream_race(failed.request, candidates).await?;
+        Box::pin(self.start_stream_race(failed.request, candidates)).await?;
         if let Some(race) = self.loading_race.as_mut()
             && matches!(race.phase, super::view::LoadingPhase::RacingSources)
         {
@@ -263,13 +296,9 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn set_notice(&mut self, text: String, undo_block: Option<(String, String)>) {
+    pub(super) fn set_notice(&mut self, text: String, undo: Option<Undo>) {
         let id = self.notice.as_ref().map_or(1, |n| n.id + 1);
-        self.notice = Some(Notice {
-            id,
-            text,
-            undo_block,
-        });
+        self.notice = Some(Notice { id, text, undo });
     }
 
     /// Blocks `candidate` for the request's video (for the whole title when it
@@ -313,8 +342,8 @@ impl Controller {
         if self
             .notice
             .as_ref()
-            .and_then(|n| n.undo_block.as_ref())
-            .is_some_and(|(t, k)| t == title_id && k == key)
+            .and_then(|n| n.undo.as_ref())
+            .is_some_and(|u| matches!(u, Undo::Block(t, k) if t == title_id && k == key))
         {
             self.notice = None;
         }

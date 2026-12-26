@@ -3,6 +3,7 @@
 //! on and what they watch. Few choices on purpose; the details live in
 //! Settings, Home sharing.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Frame, Layout, Rect, RichText, Sense, Stroke, TextEdit,
     Ui, pos2, vec2,
@@ -27,7 +28,7 @@ const SIDE_W: f32 = 340.0;
 const GAP: f32 = 20.0;
 
 /// Corner radius of this page's cards, as on Downloads.
-const CARD_RADIUS: u8 = 12;
+const CARD_RADIUS: u8 = theme::RADIUS_LG;
 
 /// Height of one thing to pick.
 const PICK_H: f32 = 92.0;
@@ -94,26 +95,19 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
     let hosted = home.parties.iter().find(|p| p.hosted_here);
     let detail = if !home.enabled {
-        "Off on this computer".to_owned()
+        t("Off on this computer").to_owned()
     } else if let Some(party) = hosted {
         let n = party.members.len();
-        format!(
-            "Party {} · {n} {}",
-            party.id,
-            if n == 1 {
-                "person joined"
-            } else {
-                "people joined"
-            }
-        )
+        let people = if n == 1 { "person" } else { "people" };
+        tf(format!("Party {} · {n} {people} joined", party.id))
     } else {
         match home.connected() {
-            0 => "On your Wi-Fi".to_owned(),
-            1 => "1 phone connected".to_owned(),
-            n => format!("{n} phones connected"),
+            0 => t("On your Wi-Fi").to_owned(),
+            1 => t("1 phone connected").to_owned(),
+            n => tf(format!("{n} phones connected")),
         }
     };
-    let heading = |ui: &mut Ui| theme::two_tone(ui, "Watch together", &detail, 40.0);
+    let heading = |ui: &mut Ui| theme::two_tone(ui, t("Watch together"), &detail, 40.0);
     let controls = |ui: &mut Ui| {
         if !home.enabled {
             return;
@@ -123,13 +117,13 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
             let just_copied = copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5);
             let label = if just_copied {
-                icons::with_label(Icon::Check, "Copied")
+                icons::with_label(Icon::Check, t("Copied"))
             } else {
                 icons::with_label(Icon::Copy, url.trim_start_matches("http://"))
             };
             if theme::Btn::new(&label, theme::Kind::Quiet)
                 .show(ui)
-                .on_hover_text("Open this on any phone on your Wi-Fi. Click to copy.")
+                .on_hover_text(t("Open this on any phone on your Wi-Fi. Click to copy."))
                 .clicked()
             {
                 ui.ctx().copy_text(url.clone());
@@ -144,7 +138,7 @@ fn header(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             }
         }
         if theme::Btn::new(
-            &icons::with_label(Icon::Settings, "Sharing settings"),
+            &icons::with_label(Icon::Settings, t("Sharing settings")),
             theme::Kind::Secondary,
         )
         .show(ui)
@@ -163,17 +157,17 @@ fn sharing_off(ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.label(icons::sized(Icon::Users, 40.0).color(theme::muted()));
         ui.add_space(10.0);
         ui.label(
-            RichText::new("Watch together on your Wi-Fi")
+            RichText::new(t("Watch together on your Wi-Fi"))
                 .size(18.0)
                 .strong()
                 .color(theme::text()),
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new(
+            RichText::new(t(
                 "Turn on sharing, and phones in your home can open your library, \
                  watch on their own, or join a watch party that stays in step.",
-            )
+            ))
             .color(theme::muted()),
         );
         ui.add_space(14.0);
@@ -209,8 +203,8 @@ fn parties(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         let n = others.len();
         section(
             ui,
-            "Started on phones",
-            &format!("{n} {}", if n == 1 { "party" } else { "parties" }),
+            t("Started on phones"),
+            &tf(format!("{n} {}", if n == 1 { "party" } else { "parties" })),
         );
         for party in others {
             party_row(ui, party, now, actions);
@@ -218,17 +212,15 @@ fn parties(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         }
     }
     ui.add_space(16.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(icons::sized(Icon::Info, 13.0).color(theme::muted()));
-        ui.label(
-            RichText::new(
-                "Watch parties work on this Wi-Fi only: everyone must be on the same network as this computer.",
-            )
-            .size(12.5)
-            .color(theme::muted()),
-        );
-    });
+    let same_network = icons::with_label(
+        Icon::Info,
+        "Watch parties work on this Wi-Fi only: everyone must be on the same network as this computer.",
+    );
+    theme::note(
+        ui,
+        0,
+        RichText::new(same_network).size(12.5).color(theme::muted()),
+    );
 }
 
 /// "Playing · 12:30" or "Paused at 12:30", for a party.
@@ -236,12 +228,12 @@ fn state_line(party: &PartyView, now: u64) -> String {
     let at = theme::format_time(party.position_at(now));
     if party.paused {
         if party.position_secs < 1.0 {
-            "Waiting to start".to_owned()
+            t("Waiting to start").to_owned()
         } else {
-            format!("Paused at {at}")
+            tf(format!("Paused at {at}"))
         }
     } else {
-        format!("Playing · {at}")
+        tf(format!("Playing · {at}"))
     }
 }
 
@@ -251,7 +243,7 @@ fn tag(ui: &Ui, at: egui::Pos2, text: &str, fill: Color32, ink: Color32) -> Rect
         .painter()
         .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), ink);
     let rect = Rect::from_min_size(at, galley.size() + vec2(16.0, 8.0));
-    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter().rect_filled(rect, theme::RADIUS_XS, fill);
     ui.painter().galley(rect.min + vec2(8.0, 4.0), galley, ink);
     rect
 }
@@ -259,7 +251,7 @@ fn tag(ui: &Ui, at: egui::Pos2, text: &str, fill: Color32, ink: Color32) -> Rect
 /// The party this computer is in: its picture and state, the big code,
 /// who joined, and the buttons that matter.
 fn hosted_party(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>) {
-    section(ui, "Your watch party", &format!("Code {}", party.id));
+    section(ui, t("Your watch party"), &tf(format!("Code {}", party.id)));
     Frame::new()
         .fill(theme::surface())
         .corner_radius(CARD_RADIUS)
@@ -321,9 +313,9 @@ fn banner(ui: &mut Ui, party: &PartyView, now: u64, width: f32) {
         Color32::from_black_alpha(200),
     );
     let (word, fill) = match (party.paused, party.position_secs < 1.0) {
-        (true, true) => ("WAITING", theme::sunken()),
-        (true, false) => ("PAUSED", theme::sunken()),
-        (false, _) => ("PLAYING", ACCENT),
+        (true, true) => (t("WAITING"), theme::sunken()),
+        (true, false) => (t("PAUSED"), theme::sunken()),
+        (false, _) => (t("PLAYING"), ACCENT),
     };
     let ink = if party.paused {
         theme::text_soft()
@@ -333,7 +325,7 @@ fn banner(ui: &mut Ui, party: &PartyView, now: u64, width: f32) {
     tag(ui, rect.min + vec2(14.0, 14.0), word, fill, ink);
     if party.watching_here {
         let galley = ui.painter().layout_no_wrap(
-            icons::with_label(Icon::Monitor, "IN STEP HERE"),
+            icons::with_label(Icon::Monitor, t("IN STEP HERE")),
             FontId::proportional(11.0),
             Color32::WHITE,
         );
@@ -344,7 +336,8 @@ fn banner(ui: &mut Ui, party: &PartyView, now: u64, width: f32) {
             ),
             galley.size() + vec2(16.0, 8.0),
         );
-        ui.painter().rect_filled(pill, 6, theme::GOOD_DEEP);
+        ui.painter()
+            .rect_filled(pill, theme::RADIUS_XS, theme::GOOD_DEEP);
         ui.painter()
             .galley(pill.min + vec2(8.0, 4.0), galley, Color32::WHITE);
     }
@@ -369,9 +362,9 @@ fn banner(ui: &mut Ui, party: &PartyView, now: u64, width: f32) {
 fn members(ui: &mut Ui, party: &PartyView) {
     if party.members.is_empty() {
         ui.label(
-            RichText::new(
+            RichText::new(t(
                 "Nobody has joined yet. Everyone scans the code with their phone's camera.",
-            )
+            ))
             .size(13.5)
             .color(theme::muted()),
         );
@@ -392,7 +385,7 @@ fn members(ui: &mut Ui, party: &PartyView) {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (dot, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    let colors = super::profiles::COLORS;
+                    let colors = super::theme::PROFILE_COLORS;
                     ui.painter()
                         .rect_filled(dot, 11.0, colors[i % colors.len()]);
                     ui.painter().text(
@@ -440,9 +433,12 @@ fn controls(ui: &mut Ui, party: &PartyView, actions: &mut Vec<Action>, big: bool
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         let (text, paused) = if party.paused {
-            (icons::with_label(Icon::Play, "Play for everyone"), false)
+            (icons::with_label(Icon::Play, t("Play for everyone")), false)
         } else {
-            (icons::with_label(Icon::Pause, "Pause for everyone"), true)
+            (
+                icons::with_label(Icon::Pause, t("Pause for everyone")),
+                true,
+            )
         };
         if theme::Btn::new(&text, theme::Kind::Primary)
             .size(size)
@@ -456,24 +452,24 @@ fn controls(ui: &mut Ui, party: &PartyView, actions: &mut Vec<Action>, big: bool
         }
         if party.watching_here {
             if theme::Btn::new(
-                &icons::with_label(Icon::Monitor, "Stop syncing here"),
+                &icons::with_label(Icon::Monitor, t("Stop syncing here")),
                 theme::Kind::Secondary,
             )
             .size(size)
             .show(ui)
-            .on_hover_text("This computer stays in the party but plays on its own.")
+            .on_hover_text(t("This computer stays in the party but plays on its own."))
             .clicked()
             {
                 actions.push(Action::Send(Command::StopPartyHere));
             }
         } else if let Some(play) = &party.play_here
             && theme::Btn::new(
-                &icons::with_label(Icon::Monitor, "Watch on this computer"),
+                &icons::with_label(Icon::Monitor, t("Watch on this computer")),
                 theme::Kind::Secondary,
             )
             .size(size)
             .show(ui)
-            .on_hover_text("Plays it here too, in step with everyone.")
+            .on_hover_text(t("Plays it here too, in step with everyone."))
             .clicked()
         {
             actions.push(Action::Send(Command::WatchPartyHere(party.id.clone())));
@@ -483,9 +479,9 @@ fn controls(ui: &mut Ui, party: &PartyView, actions: &mut Vec<Action>, big: bool
             });
         }
         let end = if party.hosted_here && party.members.is_empty() {
-            "Cancel party"
+            t("Cancel party")
         } else {
-            "End for everyone"
+            t("End for everyone")
         };
         if theme::Btn::new(end, theme::Kind::Danger)
             .size(size)
@@ -510,16 +506,18 @@ fn join_code(ui: &mut Ui, party: &PartyView) {
             .show(ui, |ui| super::player_view::qr_code(ui, url, QR_SIDE));
         ui.add_space(12.0);
         ui.label(
-            RichText::new(icons::with_label(Icon::Smartphone, "Scan to join"))
+            RichText::new(icons::with_label(Icon::Smartphone, t("Scan to join")))
                 .size(15.0)
                 .strong()
                 .color(theme::text()),
         );
         ui.add_space(2.0);
         ui.label(
-            RichText::new("Point a phone's camera at the code. Many can scan it at once.")
-                .size(12.5)
-                .color(theme::muted()),
+            RichText::new(t(
+                "Point a phone's camera at the code. Many can scan it at once.",
+            ))
+            .size(12.5)
+            .color(theme::muted()),
         );
     });
 }
@@ -558,12 +556,12 @@ fn party_row(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>
                         n => format!(" · {n} watching"),
                     };
                     ui.label(
-                        RichText::new(format!(
+                        RichText::new(tf(format!(
                             "{} · led by {}{who} · code {}",
                             state_line(party, now),
                             party.host,
                             party.id
-                        ))
+                        )))
                         .size(12.5)
                         .color(theme::muted()),
                     );
@@ -577,11 +575,20 @@ fn party_row(ui: &mut Ui, party: &PartyView, now: u64, actions: &mut Vec<Action>
 /// Pick what to watch: what plays here now, then what's next in each
 /// title, newest first, with a search over every title.
 fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
-    section(
-        ui,
-        "Start a watch party",
-        "Pick something. Everyone scans one code and stays in step.",
+    ui.horizontal(|ui| theme::two_tone(ui, t("Start a watch party"), "", 22.0));
+    ui.add_space(4.0);
+    // Under the heading, where it wraps: beside it, it pushed "Connected" out of the window.
+    ui.add(
+        egui::Label::new(
+            RichText::new(t(
+                "Pick something. Everyone scans one code and stays in step.",
+            ))
+            .size(14.0)
+            .color(theme::muted()),
+        )
+        .wrap(),
     );
+    ui.add_space(14.0);
     if picks.is_empty() {
         Frame::new()
             .fill(theme::surface())
@@ -593,16 +600,22 @@ fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
                     ui.label(icons::sized(Icon::Film, 30.0).color(theme::muted()));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Nothing on this computer to share yet")
+                        RichText::new(t("Nothing on this computer to share yet"))
                             .size(15.0)
                             .strong()
                             .color(theme::text()),
                     );
                     ui.label(
-                        RichText::new("Videos you download or add to your folders show up here.")
-                            .size(13.0)
-                            .color(theme::muted()),
+                        RichText::new(t(
+                            "Videos you download or add to your folders show up here.",
+                        ))
+                        .size(13.0)
+                        .color(theme::muted()),
                     );
+                    ui.add_space(14.0);
+                    if theme::secondary_button(ui, t("Find something to watch")).clicked() {
+                        actions.push(Action::Home);
+                    }
                 });
             });
         return;
@@ -619,7 +632,7 @@ fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
         .collect();
     if matching.is_empty() {
         ui.label(
-            RichText::new("Nothing matches that.")
+            RichText::new(t("Nothing matches that."))
                 .size(13.5)
                 .color(theme::muted()),
         );
@@ -648,10 +661,10 @@ fn picker(ui: &mut Ui, picks: &[PartyPickView], actions: &mut Vec<Action>) {
     }
     if matching.len() > PICKS_SHOWN {
         ui.label(
-            RichText::new(format!(
+            RichText::new(tf(format!(
                 "{} more. Type to find them.",
                 matching.len() - PICKS_SHOWN
-            ))
+            )))
             .size(12.5)
             .color(theme::muted()),
         );
@@ -681,7 +694,7 @@ fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
                         .id(id)
                         .frame(Frame::NONE)
                         .align(Align2::LEFT_CENTER)
-                        .hint_text("Find a show or film")
+                        .hint_text(t("Find a movie or series"))
                         .font(FontId::proportional(14.5))
                         .desired_width(ui.available_width() - clear_w),
                 );
@@ -694,7 +707,7 @@ fn search_field(ui: &mut Ui, id: egui::Id, query: &mut String) {
                             egui::Button::new(icons::sized(Icon::X, 14.0).color(theme::muted()))
                                 .frame(false),
                         )
-                        .on_hover_text("Clear")
+                        .on_hover_text(t("Clear"))
                         .clicked()
                 {
                     query.clear();
@@ -713,11 +726,14 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let response = crate::ui::access::button(response, &pick.title);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id,
+        response.hovered() || response.has_focus(),
+        theme::HOVER_SECS,
+    );
     if pick.playing {
-        theme::rose_panel(ui, rect);
+        theme::rose_panel(ui, rect, CARD_RADIUS);
     } else {
         ui.painter().rect_filled(
             rect,
@@ -747,7 +763,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
     let text_w = (inner.right() - left).max(40.0);
     let mut y = inner.top() + 2.0;
     if pick.playing {
-        let pill = tag(ui, pos2(left, y), "PLAYING HERE", ACCENT, Color32::WHITE);
+        let pill = tag(ui, pos2(left, y), t("PLAYING HERE"), ACCENT, Color32::WHITE);
         y = pill.bottom() + 6.0;
     }
     if let Some(name) = truncated(ui, &pick.title, 15.5, theme::text(), text_w) {
@@ -756,22 +772,28 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
         y += h + 2.0;
     }
     let sub = if pick.playing {
-        "Starts from where it is here".to_owned()
+        t("Starts from where it is here").to_owned()
     } else if pick.episode.is_empty() {
-        "Film".to_owned()
+        t("Movie").to_owned()
     } else {
         pick.episode.clone()
     };
-    if let Some(line) = truncated(ui, &sub, 12.5, theme::muted(), text_w) {
-        ui.painter().galley(pos2(left, y), line, theme::muted());
+    // "Start party" shows on hover, under the last line where there is room and
+    // in its place under "Playing here", where there is none.
+    let ink = if pick.playing {
+        theme::muted().gamma_multiply(1.0 - hover)
+    } else {
+        theme::muted()
+    };
+    if let Some(line) = truncated(ui, &sub, 12.5, ink, text_w) {
+        ui.painter().galley(pos2(left, y), line, ink);
     }
-    // "Start party" slides in on hover.
     if hover > 0.0 {
         let ink = ACCENT.gamma_multiply(hover);
         ui.painter().text(
             pos2(left, inner.bottom()),
             Align2::LEFT_BOTTOM,
-            icons::with_label(Icon::Users, "Start party"),
+            icons::with_label(Icon::Users, t("Start party")),
             FontId::proportional(13.0),
             ink,
         );
@@ -783,7 +805,7 @@ fn pick_card(ui: &Ui, pick: &PartyPickView, rect: Rect) -> bool {
 fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     let home = &snap.home;
     let connected: Vec<_> = home.devices.iter().filter(|d| d.connected).collect();
-    section(ui, "Connected", &format!("{} now", connected.len()));
+    section(ui, t("Connected"), &tf(format!("{} now", connected.len())));
     Frame::new()
         .fill(theme::surface())
         .corner_radius(CARD_RADIUS)
@@ -803,19 +825,24 @@ fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 ui.label(icons::sized(Icon::Smartphone, 22.0).color(theme::muted()));
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("No phones yet")
+                    RichText::new(t("No phones yet"))
                         .size(14.5)
                         .strong()
                         .color(theme::text()),
                 );
-                let address = home
-                    .ip_url
-                    .as_deref()
-                    .map_or_else(String::new, |u| format!(", or open {u}"));
+                let how = home.ip_url.as_deref().map_or_else(
+                    || {
+                        t("Scan a party's code, or use the phone button at the bottom of the sidebar.")
+                            .to_owned()
+                    },
+                    |url| {
+                        tf(format!(
+                            "Scan a party's code, use the phone button at the bottom of the sidebar, or open {url} on a phone on this Wi-Fi."
+                        ))
+                    },
+                );
                 ui.label(
-                    RichText::new(format!(
-                        "Scan a party's code, use the phone button at the bottom of the sidebar{address} on a phone on this Wi-Fi."
-                    ))
+                    RichText::new(how)
                     .size(13.0)
                     .color(theme::muted()),
                 );
@@ -830,7 +857,7 @@ fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 ui.separator();
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new(
-                    RichText::new(format!("Signed in before · {}", earlier.len()))
+                    RichText::new(tf(format!("Signed in before · {}", earlier.len())))
                         .size(13.0)
                         .color(theme::muted()),
                 )
@@ -846,7 +873,7 @@ fn devices(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     ui.add_space(12.0);
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         ui.label(
-            RichText::new("Everyone signs in as the profile in use here.")
+            RichText::new(t("Everyone signs in as the profile in use here."))
                 .size(12.0)
                 .color(theme::muted()),
         );

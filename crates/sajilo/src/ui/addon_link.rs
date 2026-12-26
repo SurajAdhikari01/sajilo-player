@@ -2,6 +2,7 @@
 //! add-ons' manifest URLs (never history, library or keys), and the dialog that
 //! asks before installing what such a link offers.
 
+use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align2, RichText, Ui};
 use torrent::controller::{AddonsView, Command};
 
@@ -49,15 +50,15 @@ pub fn share_block(ui: &mut Ui, view: &AddonsView) {
     let copied_id = egui::Id::NULL.with("addons-link-copied");
     ui.horizontal(|ui| {
         let button = theme::Btn::new(
-            &icons::with_label(Icon::Share2, "Share my add-ons"),
+            &icons::with_label(Icon::Share2, t("Share my add-ons")),
             theme::Kind::Secondary,
         )
         .enabled(!urls.is_empty())
         .show(ui)
-        .on_hover_text(
+        .on_hover_text(t(
             "Copies a link that adds these add-ons to a friend's Sajilo. Only the add-ons go \
              in it: nothing you've watched, your library or your keys.",
-        );
+        ));
         if button.clicked() {
             ui.ctx().copy_text(torrent::deeplink::addons_link(&urls));
             // Read the clock before `data_mut`: both lock the context.
@@ -67,7 +68,7 @@ pub fn share_block(ui: &mut Ui, view: &AddonsView) {
         let copied: Option<f64> = ui.data(|d| d.get_temp(copied_id));
         if copied.is_some_and(|at| ui.input(|i| i.time) - at < 2.5) {
             ui.label(
-                RichText::new(format!("Link copied ({} add-ons)", urls.len()))
+                RichText::new(tf(format!("Link copied ({} add-ons)", urls.len())))
                     .size(12.5)
                     .color(theme::good()),
             );
@@ -97,7 +98,7 @@ impl SajiloApp {
             return;
         };
         let mut choice = None;
-        egui::Window::new("Add these add-ons?")
+        egui::Window::new(t("Add these add-ons?"))
             .resizable(false)
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -112,7 +113,7 @@ impl SajiloApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Sajilo doesn't check add-ons. Add them only if you trust whoever sent the link; you can remove them in Settings.",
+                            t("Sajilo doesn't check add-ons. Add them only if you trust whoever sent the link; you can remove them in Settings."),
                         )
                         .size(12.5)
                         .color(theme::muted()),
@@ -121,10 +122,10 @@ impl SajiloApp {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if theme::Btn::new("Add", theme::Kind::Primary).show(ui).clicked() {
+                    if theme::Btn::new(t("Add"), theme::Kind::Primary).show(ui).clicked() {
                         choice = Some(true);
                     }
-                    if theme::Btn::new("Not now", theme::Kind::Quiet)
+                    if theme::Btn::new(t("Not now"), theme::Kind::Quiet)
                         .show(ui)
                         .clicked()
                     {
@@ -142,7 +143,7 @@ impl SajiloApp {
                     });
                 }
                 self.toast = Some((
-                    "Adding the add-ons; they show up in Settings → Add-ons.".to_owned(),
+                    t("Adding the add-ons; they show up in Settings → Add-ons.").to_owned(),
                     std::time::Instant::now(),
                 ));
             }

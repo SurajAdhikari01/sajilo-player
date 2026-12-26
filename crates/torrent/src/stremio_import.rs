@@ -1,6 +1,8 @@
 //! One-click migration from Stremio: imports addons, library items, and watch
 //! progress, then discards the `authKey` immediately without storing it.
 
+use std::collections::HashMap;
+use std::io::Read as _;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -13,6 +15,10 @@ use crate::addon::store::InstalledAddon;
 use crate::library::{MOVIE_KEY, Progress, TitleKind, episode_key};
 
 const STREMIO_API: &str = "https://api.strem.io/api";
+/// Stremio's own catalog, whose episode order its watched lists refer to.
+const CINEMETA: &str = "https://v3-cinemeta.strem.io";
+/// Lookups at once, so a library of hundreds of titles takes seconds.
+const LOOKUPS_AT_ONCE: usize = 8;
 
 /// Watch state inside a Stremio `libraryItem`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -31,6 +37,8 @@ pub struct StremioItemState {
     pub flagged_watched: Option<u64>,
     /// ISO-8601 timestamp of last watch.
     pub last_watched: Option<String>,
+    /// Which episodes of a series were watched; see [`watched_episodes`].
+    pub watched: Option<String>,
 }
 
 /// One item returned by Stremio's `datastoreGet` (`libraryItem`).
@@ -68,8 +76,10 @@ pub struct ImportedTitle {
     pub name: String,
     /// Poster URL, if any.
     pub poster: Option<String>,
-    /// Optional `(video_key, Progress)` to merge.
-    pub progress: Option<(String, Progress)>,
+    /// `(video_key, Progress)` pairs to merge.
+    pub progress: Vec<(String, Progress)>,
+    /// In the Stremio library, rather than only started there.
+    pub in_library: bool,
 }
 
 /// Result of importing from a Stremio account or exported addons JSON.
@@ -270,11 +280,13 @@ pub fn parse_last_watched_secs(ts: Option<&str>) -> u64 {
     u64::try_from(secs.max(0)).unwrap_or(0)
 }
 
-/// Maps one Stremio `libraryItem` into an [`ImportedTitle`], skipping removed or
-/// temporary items.
+/// Maps one Stremio `libraryItem` into an [`ImportedTitle`].
+///
+/// Skips removed items, but keeps those only started: Stremio stores what is played without
+/// being added as removed and temporary, and shows it in Continue watching.
 #[must_use]
 pub fn map_library_item(item: &StremioLibraryItem) -> Option<ImportedTitle> {
-    if item.removed || item.temp || item.id.trim().is_empty() || item.name.trim().is_empty() {
+    if item.id.trim().is_empty() || item.name.trim().is_empty() {
         return None;
     }
     let kind = match item.kind.as_str() {
@@ -282,46 +294,220 @@ pub fn map_library_item(item: &StremioLibraryItem) -> Option<ImportedTitle> {
         "series" => TitleKind::Series,
         _ => return None,
     };
-    let imdb_id = item.id.starts_with("tt").then(|| item.id.clone());
-    let progress = item.state.as_ref().and_then(|st| {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "durations are well under 2^53 ms"
-        )]
-        let position_secs = st.time_offset.unwrap_or(0) as f64 / 1000.0;
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "durations are well under 2^53 ms"
-        )]
-        let duration_secs = st.duration.unwrap_or(0) as f64 / 1000.0;
-        let watched = st.times_watched.unwrap_or(0) > 0
-            || st.flagged_watched.unwrap_or(0) > 0
-            || (duration_secs > 0.0 && position_secs / duration_secs >= 0.85);
-        if position_secs <= 0.0 && !watched {
-            return None;
-        }
-        let key = parse_stremio_video_key(kind, st.video_id.as_deref());
-        let last_watched_at = parse_last_watched_secs(st.last_watched.as_deref());
-        Some((
-            key,
-            Progress {
-                watched,
-                position_secs,
-                duration_secs,
-                last_watched_at,
-                ..Progress::default()
-            },
-        ))
-    });
-
+    let in_library = !item.removed && !item.temp;
+    let progress: Vec<_> = item
+        .state
+        .as_ref()
+        .and_then(|state| last_played(kind, state))
+        .into_iter()
+        .collect();
+    if !in_library && (!item.temp || progress.is_empty()) {
+        return None;
+    }
     Some(ImportedTitle {
         id: item.id.clone(),
-        imdb_id,
+        imdb_id: item.id.starts_with("tt").then(|| item.id.clone()),
         kind,
         name: item.name.clone(),
-        poster: item.poster.clone(),
+        poster: item.poster.clone().filter(|p| p.starts_with("http")),
         progress,
+        in_library,
     })
+}
+
+/// How far the video played last got: a film, or a series' latest episode.
+fn last_played(kind: TitleKind, state: &StremioItemState) -> Option<(String, Progress)> {
+    let key = parse_stremio_video_key(kind, state.video_id.as_deref());
+    if kind == TitleKind::Series && key == MOVIE_KEY {
+        return None;
+    }
+    let secs = |ms: Option<u64>| Duration::from_millis(ms.unwrap_or(0)).as_secs_f64();
+    let position_secs = secs(state.time_offset);
+    let duration_secs = secs(state.duration);
+    // `timesWatched` counts every episode of a series, so there it says
+    // nothing about this one.
+    let watched = state.flagged_watched.unwrap_or(0) > 0
+        || (kind == TitleKind::Movie && state.times_watched.unwrap_or(0) > 0)
+        || (duration_secs > 0.0 && position_secs / duration_secs >= 0.85);
+    // Stremio puts a series on its next episode at 1 ms: not started yet.
+    if position_secs < 1.0 && !watched {
+        return None;
+    }
+    Some((
+        key,
+        Progress {
+            watched,
+            position_secs,
+            duration_secs,
+            last_watched_at: parse_last_watched_secs(state.last_watched.as_deref()),
+            ..Progress::default()
+        },
+    ))
+}
+
+/// The ids in `videos` that a series' `watched` field marks as watched.
+///
+/// The field is `{last watched id}:{its position}:{bits}`, where `bits` has one
+/// bit per episode in Stremio's order, lowest bit first, zlib-compressed and
+/// base64-encoded. When episodes were added since, the id says how far to
+/// shift. Empty when the field can't be read.
+#[must_use]
+pub fn watched_episodes(field: &str, videos: &[String]) -> Vec<String> {
+    let mut parts = field.rsplitn(3, ':');
+    let (Some(bits), Some(position), Some(anchor)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Vec::new();
+    };
+    let (Some(bits), Ok(position), Some(now_at)) = (
+        unpack_bits(bits),
+        position.parse::<usize>(),
+        videos.iter().position(|v| v == anchor),
+    ) else {
+        return Vec::new();
+    };
+    videos
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            (i + position)
+                .checked_sub(now_at + 1)
+                .and_then(|bit| Some(bits.get(bit / 8)? >> (bit % 8) & 1 == 1))
+                .unwrap_or(false)
+        })
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+fn unpack_bits(text: &str) -> Option<Vec<u8>> {
+    /// Far more than any series has episodes.
+    const MOST: u64 = 64 * 1024;
+    let mut packed = Vec::new();
+    let (mut buffer, mut held) = (0u32, 0u32);
+    for c in text.bytes().filter(|c| *c != b'=') {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6 | u32::from(value)) & 0xFFFF;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            packed.push(u8::try_from(buffer >> held & 0xFF).ok()?);
+        }
+    }
+    let mut bits = Vec::new();
+    flate2::read::ZlibDecoder::new(packed.as_slice())
+        .take(MOST)
+        .read_to_end(&mut bits)
+        .ok()?;
+    Some(bits)
+}
+
+/// The ids of a series' videos in the order Stremio's watched lists use: by
+/// season, episode, then release date.
+fn ordered_videos(meta: &serde_json::Value) -> Vec<String> {
+    let mut videos: Vec<(i64, i64, &str, &str)> = meta
+        .pointer("/meta/videos")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let number = |key: &str| v.get(key).and_then(serde_json::Value::as_i64);
+            Some((
+                number("season").unwrap_or(i64::MIN),
+                number("episode")
+                    .or_else(|| number("number"))
+                    .unwrap_or(i64::MIN),
+                v.get("released")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default(),
+                v.get("id")?.as_str()?,
+            ))
+        })
+        .collect();
+    videos.sort_by_key(|(season, episode, released, _)| (*season, *episode, *released));
+    videos.into_iter().map(|(.., id)| id.to_owned()).collect()
+}
+
+/// Adds `watched` episodes to `progress`, dated just before the series was last
+/// watched and in order, so the next episode is the one after them.
+fn add_watched(progress: &mut Vec<(String, Progress)>, watched: &[String], last: u64) {
+    for (i, id) in watched.iter().enumerate() {
+        let key = parse_stremio_video_key(TitleKind::Series, Some(id));
+        if key == MOVIE_KEY {
+            continue;
+        }
+        if let Some((_, known)) = progress.iter_mut().find(|(k, _)| *k == key) {
+            // A rewatch in progress keeps its place.
+            known.watched |= known.position_secs < 1.0;
+            continue;
+        }
+        let before = u64::try_from(watched.len() - i).unwrap_or(1);
+        progress.push((
+            key,
+            Progress {
+                watched: true,
+                last_watched_at: last.saturating_sub(before),
+                ..Progress::default()
+            },
+        ));
+    }
+}
+
+/// Runs `lookup` on every item, a few at a time, and returns what each found.
+pub(crate) async fn look_up<I, T, F>(items: Vec<I>, lookup: impl Fn(I) -> F) -> Vec<T>
+where
+    F: Future<Output = Option<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let mut waiting = items.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    let mut found = Vec::new();
+    loop {
+        while running.len() < LOOKUPS_AT_ONCE
+            && let Some(item) = waiting.next()
+        {
+            running.spawn(lookup(item));
+        }
+        let Some(done) = running.join_next().await else {
+            return found;
+        };
+        found.extend(done.ok().flatten());
+    }
+}
+
+/// The watched episodes of every series in `items`, by series id.
+async fn fetch_watched(
+    http: &reqwest::Client,
+    items: &[StremioLibraryItem],
+) -> HashMap<String, Vec<String>> {
+    let series = items
+        .iter()
+        .filter(|i| i.kind == "series" && i.id.starts_with("tt"))
+        .filter_map(|i| Some((i.id.clone(), i.state.as_ref()?.watched.clone()?)))
+        .filter(|(_, field)| !field.is_empty())
+        .collect();
+    let found = look_up(series, |(id, field)| {
+        let request = http.get(crate::endpoint::at(&format!(
+            "{CINEMETA}/meta/series/{id}.json"
+        )));
+        async move {
+            let meta = async {
+                let answer = request.send().await?.error_for_status()?;
+                answer.json::<serde_json::Value>().await
+            }
+            .await
+            .inspect_err(|e| tracing::warn!(id, error = %e, "Stremio import: no episode list"))
+            .ok()?;
+            Some((id, watched_episodes(&field, &ordered_videos(&meta))))
+        }
+    })
+    .await;
+    found.into_iter().collect()
 }
 
 /// Parses Stremio's `addonCollectionGet` response JSON into the add-ons whose
@@ -393,7 +579,7 @@ async fn post_api<B: Serialize + Sync, T: for<'de> Deserialize<'de>>(
     body: &B,
 ) -> anyhow::Result<T> {
     let text = client
-        .post(format!("{STREMIO_API}/{endpoint}"))
+        .post(crate::endpoint::at(&format!("{STREMIO_API}/{endpoint}")))
         .json(body)
         .send()
         .await
@@ -473,13 +659,35 @@ pub async fn import_account(
     let mut skipped = collection.skipped;
     skipped.extend(failed);
 
-    let mut titles: Vec<ImportedTitle> = items_raw.iter().filter_map(map_library_item).collect();
+    let watched = fetch_watched(&http, &items_raw).await;
+    let mut titles = Vec::new();
+    for item in &items_raw {
+        let Some(mut title) = map_library_item(item) else {
+            continue;
+        };
+        if let Some(episodes) = watched.get(&item.id) {
+            let last = item.state.as_ref().and_then(|s| s.last_watched.as_deref());
+            add_watched(&mut title.progress, episodes, parse_last_watched_secs(last));
+        }
+        titles.push(title);
+    }
     if !tmdb_key.trim().is_empty() {
+        let wanted = titles
+            .iter()
+            .filter_map(|t| Some((t.imdb_id.clone()?, t.kind)))
+            .collect();
+        let found: HashMap<String, u64> = look_up(wanted, |(imdb, kind)| {
+            let key = tmdb_key.to_owned();
+            async move {
+                let id = crate::discovery::find_by_imdb(&key, &imdb, kind).await;
+                Some((imdb, id.ok()??))
+            }
+        })
+        .await
+        .into_iter()
+        .collect();
         for title in &mut titles {
-            if let Some(imdb) = title.imdb_id.as_deref()
-                && let Ok(Some(tmdb_id)) =
-                    crate::discovery::find_by_imdb(tmdb_key, imdb, title.kind).await
-            {
+            if let Some(tmdb_id) = title.imdb_id.as_ref().and_then(|imdb| found.get(imdb)) {
                 title.id = format!("tmdb:{}:{tmdb_id}", title.kind.tmdb());
             }
         }
@@ -617,7 +825,7 @@ mod tests {
         let items = parse_library_items_json(sample).expect("parse items");
         let mapped: Vec<ImportedTitle> = items.iter().filter_map(map_library_item).collect();
         assert_eq!(mapped.len(), 1);
-        let (_, progress) = mapped[0].progress.as_ref().expect("progress");
+        let (_, progress) = mapped[0].progress.first().expect("progress");
         assert!(progress.watched);
     }
 
@@ -669,7 +877,7 @@ mod tests {
         let got = &mapped[0];
         assert_eq!(got.id, "tt0944947");
         assert_eq!(got.kind, TitleKind::Series);
-        let (key, prog) = got.progress.as_ref().expect("got progress");
+        let (key, prog) = got.progress.first().expect("got progress");
         assert_eq!(key, "2:5");
         assert!((prog.position_secs - 1250.0).abs() < 0.01);
         assert!((prog.duration_secs - 3600.0).abs() < 0.01);
@@ -677,7 +885,7 @@ mod tests {
         assert_eq!(prog.last_watched_at, 1_740_832_496);
 
         let matrix = &mapped[1];
-        let (mkey, mprog) = matrix.progress.as_ref().expect("matrix progress");
+        let (mkey, mprog) = matrix.progress.first().expect("matrix progress");
         assert_eq!(mkey, MOVIE_KEY);
         assert!(mprog.watched);
     }
@@ -695,5 +903,135 @@ mod tests {
                 "https://b.example/manifest.json"
             ]
         );
+    }
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|&id| id.to_owned()).collect()
+    }
+
+    #[test]
+    fn reads_stremios_watched_episodes() {
+        // The example in Stremio's own source: five episodes, all watched.
+        let field = "tt2934286:1:5:5:eJyTZwAAAEAAIA==";
+        let all: Vec<String> = (1..=9).map(|n| format!("tt2934286:1:{n}")).collect();
+        assert_eq!(watched_episodes(field, &all), all[..5]);
+        // A special added in front since then moves everything by one.
+        let mut later = all.clone();
+        later.insert(0, "tt2934286:0:1".to_owned());
+        assert_eq!(watched_episodes(field, &later), all[..5]);
+        // Nothing sensible to say: nothing is marked.
+        let none: [&str; 0] = [];
+        assert_eq!(watched_episodes(field, &ids(&["tt2934286:9:9"])), none);
+        let garbled = "tt1:1:1:1:not base64!";
+        assert_eq!(watched_episodes(garbled, &ids(&["tt1:1:1"])), none);
+        assert_eq!(watched_episodes("", &all), none);
+        assert_eq!(watched_episodes("undefined:1:eJwDAAAAAAE=", &all), none);
+    }
+
+    #[test]
+    fn a_series_watch_count_does_not_finish_its_current_episode() {
+        let state = StremioItemState {
+            time_offset: Some(600_000),
+            duration: Some(3_000_000),
+            video_id: Some("tt1:2:3".to_owned()),
+            times_watched: Some(12),
+            ..StremioItemState::default()
+        };
+        let (key, progress) = last_played(TitleKind::Series, &state).expect("in progress");
+        assert_eq!(key, "2:3");
+        assert!(!progress.watched);
+        let film = last_played(TitleKind::Movie, &state).expect("a film");
+        assert!(film.1.watched, "for a film the count is about the film");
+        // Moved on to the next episode, which isn't started.
+        let next = StremioItemState {
+            time_offset: Some(1),
+            ..state
+        };
+        assert_eq!(last_played(TitleKind::Series, &next), None);
+    }
+
+    #[tokio::test]
+    async fn brings_a_whole_account_over() {
+        use crate::endpoint::fake::Fake;
+        let api = Fake::start("https://api.strem.io", |asked| {
+            let body = if asked.line.ends_with("/login") {
+                if !asked.body.contains("right") {
+                    return (
+                        200,
+                        json!({"error": {"code": 2, "message": "Wrong password"}}),
+                    );
+                }
+                json!({"authKey": "key"})
+            } else if asked.line.ends_with("/addonCollectionGet") {
+                json!({"addons": [{
+                    "transportUrl": "https://a.example/manifest.json",
+                    "manifest": {"id": "a", "name": "A", "version": "1", "resources": ["stream"]}
+                }]})
+            } else {
+                json!([
+                    {
+                        "_id": "tt2934286", "name": "A series", "type": "series",
+                        "poster": "https://img.example/p.jpg", "removed": false, "temp": false,
+                        "state": {
+                            "timeOffset": 600_000, "duration": 3_000_000,
+                            "video_id": "tt2934286:1:6", "timesWatched": 5, "flaggedWatched": 0,
+                            "lastWatched": "2025-03-01T12:34:56Z",
+                            "watched": "tt2934286:1:5:5:eJyTZwAAAEAAIA=="
+                        }
+                    },
+                    {
+                        "_id": "tt5", "name": "Only started", "type": "movie",
+                        "removed": true, "temp": true,
+                        "state": {"timeOffset": 900_000, "duration": 6_000_000, "video_id": "tt5"}
+                    },
+                    {
+                        "_id": "tt6", "name": "Taken out", "type": "movie",
+                        "removed": true, "temp": false,
+                        "state": {"timeOffset": 900_000, "duration": 6_000_000}
+                    }
+                ])
+            };
+            (200, json!({ "result": body }))
+        })
+        .await;
+        let cinemeta = Fake::start("https://v3-cinemeta.strem.io", |_| {
+            // Out of order on purpose.
+            let videos: Vec<_> = (1..=8)
+                .rev()
+                .map(|n| json!({"id": format!("tt2934286:1:{n}"), "season": 1, "episode": n}))
+                .collect();
+            (200, json!({"meta": {"videos": videos}}))
+        })
+        .await;
+
+        let wrong = import_account("me@example.com", "wrong", "").await;
+        assert!(format!("{:#}", wrong.expect_err("refused")).contains("Wrong password"));
+
+        let got = import_account("me@example.com", "right", "")
+            .await
+            .expect("import");
+        assert_eq!(got.addons.len(), 1);
+        assert_eq!(got.skipped, [""; 0]);
+        let names: Vec<_> = got.titles.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["A series", "Only started"]);
+        assert!(!got.titles[1].in_library);
+
+        let series = &got.titles[0];
+        assert_eq!(series.poster.as_deref(), Some("https://img.example/p.jpg"));
+        let watched: Vec<_> = series
+            .progress
+            .iter()
+            .filter(|(_, p)| p.watched)
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(watched, ["1:1", "1:2", "1:3", "1:4", "1:5"]);
+        let newest = series
+            .progress
+            .iter()
+            .max_by_key(|(_, p)| p.last_watched_at)
+            .expect("progress");
+        assert_eq!(newest.0, "1:6", "the one in progress is what continues");
+        assert!((newest.1.position_secs - 600.0).abs() < 0.01);
+        assert!(cinemeta.was_asked("/meta/series/tt2934286.json"));
+        assert_eq!(api.asked().len(), 4);
     }
 }

@@ -1,6 +1,6 @@
 //! The commands the window sends and the snapshot it reads, and building that snapshot.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::engine::Engine;
@@ -64,6 +64,13 @@ pub enum Command {
         /// File index of the episode.
         file_id: usize,
     },
+    /// Forget the place in a video, so it plays from the beginning.
+    StartOver {
+        /// Title id.
+        title: String,
+        /// The video's key.
+        key: String,
+    },
     /// Mark an episode watched or unwatched.
     SetWatched {
         /// Show id.
@@ -91,6 +98,8 @@ pub enum Command {
     UpdateSettings(Settings),
     /// Stop the video and close the player.
     StopPlayback,
+    /// Keep the sound delay for the speakers or headphones in use (or not).
+    KeepOutputDelay(bool),
     /// Load the Discover rows (add-on catalogs and TMDB), if they are not loaded yet.
     LoadDiscover,
     /// Search titles on TMDB and in add-on catalogs.
@@ -386,6 +395,8 @@ pub enum Command {
     PrewarmTitle(Box<crate::discovery::TitleCard>),
     /// Cancel and delete all unused speculative pre-warm handles.
     ClearPrewarms,
+    /// The page of this title is still open: keep what was warmed up for it.
+    KeepWarm(String),
     /// Play one of the found streams.
     PlayStream {
         /// The film or episode.
@@ -410,6 +421,18 @@ pub enum Command {
     },
     /// Hide the notice.
     DismissNotice,
+    /// Take back the last removal, marking a whole title watched, or a title
+    /// left out of suggestions.
+    UndoLast,
+    /// Leave a title out of suggestions.
+    NotInterested(Box<crate::discovery::TitleCard>),
+    /// Suggest this profile's left out titles again.
+    ForgetNotInterested,
+    /// Put a title seen while browsing on the Watchlist.
+    SaveForLater(Box<crate::discovery::TitleCard>),
+    /// The pointer stopped on this title: fetch its details, so its page opens
+    /// complete.
+    LookAhead(Box<crate::discovery::TitleCard>),
     /// Change how subtitles look: the default style (`title` `None`), or one
     /// title's own (`style` `None` drops it, so the default applies again).
     SetSubtitleStyle {
@@ -454,6 +477,8 @@ pub enum Command {
     DownloadSubtitle(SubtitleHit),
     /// Delete all unpinned cached downloads from disk while keeping watch progress.
     ClearWatchCache,
+    /// Sum up what was watched (in the newest year when `None`).
+    Review(Option<crate::review::Period>),
     /// Load or refresh the Live TV catalog.
     LoadIptv {
         /// Ignore the 24h disk cache and fetch fresh playlists.
@@ -536,6 +561,10 @@ pub enum Command {
     CastControl(CastControlAction),
     /// Stop casting and resume playback locally on the laptop.
     StopCast,
+    /// Play the video being cast here as well, while the TV goes on.
+    WatchHereToo,
+    /// Answers the offer to wait for a slow download.
+    ChoosePace(PaceChoice),
     /// Refresh the list of local network interfaces for VPN Guard.
     RefreshNetworkInterfaces,
     /// Run an opt-in IP leak check against `api.ipify.org`.
@@ -548,6 +577,23 @@ pub enum Command {
     DeleteWhisperModel(crate::transcribe::WhisperModel),
     /// Make subtitles for the playing video from its speech.
     MakeSubtitles(crate::transcribe::Output),
+    /// Turn learning from subtitles on or off, and pausing after each line.
+    SetLearning(crate::library::Learning),
+    /// Look up a word the viewer clicked in the subtitles.
+    LookUpWord {
+        /// The word.
+        word: String,
+        /// The line it is in.
+        line: String,
+        /// The subtitles' language, as the track gives it.
+        language: String,
+    },
+    /// Hide the word looked up.
+    CloseLookup,
+    /// Keep the word looked up.
+    KeepWord,
+    /// Drop a kept word.
+    ForgetWord(String),
     /// Set the active MIT shader preset live (`E1`).
     SetShaderPreset(crate::player::ShaderPreset),
     /// Toggle Smooth Motion (`video-sync=display-resample` + optional interpolation) live (`E3`).
@@ -570,6 +616,12 @@ pub enum CastControlAction {
     Seek(f64),
     /// Stop playback on the renderer without resuming locally.
     Stop,
+    /// Go on to the next episode.
+    Next,
+    /// As loud as this, 0 to 100, and not muted.
+    Volume(u8),
+    /// Muted or not.
+    Mute(bool),
 }
 
 /// A discovered DLNA renderer on the local network.
@@ -583,7 +635,24 @@ pub struct CastDeviceView {
     pub chromecast: bool,
 }
 
+/// Subtitles on the TV.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CastSubtitles {
+    /// None picked.
+    #[default]
+    Off,
+    /// Being made ready for the TV.
+    Preparing(String),
+    /// Showing.
+    On(String),
+    /// Inside a video that is still downloading.
+    Waiting(String),
+    /// Why they can't be shown.
+    Failed(String),
+}
+
 /// Current LAN casting and web-player state.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts")]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CastView {
     /// Whether SSDP discovery is currently running.
@@ -592,6 +661,23 @@ pub struct CastView {
     pub devices: Vec<CastDeviceView>,
     /// The renderer currently being cast to, if any.
     pub active_device: Option<CastDeviceView>,
+    /// The show or film on it.
+    pub title: String,
+    /// The episode, such as `S01E02 · Pilot`.
+    pub detail: Option<String>,
+    /// Wide artwork of what plays.
+    pub backdrop_url: Option<String>,
+    /// Its poster.
+    pub poster_url: Option<String>,
+    /// How loud the device is, once it said so; `None` if it can't be set.
+    pub volume: Option<crate::cast::Volume>,
+    /// The player here stands aside for the TV: it shows the remote. False
+    /// once the viewer watches something here too.
+    pub covers_player: bool,
+    /// There is an episode after this one.
+    pub has_next: bool,
+    /// The subtitles on it.
+    pub subtitles: CastSubtitles,
     /// Tokenized LAN web-player URL (`/watch/{token}`) while LAN streaming is active.
     pub watch_url: Option<String>,
     /// Latest synced playback position in seconds.
@@ -605,8 +691,12 @@ pub struct CastView {
     /// When the phone player last reported that it was playing (it reports
     /// every 5 s); `None` once it reports a pause.
     pub phone_playing_at: Option<Instant>,
-    /// The video (`now_playing` key) the phone last reported a position for.
-    pub phone_video: Option<(String, usize)>,
+    /// The video the phone last reported a position for, and the position.
+    pub phone_video: Option<String>,
+    /// See [`Self::phone_video`].
+    pub phone_secs: f64,
+    /// Where the phone got to, if it was in the video open here.
+    pub phone_here: Option<f64>,
 }
 
 /// Home sharing, for Settings and the phone button.
@@ -1311,6 +1401,8 @@ pub struct TitleView {
     pub bytes_on_disk: u64,
     /// What to resume or play next.
     pub up_next: Option<VideoRef>,
+    /// Minutes left of what plays next (or of the first video), when known.
+    pub minutes_left: Option<u32>,
     /// Videos watched, of `total`.
     pub watched: usize,
     /// Videos known.
@@ -1331,6 +1423,10 @@ pub struct TitleView {
     pub is_anime: bool,
     /// Sub or dub chosen for it.
     pub anime_audio: Option<crate::anime::AnimeAudio>,
+    /// Genres, by the names in [`crate::genres`].
+    pub genres: Vec<&'static str>,
+    /// What the files here offer: `4K`, `HDR`, `Atmos`.
+    pub quality: Vec<&'static str>,
 }
 
 /// A folder of the viewer's own videos, for Settings.
@@ -1427,6 +1523,82 @@ pub struct StremioImportView {
     pub error: Option<String>,
 }
 
+/// A part of the [`Snapshot`] kept from one to the next while nothing in it
+/// changes, so a large library or channel list is neither copied nor compared.
+#[derive(Debug, Default)]
+pub struct Shared<T>(std::sync::Arc<T>);
+
+impl<T> Shared<T> {
+    /// Whether both are the very same copy: a quick way to see that nothing
+    /// changed since what was worked out from `other`.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.same(other) || *self.0 == *other.0
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(std::sync::Arc::new(value))
+    }
+}
+
+/// `new`, or `old` when nothing changed.
+fn kept<T: PartialEq>(old: &Shared<T>, new: T) -> Shared<T> {
+    if **old == new {
+        old.clone()
+    } else {
+        new.into()
+    }
+}
+
+/// What the parts of a [`Snapshot`] that are slow to build were built from.
+#[derive(Debug, Default)]
+pub(super) struct Built {
+    /// The library was saved, so `dirty` no longer says that it changed.
+    pub(super) library_saved: bool,
+    library_at: Option<Instant>,
+    tv: Option<TvFrom>,
+}
+
+/// Everything [`TvView`] depends on besides the library.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TvFrom {
+    pub(super) fetched_at: u64,
+    pub(super) channels: usize,
+    pub(super) loading: bool,
+    pub(super) probing: bool,
+    pub(super) errors: usize,
+    pub(super) offline: usize,
+    pub(super) live: usize,
+    /// Marks run out by themselves.
+    pub(super) minute: u64,
+}
+
+/// How often the library's part is built again though nothing said it changed:
+/// for places in videos, sizes on disk and the clock.
+const LIBRARY_AGAIN: std::time::Duration = std::time::Duration::from_secs(4);
+const LIBRARY_AGAIN_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Everything the window draws.
 #[expect(
     clippy::struct_excessive_bools,
@@ -1435,9 +1607,9 @@ pub struct StremioImportView {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// Titles in the library.
-    pub titles: Vec<TitleView>,
+    pub titles: Shared<Vec<TitleView>>,
     /// Episodes of followed series airing soon or lately, by day.
-    pub upcoming: Vec<UpcomingView>,
+    pub upcoming: Shared<Vec<UpcomingView>>,
     /// Shows in the library.
     pub shows: Vec<ShowView>,
     /// Links still being resolved into torrents.
@@ -1473,7 +1645,11 @@ pub struct Snapshot {
     /// Subtitle search results.
     pub subtitle_search: SubtitleSearchView,
     /// Live TV catalog and liveness state.
-    pub tv: std::sync::Arc<TvView>,
+    pub tv: Shared<TvView>,
+    /// The year in review last asked for.
+    pub review: Shared<crate::review::Review>,
+    /// What is on the Live TV channels.
+    pub guide: Shared<crate::iptv::epg::Guide>,
     /// Currently playing Live TV channel, if any.
     pub now_playing_live: Option<TvChannelView>,
     /// LAN casting state (DLNA devices, active TV remote, and web player URL).
@@ -1538,8 +1714,15 @@ pub struct Snapshot {
     pub anime: AnimeView,
     /// Speech-to-text models and progress (`E5`).
     pub whisper: WhisperView,
+    /// The word looked up in the subtitles.
+    pub lookup: Option<crate::words::Lookup>,
+    /// Words kept, oldest first.
+    pub words: Shared<Vec<crate::words::SavedWord>>,
     /// Status message from the last backup / cloud sync / LAN sync operation.
     pub sync_status: Option<String>,
+    /// Goes up when settings change other than on the Settings page, whose
+    /// copy is stale then.
+    pub settings_rev: u32,
     /// Active LAN Wi-Fi sync `(pin, port)` while sharing.
     pub lan_sync: Option<(String, u16)>,
     /// True when the VPN Guard paused torrent downloads because the chosen interface is down.
@@ -1552,6 +1735,30 @@ pub struct Snapshot {
     pub subsync_busy: bool,
     /// Calm status from the last speech-to-subtitle alignment.
     pub subsync_status: Option<String>,
+    /// Where the sound goes, once the system said.
+    pub sound_output: Option<super::SoundOutput>,
+    /// The download can't keep up with the video on screen.
+    pub pace: Option<PaceView>,
+}
+
+/// What to do about a download slower than its video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaceChoice {
+    /// Hold playback until the rest comes in in time.
+    Wait,
+    /// Play on (or end the wait), stops and all.
+    PlayNow,
+}
+
+/// The offer the player makes while a download can't keep up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaceView {
+    /// Playback is being held.
+    pub waiting: bool,
+    /// Seconds until it plays without stops, when that can be told.
+    pub wait_secs: Option<u32>,
+    /// A smaller version of the same video, to play instead.
+    pub lighter: Option<Box<(StreamRequest, crate::streams::Candidate)>>,
 }
 
 /// High-level phase of the parallel stream startup race.
@@ -1596,6 +1803,8 @@ pub struct LoadingSnapshot {
     pub speed_mibps: f64,
     /// Debug-only: startup buffer percentage `0.0..=100.0` (for Stats for Nerds).
     pub buffer_pct: f32,
+    /// About how many seconds until it can play, once the speed is known.
+    pub wait_secs: Option<u32>,
 }
 
 /// Summary of one local household profile.
@@ -1668,8 +1877,46 @@ pub struct Notice {
     pub id: u64,
     /// What happened.
     pub text: String,
-    /// The block to lift on Undo: title id and release key.
-    pub undo_block: Option<(String, String)>,
+    /// What its Undo button takes back.
+    pub undo: Option<Undo>,
+}
+
+/// What a notice's Undo button takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undo {
+    /// The block of a release: title id and release key.
+    Block(String, String),
+    /// The last removal of a title, or marking all of it watched.
+    Last,
+}
+
+struct LargeParts {
+    titles: Shared<Vec<TitleView>>,
+    upcoming: Shared<Vec<UpcomingView>>,
+    tv: Shared<TvView>,
+    words: Shared<Vec<crate::words::SavedWord>>,
+}
+
+impl Snapshot {
+    /// The viewer said they aren't interested in `card`.
+    #[must_use]
+    pub fn not_interested(&self, card: &crate::discovery::TitleCard) -> bool {
+        self.settings
+            .not_interested
+            .iter()
+            .any(|n| n.profile == self.active_profile.id && n.is(card))
+    }
+
+    /// Nothing plays, here or on another device, and nothing is starting to.
+    #[must_use]
+    pub const fn quiet(&self) -> bool {
+        self.now_playing.is_none()
+            && self.now_playing_direct.is_none()
+            && self.now_playing_live.is_none()
+            && self.loading_state.is_none()
+            && self.cast.active_device.is_none()
+            && self.cast.phone_playing_at.is_none()
+    }
 }
 
 impl Controller {
@@ -1702,7 +1949,9 @@ impl Controller {
 
     /// Library titles for Home and the Library page.
     pub(super) fn title_views(&self) -> Vec<TitleView> {
-        library_title_views(&self.library, |id| self.bytes_on_disk(id))
+        let mut views = library_title_views(&self.library, |id| self.bytes_on_disk(id));
+        views.retain(|t| !self.undoing.removes(&t.id));
+        views
     }
 
     /// The active household profile and all of them, as the UI shows them.
@@ -1752,10 +2001,8 @@ impl Controller {
         std::sync::Arc<Settings>,
         std::sync::Arc<DiscoverView>,
         std::sync::Arc<AddonsView>,
-        std::sync::Arc<TvView>,
     ) {
         let addons = self.addons_view();
-        let tv = self.tv_view();
         let prev = self.snapshot.borrow();
         let settings_arc = if *prev.settings == self.library.settings {
             std::sync::Arc::clone(&prev.settings)
@@ -1772,37 +2019,112 @@ impl Controller {
         } else {
             std::sync::Arc::new(addons)
         };
-        let tv_arc = if *prev.tv == tv {
-            std::sync::Arc::clone(&prev.tv)
-        } else {
-            std::sync::Arc::new(tv)
-        };
-        (settings_arc, discover_arc, addons_arc, tv_arc)
+        (settings_arc, discover_arc, addons_arc)
     }
 
-    pub(super) fn publish(&mut self) {
-        self.last_publish = Instant::now();
-        let shows = self
-            .library
-            .downloads
-            .iter()
-            .map(|show| self.show_view(show))
-            .collect();
-        let adding = self.adding.iter().map(|s| shorten(s)).collect();
-        let lab = LabView {
+    /// The parts that grow with the library and the channel list, built again
+    /// only when something they show may have changed.
+    fn large_parts(&mut self) -> LargeParts {
+        let (titles, upcoming, tv, words) = {
+            let prev = self.snapshot.borrow();
+            (
+                prev.titles.clone(),
+                prev.upcoming.clone(),
+                prev.tv.clone(),
+                prev.words.clone(),
+            )
+        };
+        let again = if self.busy() {
+            LIBRARY_AGAIN
+        } else {
+            LIBRARY_AGAIN_IDLE
+        };
+        let changed = self.dirty || std::mem::take(&mut self.built.library_saved);
+        let (titles, upcoming) =
+            if changed || self.built.library_at.is_none_or(|at| at.elapsed() >= again) {
+                self.built.library_at = Some(Instant::now());
+                (
+                    kept(
+                        &titles,
+                        visible_titles(self.title_views(), self.library.is_kids_profile()),
+                    ),
+                    kept(&upcoming, self.upcoming()),
+                )
+            } else {
+                (titles, upcoming)
+            };
+        let from = Some(self.tv_from());
+        let tv = if changed || self.built.tv != from {
+            self.built.tv = from;
+            kept(&tv, self.tv_view())
+        } else {
+            tv
+        };
+        let words = if *words == self.library.words {
+            words
+        } else {
+            self.library.words.clone().into()
+        };
+        LargeParts {
+            titles,
+            upcoming,
+            tv,
+            words,
+        }
+    }
+
+    /// Something plays or downloads, so numbers move by themselves.
+    pub(super) fn busy(&self) -> bool {
+        self.playing.is_some()
+            || self.playing_direct.is_some()
+            || self.cast_active.is_some()
+            || !self.loading.is_empty()
+            || self.loaded.values().any(|l| !Engine::finished(&l.handle))
+    }
+
+    fn lab_view(&self) -> LabView {
+        LabView {
             summary: lab::summarize(&self.lab_records),
             recent: self.lab_records.iter().rev().take(50).cloned().collect(),
             current_strategy: self.strategy(),
             log_path: self.lab_path.display().to_string(),
-        };
-        let titles = visible_titles(self.title_views(), self.library.is_kids_profile());
+        }
+    }
+
+    /// Hands the window `next`, unless nothing changed: then there is nothing
+    /// to redraw.
+    fn show_snapshot(&self, next: Snapshot) {
+        self.snapshot.send_if_modified(|shown| {
+            let changed = **shown != next;
+            if changed {
+                *shown = std::sync::Arc::new(next);
+            }
+            changed
+        });
+    }
+
+    /// Every download, but those of a title on its way out.
+    fn show_views(&self) -> Vec<ShowView> {
+        self.library
+            .downloads
+            .iter()
+            .filter(|d| !self.undoing.removes(&d.title_id))
+            .map(|show| self.show_view(show))
+            .collect()
+    }
+
+    pub(super) fn publish(&mut self) {
+        self.last_publish = Instant::now();
+        let shows = self.show_views();
+        let adding = self.adding.iter().map(|s| shorten(s)).collect();
+        let large = self.large_parts();
         let playing_title = self.playing_title_id();
         let (marks, intro_source, intro_marker) = self.playing_marks(playing_title.as_deref());
-        let (settings_arc, discover_arc, addons_arc, tv_arc) = self.shared_snapshot_arcs();
+        let (settings_arc, discover_arc, addons_arc) = self.shared_snapshot_arcs();
         let (active_profile, household_profiles) = self.profile_views();
-        self.snapshot.send_replace(std::sync::Arc::new(Snapshot {
-            titles,
-            upcoming: self.upcoming(),
+        let next = Snapshot {
+            titles: large.titles,
+            upcoming: large.upcoming,
             shows,
             adding,
             settings: settings_arc,
@@ -1831,11 +2153,17 @@ impl Controller {
             debrid_status: self.debrid_status.clone(),
             folders: self.folder_views(),
             scanning: self.scanning,
-            lab,
+            lab: self.lab_view(),
+            review: self.review.clone(),
             subtitle_search: self.subtitle_search.clone(),
-            tv: tv_arc,
+            tv: large.tv,
+            guide: self.iptv_guide.clone(),
             now_playing_live: self.now_playing_live_view(),
-            cast: self.cast.clone(),
+            cast: CastView {
+                covers_player: self.cast_covers_player(),
+                phone_here: self.phone_here(),
+                ..self.cast.clone()
+            },
             home: self.home.clone(),
             choosing: self.choosing.iter().map(|(c, _)| c.clone()).collect(),
             free_space: self.free_space,
@@ -1867,14 +2195,20 @@ impl Controller {
             trackers: self.trackers_view(),
             anime: self.anime_view(),
             whisper: self.whisper_view(),
+            lookup: self.lookup.clone(),
+            words: large.words,
             sync_status: self.sync_status.clone(),
+            settings_rev: self.settings_rev,
             lan_sync: self.lan_sync.clone(),
             vpn_paused: self.vpn_state == crate::planner::VpnState::PausedByVpn,
             vpn_interfaces: self.vpn_interfaces.clone(),
             ip_check: self.ip_check.clone(),
             subsync_busy: self.subsync_busy,
             subsync_status: self.subsync_status.clone(),
-        }));
+            sound_output: self.sound_output(),
+            pace: self.pace_view(),
+        };
+        self.show_snapshot(next);
     }
 
     #[expect(
@@ -1944,7 +2278,7 @@ impl Controller {
             .map(|(_, f)| *f);
         let maps = self.piece_cache.get(&show.id);
         let torrent_id = loaded.handle.id();
-        let episodes = loaded
+        let mut episodes = loaded
             .videos
             .iter()
             .map(|v| {
@@ -2005,14 +2339,25 @@ impl Controller {
                 }
             })
             .collect::<Vec<EpisodeView>>();
+        // The title says what it is: a film beside its extras stays a film, and a
+        // series of one unnumbered file a series.
+        view.is_series = title.map_or_else(|| crate::library::kind_of(&loaded.videos), |t| t.kind)
+            == crate::library::TitleKind::Series;
+        if !view.is_series {
+            let film = crate::library::film_file(&loaded.videos);
+            episodes.sort_by_key(|e| Some(e.file_id) != film);
+            // An extra is never "up next".
+            for extra in &mut episodes {
+                extra.season = None;
+                extra.episode = None;
+            }
+        }
+        let up_next = if view.is_series { episodes.len() } else { 1 };
         view.next_up = episodes
             .iter()
             .find(|e| e.playing)
-            .or_else(|| episodes.iter().find(|e| !e.watched))
+            .or_else(|| episodes.iter().take(up_next).find(|e| !e.watched))
             .map(|e| e.file_id);
-        // Several videos, or even one whose name carries an episode number (a single
-        // episode picked from a season pack), make it a series.
-        view.is_series = episodes.len() > 1 || episodes.iter().any(|e| e.episode.is_some());
         view.loading = self.loading.contains(&show.id);
         view.down_mibps = stats.down_mibps;
         view.up_mibps = stats.up_mibps;
@@ -2040,42 +2385,92 @@ pub fn visible_titles(mut titles: Vec<TitleView>, kids_profile: bool) -> Vec<Tit
     titles
 }
 
+/// The video a title picks up at. With spoilers hidden, an episode not begun
+/// keeps its picture to itself, and its name when names are hidden too.
+fn next_view(
+    title: &crate::library::Title,
+    meta: &crate::metadata::Metadata,
+    next: &titles::UpNext,
+    settings: &crate::library::Settings,
+) -> VideoRef {
+    let key = next.key().to_owned();
+    let progress = title.progress.get(&key).cloned().unwrap_or_default();
+    let episode = crate::library::parse_episode_key(&key).and_then(|(s, e)| meta.episode(s, e));
+    let resume = matches!(next, titles::UpNext::Resume(_));
+    let hide = settings.spoiler_shield && !resume;
+    VideoRef {
+        label: if title.kind == crate::library::TitleKind::Movie {
+            String::new()
+        } else {
+            episode_label(&key)
+        },
+        name: episode
+            .map(|e| e.name.clone())
+            .filter(|n| !n.is_empty() && !is_placeholder_name(n))
+            .filter(|_| !(hide && settings.spoiler_hide_titles)),
+        still_url: episode.and_then(|e| e.still_url.clone()).filter(|_| !hide),
+        position_secs: progress.position_secs,
+        duration_secs: progress.duration_secs,
+        resume,
+        key,
+    }
+}
+
+/// Minutes left of what `title` plays next, else of its `first` video.
+fn minutes_left(
+    title: &crate::library::Title,
+    meta: &crate::metadata::Metadata,
+    next: Option<&VideoRef>,
+    first: Option<&String>,
+) -> Option<u32> {
+    if let Some(next) = next.filter(|n| n.duration_secs > 0.0) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "minutes of a video, not negative"
+        )]
+        let left = ((next.duration_secs - next.position_secs).max(0.0) / 60.0).ceil() as u32;
+        return Some(left);
+    }
+    if title.kind == crate::library::TitleKind::Movie {
+        return meta.runtime;
+    }
+    let key = next.map(|n| &n.key).or(first)?;
+    let (season, episode) = crate::library::parse_episode_key(key)?;
+    meta.episode(season, episode)?.runtime
+}
+
 /// Library titles for Home and the Library page, from the saved library
 /// alone; `bytes_on_disk` adds what the engine has downloaded so far.
 pub fn library_title_views(
     library: &crate::library::Library,
     bytes_on_disk: impl Fn(&str) -> u64,
 ) -> Vec<TitleView> {
+    // By title once, not a search through all of them for each title.
+    let mut downloads_of: HashMap<&str, Vec<&Download>> = HashMap::new();
+    for download in &library.downloads {
+        downloads_of
+            .entry(&download.title_id)
+            .or_default()
+            .push(download);
+    }
+    let mut files_of: HashMap<&str, Vec<&crate::library::LocalFile>> = HashMap::new();
+    for file in &library.files {
+        files_of.entry(&file.title_id).or_default().push(file);
+    }
     library
         .titles
         .iter()
         .map(|title| {
-            let downloads: Vec<&Download> = library.downloads_of(&title.id).collect();
+            let downloads = downloads_of.remove(title.id.as_str()).unwrap_or_default();
+            let files = files_of.remove(title.id.as_str()).unwrap_or_default();
             let order = titles::watch_order(title, downloads.iter().copied());
             let meta = title.metadata.clone().unwrap_or_default();
-            let up_next = titles::up_next(title, &order).map(|next| {
-                let key = next.key().to_owned();
-                let progress = title.progress.get(&key).cloned().unwrap_or_default();
-                let episode =
-                    crate::library::parse_episode_key(&key).and_then(|(s, e)| meta.episode(s, e));
-                VideoRef {
-                    label: if title.kind == crate::library::TitleKind::Movie {
-                        String::new()
-                    } else {
-                        episode_label(&key)
-                    },
-                    name: episode
-                        .map(|e| e.name.clone())
-                        .filter(|n| !n.is_empty() && !is_placeholder_name(n)),
-                    still_url: episode.and_then(|e| e.still_url.clone()),
-                    position_secs: progress.position_secs,
-                    duration_secs: progress.duration_secs,
-                    resume: matches!(next, titles::UpNext::Resume(_)),
-                    key,
-                }
-            });
+            let up_next = titles::up_next(title, &order)
+                .map(|next| next_view(title, &meta, &next, &library.settings));
             TitleView {
                 id: title.id.clone(),
+                minutes_left: minutes_left(title, &meta, up_next.as_ref(), order.first()),
                 kind: title.kind,
                 name: if meta.title.is_empty() {
                     title.name.clone()
@@ -2102,32 +2497,27 @@ pub fn library_title_views(
                     .map(|d| d.id.clone()),
                 downloads: downloads.len(),
                 bytes_on_disk: downloads.iter().map(|d| bytes_on_disk(&d.id)).sum::<u64>()
-                    + library
-                        .files
-                        .iter()
-                        .filter(|f| f.title_id == title.id)
-                        .map(|f| f.size)
-                        .sum::<u64>(),
+                    + files.iter().map(|f| f.size).sum::<u64>(),
                 up_next,
                 watched: titles::watched_count(title, &order),
                 total: order.len(),
                 hidden_from_continue: title.hidden_from_continue(),
                 kids_ok: crate::metadata::kids_allowed(meta.certification.as_deref(), &meta.genres),
-                file_keys: library
-                    .files
-                    .iter()
-                    .filter(|f| f.title_id == title.id)
-                    .map(|f| f.key.clone())
-                    .collect(),
+                genres: crate::genres::from_names(&meta.genres),
+                quality: crate::streams::quality_badges(
+                    downloads
+                        .iter()
+                        .map(|d| std::borrow::Cow::from(d.name.as_str()))
+                        .chain(files.iter().map(|f| f.path.to_string_lossy())),
+                ),
+                file_keys: files.iter().map(|f| f.key.clone()).collect(),
                 needs_match: title.needs_match,
-                has_local_file: library.files.iter().any(|f| {
-                    f.title_id == title.id
-                        && matches!(f.location(), crate::library::Location::Path(_))
-                }),
-                has_server: library.files.iter().any(|f| {
-                    f.title_id == title.id
-                        && matches!(f.location(), crate::library::Location::Url(_))
-                }),
+                has_local_file: files
+                    .iter()
+                    .any(|f| matches!(f.location(), crate::library::Location::Path(_))),
+                has_server: files
+                    .iter()
+                    .any(|f| matches!(f.location(), crate::library::Location::Url(_))),
                 is_anime: crate::anime::is_anime(
                     &title.id,
                     meta.original_language.as_deref(),
@@ -2170,6 +2560,58 @@ mod visible_titles_tests {
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].id, "tt0903747");
         assert_eq!(views[0].bytes_on_disk, 0);
+    }
+
+    #[test]
+    fn an_episode_not_begun_keeps_its_picture_and_name_to_itself() {
+        use crate::library::{Progress, Title, TitleKind};
+        use crate::metadata::{EpisodeMeta, Metadata};
+        let episode = |number| EpisodeMeta {
+            season: 1,
+            episode: number,
+            name: "The Pager".to_owned(),
+            still_url: Some("https://example.com/still.jpg".to_owned()),
+            ..EpisodeMeta::default()
+        };
+        let mut library = crate::library::Library::default();
+        let place = |watched, position_secs| Progress {
+            watched,
+            position_secs,
+            duration_secs: 3000.0,
+            last_watched_at: 5,
+            ..Progress::default()
+        };
+        library.add_title(Title {
+            id: "tt0306414".to_owned(),
+            kind: TitleKind::Series,
+            metadata: Some(Metadata {
+                episodes: vec![episode(1), episode(2)],
+                ..Metadata::default()
+            }),
+            progress: [("1:1".to_owned(), place(true, 0.0))].into(),
+            ..Title::default()
+        });
+        library.settings.spoiler_hide_titles = true;
+        let next = |library: &crate::library::Library| {
+            super::library_title_views(library, |_| 0)
+                .remove(0)
+                .up_next
+                .unwrap_or_default()
+        };
+        assert_eq!(next(&library).key, "1:2");
+        assert_eq!(
+            (next(&library).still_url, next(&library).name),
+            (None, None)
+        );
+        library.titles[0]
+            .progress
+            .insert("1:1".to_owned(), place(false, 900.0));
+        assert!(next(&library).still_url.is_some(), "it was begun");
+        library.titles[0]
+            .progress
+            .insert("1:1".to_owned(), place(true, 0.0));
+        library.settings.spoiler_shield = false;
+        assert!(next(&library).still_url.is_some());
     }
 }
 

@@ -8,9 +8,12 @@ use anyhow::Context as _;
 use libmpv2::Format;
 use libmpv2::events::{Event, PropertyData};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 pub use libmpv2::Mpv;
+
+use crate::subtitle_switch::{Show, SubtitleLine, fold_copy};
 
 /// Live playback properties published by `mpv-events` so the UI never blocks
 /// on synchronous `get_property` calls.
@@ -42,6 +45,12 @@ pub struct PlayerState {
     pub buffering_pct: i64,
     /// True while a seek is in progress.
     pub seeking: bool,
+    /// When that seek began, to log slow ones.
+    pub seek_began: Option<std::time::Instant>,
+    /// When the current file was opened.
+    pub opened_at: Option<std::time::Instant>,
+    /// The current file's first picture is ready and it plays.
+    pub shown: bool,
     /// Current subtitle delay in seconds.
     pub sub_delay: f64,
     /// Current audio delay in seconds.
@@ -54,6 +63,9 @@ pub struct PlayerState {
     pub secondary_sid: Option<i64>,
     /// Tracks reported by `mpv` for the current file.
     pub tracks: Vec<Track>,
+    /// The file's own subtitle tracks and their ids in the copy opened for them
+    /// (see `subtitle_switch`).
+    pub copies: Vec<(i64, i64)>,
     /// Chapters reported by `mpv` for the current file.
     pub chapters: Vec<Chapter>,
     /// Currently loaded media path/URL, if any.
@@ -66,6 +78,10 @@ pub struct PlayerState {
     pub video_gamma: String,
     /// Raw `video-params/colormatrix` string.
     pub video_colormatrix: String,
+    /// Width over height of the picture; 0 until it is known.
+    pub aspect: f64,
+    /// The subtitle line showing now, without its styling.
+    pub sub_text: String,
 }
 
 /// Bundled MIT-licensed shader preset (`E1`).
@@ -210,19 +226,34 @@ impl Default for PlayerState {
             paused_for_cache: false,
             buffering_pct: 0,
             seeking: false,
+            seek_began: None,
+            opened_at: None,
+            shown: false,
             sub_delay: 0.0,
             audio_delay: 0.0,
             aid: None,
             sid: None,
             secondary_sid: None,
             tracks: Vec::new(),
+            copies: Vec::new(),
             chapters: Vec::new(),
             path: None,
             hdr: HdrKind::None,
             video_primaries: String::new(),
             video_gamma: String::new(),
             video_colormatrix: String::new(),
+            aspect: 0.0,
+            sub_text: String::new(),
         }
+    }
+}
+
+impl PlayerState {
+    /// The subtitle track mpv names, as the file's own when it is the copy's.
+    fn own_subtitle(&self, id: &str) -> Option<i64> {
+        let id = id.parse::<i64>().ok()?;
+        let own = self.copies.iter().find(|(_, copy)| *copy == id);
+        Some(own.map_or(id, |(own, _)| *own))
     }
 }
 
@@ -259,6 +290,8 @@ pub enum PlayerEvent {
     SubtitleDelay(f64),
     /// Audio sync changed, in seconds.
     AudioDelay(f64),
+    /// Speakers or headphones came or went.
+    OutputsChanged,
     /// Playback speed changed (`1.0` is normal).
     Speed(f64),
 }
@@ -426,6 +459,19 @@ pub struct Track {
     pub selected: bool,
     /// Showing now as the second subtitle track, at the top of the picture.
     pub secondary: bool,
+}
+
+impl Track {
+    /// Whether these subtitles are text. The others are pictures of text, which
+    /// only the player can show.
+    #[must_use]
+    pub fn is_text(&self) -> bool {
+        self.kind == TrackKind::Subtitle
+            && !matches!(
+                self.codec.as_str(),
+                "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub"
+            )
+    }
 }
 
 /// What a chosen track looks like, so the same track can be found in the next
@@ -697,29 +743,71 @@ fn same_language(a: &str, b: &str) -> bool {
     language_key(a) == language_key(b)
 }
 
-fn language_key(tag: &str) -> String {
-    const TWO_LETTER: &[(&str, &[&str])] = &[
-        ("ar", &["ara"]),
-        ("de", &["ger", "deu"]),
-        ("en", &["eng"]),
-        ("es", &["spa"]),
-        ("fr", &["fre", "fra"]),
-        ("hi", &["hin"]),
-        ("it", &["ita"]),
-        ("ja", &["jpn"]),
-        ("ko", &["kor"]),
-        ("nl", &["dut", "nld"]),
-        ("pl", &["pol"]),
-        ("pt", &["por"]),
-        ("ru", &["rus"]),
-        ("tr", &["tur"]),
-        ("zh", &["chi", "zho"]),
+/// The two-letter code of a language however it is written: `spa`, `Spanish`
+/// and `es-419` are all `es`. Unknown ones come back in lower case.
+#[must_use]
+pub(crate) fn language_key(tag: &str) -> String {
+    const OTHER_NAMES: &[(&str, &[&str])] = &[
+        ("ar", &["ara", "arabic"]),
+        ("bg", &["bul", "bulgarian"]),
+        ("bn", &["ben", "bengali"]),
+        ("bs", &["bos", "bosnian"]),
+        ("ca", &["cat", "catalan"]),
+        ("cs", &["cze", "ces", "czech"]),
+        ("da", &["dan", "danish"]),
+        ("de", &["ger", "deu", "german"]),
+        ("el", &["gre", "ell", "greek"]),
+        ("en", &["eng", "english"]),
+        ("es", &["spa", "spn", "spanish"]),
+        ("et", &["est", "estonian"]),
+        ("eu", &["baq", "eus", "basque"]),
+        ("fa", &["per", "fas", "persian", "farsi"]),
+        ("fi", &["fin", "finnish"]),
+        ("fr", &["fre", "fra", "french"]),
+        ("gl", &["glg", "galician"]),
+        ("he", &["heb", "iw", "hebrew"]),
+        ("hi", &["hin", "hindi"]),
+        ("hr", &["hrv", "scr", "croatian"]),
+        ("hu", &["hun", "hungarian"]),
+        ("id", &["ind", "in", "indonesian"]),
+        ("is", &["ice", "isl", "icelandic"]),
+        ("it", &["ita", "italian"]),
+        ("ja", &["jpn", "japanese"]),
+        ("ka", &["geo", "kat", "georgian"]),
+        ("ko", &["kor", "korean"]),
+        ("lt", &["lit", "lithuanian"]),
+        ("lv", &["lav", "latvian"]),
+        ("mk", &["mac", "mkd", "macedonian"]),
+        ("ml", &["mal", "malayalam"]),
+        ("mr", &["mar", "marathi"]),
+        ("ms", &["may", "msa", "malay"]),
+        ("ne", &["nep", "nepali"]),
+        ("nl", &["dut", "nld", "dutch"]),
+        ("no", &["nor", "nob", "nb", "nn", "nno", "norwegian"]),
+        ("pl", &["pol", "polish"]),
+        ("pt", &["por", "pob", "pb", "portuguese"]),
+        ("ro", &["rum", "ron", "mo", "romanian"]),
+        ("ru", &["rus", "russian"]),
+        ("sk", &["slo", "slk", "slovak"]),
+        ("sl", &["slv", "slovenian"]),
+        ("sq", &["alb", "sqi", "albanian"]),
+        ("sr", &["srp", "scc", "serbian"]),
+        ("sv", &["swe", "swedish"]),
+        ("ta", &["tam", "tamil"]),
+        ("te", &["tel", "telugu"]),
+        ("th", &["tha", "thai"]),
+        ("tl", &["tgl", "fil", "tagalog", "filipino"]),
+        ("tr", &["tur", "turkish"]),
+        ("uk", &["ukr", "ukrainian"]),
+        ("ur", &["urd", "urdu"]),
+        ("vi", &["vie", "vietnamese"]),
+        ("zh", &["chi", "zho", "zht", "zhs", "ze", "chinese"]),
     ];
     let tag = tag.trim().to_ascii_lowercase();
-    let base = tag.split(['-', '_']).next().unwrap_or_default();
-    TWO_LETTER
+    let base = tag.split(['-', '_', ' ']).next().unwrap_or_default();
+    OTHER_NAMES
         .iter()
-        .find(|(_, three)| three.contains(&base))
+        .find(|(_, names)| names.contains(&base))
         .map_or_else(|| base.to_owned(), |(two, _)| (*two).to_owned())
 }
 
@@ -785,8 +873,15 @@ const OPTIONS: &[(&str, &str)] = &[
     ("keep-open", "yes"),
     ("ytdl", "no"),
     ("cache", "yes"),
+    // With the cache on, mpv reads ahead for hours unless told otherwise, so every
+    // film filled the whole 256 MB and lent what it didn't use to the past.
+    // 90 s is well past what `planner::falls_behind` waits for, and a heavy 4K
+    // film can still use all of it.
     ("demuxer-max-bytes", "256MiB"),
+    ("cache-secs", "90"),
     ("demuxer-readahead-secs", "60"),
+    ("demuxer-max-back-bytes", "32MiB"),
+    ("demuxer-donate-buffer", "no"),
     // A deeper audio buffer than mpv's 0.2 s: when the Mac is short of memory the
     // app can stall for a moment, and an empty buffer replays a blip of sound.
     ("audio-buffer", "0.5"),
@@ -937,7 +1032,31 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("video-params/primaries", Format::String, 21),
     ("video-params/gamma", Format::String, 22),
     ("video-params/colormatrix", Format::String, 23),
+    ("video-params/aspect", Format::Double, 24),
+    ("sub-text", Format::String, 25),
+    ("audio-device-list", Format::String, 26),
+    ("cache-pause", Format::Flag, 27),
 ];
+
+/// Keeps the video going through a track switch.
+///
+/// mpv then reads the file again from a little earlier and takes its cache for
+/// empty, so it would stop, though what was loaded is still there.
+/// `forward_events` undoes this afterwards.
+pub fn hold_on(mpv: &Mpv) {
+    if let Err(e) = mpv.set_property("cache-pause", false) {
+        tracing::debug!(error = %e, "cache-pause");
+    }
+}
+
+/// Whether mpv may stop for an empty cache again, `off` after a track switch: once
+/// it has caught up, or in any case after a while.
+fn may_pause_again(off: Duration, state: &PlayerState) -> bool {
+    let to_the_end = state.duration - state.position;
+    off >= Duration::from_secs(20)
+        || (off >= Duration::from_secs(1)
+            && (state.cached_secs >= 5.0 || state.cached_secs + 1.0 >= to_the_end))
+}
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
 pub struct Languages<'a> {
@@ -951,6 +1070,7 @@ pub struct Languages<'a> {
 pub struct Player {
     mpv: &'static Mpv,
     state_rx: watch::Receiver<PlayerState>,
+    subtitles: SubtitleLine,
 }
 
 impl Player {
@@ -989,7 +1109,17 @@ impl Player {
             .name("mpv-events".into())
             .spawn(move || forward_events(&client, &events, &state_tx))
             .context("starting mpv event thread")?;
-        Ok(Self { mpv, state_rx })
+        Ok(Self {
+            mpv,
+            state_rx,
+            subtitles: SubtitleLine::new(mpv)?,
+        })
+    }
+
+    /// Where every choice of subtitles goes.
+    #[must_use]
+    pub const fn subtitles(&self) -> &SubtitleLine {
+        &self.subtitles
     }
 
     /// The mpv handle, for the window's renderer and transport controls.
@@ -1108,31 +1238,22 @@ impl Player {
     /// Fails when mpv rejects a track.
     pub fn select(&self, selection: Selection) -> anyhow::Result<()> {
         if let Some(id) = selection.audio {
+            hold_on(self.mpv);
             self.mpv
                 .set_property("aid", id)
                 .map_err(|e| anyhow::anyhow!("choosing audio track {id}: {e}"))?;
         }
-        match selection.subtitle {
-            None => {}
-            Some(SubtitleSwitch::Off) => self
-                .mpv
-                .set_property("sid", "no")
-                .map_err(|e| anyhow::anyhow!("turning subtitles off: {e}"))?,
-            Some(SubtitleSwitch::To(id)) => self
-                .mpv
-                .set_property("sid", id)
-                .map_err(|e| anyhow::anyhow!("choosing subtitle track {id}: {e}"))?,
-        }
-        match selection.second {
-            None => {}
-            Some(SubtitleSwitch::Off) => self
-                .mpv
-                .set_property("secondary-sid", "no")
-                .map_err(|e| anyhow::anyhow!("turning the second subtitle off: {e}"))?,
-            Some(SubtitleSwitch::To(id)) => self
-                .mpv
-                .set_property("secondary-sid", id)
-                .map_err(|e| anyhow::anyhow!("choosing second subtitle track {id}: {e}"))?,
+        for (property, switch) in [
+            ("sid", selection.subtitle),
+            ("secondary-sid", selection.second),
+        ] {
+            match switch {
+                None => {}
+                Some(SubtitleSwitch::Off) => {
+                    self.subtitles.set(property, Show::Word("no".to_owned()));
+                }
+                Some(SubtitleSwitch::To(id)) => self.subtitles.set(property, Show::Track(id)),
+            }
         }
         Ok(())
     }
@@ -1310,10 +1431,25 @@ fn forward_events(
     events: &mpsc::Sender<PlayerEvent>,
     state: &watch::Sender<PlayerState>,
 ) {
+    let mut pause_off: Option<Instant> = None;
     loop {
+        if pause_off.is_some_and(|at| may_pause_again(at.elapsed(), &state.borrow())) {
+            pause_off = None;
+            if let Err(e) = client.set_property("cache-pause", true) {
+                tracing::debug!(error = %e, "cache-pause");
+            }
+        }
         let Some(result) = client.wait_event(1.0) else {
             continue;
         };
+        if let Ok(Event::PropertyChange {
+            name: "cache-pause",
+            change: PropertyData::Flag(on),
+            ..
+        }) = &result
+        {
+            pause_off = (!on).then(Instant::now);
+        }
         let event = match result {
             Ok(Event::Shutdown) => {
                 let _closed_receiver_is_fine = events.blocking_send(PlayerEvent::Closed);
@@ -1321,7 +1457,13 @@ fn forward_events(
             }
             Ok(event) => {
                 state.send_modify(|s| apply_state_event(s, &event));
-                map_event(&event)
+                match map_event(&event) {
+                    // As the viewer sees them: without the subtitles' copy.
+                    Some(PlayerEvent::Tracks(_)) => {
+                        Some(PlayerEvent::Tracks(state.borrow().tracks.clone()))
+                    }
+                    other => other,
+                }
             }
             Err(e) => {
                 tracing::debug!(error = %e, "mpv event");
@@ -1336,6 +1478,29 @@ fn forward_events(
     }
 }
 
+impl PlayerState {
+    /// Takes the player's list of tracks, those of the second open of the file
+    /// standing for its own.
+    fn take_tracks(&mut self, listed: Vec<Track>) {
+        let (tracks, copies) = fold_copy(listed, self.path.as_deref());
+        if !copies.is_empty() {
+            let showing = |on: fn(&Track) -> bool| {
+                tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Subtitle && on(t))
+                    .map(|t| t.id)
+            };
+            self.sid = showing(|t| t.selected);
+            self.secondary_sid = showing(|t| t.secondary);
+        }
+        self.tracks = tracks;
+        self.copies = copies;
+    }
+}
+
+/// Seeks slower than this are logged.
+const SLOW_SEEK_MS: u128 = 400;
+
 fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
     match event {
         Event::StartFile => {
@@ -1343,7 +1508,10 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
             state.position_known = false;
             state.seeking = false;
             state.buffering_pct = 0;
+            state.opened_at = Some(std::time::Instant::now());
+            state.shown = false;
         }
+        Event::PlaybackRestart => state.shown = state.opened_at.is_some(),
         Event::PropertyChange { name, change, .. } => match (*name, change) {
             ("time-pos", PropertyData::Double(secs)) => {
                 state.position = *secs;
@@ -1352,6 +1520,8 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
             ("time-pos", PropertyData::None) => state.position_known = false,
             ("duration", PropertyData::Double(secs)) => state.duration = *secs,
             ("duration", PropertyData::None) => state.duration = 0.0,
+            ("video-params/aspect", PropertyData::Double(aspect)) => state.aspect = *aspect,
+            ("video-params/aspect", PropertyData::None) => state.aspect = 0.0,
             ("demuxer-cache-duration", PropertyData::Double(secs)) => state.cached_secs = *secs,
             ("demuxer-cache-duration", PropertyData::None) => state.cached_secs = 0.0,
             ("pause", PropertyData::Flag(paused)) => state.paused = *paused,
@@ -1365,20 +1535,35 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
                 state.buffering_pct = (*pct).clamp(0, 100);
             }
             ("cache-buffering-state", PropertyData::None) => state.buffering_pct = 0,
-            ("seeking", PropertyData::Flag(seeking)) => state.seeking = *seeking,
+            ("seeking", PropertyData::Flag(seeking)) => {
+                state.seeking = *seeking;
+                if *seeking {
+                    state.seek_began.get_or_insert_with(std::time::Instant::now);
+                } else if let Some(began) = state.seek_began.take() {
+                    let ms = began.elapsed().as_millis();
+                    // Those within what is loaded take a few frames.
+                    if state.position_known && ms >= SLOW_SEEK_MS {
+                        tracing::info!(ms, to = state.position, "a slow seek");
+                    }
+                }
+            }
             ("sub-delay", PropertyData::Double(secs)) => state.sub_delay = *secs,
             ("audio-delay", PropertyData::Double(secs)) => state.audio_delay = *secs,
             ("aid", PropertyData::Str(val)) => state.aid = val.parse::<i64>().ok(),
-            ("sid", PropertyData::Str(val)) => state.sid = val.parse::<i64>().ok(),
+            ("sid", PropertyData::Str(val)) => state.sid = state.own_subtitle(val),
             ("secondary-sid", PropertyData::Str(val)) => {
-                state.secondary_sid = val.parse::<i64>().ok();
+                state.secondary_sid = state.own_subtitle(val);
             }
-            ("track-list", PropertyData::Str(json)) => state.tracks = parse_tracks(json),
+            ("track-list", PropertyData::Str(json)) => {
+                state.take_tracks(parse_tracks(json));
+            }
             ("chapter-list", PropertyData::Str(json)) => state.chapters = parse_chapters(json),
             ("path", PropertyData::Str(path)) => {
                 state.path = (!path.is_empty()).then(|| (*path).to_owned());
             }
             ("path", PropertyData::None) => state.path = None,
+            ("sub-text", PropertyData::Str(text)) => (*text).clone_into(&mut state.sub_text),
+            ("sub-text", PropertyData::None) => state.sub_text.clear(),
             ("video-params/primaries", PropertyData::Str(v)) => {
                 (*v).clone_into(&mut state.video_primaries);
                 state.hdr = detect_hdr(
@@ -1437,6 +1622,7 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
             }
             ("sub-delay", PropertyData::Double(secs)) => Some(PlayerEvent::SubtitleDelay(*secs)),
             ("audio-delay", PropertyData::Double(secs)) => Some(PlayerEvent::AudioDelay(*secs)),
+            ("audio-device-list", PropertyData::Str(_)) => Some(PlayerEvent::OutputsChanged),
             ("speed", PropertyData::Double(speed)) => Some(PlayerEvent::Speed(*speed)),
             _ => None,
         },
@@ -1454,6 +1640,35 @@ mod tests {
             change,
             reply_userdata: 0,
         }
+    }
+
+    #[test]
+    fn a_track_switch_never_stops_the_video_and_a_real_wait_still_does() {
+        let caught_up = |secs, cached_secs, position| {
+            let state = PlayerState {
+                cached_secs,
+                position,
+                duration: 100.0,
+                ..PlayerState::default()
+            };
+            may_pause_again(Duration::from_secs(secs), &state)
+        };
+        assert!(!caught_up(0, 30.0, 10.0), "mpv hasn't begun reading again");
+        assert!(!caught_up(2, 0.3, 10.0), "still reading again");
+        assert!(caught_up(2, 5.0, 10.0));
+        assert!(caught_up(2, 3.0, 97.0), "nothing more to load");
+        assert!(caught_up(20, 0.0, 10.0), "a real wait after all");
+    }
+
+    #[test]
+    fn a_file_is_shown_once_its_first_picture_is_ready() {
+        let mut state = PlayerState::default();
+        apply_state_event(&mut state, &Event::StartFile);
+        assert!(state.opened_at.is_some() && !state.shown);
+        apply_state_event(&mut state, &Event::PlaybackRestart);
+        assert!(state.shown);
+        apply_state_event(&mut state, &Event::StartFile);
+        assert!(!state.shown, "the next file starts over");
     }
 
     #[test]

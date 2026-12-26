@@ -7,6 +7,54 @@ use crate::title::parse_release_name;
 
 use super::{CatalogReply, Controller, DetailView, LocalVideo, TitleSearchView, find_metadata};
 
+/// How long a title's details are shown again without asking.
+const DETAILS_FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// Titles whose details are kept at once.
+const DETAILS_KEPT: usize = 24;
+
+/// The titles finished last, newest first, for suggestions: a film seen to its
+/// end, or a series with at least three episodes seen.
+fn finished_lately(titles: &[crate::library::Title]) -> Vec<&crate::library::Title> {
+    const MOST: usize = 3;
+    const EPISODES: usize = 3;
+    let mut finished: Vec<&crate::library::Title> = titles
+        .iter()
+        .filter(|t| t.last_watched_at > 0)
+        .filter(|t| {
+            let seen = t.progress.values().filter(|p| p.finished()).count();
+            match t.kind {
+                crate::library::TitleKind::Movie => seen > 0,
+                crate::library::TitleKind::Series => seen >= EPISODES,
+            }
+        })
+        .collect();
+    finished.sort_by_key(|t| std::cmp::Reverse(t.last_watched_at));
+    finished.truncate(MOST);
+    finished
+}
+
+/// A "Because you watched" row for each of `seeds` that has one.
+async fn because_rows(key: &str, seeds: &[crate::library::Title]) -> Vec<crate::discovery::Row> {
+    let mut rows = Vec::new();
+    for seed in seeds {
+        match crate::discovery::because_you_watched(key, seed).await {
+            Ok(Some(row)) if !row.1.is_empty() => rows.push(row),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = format!("{e:#}"), "TMDB recommendations"),
+        }
+    }
+    rows
+}
+
+/// Puts new "Because you watched" rows among the `shelves` in place of the last
+/// ones: the newest first of all, the others further down between the charts.
+fn place_because(shelves: &mut Vec<crate::discovery::Row>, rows: Vec<crate::discovery::Row>) {
+    shelves.retain(|(heading, _)| !heading.starts_with(crate::discovery::BECAUSE));
+    for (i, row) in rows.into_iter().enumerate() {
+        shelves.insert((i * 3).min(shelves.len()), row);
+    }
+}
+
 impl Controller {
     /// The enabled add-ons, for discovery.
     pub(super) fn discovery_addons(&self) -> Vec<crate::discovery::Addon> {
@@ -28,16 +76,19 @@ impl Controller {
         self.title_search = TitleSearchView {
             query: query.clone(),
             loading: !query.is_empty(),
-            genre: crate::genres::named(&query).map(|g| g.name.to_owned()),
+            genre: crate::search::Ask::read(&query, crate::calendar::this_year())
+                .genre
+                .map(|g| g.name.to_owned()),
             ..TitleSearchView::default()
         };
         if query.is_empty() {
             return;
         }
         let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let kids = self.library.is_kids_profile();
         let (tx, addons) = (self.catalog_tx.clone(), self.discovery_addons());
         tokio::spawn(async move {
-            let found = crate::discovery::search(key, addons, &query).await;
+            let found = crate::discovery::search(key, addons, &query, kids).await;
             let _closed_receiver_is_fine = tx.send(CatalogReply::Titles(query, found)).await;
         });
     }
@@ -48,9 +99,20 @@ impl Controller {
             .title(&card.id)
             .cloned()
             .unwrap_or_else(|| card.to_title());
+        let kept = self
+            .details_kept
+            .get(&card.id)
+            .filter(|(_, at)| at.elapsed() < DETAILS_FRESH)
+            .map(|(title, _)| title.clone())
+            // A series without its episodes is worth asking about again.
+            .filter(|t| {
+                t.kind != crate::library::TitleKind::Series
+                    || t.metadata.as_ref().is_some_and(|m| !m.episodes.is_empty())
+            });
+        let base = kept.clone().unwrap_or(base);
         self.detail = DetailView {
             id: card.id.clone(),
-            loading: true,
+            loading: kept.is_none(),
             title: Some(base.clone()),
             ..DetailView::default()
         };
@@ -75,6 +137,10 @@ impl Controller {
                     }
                 });
             }
+        }
+        if let Some(title) = kept {
+            self.merge_details(&card.id, &title);
+            return;
         }
         let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
         let (tx, addons, id) = (
@@ -103,11 +169,12 @@ impl Controller {
         match found {
             Ok(title) => {
                 self.merge_details(id, &title);
-                self.detail.title = Some(*title);
+                self.detail.title = Some((*title).clone());
+                self.keep_details(*title);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "title details");
-                self.detail.error = Some(format!("{e:#}"));
+                self.detail.error = Some(crate::plain::why(&e));
             }
         }
     }
@@ -229,19 +296,25 @@ impl Controller {
     }
 
     pub(super) fn load_addon_shelves(&mut self) {
-        if !self.library.settings.mdblist_api_key.trim().is_empty()
-            && !self.library.settings.mdblist_lists.is_empty()
-        {
-            let api_key = self.library.settings.mdblist_api_key.clone();
-            let lists = self.library.settings.mdblist_lists.clone();
+        let api_key = self.library.settings.mdblist_api_key.trim().to_owned();
+        let lists = self.library.settings.mdblist_lists.clone();
+        // Free accounts get 1,000 requests a day, and every visit to Home
+        // comes by here.
+        let read_lately = self.mdblist_read.as_ref().is_some_and(|(read, at)| {
+            *read == lists && at.elapsed() < std::time::Duration::from_secs(3600)
+        });
+        if !api_key.is_empty() && !lists.is_empty() && !read_lately {
+            self.mdblist_read = Some((lists.clone(), std::time::Instant::now()));
             let tx_mdb = self.catalog_tx.clone();
             tokio::spawn(async move {
                 let mut rows = Vec::new();
                 for list in &lists {
-                    if let Ok(row) = crate::mdblist::fetch_list(&api_key, list).await
-                        && !row.1.is_empty()
-                    {
-                        rows.push(row);
+                    match crate::mdblist::fetch_list(&api_key, list).await {
+                        Ok(row) if !row.1.is_empty() => rows.push(row),
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(list = list.name, error = format!("{e:#}"), "MDBList");
+                        }
                     }
                 }
                 if !rows.is_empty() {
@@ -275,26 +348,117 @@ impl Controller {
         self.discover.loading = true;
         self.discover.error = None;
         let tx = self.catalog_tx.clone();
-        // What the viewer watched last, for a "Because you watched" row.
         let kids = self.library.is_kids_profile();
-        let seed = self
-            .library
-            .titles
-            .iter()
-            .filter(|t| t.last_watched_at > 0 && !kids)
-            .max_by_key(|t| t.last_watched_at)
-            .cloned();
+        let seeds = if kids { Vec::new() } else { self.seeds() };
+        self.because_of = seeds.iter().map(|t| t.id.clone()).collect();
         tokio::spawn(async move {
-            let mut rows = crate::discovery::tmdb_shelves(key.clone(), kids).await;
-            if let (Ok(rows), Some(seed)) = (rows.as_mut(), seed) {
-                match crate::discovery::because_you_watched(&key, &seed).await {
-                    Ok(Some(row)) if !row.1.is_empty() => rows.insert(0, row),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(error = format!("{e:#}"), "TMDB recommendations"),
-                }
+            // Together, so that no row pushes the others down later.
+            let (mut rows, because) = tokio::join!(
+                crate::discovery::tmdb_shelves(key.clone(), kids),
+                because_rows(&key, &seeds)
+            );
+            if let Ok(rows) = rows.as_mut() {
+                place_because(rows, because);
             }
             let _closed_receiver_is_fine = tx.send(CatalogReply::TmdbShelves(rows)).await;
         });
+    }
+
+    /// Fetches the "Because you watched" rows again when what was finished
+    /// lately has changed. Something given up after ten minutes says nothing
+    /// about taste, so only finished titles count.
+    pub(super) fn suggest_from_finished(&mut self) {
+        let Some(key) = metadata::tmdb_key(&self.library.settings.tmdb_api_key) else {
+            return;
+        };
+        if self.library.is_kids_profile() || self.discover.shelves.is_empty() {
+            return;
+        }
+        let seeds = self.seeds();
+        let ids: Vec<String> = seeds.iter().map(|t| t.id.clone()).collect();
+        if ids == self.because_of {
+            return;
+        }
+        self.because_of = ids;
+        let tx = self.catalog_tx.clone();
+        tokio::spawn(async move {
+            let rows = because_rows(&key, &seeds).await;
+            let _closed_receiver_is_fine = tx.send(CatalogReply::Because(rows)).await;
+        });
+    }
+
+    /// What to recommend from.
+    fn seeds(&self) -> Vec<crate::library::Title> {
+        finished_lately(&self.library.titles)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn show_because(&mut self, rows: Vec<crate::discovery::Row>) {
+        place_because(&mut self.discover.shelves, rows);
+    }
+
+    /// Puts a title seen while browsing on the Watchlist.
+    pub(super) fn save_for_later(&mut self, card: &crate::discovery::TitleCard) {
+        if self.library.title(&card.id).is_none() {
+            let mut title = card.to_title();
+            title.added_at = crate::library::now_secs();
+            self.library.add_title(title);
+        }
+        if let Some(title) = self.library.title_mut(&card.id) {
+            title.watchlist = true;
+        }
+        self.dirty = true;
+        self.set_notice(format!("{} is on your Watchlist.", card.name), None);
+    }
+
+    /// The pointer stopped on `card`: looks its details up unless they are
+    /// still at hand.
+    pub(super) fn look_ahead(&self, card: &crate::discovery::TitleCard) {
+        let at_hand = self
+            .details_kept
+            .get(&card.id)
+            .is_some_and(|(_, at)| at.elapsed() < DETAILS_FRESH);
+        if at_hand || self.library.settings.offline_mode {
+            return;
+        }
+        let base = self
+            .library
+            .title(&card.id)
+            .cloned()
+            .unwrap_or_else(|| card.to_title());
+        let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
+        let (tx, addons) = (self.catalog_tx.clone(), self.discovery_addons());
+        tokio::spawn(async move {
+            // The page itself says what went wrong, if it is opened.
+            if let Ok(title) = crate::discovery::details(base, key, addons).await {
+                let _closed_receiver_is_fine = tx.send(CatalogReply::Ahead(Box::new(title))).await;
+            }
+        });
+    }
+
+    /// Keeps the details of a title, for when its page opens; if it already
+    /// has, and still waits, they go straight there.
+    pub(super) fn keep_details(&mut self, title: crate::library::Title) {
+        self.details_kept
+            .retain(|_, (_, at)| at.elapsed() < DETAILS_FRESH);
+        if self.details_kept.len() >= DETAILS_KEPT {
+            let oldest = self
+                .details_kept
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = oldest {
+                self.details_kept.remove(&id);
+            }
+        }
+        if self.detail.id == title.id && self.detail.loading {
+            self.detail.title = Some(title.clone());
+            self.detail.loading = false;
+        }
+        self.details_kept
+            .insert(title.id.clone(), (title, std::time::Instant::now()));
     }
 
     /// Looks up artwork once per show, in the background: TMDB when a key is
@@ -317,10 +481,9 @@ impl Controller {
         }
         let previous = title.metadata.clone();
         let info = parse_release_name(&show.name);
-        let is_series = self
-            .loaded
-            .get(show_id)
-            .is_some_and(|l| l.videos.len() > 1 || l.videos.iter().any(|v| v.number.is_some()));
+        let is_series = self.loaded.get(show_id).is_some_and(|l| {
+            crate::library::kind_of(&l.videos) == crate::library::TitleKind::Series
+        });
         let kind = if is_series || info.season.is_some() {
             Kind::Tv
         } else {
@@ -382,5 +545,45 @@ impl Controller {
                 .rekey_title(show_id, &format!("tmdb:{}:{tmdb_id}", kind.tmdb()), kind);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finished_lately;
+    use crate::library::{Progress, Title, TitleKind};
+
+    fn title(id: &str, kind: TitleKind, at: u64, seen: usize, begun: usize) -> Title {
+        let mut title = Title {
+            id: id.to_owned(),
+            kind,
+            last_watched_at: at,
+            ..Title::default()
+        };
+        for i in 0..seen + begun {
+            let progress = Progress {
+                watched: i < seen,
+                position_secs: 600.0,
+                duration_secs: 6000.0,
+                ..Progress::default()
+            };
+            title.progress.insert(format!("1:{i}"), progress);
+        }
+        title
+    }
+
+    #[test]
+    fn suggestions_come_from_what_was_finished_not_given_up() {
+        let titles = [
+            title("given up", TitleKind::Movie, 90, 0, 1),
+            title("film", TitleKind::Movie, 50, 1, 0),
+            title("one episode", TitleKind::Series, 80, 1, 1),
+            title("series", TitleKind::Series, 70, 4, 1),
+        ];
+        let ids: Vec<&str> = finished_lately(&titles)
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, ["series", "film"]);
     }
 }

@@ -189,15 +189,16 @@ pub(super) async fn search(
     Query(query): Query<SearchQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = browsing(&s, &headers, from) {
-        return response;
-    }
+    let auth = match browsing(&s, &headers, from) {
+        Ok(auth) => auth,
+        Err(response) => return response,
+    };
     let q = query.q.trim();
     if q.is_empty() || q.len() > 200 {
         return json(&serde_json::json!({ "results": [] }));
     }
     let finder = s.finder.read().map(|f| f.clone()).unwrap_or_default();
-    let found = crate::discovery::search(finder.tmdb_key, finder.addons, q).await;
+    let found = crate::discovery::search(finder.tmdb_key, finder.addons, q, auth.kids).await;
     let now = now_secs();
     if let Ok(mut kept) = s.found.lock() {
         for c in &found.results {
