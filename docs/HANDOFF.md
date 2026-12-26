@@ -210,6 +210,13 @@ Debrid (`controller/debrid.rs`, commit 08fc288) is the model for this recipe.
 
 ## 5. Current state (2026-12-17, v0.7 in progress)
 
+- **The controller never waits for the drive** (2026-12-26). It handles one
+  thing at a time, so one slow disk call froze every message to the window: the
+  loading screen stayed over a playing video for 9 s. A torrent's files are
+  chosen and deleted through `controller/picks.rs`, free space is asked for
+  in the background, and `controller/slow.rs` logs any step over 400 ms
+  ("a slow step held up the app"). Search the log for it before guessing.
+  The loading screen now goes by the player's own word (`PlayerState::shown`).
 - Done for 0.7: phone app (`crates/torrent/src/home/`, web files in
   `home/web/`; set `SAJILO_WEB_DIR` to that folder to edit them live),
   profiles and guests, watch parties (sync rules in `app.js` `SYNC`), device

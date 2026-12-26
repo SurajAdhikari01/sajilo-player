@@ -159,7 +159,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
             ui.spinner();
-            ui.label(RichText::new(t("Loading TMDB…")).color(theme::muted()));
+            ui.label(RichText::new(t("Loading more to browse…")).color(theme::muted()));
         });
     }
     let no_tmdb = snap.settings.tmdb_api_key.trim().is_empty()

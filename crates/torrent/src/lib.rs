@@ -47,6 +47,7 @@ mod read_ahead;
 pub mod review;
 pub mod search;
 pub mod skipdb;
+pub mod sound_output;
 pub mod stream_server;
 pub mod streams;
 pub mod stremio_import;

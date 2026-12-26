@@ -323,6 +323,9 @@ impl SajiloApp {
             .as_ref()
             .map(|rx| rx.borrow().clone())
             .unwrap_or_default();
+        if let Some(launch) = &mut self.launching {
+            launch.follow(&player_state);
+        }
         let ambient = self
             .video
             .as_mut()
@@ -611,6 +614,7 @@ impl SajiloApp {
                                 heading: &heading,
                                 learn: player_view::Learn::of(&snap),
                                 catch_up: snap.settings.catch_up_subtitles,
+                                sound_output: snap.sound_output.as_ref(),
                             });
                             watch_view::show(
                                 ui,
@@ -673,6 +677,7 @@ impl SajiloApp {
                             heading: &heading,
                             learn: player_view::Learn::of(&snap),
                             catch_up: snap.settings.catch_up_subtitles,
+                            sound_output: snap.sound_output.as_ref(),
                         });
                         tv::show(ui, &snap, video.as_mut(), &mut actions);
                         return;
@@ -792,6 +797,7 @@ impl SajiloApp {
                                                 heading: &heading,
                                                 learn: player_view::Learn::of(&snap),
                                                 catch_up: snap.settings.catch_up_subtitles,
+                                                sound_output: snap.sound_output.as_ref(),
                                             });
                                         title_page::show(
                                             ui,
@@ -875,6 +881,7 @@ impl SajiloApp {
                 heading: &heading,
                 learn: player_view::Learn::of(&snap),
                 catch_up: snap.settings.catch_up_subtitles,
+                sound_output: snap.sound_output.as_ref(),
             };
             let place = match mode {
                 _ if self.popped.is_some() => player_view::Place::Floating,

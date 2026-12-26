@@ -65,6 +65,8 @@ pub enum PlayerAction {
     SetLearning(torrent::library::Learning),
     /// Show subtitles for a moment after a short jump back, or not.
     SetCatchUp(bool),
+    /// Keep the sound delay for the speakers or headphones in use.
+    KeepOutputDelay(bool),
     /// Look up a word: the word, its line and the subtitles' language.
     LookUpWord(String, String, String),
     /// Hide the word looked up.
@@ -215,6 +217,15 @@ pub struct VideoFrame<'a> {
     pub learn: Learn<'a>,
     /// Subtitles show for a moment after a short jump back.
     pub catch_up: bool,
+    /// Where the sound goes, once the system said.
+    pub sound_output: Option<&'a torrent::controller::SoundOutput>,
+}
+
+impl VideoFrame<'_> {
+    /// Seconds of the sound delay that belong to the output, not the video.
+    fn output_delay(&self) -> f64 {
+        self.sound_output.and_then(|o| o.delay).unwrap_or(0.0)
+    }
 }
 
 /// Learning a language from the subtitles: the choices, the word looked up and

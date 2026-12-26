@@ -118,14 +118,14 @@ pub(super) fn fix_match_modal(ui: &Ui, snap: &Snapshot, title: &Title, actions: 
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(
-                    RichText::new(t("Searching TMDB…"))
+                    RichText::new(t("Searching…"))
                         .size(13.0)
                         .color(theme::muted()),
                 );
             });
         } else if matches.is_empty() {
             ui.label(
-                RichText::new(t("No TMDB matches yet. Try another search."))
+                RichText::new(t("No matches. Try another name, or add the year."))
                     .size(13.0)
                     .color(theme::muted()),
             );

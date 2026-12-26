@@ -98,6 +98,8 @@ pub enum Command {
     UpdateSettings(Settings),
     /// Stop the video and close the player.
     StopPlayback,
+    /// Keep the sound delay for the speakers or headphones in use (or not).
+    KeepOutputDelay(bool),
     /// Load the Discover rows (add-on catalogs and TMDB), if they are not loaded yet.
     LoadDiscover,
     /// Search titles on TMDB and in add-on catalogs.
@@ -1733,6 +1735,8 @@ pub struct Snapshot {
     pub subsync_busy: bool,
     /// Calm status from the last speech-to-subtitle alignment.
     pub subsync_status: Option<String>,
+    /// Where the sound goes, once the system said.
+    pub sound_output: Option<super::SoundOutput>,
     /// The download can't keep up with the video on screen.
     pub pace: Option<PaceView>,
 }
@@ -2201,6 +2205,7 @@ impl Controller {
             ip_check: self.ip_check.clone(),
             subsync_busy: self.subsync_busy,
             subsync_status: self.subsync_status.clone(),
+            sound_output: self.sound_output(),
             pace: self.pace_view(),
         };
         self.show_snapshot(next);

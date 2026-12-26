@@ -429,13 +429,15 @@ impl Controller {
         self.ensure_lan_server().await?;
         let (active, view) = if let Some(id) = udn.strip_prefix(CHROMECAST_PREFIX) {
             let device = self.chromecasts.iter().find(|d| d.id == id).cloned();
-            let device = device.context("cast device no longer available")?;
+            let device =
+                device.context("that TV isn't there any more. Check it is on, then look again")?;
             let view = chromecast_view(&device);
             let session = None;
             (ActiveCast::Chromecast { device, session }, view)
         } else {
             let device = self.cast_devices.iter().find(|d| d.udn == udn).cloned();
-            let device = device.context("cast device no longer available")?;
+            let device =
+                device.context("that TV isn't there any more. Check it is on, then look again")?;
             let view = dlna_view(&device);
             (ActiveCast::Dlna(device), view)
         };

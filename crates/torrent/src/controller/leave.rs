@@ -66,13 +66,21 @@ impl Controller {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
-    use super::super::{Command, Controller, StreamRequest, build};
+    use super::super::{Command, Controller, Replies, StreamRequest, build};
     use crate::streams::{Candidate, Source};
 
-    async fn controller(dir: &Path) -> anyhow::Result<Controller> {
+    /// A controller with an empty library in `dir` and no player.
+    pub(in crate::controller) async fn controller(dir: &Path) -> anyhow::Result<Controller> {
+        Ok(with_replies(dir).await?.0)
+    }
+
+    /// The same, with what its background work answers.
+    pub(in crate::controller) async fn with_replies(
+        dir: &Path,
+    ) -> anyhow::Result<(Controller, Replies)> {
         let mut library = crate::library::Library::default();
         library.settings.download_dir = dir.join("downloads");
         library.settings.notify_new_episode = false;
@@ -80,12 +88,10 @@ mod tests {
         library.settings.notify_reminders = false;
         library.save(&dir.join("library.json"))?;
         let (snapshot, _seen) = tokio::sync::watch::channel(std::sync::Arc::default());
-        Ok(build(dir.to_owned(), snapshot, Err("no player".to_owned()))
-            .await?
-            .0)
+        build(dir.to_owned(), snapshot, Err("no player".to_owned())).await
     }
 
-    fn request() -> StreamRequest {
+    pub(in crate::controller) fn request() -> StreamRequest {
         StreamRequest {
             title: crate::library::Title {
                 id: "tmdb:movie:1".to_owned(),

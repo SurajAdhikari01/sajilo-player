@@ -8,6 +8,7 @@
 use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use torrent::controller::{Command, LocalVideo, Snapshot, StreamRequest};
+use torrent::discovery::TitleCard;
 use torrent::library::{MOVIE_KEY, Title, TitleKind, episode_key};
 use torrent::planner::QualityProfile;
 
@@ -89,6 +90,10 @@ pub fn show(
                     .size(12.5)
                     .color(theme::muted()),
             );
+            ui.add_space(8.0);
+            if ui.link(RichText::new(t("Try again")).size(12.5)).clicked() {
+                actions.push(load_again(title));
+            }
         });
     }
     ui.add_space(28.0);
@@ -240,6 +245,23 @@ fn episodes_skeleton(ui: &mut Ui) {
             4,
         );
     }
+}
+
+/// Asks for a title's details again, after they failed to come.
+fn load_again(title: &Title) -> Action {
+    let meta = title.metadata.clone().unwrap_or_default();
+    Action::Send(Command::OpenTitle(Box::new(TitleCard {
+        id: title.id.clone(),
+        kind: title.kind,
+        name: title.name.clone(),
+        year: meta.year,
+        poster: meta.poster_url,
+        overview: meta.overview,
+        source: String::new(),
+        rating: None,
+        genres: Vec::new(),
+        popularity: 0,
+    })))
 }
 
 /// The copy of `key` a torrent of the open title holds: on disk, else deleted
@@ -779,10 +801,14 @@ fn facts(
         }
         if detail.in_library {
             ui.add_space(16.0);
-            ui.label(
-                RichText::new(icons::with_label(Icon::CircleCheck, t("In your library")))
-                    .size(13.0)
-                    .color(theme::good()),
+            // Goes to the next line whole.
+            ui.add(
+                egui::Label::new(
+                    RichText::new(icons::with_label(Icon::CircleCheck, t("In your library")))
+                        .size(13.0)
+                        .color(theme::good()),
+                )
+                .extend(),
             );
         }
         if detail.loading {

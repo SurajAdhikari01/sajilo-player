@@ -118,6 +118,9 @@ pub struct Settings {
     pub not_interested: Vec<crate::discovery::NotInterested>,
     /// Show subtitles for ten seconds after a short jump back, when they are off.
     pub catch_up_subtitles: bool,
+    /// How many seconds the sound waits on each output, by its name.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub output_delays: std::collections::BTreeMap<String, f64>,
     /// Optional TMDB API key for posters and descriptions. Empty means off.
     pub tmdb_api_key: String,
     /// Preferred subtitle languages in order, comma separated (e.g. `en,eng`).
@@ -374,6 +377,7 @@ impl Default for Settings {
             discover_rows: crate::discovery::DiscoverRows::default(),
             not_interested: Vec::new(),
             catch_up_subtitles: false,
+            output_delays: std::collections::BTreeMap::new(),
             tmdb_api_key: String::new(),
             subtitle_languages: "en,eng,english".to_owned(),
             audio_languages: String::new(),

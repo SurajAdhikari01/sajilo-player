@@ -44,6 +44,10 @@ pub struct PlayerState {
     pub seeking: bool,
     /// When that seek began, to log slow ones.
     pub seek_began: Option<std::time::Instant>,
+    /// When the current file was opened.
+    pub opened_at: Option<std::time::Instant>,
+    /// The current file's first picture is ready and it plays.
+    pub shown: bool,
     /// Current subtitle delay in seconds.
     pub sub_delay: f64,
     /// Current audio delay in seconds.
@@ -217,6 +221,8 @@ impl Default for PlayerState {
             buffering_pct: 0,
             seeking: false,
             seek_began: None,
+            opened_at: None,
+            shown: false,
             sub_delay: 0.0,
             audio_delay: 0.0,
             aid: None,
@@ -268,6 +274,8 @@ pub enum PlayerEvent {
     SubtitleDelay(f64),
     /// Audio sync changed, in seconds.
     AudioDelay(f64),
+    /// Speakers or headphones came or went.
+    OutputsChanged,
     /// Playback speed changed (`1.0` is normal).
     Speed(f64),
 }
@@ -1010,6 +1018,7 @@ const OBSERVED: &[(&str, Format, u64)] = &[
     ("video-params/colormatrix", Format::String, 23),
     ("video-params/aspect", Format::Double, 24),
     ("sub-text", Format::String, 25),
+    ("audio-device-list", Format::String, 26),
 ];
 
 /// Preferred track languages, as mpv language lists (`en,eng`).
@@ -1419,7 +1428,10 @@ fn apply_state_event(state: &mut PlayerState, event: &Event<'_>) {
             state.position_known = false;
             state.seeking = false;
             state.buffering_pct = 0;
+            state.opened_at = Some(std::time::Instant::now());
+            state.shown = false;
         }
+        Event::PlaybackRestart => state.shown = state.opened_at.is_some(),
         Event::PropertyChange { name, change, .. } => match (*name, change) {
             ("time-pos", PropertyData::Double(secs)) => {
                 state.position = *secs;
@@ -1528,6 +1540,7 @@ fn map_event(event: &Event<'_>) -> Option<PlayerEvent> {
             }
             ("sub-delay", PropertyData::Double(secs)) => Some(PlayerEvent::SubtitleDelay(*secs)),
             ("audio-delay", PropertyData::Double(secs)) => Some(PlayerEvent::AudioDelay(*secs)),
+            ("audio-device-list", PropertyData::Str(_)) => Some(PlayerEvent::OutputsChanged),
             ("speed", PropertyData::Double(speed)) => Some(PlayerEvent::Speed(*speed)),
             _ => None,
         },
@@ -1545,6 +1558,17 @@ mod tests {
             change,
             reply_userdata: 0,
         }
+    }
+
+    #[test]
+    fn a_file_is_shown_once_its_first_picture_is_ready() {
+        let mut state = PlayerState::default();
+        apply_state_event(&mut state, &Event::StartFile);
+        assert!(state.opened_at.is_some() && !state.shown);
+        apply_state_event(&mut state, &Event::PlaybackRestart);
+        assert!(state.shown);
+        apply_state_event(&mut state, &Event::StartFile);
+        assert!(!state.shown, "the next file starts over");
     }
 
     #[test]

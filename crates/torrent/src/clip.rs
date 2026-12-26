@@ -40,9 +40,10 @@ pub struct Cut {
 
 impl Cut {
     /// The last `secs` seconds of what `state` plays, as it plays it. `None`
-    /// when nothing plays or it only just began.
+    /// when nothing plays or it only just began. `output_delay` is the part of
+    /// the sound delay these speakers or headphones need, not the video.
     #[must_use]
-    pub fn last(state: &PlayerState, secs: f64) -> Option<Self> {
+    pub fn last(state: &PlayerState, secs: f64, output_delay: f64) -> Option<Self> {
         let to = state.position;
         let from = (to - secs).max(0.0);
         if !state.position_known || to - from < 1.0 {
@@ -52,7 +53,10 @@ impl Cut {
         let mut options = vec![
             ("aid", id(state.aid)),
             ("sub-delay", state.sub_delay.to_string()),
-            ("audio-delay", state.audio_delay.to_string()),
+            (
+                "audio-delay",
+                (state.audio_delay - output_delay).to_string(),
+            ),
         ];
         // A subtitle from a file of its own gets another number in a new player.
         let from_file = state
@@ -245,7 +249,7 @@ mod tests {
 
     #[test]
     fn cuts_what_was_just_seen_and_heard() -> anyhow::Result<()> {
-        let cut = Cut::last(&playing(), 30.0).context("a clip")?;
+        let cut = Cut::last(&playing(), 30.0, 0.0).context("a clip")?;
         assert!((cut.from - 15.0).abs() < 0.01 && (cut.to - 45.0).abs() < 0.01);
         assert_eq!(option(&cut, "aid").as_deref(), Some("2"));
         assert_eq!(option(&cut, "sid").as_deref(), Some("1"));
@@ -254,8 +258,8 @@ mod tests {
             position: 0.4,
             ..playing()
         };
-        assert_eq!(Cut::last(&start, 30.0), None);
-        assert_eq!(Cut::last(&PlayerState::default(), 30.0), None);
+        assert_eq!(Cut::last(&start, 30.0, 0.0), None);
+        assert_eq!(Cut::last(&PlayerState::default(), 30.0, 0.0), None);
         Ok(())
     }
 
@@ -275,7 +279,7 @@ mod tests {
             selected: true,
             secondary: false,
         }];
-        let cut = Cut::last(&state, 10.0).context("a clip")?;
+        let cut = Cut::last(&state, 10.0, 0.0).context("a clip")?;
         assert_eq!(option(&cut, "sub-files").as_deref(), Some("/tmp/a.srt"));
         assert_eq!(option(&cut, "sid").as_deref(), Some("auto"));
         Ok(())
@@ -333,7 +337,7 @@ mod tests {
             sub_delay: 0.0,
             ..playing()
         };
-        let cut = Cut::last(&state, 4.0).context("a clip")?;
+        let cut = Cut::last(&state, 4.0, 0.0).context("a clip")?;
         for name in ["clip.mp4", "clip.gif"] {
             let path = dir.path().join(name);
             cut.save(&path)?;

@@ -103,7 +103,12 @@ impl Controller {
             .details_kept
             .get(&card.id)
             .filter(|(_, at)| at.elapsed() < DETAILS_FRESH)
-            .map(|(title, _)| title.clone());
+            .map(|(title, _)| title.clone())
+            // A series without its episodes is worth asking about again.
+            .filter(|t| {
+                t.kind != crate::library::TitleKind::Series
+                    || t.metadata.as_ref().is_some_and(|m| !m.episodes.is_empty())
+            });
         let base = kept.clone().unwrap_or(base);
         self.detail = DetailView {
             id: card.id.clone(),

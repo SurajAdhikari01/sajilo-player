@@ -127,6 +127,9 @@ impl SajiloApp {
             Action::Video(PlayerAction::MakeSubtitles(output)) => {
                 self.send(Command::MakeSubtitles(output));
             }
+            Action::Video(PlayerAction::KeepOutputDelay(keep)) => {
+                self.send(Command::KeepOutputDelay(keep));
+            }
             Action::Video(PlayerAction::SetCatchUp(on)) => {
                 let mut settings = (*snap.settings).clone();
                 settings.catch_up_subtitles = on;

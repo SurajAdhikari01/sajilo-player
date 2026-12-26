@@ -13,6 +13,10 @@ use crate::ui::theme;
 
 const WIDTH: f32 = 600.0;
 const PAD: f32 = 22.0;
+/// Left free above and below the panel.
+const EDGES: f32 = 64.0;
+/// What the words and buttons under the picture usually take.
+const WORDS: f32 = 300.0;
 
 /// The title to show: what the card says at once, all of it when it has loaded.
 fn title_of(snap: &Snapshot, card: &TitleCard) -> Title {
@@ -44,7 +48,7 @@ pub fn peek(
             ui.set_width(WIDTH.min(screen.width() - 48.0));
             ui.spacing_mut().item_spacing.y = 0.0;
             // Without the minimum a new window's 400 points would hide the buttons.
-            let tall = screen.height() - 64.0;
+            let tall = screen.height() - EDGES;
             egui::ScrollArea::vertical()
                 .max_height(tall)
                 .min_scrolled_height(tall)
@@ -64,7 +68,12 @@ fn contents(
 ) -> bool {
     let meta = title.metadata.clone().unwrap_or_default();
     let width = ui.available_width();
-    let (band, _) = ui.allocate_exact_size(vec2(width, width * 0.42), Sense::hover());
+    // In a short window the picture gives way, so Play shows without scrolling.
+    let room = ui.ctx().content_rect().height() - EDGES - WORDS;
+    let (band, _) = ui.allocate_exact_size(
+        vec2(width, room.max(110.0).min(width * 0.42)),
+        Sense::hover(),
+    );
     let art = meta.backdrop_url.as_deref().or(meta.poster_url.as_deref());
     let colors = theme::title_colors(&title.name);
     theme::cover_or_colors(ui, art, band, 16.0 / 9.0, theme::RADIUS_LG, colors);

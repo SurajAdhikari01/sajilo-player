@@ -55,7 +55,7 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(
-                RichText::new(t("Loading the manifest…"))
+                RichText::new(t("Reading the add-on…"))
                     .size(12.5)
                     .color(theme::muted()),
             );

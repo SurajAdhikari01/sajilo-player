@@ -88,9 +88,9 @@ Travel / Offline Mode: show only titles ready on this device.	यात्रा
 Offline · playing what is on this computer	अफलाइन · यस कम्प्युटरमा भएको चलाउँदै
 Fix match	मिलान सच्याउनुहोस्
 Search TMDB by title…	TMDB मा शीर्षकले खोज्नुहोस्…
-Searching TMDB…	TMDB मा खोज्दै…
-Loading TMDB…	TMDB लोड हुँदै…
-No TMDB matches yet. Try another search.	TMDB मा अहिलेसम्म मिलेन। अर्को खोज प्रयास गर्नुहोस्।
+Searching…	खोज्दै…
+Loading more to browse…	हेर्ने थप कुरा लोड हुँदै…
+No matches. Try another name, or add the year.	केही मिलेन। अर्को नाम खोज्नुहोस्, वा वर्ष थप्नुहोस्।
 Match this title to the right movie or series on TMDB	यो शीर्षकलाई TMDB को सही फिल्म वा सिरिजसँग मिलाउनुहोस्
 Play the best stream	सबैभन्दा राम्रो स्ट्रिम चलाउनुहोस्
 Play best stream	सबैभन्दा राम्रो स्ट्रिम चलाउनुहोस्
@@ -129,7 +129,7 @@ Find a series to follow	पछ्याउन सिरिज खोज्नु
 No shows here right now.	अहिले यहाँ कुनै सिरिज छैन।
 Unfollow	पछ्याउन छोड्नुहोस्
 Or watch a free film right now	वा अहिले नै निःशुल्क फिल्म हेर्नुहोस्
-Nothing found in this genre. Your connection or TMDB may be down.	यो विधामा केही भेटिएन। इन्टरनेट वा TMDB बन्द हुन सक्छ।
+Nothing found in this genre.	यो विधामा केही भेटिएन।
 Popular movies and series in this genre	यो विधाका लोकप्रिय फिल्म र सिरिज
 Remove from Continue watching	हेर्दै गरेकोबाट हटाउनुहोस्
 Remove from Continue watching (comes back when you play it)	हेर्दै गरेकोबाट हटाउनुहोस् (चलाएपछि फर्किन्छ)
@@ -355,9 +355,9 @@ It must ask again next time	अर्को पटक यसले फेरि 
 It waits in Settings, Home sharing	यो सेटिङको “घरमा साझा” मा पर्खिरहेको छ
 Its videos leave the library; the files stay where they are	यसका भिडियो लाइब्रेरीबाट हट्छन्; फाइल जहाँको त्यहीँ रहन्छन्
 Languages, as codes: en, es	भाषाहरू, कोडमा: en, es
-Loading the manifest…	manifest लोड हुँदै…
+Reading the add-on…	एड-अन पढ्दै…
 Lower	घटाउनुहोस्
-No episode list yet. Install a metadata add-on or add a TMDB key in Settings.	एपिसोड सूची अझै छैन। सेटिङमा विवरण दिने एड-अन वा TMDB कुञ्जी थप्नुहोस्।
+The list of episodes couldn't be found.	एपिसोडको सूची भेटिएन।
 Not seeing them? Allow Sajilo in System Settings → Notifications.	देखिएन? System Settings → Notifications मा Sajilo लाई अनुमति दिनुहोस्।
 Off by default so a typed URL can't reach private services. Turn on only for an API you run yourself.	टाइप गरिएको ठेगानाले निजी सेवा नछोओस् भनेर सुरुमा बन्द छ। आफैंले चलाएको API का लागि मात्र खोल्नुहोस्।
 Off by default, so a pasted URL can't reach private services.	टाँसिएको ठेगानाले निजी सेवा नछोओस् भनेर सुरुमा बन्द छ।
@@ -1047,7 +1047,7 @@ Public trackers	सार्वजनिक ट्र्याकर
 Also ask well-known public trackers for peers, so streams start sooner. Private torrents are left alone. Restart Sajilo after changing.	छिटो सुरु गर्न चिनिएका सार्वजनिक ट्र्याकरलाई पनि सोध्छ। निजी टोरेन्ट छुँदैन। फेरेपछि Sajilo फेरि खोल्नुहोस्।
 Check for IP leak	IP चुहावट जाँच्नुहोस्
 Checking...	जाँच्दै…
-No IP returned	IP आएन
+No address came back. Try again in a moment.	ठेगाना आएन। एकछिनमा फेरि प्रयास गर्नुहोस्।
 Trackers (Trakt & Simkl)	ट्र्याकर (Trakt र Simkl)
 What you watch, where you left off and your Watchlist, kept the same here and there. Syncs by itself, for the profile that connects it; never in private sessions or kids profiles.	हेरेको, छोडेको ठाउँ र हेर्ने सूची दुवैतिर उस्तै। जोड्ने प्रोफाइलका लागि आफैं मिल्छ; निजी सत्र वा बालबालिकाको प्रोफाइलमा कहिल्यै होइन।
 Disconnect	जडान हटाउनुहोस्
@@ -1367,7 +1367,8 @@ Starts right away	तुरुन्तै सुरु हुन्छ
 Starts fast	छिटो सुरु हुन्छ
 Starts in a moment	एकै छिनमा सुरु हुन्छ
 May be slow	ढिलो हुन सक्छ
-Nothing found. Check your add-ons and search sources in Settings.	केही भेटिएन। सेटिङमा एड-अन र खोज स्रोतहरू हेर्नुहोस्।
+Nothing found. Look again, or add another source.	केही भेटिएन। फेरि खोज्नुहोस्, वा अर्को स्रोत थप्नुहोस्।
+Look again	फेरि खोज्नुहोस्
 Nothing here. Try another filter.	यहाँ केही छैन। अर्को फिल्टर प्रयास गर्नुहोस्।
 Your habits	तपाईंको बानी
 When you watch	कहिले हेर्नुहुन्छ
@@ -1451,3 +1452,6 @@ This one isn't available right now. Try another version.	यो अहिले 
 Nobody is sharing this right now. Try again later, or another version.	यो अहिले कसैले साझा गरिरहेको छैन। पछि फेरि, वा अर्को संस्करण प्रयास गर्नुहोस्।
 The TV isn't ready to jump yet. Trying again in a moment.	टिभी अझै सर्न तयार छैन। केही बेरमा फेरि प्रयास गर्दै।
 Back or forward {} seconds	{} सेकेन्ड पछाडि वा अगाडि
+Always on {}	{} मा सधैं
+For headphones or speakers that play late	ढिलो आवाज दिने हेडफोन वा स्पिकरका लागि
+Move the sound if voices and lips don't match. Kept for every video you play there.	आवाज र ओठ नमिले आवाज सार्नुहोस्। त्यहाँ चलाउने हरेक भिडियोका लागि राखिन्छ।

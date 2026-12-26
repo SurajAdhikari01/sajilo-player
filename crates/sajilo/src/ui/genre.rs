@@ -24,16 +24,6 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
     if genre.name != name {
         return;
     }
-    if let Some(error) = &genre.error {
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            ui.label(
-                RichText::new(icons::with_label(Icon::TriangleAlert, error)).color(theme::error()),
-            );
-        });
-        return;
-    }
     let hits: Vec<Hit> = genre
         .films
         .iter()
@@ -67,12 +57,13 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, name: &str, actions: &mut Vec<Action>)
         ui.add_space(20.0);
         ui.horizontal(|ui| {
             ui.add_space(MARGIN);
-            ui.label(
-                RichText::new(t(
-                    "Nothing found in this genre. Your connection or TMDB may be down.",
-                ))
-                .color(theme::muted()),
-            );
+            ui.label(genre.error.as_ref().map_or_else(
+                || RichText::new(t("Nothing found in this genre.")).color(theme::muted()),
+                |error| {
+                    RichText::new(icons::with_label(Icon::TriangleAlert, error))
+                        .color(theme::error())
+                },
+            ));
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {

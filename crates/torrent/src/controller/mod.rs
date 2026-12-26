@@ -23,6 +23,7 @@ mod leave;
 mod library;
 mod local;
 mod pace;
+mod picks;
 mod play_log;
 mod playback;
 mod prewarm;
@@ -31,6 +32,7 @@ mod servers;
 mod shuffle;
 mod sitting;
 mod skip;
+mod slow;
 mod streams;
 mod subsync;
 mod sync;
@@ -59,6 +61,7 @@ use crate::player::{Player, PlayerEvent};
 use crate::stream_server;
 use crate::subtitles::{self, SubtitleHit};
 
+pub use sync::SoundOutput;
 pub use view::{
     AddonView, AddonsView, CastControlAction, CastDeviceView, CastSubtitles, CastView, ChoiceFile,
     Command, DetailView, DeviceView, DiscoverView, EpisodeView, FileChoice, GenreView,
@@ -211,7 +214,13 @@ enum CatalogReply {
     VpnInterfaces(Vec<crate::vpn::VpnInterface>),
     IpCheck(Result<crate::vpn::IpCheckResult, String>),
     MeteredStatus(bool),
+    /// The speakers or headphones in use.
+    SoundOutput(Option<String>),
     SubSync(anyhow::Result<subsync::SubSyncOutcome>),
+    /// Bytes free on the drive downloads go to.
+    FreeSpace(Option<u64>),
+    /// A torrent's files were chosen.
+    Picked(picks::Picked),
 }
 
 struct Loaded {
@@ -464,6 +473,9 @@ async fn build(
         planned: HashMap::new(),
         free_space: None,
         last_space_check: None,
+        checking_space: false,
+        picks: HashMap::new(),
+        rested: HashMap::new(),
         expiry_warned: HashSet::new(),
         playing_direct: None,
         playing_live: None,
@@ -537,6 +549,7 @@ async fn build(
             .unwrap_or_else(Instant::now),
         subsync_busy: false,
         subsync_status: None,
+        output: sync::Output::default(),
         race_seq: 0,
         pending_seek_after_start: None,
         mid_stall_since: None,
@@ -662,6 +675,12 @@ struct Controller {
     free_space: Option<u64>,
     /// When free space was last looked up.
     last_space_check: Option<Instant>,
+    /// The drive was asked for its free space and hasn't answered.
+    checking_space: bool,
+    /// Torrents whose files are being chosen, with what to choose next.
+    picks: HashMap<String, Option<picks::Pick>>,
+    /// Torrents that shared enough, and the setting that said so.
+    rested: HashMap<String, crate::library::SeedingPolicy>,
     /// Titles already warned that their offline time ends soon.
     expiry_warned: HashSet<String>,
     /// Title id and video key of a direct stream playing now.
@@ -876,6 +895,7 @@ struct Controller {
     last_metered_check: Instant,
     subsync_busy: bool,
     subsync_status: Option<String>,
+    output: sync::Output,
 }
 
 /// What mpv told about the playing file.
@@ -923,12 +943,22 @@ impl Controller {
                     let Some(command) = command else {
                         break;
                     };
+                    let _step = slow::Step::new(&command);
                     self.handle_command(command).await
                 }
-                Some(event) = player_rx.recv() => self.handle_player(event).await,
-                Some(added) = replies.added.recv() => self.handle_added(added).await,
+                Some(event) = player_rx.recv() => {
+                    let _step = slow::Step::new(&event);
+                    self.handle_player(event).await
+                }
+                Some(added) = replies.added.recv() => {
+                    let _step = slow::Step::named("Added");
+                    self.handle_added(added).await
+                }
                 Some((id, found)) = replies.meta.recv() => self.handle_metadata(&id, found),
-                Some(reply) = replies.catalog.recv() => self.handle_catalog(reply).await,
+                Some(reply) = replies.catalog.recv() => {
+                    let _step = slow::Step::named(format!("{:?}", std::mem::discriminant(&reply)));
+                    self.handle_catalog(reply).await
+                }
                 Some(update) = self.cast_progress_rx.recv() => {
                     self.on_web_progress(&update);
                     Ok(())
@@ -937,8 +967,12 @@ impl Controller {
                     self.on_home_report(report);
                     Ok(())
                 }
-                _ = tick.tick() => self.on_tick().await,
+                _ = tick.tick() => {
+                    let _step = slow::Step::named("tick");
+                    self.on_tick().await
+                }
                 _ = race_tick.tick(), if self.loading_race.is_some() || !self.prewarms.is_empty() => {
+                    let _step = slow::Step::named("race tick");
                     self.tick_prewarms().await;
                     self.tick_race().await
                 }
@@ -1039,13 +1073,13 @@ impl Controller {
                     }
                 }
                 self.dirty = true;
-                self.apply_plan(&show).await?;
+                self.apply_plan(&show);
             }
             Command::DeleteEpisode { show, file_id } => {
                 let handle = self
                     .loaded
                     .get(&show)
-                    .context("show is still loading")?
+                    .context("it is still loading. Try again in a moment")?
                     .handle
                     .clone();
                 Engine::delete_file(&handle, file_id).await?;
@@ -1056,14 +1090,14 @@ impl Controller {
                     download.deleted.insert(file_id);
                 }
                 self.dirty = true;
-                self.apply_plan(&show).await?;
+                self.apply_plan(&show);
             }
             Command::RetryLoad(show) => self.retry_load(&show),
             Command::RemoveShow { show, delete_files } => {
                 self.remove_show(&show, delete_files).await?;
             }
-            Command::PauseDownload { id, paused } => self.pause_download(&id, paused).await?,
-            Command::MoveDownload { id, to } => self.move_download(&id, to).await?,
+            Command::PauseDownload { id, paused } => self.pause_download(&id, paused),
+            Command::MoveDownload { id, to } => self.move_download(&id, to),
             Command::DeleteDownload(id) => self.delete_download(&id).await?,
             Command::OpenGenre(name) => self.open_genre(&name),
             Command::SetReminder { title, video, on } => self.set_reminder(&title, &video, on),
@@ -1077,7 +1111,7 @@ impl Controller {
                     title.lookahead = lookahead;
                     self.dirty = true;
                 }
-                self.apply_plan(&show).await?;
+                self.apply_plan(&show);
             }
             Command::SetVolume { volume, muted } => {
                 let settings = &mut self.library.settings;
@@ -1101,6 +1135,7 @@ impl Controller {
                 // made, or renewed, since the page opened.
                 let now = &self.library.settings;
                 settings.trakt.clone_from(&now.trakt);
+                settings.output_delays.clone_from(&now.output_delays);
                 settings.simkl.clone_from(&now.simkl);
                 settings.anilist.clone_from(&now.anilist);
                 settings.mal.clone_from(&now.mal);
@@ -1126,6 +1161,7 @@ impl Controller {
             Command::ClearPrewarms => self.clear_prewarms(),
             Command::KeepWarm(title) => self.keep_warm(&title),
             Command::ChooseStream => self.give_up_start().await?,
+            Command::KeepOutputDelay(keep) => self.keep_output_delay(keep),
             Command::SetTitleProfile { title, profile } => {
                 if let Some(t) = self.library.title_mut(&title) {
                     t.profile = profile;
@@ -1147,7 +1183,7 @@ impl Controller {
                     .map(|d| d.id.clone())
                     .collect();
                 for id in ids {
-                    self.apply_plan(&id).await?;
+                    self.apply_plan(&id);
                 }
             }
             Command::SetOffline { title, expiry } => {
@@ -1168,7 +1204,7 @@ impl Controller {
                     .map(|d| d.id.clone())
                     .collect();
                 for id in ids {
-                    self.apply_plan(&id).await?;
+                    self.apply_plan(&id);
                 }
             }
             Command::SetOfflineMode(on) => {
@@ -1365,8 +1401,7 @@ impl Controller {
                 if video_key.is_none() {
                     self.remember_places(&title, watched);
                 }
-                self.set_video_watched(&title, video_key.as_deref(), watched)
-                    .await?;
+                self.set_video_watched(&title, video_key.as_deref(), watched);
             }
             Command::RemoveTitle {
                 title,
@@ -1791,7 +1826,8 @@ impl Controller {
         self.dirty = true;
         self.load_guide();
         self.sync_server().await;
-        self.apply_all_plans().await
+        self.apply_all_plans();
+        Ok(())
     }
 
     async fn handle_catalog(&mut self, reply: CatalogReply) -> anyhow::Result<()> {
@@ -1892,6 +1928,12 @@ impl Controller {
                     Err(err) => crate::vpn::IpCheckStatus::Error(err),
                 };
             }
+            CatalogReply::SoundOutput(name) => self.on_output(name),
+            CatalogReply::FreeSpace(free) => {
+                self.checking_space = false;
+                self.free_space = free;
+            }
+            CatalogReply::Picked(picked) => return self.on_picked(picked).await,
             CatalogReply::MeteredStatus(metered) => {
                 self.metered_connection = metered;
             }
@@ -1988,19 +2030,17 @@ impl Controller {
         self.rescan_when_due();
         self.maybe_poll_vpn();
         self.maybe_check_metered();
+        self.ask_output(false);
         self.update_prefetch_yield();
         // One torrent that can't be planned mustn't hold up the rest of the tick.
         self.revive_failed(false).await;
         // A finished torrent has nothing to choose until something is watched or
         // changed, and that plans it at once.
-        if !self.busy()
-            && self
-                .planned_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
-        {
-            // Nothing to do yet.
-        } else if let Err(e) = self.apply_all_plans().await {
-            tracing::warn!(error = %e, "planning downloads");
+        let due = self
+            .planned_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(10));
+        if due || self.busy() {
+            self.apply_all_plans();
         }
         self.check_free_space();
         if self.last_cleanup.elapsed() >= Duration::from_secs(60) {

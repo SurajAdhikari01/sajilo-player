@@ -26,11 +26,16 @@ pub(super) fn episodes(
             ui.horizontal(|ui| {
                 ui.add_space(MARGIN);
                 ui.label(
-                    RichText::new(
-                        t("No episode list yet. Install a metadata add-on or add a TMDB key in Settings."),
-                    )
-                    .color(theme::muted()),
+                    RichText::new(t("The list of episodes couldn't be found."))
+                        .color(theme::muted()),
                 );
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(MARGIN);
+                if theme::secondary_button(ui, t("Try again")).clicked() {
+                    actions.push(super::load_again(title));
+                }
             });
         }
         return;

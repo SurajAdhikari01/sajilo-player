@@ -631,7 +631,7 @@ impl Engine {
             .add_torrent(add, Some(opts))
             .await?
             .into_handle()
-            .context("torrent was not added")?;
+            .context("the torrent couldn't be added. Try another version")?;
         self.adopt(&handle);
         handle.wait_until_initialized().await?;
         Ok(handle)
@@ -665,7 +665,9 @@ impl Engine {
         let (handle, fresh) = match self.session.add_torrent(add, Some(opts)).await? {
             AddTorrentResponse::Added(_, handle) => (handle, true),
             AddTorrentResponse::AlreadyManaged(_, handle) => (handle, false),
-            AddTorrentResponse::ListOnly(_) => anyhow::bail!("torrent was not added"),
+            AddTorrentResponse::ListOnly(_) => {
+                anyhow::bail!("the torrent couldn't be added. Try another version")
+            }
         };
         self.speculative().added(handle.id(), fresh);
         Ok(handle)
@@ -1006,6 +1008,38 @@ impl Engine {
         handle: &TorrentHandle,
         files: &HashSet<usize>,
     ) -> anyhow::Result<()> {
+        self.settle(handle, files, false).await
+    }
+
+    /// Whether [`Engine::settle`] would change anything.
+    #[must_use]
+    pub fn needs_settling(
+        &self,
+        handle: &TorrentHandle,
+        files: &HashSet<usize>,
+        rest: bool,
+    ) -> bool {
+        let files = with_rar_volumes(files, &Self::files(handle).unwrap_or_default());
+        let current: HashSet<usize> = handle
+            .only_files()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let pause = files.is_empty() || rest;
+        current != files || (pause != handle.is_paused() && (pause || !self.is_held()))
+    }
+
+    /// Downloads just `files`, pausing the torrent when there are none or it is to
+    /// `rest` (it seeded enough). Can wait on the drive.
+    ///
+    /// # Errors
+    /// Fails when librqbit cannot change the selection or pause state.
+    pub async fn settle(
+        &self,
+        handle: &TorrentHandle,
+        files: &HashSet<usize>,
+        rest: bool,
+    ) -> anyhow::Result<()> {
         let files = &with_rar_volumes(files, &Self::files(handle).unwrap_or_default());
         let current: HashSet<usize> = handle
             .only_files()
@@ -1015,7 +1049,7 @@ impl Engine {
         if &current != files {
             self.session.update_only_files(handle, files).await?;
         }
-        match (files.is_empty(), handle.is_paused()) {
+        match (files.is_empty() || rest, handle.is_paused()) {
             (true, false) => self.session.pause(handle).await?,
             (false, true) if !self.is_held() => self.session.unpause(handle).await?,
             _ => {}

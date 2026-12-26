@@ -27,6 +27,8 @@ pub struct Launch {
     backdrop: Option<String>,
     backdrop_aspect: f32,
     since: Instant,
+    /// mpv plays this video already: the controller can be a while in saying so.
+    shown: bool,
     /// Smoothed progress value in `0.0..=1.0`.
     lerped_progress: f32,
     /// When `LoadingPhase::Ready` was first observed, for the 200ms fade-out.
@@ -150,6 +152,11 @@ impl About {
 }
 
 impl Launch {
+    /// Takes note once mpv plays a file it opened after Play was pressed.
+    pub fn follow(&mut self, player: &torrent::player::PlayerState) {
+        self.shown = player.shown && player.opened_at.is_some_and(|at| at >= self.since);
+    }
+
     /// How long since Play was pressed.
     #[must_use]
     pub fn waited(&self) -> std::time::Duration {
@@ -190,6 +197,7 @@ impl Launch {
             backdrop,
             backdrop_aspect,
             since: Instant::now(),
+            shown: false,
             lerped_progress: 0.04,
             ready_at: None,
             error_before: snap.last_error.clone(),
@@ -201,6 +209,7 @@ impl Launch {
     /// is old news.
     pub fn restart(&mut self, snap: &Snapshot) {
         self.since = Instant::now();
+        self.shown = false;
         self.lerped_progress = 0.04;
         self.ready_at = None;
         self.error_before.clone_from(&snap.last_error);
@@ -284,11 +293,10 @@ pub fn show_in_video_rect(
         .as_ref()
         .filter(|s| s.title_id == launch.title_id && s.video_key == launch.video_key);
 
+    let playing = snap.now_playing.is_some() || snap.now_playing_direct.is_some();
     let is_ready = video_fresh_frame
-        && state.map_or_else(
-            || snap.now_playing.is_some() || snap.now_playing_direct.is_some(),
-            |s| matches!(s.phase, LoadingPhase::Ready),
-        );
+        && ((playing && launch.shown)
+            || state.map_or(playing, |s| matches!(s.phase, LoadingPhase::Ready)));
     if is_ready {
         launch.ready_at.get_or_insert_with(Instant::now);
         launch.lerped_progress = 1.0;

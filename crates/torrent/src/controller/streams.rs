@@ -927,7 +927,8 @@ impl Controller {
                 .collect();
         }
         if !target.play {
-            return self.apply_plan(download_id).await;
+            self.apply_plan(download_id);
+            return Ok(());
         }
         self.stream_loaded(target.attempt, download_id, file);
         self.streams.message = None;

@@ -25,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   you gave up on.
 - **Subtitles after jumping back**: with subtitles off, a short jump back can show
   them for ten seconds. Turn it on in the subtitles menu.
+- **Sound delay per headphones.** Under Sound in the player, "Always on" keeps the
+  delay for the headphones or speakers in use, on top of each video's own.
 - A list of chapters in the player's settings, and <kbd>?</kbd> shows the keyboard
   shortcuts on every page.
 - **Make a clip.** The last 10, 30 or 60 seconds as a video, or 6 as a GIF, with
@@ -121,6 +123,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A film you left while it was still loading never starts later.** With no
   peers, the app went on trying its other versions after you had gone, and one of
   them could start while you were looking for something else.
+- **The loading screen goes as soon as the video plays.** With a busy or slow
+  drive, sound could start several seconds before the picture was shown.
+- Pages that found nothing or couldn't load say so in plain words and offer the
+  next step, such as "Try again" or "Look again".
+- A slow download drive no longer holds up the rest of the app.
+- A download that has shared as much as you chose stays stopped; it started
+  sharing again within seconds.
 - The window no longer waits for mpv while drawing a picture, which could hold it
   up when the computer was busy.
 - What was made ready on a title's page is kept while you read it, instead of
@@ -130,6 +139,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The last video's picture gives its memory back when you close it.
 - Words on Home, Library and the tabs that stayed English in Nepali.
 - The keyboard shortcuts are in Nepali too, and scroll in a small window.
+- In a small window, Play is no longer cut off in a title's quick details, and
+  <kbd>⌘K</kbd> no longer runs past the bottom.
 - In the light look, the player's menus were white on white. Everything over the
   video is dark now, in either look.
 - Buttons in the Live TV toolbar keep their margin when they wrap to a second line.

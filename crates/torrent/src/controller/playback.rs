@@ -170,7 +170,11 @@ impl Controller {
                 return Ok(());
             }
             PlayerEvent::AudioDelay(secs) => {
-                self.on_sync(|s| &mut s.audio, secs);
+                self.on_audio_delay(secs);
+                return Ok(());
+            }
+            PlayerEvent::OutputsChanged => {
+                self.ask_output(true);
                 return Ok(());
             }
             PlayerEvent::Speed(speed) => {
@@ -219,6 +223,7 @@ impl Controller {
             | PlayerEvent::Chapters(_)
             | PlayerEvent::SubtitleDelay(_)
             | PlayerEvent::AudioDelay(_)
+            | PlayerEvent::OutputsChanged
             | PlayerEvent::Speed(_) => {}
             PlayerEvent::Position { .. } if !self.position_trusted => {}
             PlayerEvent::Position { secs } => {
@@ -242,7 +247,7 @@ impl Controller {
                 self.finish_measurement();
                 self.playing = None;
                 self.save();
-                self.apply_plan(&show).await?;
+                self.apply_plan(&show);
             }
         }
         Ok(())
@@ -530,7 +535,8 @@ impl Controller {
             }
             _ => {
                 self.playing = None;
-                self.apply_plan(show).await
+                self.apply_plan(show);
+                Ok(())
             }
         }
     }
@@ -897,9 +903,9 @@ impl Controller {
         self.playing_live = None;
         self.playing_direct_url = None;
         let previous = self.playing.replace((show.to_owned(), file_id));
-        self.apply_plan(show).await?;
+        self.apply_plan(show);
         if let Some((previous_show, _)) = previous.filter(|(s, _)| s != show) {
-            self.apply_plan(&previous_show).await?;
+            self.apply_plan(&previous_show);
         }
         if !self.loaded.contains_key(show) {
             // Still loading; play once it is ready, and keep mpv silent meanwhile.
@@ -910,12 +916,15 @@ impl Controller {
             return Ok(());
         }
 
-        let loaded = self.loaded.get(show).context("show is not loaded")?;
+        let loaded = self
+            .loaded
+            .get(show)
+            .context("it is still loading. Try again in a moment")?;
         let video = loaded
             .videos
             .iter()
             .find(|v| v.file_id == file_id)
-            .context("no such episode")?;
+            .context("that episode isn't in this download")?;
         let torrent_id = loaded.handle.id();
         let stats = Engine::stats(&loaded.handle);
         let downloaded = stats.file_progress.get(file_id).copied().unwrap_or(0);
@@ -931,7 +940,7 @@ impl Controller {
         let subtitle_urls = self.subtitle_urls(loaded, &stats, file_id, &subtitles);
         let name = self
             .display_name(show)
-            .context("show is not in the library")?;
+            .context("it isn't in your library any more")?;
         let title = format!("{name} — {}", video.label());
         let start = self.resume_at(show, file_id);
         let record = PlayRecord {
@@ -965,14 +974,14 @@ impl Controller {
     }
 
     /// Marks one video, or every known one, watched or unwatched.
-    pub(super) async fn set_video_watched(
+    pub(super) fn set_video_watched(
         &mut self,
         title_id: &str,
         video_key: Option<&str>,
         watched: bool,
-    ) -> anyhow::Result<()> {
+    ) {
         let Some(title) = self.library.title(title_id) else {
-            return Ok(());
+            return;
         };
         let keys = video_key.map_or_else(
             || titles::watch_order(title, self.library.downloads_of(title_id)),
@@ -1000,9 +1009,8 @@ impl Controller {
             .map(|d| d.id.clone())
             .collect();
         for id in ids {
-            self.apply_plan(&id).await?;
+            self.apply_plan(&id);
         }
-        Ok(())
     }
 
     /// What is playing, as a Stremio video id (`tt…` or `tt…:1:2`), when its title

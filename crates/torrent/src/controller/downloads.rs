@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::library::{TitleKind, now_secs};
 use crate::planner::{self, Airing, GrabScope, OfflineState, Queued};
 
-use super::Controller;
+use super::{CatalogReply, Controller};
 
 /// How often the drive's free space is looked up.
 const SPACE_CHECK_EVERY: Duration = Duration::from_secs(15);
@@ -41,19 +41,19 @@ impl Controller {
     }
 
     /// The viewer paused or resumed a download.
-    pub(super) async fn pause_download(&mut self, id: &str, paused: bool) -> anyhow::Result<()> {
+    pub(super) fn pause_download(&mut self, id: &str, paused: bool) {
         if let Some(download) = self.library.download_mut(id) {
             download.paused = paused;
             self.dirty = true;
         }
-        self.apply_all_plans().await
+        self.apply_all_plans();
     }
 
     /// Moves a download to place `to` in the queue.
-    pub(super) async fn move_download(&mut self, id: &str, to: usize) -> anyhow::Result<()> {
+    pub(super) fn move_download(&mut self, id: &str, to: usize) {
         self.library.move_download(id, to);
         self.dirty = true;
-        self.apply_all_plans().await
+        self.apply_all_plans();
     }
 
     /// Deletes a download and its files, keeping its title and what was
@@ -170,19 +170,31 @@ impl Controller {
 
     /// Now and then: the drive's free space.
     pub(super) fn check_free_space(&mut self) {
-        if self
-            .last_space_check
-            .is_some_and(|at| at.elapsed() < SPACE_CHECK_EVERY)
+        if self.checking_space
+            || self
+                .last_space_check
+                .is_some_and(|at| at.elapsed() < SPACE_CHECK_EVERY)
         {
             return;
         }
         self.last_space_check = Some(Instant::now());
-        let dir = &self.library.settings.download_dir;
-        // The folder may not exist yet: ask about the nearest one that does.
-        let existing = dir.ancestors().find(|p| p.exists()).unwrap_or(dir);
-        self.free_space = fs4::available_space(existing)
-            .inspect_err(|e| tracing::debug!(error = %e, "free space"))
-            .ok();
+        self.checking_space = true;
+        let dir = self.library.settings.download_dir.clone();
+        let tx = self.catalog_tx.clone();
+        // A busy or sleeping drive can take seconds to answer.
+        tokio::spawn(async move {
+            let free = tokio::task::spawn_blocking(move || {
+                // The folder may not exist yet: ask about the nearest one that does.
+                let existing = dir.ancestors().find(|p| p.exists()).unwrap_or(&dir);
+                fs4::available_space(existing)
+                    .inspect_err(|e| tracing::debug!(error = %e, "free space"))
+                    .ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            let _closed_receiver_is_fine = tx.send(CatalogReply::FreeSpace(free)).await;
+        });
     }
 
     /// Once a minute: tells the viewer about titles whose offline time ends

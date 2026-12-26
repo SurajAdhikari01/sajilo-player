@@ -481,7 +481,9 @@ pub(super) fn vpn_ip_leak_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Ac
                             (Some(d), Some(p)) => format!("Direct IP: {d}  |  SOCKS5 IP: {p}"),
                             (Some(d), None) => format!("Visible public IP: {d}"),
                             (None, Some(p)) => format!("SOCKS5 proxy IP: {p}"),
-                            (None, None) => t("No IP returned").to_owned(),
+                            (None, None) => {
+                                t("No address came back. Try again in a moment.").to_owned()
+                            }
                         };
                         ui.label(RichText::new(summary).size(12.0).color(theme::good()));
                     }

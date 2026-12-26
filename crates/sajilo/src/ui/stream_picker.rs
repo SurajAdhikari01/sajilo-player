@@ -3,7 +3,7 @@
 
 use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
-use torrent::controller::{Snapshot, StreamRequest};
+use torrent::controller::{Command, Snapshot, StreamRequest};
 use torrent::streams::{Candidate, Source};
 
 use super::Action;
@@ -111,7 +111,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
         }
     }
     if choices.is_empty() && !streams.loading {
-        nothing(ui, snap, actions);
+        nothing(ui, snap, request, actions);
     } else if all {
         ui.add_space(14.0);
         every_version(ui, snap, request, actions);
@@ -346,7 +346,7 @@ fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
 }
 
 /// Nothing was found, and what to do about it.
-fn nothing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+fn nothing(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut Vec<Action>) {
     let can_look = snap.addons.installed.iter().any(|a| a.enabled)
         || snap
             .settings
@@ -354,15 +354,28 @@ fn nothing(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             .iter()
             .any(torrent::indexer::Indexer::usable);
     let hint = if can_look {
-        t("Nothing found. Check your add-ons and search sources in Settings.")
+        t("Nothing found. Look again, or add another source.")
     } else {
         t("Install a stream add-on or add an indexer in Settings to find streams.")
     };
     ui.label(RichText::new(hint).color(theme::muted()));
     ui.add_space(8.0);
-    if theme::secondary_button(ui, t("Open sources")).clicked() {
-        actions.push(Action::OpenSettings("add-ons".to_owned()));
-    }
+    ui.horizontal(|ui| {
+        if can_look {
+            if theme::secondary_button(ui, t("Look again")).clicked() {
+                actions.push(Action::Send(Command::FindStreams(Box::new(
+                    StreamRequest {
+                        auto_play: false,
+                        ..request.clone()
+                    },
+                ))));
+            }
+            ui.add_space(8.0);
+        }
+        if theme::secondary_button(ui, t("Open sources")).clicked() {
+            actions.push(Action::OpenSettings("add-ons".to_owned()));
+        }
+    });
 }
 
 /// Every version found, with filters, for those who know what to look for.

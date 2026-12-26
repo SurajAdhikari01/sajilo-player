@@ -29,7 +29,7 @@ pub fn rows(ui: &mut Ui, video: &VideoFrame<'_>) {
 /// Cuts on a thread of its own and says when it is done.
 fn start(ui: &Ui, video: &VideoFrame<'_>, secs: f64, extension: &'static str) {
     let ctx = ui.ctx().clone();
-    let Some(cut) = Cut::last(video.state, secs) else {
+    let Some(cut) = Cut::last(video.state, secs, video.output_delay()) else {
         notices::say(&ctx, t("Nothing to cut yet: let it play for a moment."));
         return;
     };

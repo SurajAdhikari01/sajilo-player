@@ -233,7 +233,7 @@ impl Controller {
             .iter()
             .find(|c| c.id == id)
             .cloned()
-            .context("unknown TV channel")?;
+            .context("that channel isn't in your list any more. Refresh Live TV")?;
         if channel.streams.is_empty() {
             anyhow::bail!("{} has no stream URLs", channel.name);
         }

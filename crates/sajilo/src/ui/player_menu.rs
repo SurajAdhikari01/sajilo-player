@@ -200,12 +200,27 @@ pub fn settings_menu(
             menu_heading(ui, t("Audio sync"));
             menu_card(ui, |ui| {
                 adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, t("Sound"));
+                if let Some(output) = video.sound_output {
+                    let kept = output.delay.is_some();
+                    let label = tf(format!("Always on {}", output.name));
+                    if switch_row(
+                        ui,
+                        kept,
+                        &label,
+                        t("For headphones or speakers that play late"),
+                    ) {
+                        actions.push(PlayerAction::KeepOutputDelay(!kept));
+                    }
+                }
             });
+            let kept = video.sound_output.is_some_and(|o| o.delay.is_some());
             hint(
                 ui,
-                t(
-                    "Move the sound if voices and lips don't match. Kept for this video and the rest of its release.",
-                ),
+                t(if kept {
+                    "Move the sound if voices and lips don't match. Kept for every video you play there."
+                } else {
+                    "Move the sound if voices and lips don't match. Kept for this video and the rest of its release."
+                }),
             );
             scope_switch(ui, video, actions);
         }

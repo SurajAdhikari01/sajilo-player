@@ -13,6 +13,8 @@ use super::{Action, Screen, settings_index, theme};
 
 const WIDTH: f32 = 560.0;
 const ROW: f32 = 44.0;
+/// The whole box with every row in it.
+const FULL: f32 = 540.0;
 /// Most rows shown: a longer list means typing one more letter is quicker.
 const ROWS: usize = 9;
 /// Titles offered before anything is typed.
@@ -285,7 +287,10 @@ impl Palette {
             return None;
         }
         let id = egui::Id::NULL.with("palette");
-        let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 96.0));
+        // Higher up in a short window, where a full list needs the room.
+        let height = ctx.content_rect().height();
+        let top = ((height - FULL) / 2.0).clamp(12.0, 96.0);
+        let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, top));
         let modal = egui::Modal::new(id)
             .area(area)
             .frame(
@@ -297,7 +302,7 @@ impl Palette {
             )
             .show(ctx, |ui| {
                 ui.set_width(WIDTH.min(ctx.content_rect().width() - 48.0));
-                self.contents(ui, snap)
+                self.contents(ui, snap, height - top - 88.0)
             });
         let dismissed = modal.should_close();
         let chosen = modal.inner;
@@ -307,7 +312,7 @@ impl Palette {
         chosen
     }
 
-    fn contents(&mut self, ui: &mut Ui, snap: &Snapshot) -> Option<Run> {
+    fn contents(&mut self, ui: &mut Ui, snap: &Snapshot, room: f32) -> Option<Run> {
         // Taken before the text field, which would move its cursor with them.
         let (up, down, enter) = ui.input_mut(|i| {
             (
@@ -344,16 +349,25 @@ impl Palette {
             .then(|| self.items.get(self.picked).map(|i| i.run.clone()))
             .flatten();
         let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
-        for (at, item) in self.items.iter().enumerate() {
-            let response = row(ui, item, at == self.picked);
-            // Only a moving pointer picks, so one resting there doesn't fight the arrows.
-            if moved && response.hovered() {
-                self.picked = at;
-            }
-            if response.clicked() {
-                chosen = Some(item.run.clone());
-            }
-        }
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, |ui| {
+                for (at, item) in self.items.iter().enumerate() {
+                    let response = row(ui, item, at == self.picked);
+                    if (up || down) && at == self.picked {
+                        response.scroll_to_me(None);
+                    }
+                    // Only a moving pointer picks, so one resting there doesn't
+                    // fight the arrows.
+                    if moved && response.hovered() {
+                        self.picked = at;
+                    }
+                    if response.clicked() {
+                        chosen = Some(item.run.clone());
+                    }
+                }
+            });
         chosen
     }
 }

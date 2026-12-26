@@ -218,7 +218,7 @@ impl Controller {
             if failed.keep {
                 // The library's own download: keep it, just stop streaming it.
                 self.playing = self.playing.take().filter(|(s, _)| s != id);
-                self.apply_plan(id).await?;
+                self.apply_plan(id);
             } else {
                 self.remove_show(id, true).await?;
             }
