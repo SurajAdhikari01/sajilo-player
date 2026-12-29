@@ -11,6 +11,7 @@ use torrent::library::{MOVIE_KEY, episode_key};
 use super::Action;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
+use super::queue;
 use super::stream_picker;
 use super::theme::{self, ACCENT};
 
@@ -247,13 +248,23 @@ pub(super) fn details_bar(
                 } else {
                     show.title.clone()
                 };
-                ui.label(
-                    RichText::new(heading)
-                        .size(17.0)
-                        .strong()
-                        .color(theme::text()),
-                );
-                if let Some(ep) = playing_ep {
+                // In a small window the name needs all the room there is; the player
+                // shows the time left as well.
+                let roomy = left.x >= 380.0;
+                let badges = if roomy { 170.0 } else { 0.0 };
+                ui.scope(|ui| {
+                    ui.set_max_width((left.x - badges).max(60.0));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(heading)
+                                .size(17.0)
+                                .strong()
+                                .color(theme::text()),
+                        )
+                        .truncate(),
+                    );
+                });
+                if let Some(ep) = playing_ep.filter(|_| roomy) {
                     if show.is_series {
                         egui::Frame::new()
                             .fill(theme::surface())
@@ -323,37 +334,10 @@ fn episode_drawer(
         .title
         .as_ref()
         .filter(|t| Some(&t.id) == show.title_id.as_ref());
-    let mut queue = show.clone();
-    if let (Some(meta), Some(template)) = (
-        title.and_then(|t| t.metadata.as_ref()),
-        show.episodes.first(),
-    ) {
-        for episode in &meta.episodes {
-            if queue
-                .episodes
-                .iter()
-                .any(|e| e.season == Some(episode.season) && e.episode == Some(episode.episode))
-            {
-                continue;
-            }
-            let mut entry = template.clone();
-            entry.file_id = usize::MAX;
-            entry.label = format!("S{:02}E{:02}", episode.season, episode.episode);
-            entry.file_name.clone_from(&episode.name);
-            entry.title = Some(episode.name.clone());
-            entry.season = Some(episode.season);
-            entry.episode = Some(episode.episode);
-            entry.still_url.clone_from(&episode.still_url);
-            entry.playing = false;
-            entry.watched = false;
-            entry.position_secs = 0.0;
-            entry.duration_secs = 0.0;
-            entry.size = 0;
-            entry.downloaded = 0;
-            queue.episodes.push(entry);
-        }
-        queue.episodes.sort_by_key(|e| (e.season, e.episode));
+    if title.is_none() {
+        load_title(ui, snap, show, actions);
     }
+    let queue = queue::whole_series(snap, show);
     let show = &queue;
     let mut seasons: Vec<u32> = show.episodes.iter().filter_map(|e| e.season).collect();
     seasons.sort_unstable();
@@ -387,18 +371,22 @@ fn episode_drawer(
             .layout(Layout::top_down(Align::Min)),
     );
     // Title and how much of the season is watched, the season arrows on the right.
-    let (head, _) = child.allocate_exact_size(vec2(inner.width(), 44.0), Sense::hover());
+    let (head, _) = child.allocate_exact_size(vec2(inner.width(), 48.0), Sense::hover());
     let heading =
         current_season.map_or_else(|| t("Episodes").to_owned(), |s| tf(format!("Season {s}")));
-    child.painter().text(
-        pos2(head.left() + 2.0, head.top() + 13.0),
-        egui::Align2::LEFT_CENTER,
-        heading,
-        FontId::proportional(18.0),
-        theme::text(),
-    );
+    if seasons.len() > 1 {
+        season_menu(&mut child, head, &show.id, heading, &seasons, season);
+    } else {
+        child.painter().text(
+            pos2(head.left() + 2.0, head.top() + 13.0),
+            egui::Align2::LEFT_CENTER,
+            heading,
+            FontId::proportional(18.0),
+            theme::text(),
+        );
+    }
     // How much of the season is watched: a short bar and the count beside it.
-    let track = Rect::from_min_size(pos2(head.left() + 2.0, head.top() + 33.0), vec2(96.0, 4.0));
+    let track = Rect::from_min_size(pos2(head.left() + 2.0, head.top() + 38.0), vec2(96.0, 4.0));
     child.painter().rect_filled(track, 2, theme::wash(24));
     #[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
     let share = if visible.is_empty() {
@@ -452,28 +440,54 @@ fn episode_drawer(
             // Leave a gutter on the right for the scroll bar, clear of the marks.
             let row_w = inner.width() - 14.0;
             for ep in &visible {
-                if ep.file_id == usize::MAX {
-                    let mut row_actions = Vec::new();
-                    drawer_row(ui, show, ep, row_w, &mut row_actions);
-                    if !row_actions.is_empty()
-                        && let Some(title) = title
-                    {
-                        actions.push(Action::Send(Command::FindStreams(Box::new(
-                            StreamRequest {
-                                title: title.clone(),
-                                video_key: episode_key(
-                                    ep.season.unwrap_or(1),
-                                    ep.episode.unwrap_or(1),
-                                ),
-                                auto_play: true,
-                            },
-                        ))));
+                if ep.file_id == queue::ELSEWHERE {
+                    let mut pressed = Vec::new();
+                    drawer_row(ui, show, ep, row_w, &mut pressed);
+                    if !pressed.is_empty() {
+                        actions.extend(play_elsewhere(snap, show, title, ep));
                     }
                 } else {
                     drawer_row(ui, show, ep, row_w, actions);
                 }
             }
         });
+}
+
+/// Plays an episode the playing torrent doesn't hold: from the torrent on this
+/// computer that does, or else from a stream looked for.
+fn play_elsewhere(
+    snap: &Snapshot,
+    show: &ShowView,
+    title: Option<&torrent::library::Title>,
+    ep: &EpisodeView,
+) -> Option<Action> {
+    let key = ep.season.zip(ep.episode)?;
+    if let Some((show, file_id)) = queue::copy_of(snap, show, key, title.is_none()) {
+        return Some(Action::Play { show, file_id });
+    }
+    Some(Action::Send(Command::FindStreams(Box::new(
+        StreamRequest {
+            title: title?.clone(),
+            video_key: episode_key(key.0, key.1),
+            auto_play: true,
+        },
+    ))))
+}
+
+/// Asks once for the title of `show` when another one, or none, is loaded.
+fn load_title(ui: &Ui, snap: &Snapshot, show: &ShowView, actions: &mut Vec<Action>) {
+    let known = show
+        .title_id
+        .as_deref()
+        .and_then(|id| snap.titles.iter().find(|t| t.id == id));
+    let Some(title) = known else { return };
+    let asked = egui::Id::NULL.with(("watch-title-asked", &title.id));
+    if !ui.data_mut(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
+        ui.data_mut(|d| d.insert_temp(asked, true));
+        actions.push(Action::Send(Command::OpenTitle(Box::new(
+            super::library::card_of(title),
+        ))));
+    }
 }
 
 fn streams_drawer(
@@ -760,6 +774,33 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
     job
 }
 
+/// The season on show, as a menu of all of them, at the top left of `head`.
+fn season_menu(
+    ui: &mut Ui,
+    head: Rect,
+    show: &str,
+    heading: String,
+    seasons: &[u32],
+    season: &mut Option<u32>,
+) {
+    let place = Rect::from_min_size(head.min - vec2(0.0, 6.0), vec2(180.0, 30.0));
+    // Placed over the head, which has its room already: the list stays below.
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(place)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    egui::ComboBox::from_id_salt(("watch-season", show))
+        .selected_text(RichText::new(heading).size(15.0))
+        .height(420.0)
+        .show_ui(&mut ui, |ui| {
+            for &number in seasons {
+                let label = tf(format!("Season {number}"));
+                ui.selectable_value(season, Some(number), label);
+            }
+        });
+}
+
 /// A round arrow button for changing season; faint and inert at either end.
 fn round_arrow(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egui::Response {
     let sense = if enabled {
@@ -782,11 +823,85 @@ fn round_arrow(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egu
         egui::Align2::CENTER_CENTER,
         icons::icon(icon),
         FontId::proportional(16.0),
-        Color32::from_white_alpha(if enabled { 235 } else { 60 }),
+        theme::text().gamma_multiply(if enabled { 0.92 } else { 0.3 }),
     );
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap() -> Snapshot {
+        let show = |id: &str, season, episode, playing| ShowView {
+            id: id.to_owned(),
+            title_id: Some("tmdb:tv:1".to_owned()),
+            is_series: true,
+            episodes: vec![EpisodeView {
+                season: Some(season),
+                episode: Some(episode),
+                size: 10,
+                downloaded: 10,
+                playing,
+                ..EpisodeView::default()
+            }],
+            ..ShowView::default()
+        };
+        Snapshot {
+            shows: vec![
+                show("playing", 2, 1, true),
+                show("second", 2, 2, false),
+                show("third", 2, 3, false),
+            ],
+            now_playing: Some(("playing".to_owned(), 0)),
+            ..Snapshot::default()
+        }
+    }
+
+    /// One click on an episode in the panel plays it, though each is a torrent
+    /// of its own and the title's page was never opened.
+    #[test]
+    fn a_click_plays_an_episode_of_another_torrent() {
+        let snap = snap();
+        let ctx = egui::Context::default();
+        super::super::icons::install(&ctx);
+        let mut season = None;
+        let mut played = Vec::new();
+        // The third row: under the heading, two rows and their gaps.
+        let at = pos2(120.0, 292.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(356.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(input, |ui| {
+                let mut actions = Vec::new();
+                if let Some(show) = snap.shows.first() {
+                    episode_drawer(ui, &snap, show, &mut season, 600.0, &mut actions);
+                }
+                played.extend(actions.into_iter().filter_map(|a| match a {
+                    Action::Play { show, file_id } => Some((show, file_id)),
+                    _ => None,
+                }));
+            });
+            frame.textures_delta.clear();
+        }
+        assert_eq!(played, [("third".to_owned(), 0)]);
     }
 }

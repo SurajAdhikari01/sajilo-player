@@ -463,6 +463,13 @@ impl Controller {
         self.settle_tracks();
     }
 
+    /// The player is opening this video again after it ended too early.
+    fn ended_early(&self, show: &str, file_id: usize) -> bool {
+        self.false_end
+            .as_ref()
+            .is_some_and(|(s, f, ..)| s == show && *f == file_id)
+    }
+
     /// When the player stopped short of the end because the stream starved,
     /// opens the video again where it stopped and returns `true`. Then the
     /// episode isn't marked watched and the failover watchdog judges the
@@ -946,7 +953,9 @@ impl Controller {
         let local_path = (downloaded >= video.len && video.len > 0)
             .then(|| Engine::file_path(&loaded.handle, file_id))
             .flatten()
-            .filter(|p| p.is_file());
+            // After an early end it is read through the stream server, which
+            // waits for a drive that doesn't answer; mpv gives up at once.
+            .filter(|p| !self.ended_early(show, file_id) && p.is_file());
         let url = local_path.as_ref().map_or_else(
             || stream_server::url(self.stream_addr, torrent_id, file_id, &video.path),
             |p| p.to_string_lossy().into_owned(),

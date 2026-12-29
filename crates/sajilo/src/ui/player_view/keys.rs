@@ -361,7 +361,7 @@ pub(super) const SHORTCUTS: [(&str, &[(&str, &[&str])]); 4] = [
     (
         "Window",
         &[
-            ("Full screen", &["F"]),
+            ("Full screen", &["F", "F11"]),
             ("Mini-player", &["P"]),
             ("Float on top of other windows", &["Shift", "P"]),
             ("Stats for nerds", &["I"]),

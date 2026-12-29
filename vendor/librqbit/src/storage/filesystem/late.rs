@@ -24,6 +24,7 @@ use std::{
 
 use parking_lot::{Mutex, RwLock};
 
+use super::hiccup::patiently;
 use super::opened_file::OurFileExt;
 
 /// A gap this small is left to the drive to fill: some tens of milliseconds.
@@ -231,11 +232,13 @@ impl LateWrites {
         let near = offset <= filled + STEP;
         let result = {
             let _alone = self.direct.write();
-            if near {
-                file.pwrite_all(offset, &bytes)
-            } else {
-                touch(&file, filled + STEP)
-            }
+            patiently(|| {
+                if near {
+                    file.pwrite_all(offset, &bytes)
+                } else {
+                    touch(&file, filled + STEP)
+                }
+            })
         };
         let mut inner = self.inner.lock();
         if let Err(e) = result {
@@ -262,6 +265,19 @@ impl LateWrites {
 
     fn held_bytes(&self) -> usize {
         self.inner.lock().held.values().map(|b| b.len()).sum()
+    }
+}
+
+impl Drop for LateWrites {
+    /// The torrent stopped with some of it never saved. Its pieces are checked
+    /// against the drive when it starts again, so nothing is claimed for them.
+    fn drop(&mut self) {
+        let inner = self.inner.get_mut();
+        if inner.file.take().is_some() {
+            let left: usize = inner.held.values().map(|b| b.len()).sum();
+            HELD.fetch_sub(left, Ordering::Relaxed);
+            UNSAVED.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 

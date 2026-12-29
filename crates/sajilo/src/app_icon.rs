@@ -52,6 +52,27 @@ pub fn rgba(size: u32, margin: f32) -> Vec<u8> {
     pixels
 }
 
+/// The icon as a PNG file.
+///
+/// # Errors
+/// Fails when it can't be encoded.
+#[cfg_attr(
+    all(not(test), any(windows, target_os = "macos")),
+    expect(dead_code, reason = "Linux only")
+)]
+pub fn png(size: u32) -> anyhow::Result<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut out,
+        &rgba(size, 0.04),
+        size,
+        size,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )?;
+    Ok(out.into_inner())
+}
+
 /// The window and dock icon.
 #[must_use]
 pub fn icon_data() -> eframe::egui::IconData {
@@ -153,5 +174,12 @@ mod tests {
         assert!(ring[0] > ring[1] && ring[0] > ring[2], "the ring is red");
         let tile = at(4, 32);
         assert!(tile[0] < 60 && tile[3] == 255, "the tile is dark");
+    }
+
+    #[test]
+    fn the_png_opens_at_its_own_size() -> anyhow::Result<()> {
+        let icon = image::load_from_memory(&png(48)?)?;
+        assert_eq!((icon.width(), icon.height()), (48, 48));
+        Ok(())
     }
 }

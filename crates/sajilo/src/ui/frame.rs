@@ -1,6 +1,7 @@
 //! Drawing one frame: the window, the page, the player and the overlays
 //! on top, and the player helpers it uses.
 
+use super::queue::next_episode;
 use super::{
     ACCENT, Action, Align2, CentralPanel, Color32, Command, Duration, Frame, Icon, Instant, Key,
     PAGE_FADE_SECS, Rect, RichText, SajiloApp, Screen, ScrollArea, Snapshot, SubtitleQuery,
@@ -202,6 +203,21 @@ impl SajiloApp {
             self.screen = Screen::Home;
         }
 
+        // The player's page of one torrent, with nothing playing on it any more:
+        // the title's own page has every episode, not just that torrent's.
+        if let Screen::Title(id) = &self.screen
+            && snap.quiet()
+            && self.launching.is_none()
+            && self.awaiting_play.is_none()
+            && snap
+                .shows
+                .iter()
+                .any(|s| &s.id == id && s.title_id.is_some())
+        {
+            let id = id.clone();
+            self.open_show(&snap, &id);
+        }
+
         // Leave full screen when the video stops (unless failing over to another source).
         if snap.now_playing != self.last_playing {
             if snap.now_playing.is_none() && snap.loading_state.is_none() {
@@ -331,7 +347,9 @@ impl SajiloApp {
             .as_mut()
             .filter(|_| texture.is_some() && snap.settings.ambient_light)
             .and_then(|video| video.ambient(frame, player_state.aspect));
+        self.app_menu_keys(&ctx);
         player_view::page_shortcuts(&ctx, active.is_some());
+        self.full_screen_key(&ctx, active.is_some());
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
             player_view::set_jump_secs(&ctx, snap.settings.jump_secs);
             let keys = if snap.cast.covers_player {
@@ -419,6 +437,7 @@ impl SajiloApp {
         let slot = std::cell::Cell::new(None);
 
         let mut mini_dock: Option<Rect> = None;
+        let mut sidebar_hidden = false;
         let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some(), &player_state);
         access::paint_focus_ring(&ctx);
         if !matches!(mode, Some(VideoMode::Full | VideoMode::Page)) {
@@ -432,6 +451,7 @@ impl SajiloApp {
         } else {
             let player_page = matches!(self.screen, Screen::Title(_))
                 && (mode == Some(VideoMode::Page) || self.launching.is_some());
+            sidebar_hidden = player_page;
             let player_show = if player_page {
                 if let Screen::Title(id) = &self.screen {
                     snap.shows.iter().find(|s| &s.id == id)
@@ -444,7 +464,7 @@ impl SajiloApp {
 
             if !player_page {
                 egui::Panel::left("sidebar")
-                    .exact_size(248.0)
+                    .exact_size(super::app_menu::WIDTH)
                     .frame(
                         Frame::new()
                             .fill(theme::sidebar_bg())
@@ -815,6 +835,7 @@ impl SajiloApp {
                         });
                 });
         }
+        self.show_app_menu(&ctx, &snap, sidebar_hidden);
         if mode == Some(VideoMode::Page) && !floating {
             self.motion.drawn = slot.get();
         }
@@ -1080,8 +1101,8 @@ pub(super) fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode
     let Some(show) = snap.shows.iter().find(|s| &s.id == show_id && s.is_series) else {
         return Vec::new();
     };
-    let mut episodes: Vec<player_view::DrawerEpisode> = show
-        .episodes
+    let show = super::queue::whole_series(snap, show);
+    show.episodes
         .iter()
         .map(|e| player_view::DrawerEpisode {
             file_id: e.file_id,
@@ -1101,41 +1122,7 @@ pub(super) fn drawer_episodes(snap: &Snapshot) -> Vec<player_view::DrawerEpisode
             deleted: e.deleted,
             duration: e.duration_secs,
         })
-        .collect();
-    let metadata = snap
-        .detail
-        .title
-        .as_ref()
-        .filter(|t| show.title_id.as_ref() == Some(&t.id))
-        .and_then(|t| t.metadata.as_ref());
-    if let Some(meta) = metadata
-        && !episodes.is_empty()
-    {
-        for episode in &meta.episodes {
-            let held = episodes
-                .iter()
-                .any(|e| e.season == Some(episode.season) && e.episode == Some(episode.episode));
-            if held {
-                continue;
-            }
-            episodes.push(player_view::DrawerEpisode {
-                file_id: player_view::NOT_HELD,
-                label: format!("S{:02}E{:02}", episode.season, episode.episode),
-                title: Some(episode.name.clone()),
-                watched: false,
-                playing: false,
-                ready: false,
-                season: Some(episode.season),
-                episode: Some(episode.episode),
-                progress: 0.0,
-                downloaded: 0.0,
-                deleted: false,
-                duration: 0.0,
-            });
-        }
-        episodes.sort_by_key(|e| (e.season, e.episode));
-    }
-    episodes
+        .collect()
 }
 
 /// The show (or film, or channel) playing, and the episode, for the top of
@@ -1258,20 +1245,6 @@ pub(super) fn fraction(part: f64, whole: f64) -> f32 {
     } else {
         0.0
     }
-}
-
-/// The episode after the one playing, in watch order.
-pub(super) fn next_episode(snap: &Snapshot) -> Option<(String, usize)> {
-    let (show_id, file_id) = snap.now_playing.as_ref()?;
-    // A movie's other files are extras, not what comes next.
-    let show = snap
-        .shows
-        .iter()
-        .find(|s| &s.id == show_id && s.is_series)?;
-    let index = show.episodes.iter().position(|e| e.file_id == *file_id)?;
-    show.episodes
-        .get(index + 1)
-        .map(|e| (show_id.clone(), e.file_id))
 }
 
 /// Starting query for what is playing: its title, the season and episode of a

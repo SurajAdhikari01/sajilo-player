@@ -47,3 +47,6 @@ still haven't merged, and drop this folder once a release has all three. Sajilo'
 then need a new home (an upstream PR, or keeping this copy).
 - `TorrentStateLive::first_unavailable`: the first piece neither this computer
   nor any connected peer has, to leave a version before playback gets there.
+- `storage/filesystem/hiccup.rs`: a read or write that fails with an I/O error (EIO; the
+  matching Windows codes) is tried again for about six seconds. One such error from a USB
+  drive used to stop the torrent.

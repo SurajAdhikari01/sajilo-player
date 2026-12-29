@@ -151,6 +151,16 @@ impl SajiloApp {
                 self.send(Command::ForgetWord(word));
             }
             Action::Video(PlayerAction::FindEpisode { season, episode }) => {
+                let playing = snap
+                    .now_playing
+                    .as_ref()
+                    .and_then(|(id, _)| snap.shows.iter().find(|s| &s.id == id));
+                if let Some((show, file_id)) =
+                    playing.and_then(|s| super::queue::copy_of(snap, s, (season, episode), false))
+                {
+                    self.apply(ctx, snap, Action::Play { show, file_id });
+                    return;
+                }
                 let title = snap.detail.title.as_ref().filter(|t| {
                     snap.now_playing.as_ref().is_some_and(|(show, _)| {
                         snap.shows
@@ -159,13 +169,13 @@ impl SajiloApp {
                     })
                 });
                 if let Some(title) = title {
-                    self.send(Command::FindStreams(Box::new(
-                        torrent::controller::StreamRequest {
-                            title: title.clone(),
-                            video_key: torrent::library::episode_key(season, episode),
-                            auto_play: true,
-                        },
-                    )));
+                    let request = torrent::controller::StreamRequest {
+                        title: title.clone(),
+                        video_key: torrent::library::episode_key(season, episode),
+                        auto_play: true,
+                    };
+                    let play = Action::Send(Command::FindStreams(Box::new(request)));
+                    self.apply(ctx, snap, play);
                 }
             }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {

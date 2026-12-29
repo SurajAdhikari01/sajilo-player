@@ -3,6 +3,9 @@
 use super::*;
 use crate::ui::i18n::{t, tf};
 
+/// Height of the sidebar's bottom row: the profile, phone and settings.
+const SIDEBAR_FOOT: f32 = 72.0;
+
 impl SajiloApp {
     pub(super) fn sidebar(
         &mut self,
@@ -144,67 +147,7 @@ impl SajiloApp {
                 });
 
             ui.add_space(16.0);
-
-            // Main Nav Links
-            for (icon, label, screen) in [
-                (Icon::House, t("Home"), Screen::Home),
-                (Icon::Tv, t("Series"), Screen::Series),
-                (Icon::Film, t("Movies"), Screen::Movies),
-                (Icon::Radio, t("Live TV"), Screen::Tv),
-                (Icon::Library, t("Library"), Screen::Library),
-                (Icon::Download, t("Downloads"), Screen::Downloads),
-            ] {
-                let active = self.screen == screen
-                    || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
-                if sidebar_nav_item(ui, icon, label, None, active).clicked() {
-                    self.go(screen);
-                }
-            }
-
-            ui.add_space(14.0);
-            ui.separator();
-            ui.add_space(10.0);
-
-            ui.label(
-                RichText::new(t("COLLECTIONS"))
-                    .size(11.0)
-                    .strong()
-                    .color(theme::muted()),
-            );
-            ui.add_space(6.0);
-            let watchlist_count = snap.titles.iter().filter(|t| t.watchlist).count();
-            let fav_count = snap.titles.iter().filter(|t| t.favorite).count();
-            let follow_count = snap.titles.iter().filter(|t| t.follow).count();
-            let upcoming_count = snap.upcoming.iter().filter(|u| !u.watched).count();
-            for (icon, label, count, screen) in [
-                (
-                    Icon::Star,
-                    t("Watchlist"),
-                    watchlist_count,
-                    Screen::Watchlist,
-                ),
-                (Icon::Heart, t("Favorites"), fav_count, Screen::Favorites),
-                (Icon::Bell, t("Following"), follow_count, Screen::Following),
-                (
-                    Icon::Calendar,
-                    t("Calendar"),
-                    upcoming_count,
-                    Screen::Calendar,
-                ),
-                (
-                    Icon::Users,
-                    t("Watch together"),
-                    snap.home.connected(),
-                    Screen::Together,
-                ),
-                (Icon::ChartColumn, t("Stats"), 0, Screen::Review),
-            ] {
-                let active = self.screen == screen;
-                if sidebar_nav_item(ui, icon, label, (count > 0).then_some(count), active).clicked()
-                {
-                    self.go(screen);
-                }
-            }
+            self.sidebar_links(ui, snap, show_mini_dock);
 
             // Bottom area: optional Mini-Player Dock + Profile Switcher + Settings
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -236,6 +179,91 @@ impl SajiloApp {
                 }
             });
         });
+    }
+
+    /// The links in the sidebar. In a low window they sit closer, and scroll
+    /// once even that isn't enough; the row at the bottom keeps its place.
+    fn sidebar_links(&mut self, ui: &mut egui::Ui, snap: &Snapshot, show_mini_dock: bool) {
+        const LINKS: f32 = 12.0;
+        /// The rows themselves, the line and the heading between them.
+        const ROWS: f32 = 34.0 * LINKS + 60.0;
+        let dock = if show_mini_dock {
+            ui.available_width().mul_add(9.0 / 16.0, 8.0)
+        } else {
+            0.0
+        };
+        let height = (ui.available_height() - SIDEBAR_FOOT - dock).max(80.0);
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar-links")
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let usual = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y =
+                    ((height - ROWS) / (LINKS + 4.0)).clamp(0.0, usual);
+                self.sidebar_link_rows(ui, snap);
+            });
+    }
+
+    fn sidebar_link_rows(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        for (icon, label, screen) in [
+            (Icon::House, t("Home"), Screen::Home),
+            (Icon::Tv, t("Series"), Screen::Series),
+            (Icon::Film, t("Movies"), Screen::Movies),
+            (Icon::Radio, t("Live TV"), Screen::Tv),
+            (Icon::Library, t("Library"), Screen::Library),
+            (Icon::Download, t("Downloads"), Screen::Downloads),
+        ] {
+            let active = self.screen == screen
+                || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
+            if sidebar_nav_item(ui, icon, label, None, active).clicked() {
+                self.go(screen);
+            }
+        }
+
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        ui.label(
+            RichText::new(t("COLLECTIONS"))
+                .size(11.0)
+                .strong()
+                .color(theme::muted()),
+        );
+        ui.add_space(6.0);
+        let watchlist_count = snap.titles.iter().filter(|t| t.watchlist).count();
+        let fav_count = snap.titles.iter().filter(|t| t.favorite).count();
+        let follow_count = snap.titles.iter().filter(|t| t.follow).count();
+        let upcoming_count = snap.upcoming.iter().filter(|u| !u.watched).count();
+        for (icon, label, count, screen) in [
+            (
+                Icon::Star,
+                t("Watchlist"),
+                watchlist_count,
+                Screen::Watchlist,
+            ),
+            (Icon::Heart, t("Favorites"), fav_count, Screen::Favorites),
+            (Icon::Bell, t("Following"), follow_count, Screen::Following),
+            (
+                Icon::Calendar,
+                t("Calendar"),
+                upcoming_count,
+                Screen::Calendar,
+            ),
+            (
+                Icon::Users,
+                t("Watch together"),
+                snap.home.connected(),
+                Screen::Together,
+            ),
+            (Icon::ChartColumn, t("Stats"), 0, Screen::Review),
+        ] {
+            let active = self.screen == screen;
+            if sidebar_nav_item(ui, icon, label, (count > 0).then_some(count), active).clicked() {
+                self.go(screen);
+            }
+        }
     }
 
     /// Sun/moon button at the top right: flips between the dark and light looks.
@@ -290,13 +318,17 @@ impl SajiloApp {
             let can_back = self.history.can_go_back(&self.screen, there);
             let can_fwd = self.history.can_go_forward(&self.screen, there);
             ui.spacing_mut().item_spacing.x = 4.0;
+            // The player page hides the sidebar: this brings it back over the page.
+            if player_page && nav_button(ui, Icon::Menu, true, t("Menu")) {
+                self.app_menu = !self.app_menu;
+            }
             if nav_button(ui, Icon::ChevronLeft, can_back, t("Back")) {
                 self.go_back();
             }
             if nav_button(ui, Icon::ChevronRight, can_fwd, t("Forward")) {
                 self.go_forward();
             }
-            // The player page hides the sidebar: give it a way home.
+            // And a quick way home.
             if player_page && nav_button(ui, Icon::House, true, t("Home")) {
                 self.go(Screen::Home);
             }

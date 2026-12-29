@@ -1631,6 +1631,17 @@ pub fn watched_on_leaving(position: f64, duration: f64, credits: Option<f64>) ->
 pub const REAL_END_SECS: f64 = 90.0;
 /// Share of a video past which mpv reaching the end is believed.
 pub const REAL_END_SHARE: f64 = 0.92;
+/// Bytes from the start of a video that must be here for it to play from this
+/// computer without looking for a stream.
+const OPENING_HERE: u64 = 8 * 1024 * 1024;
+
+/// Whether a copy on this computer is played rather than a stream looked for:
+/// all of its `len` bytes are here, or its opening is (`opening` bytes in a row).
+#[must_use]
+pub const fn starts_from_here(len: u64, have: u64, opening: u64) -> bool {
+    len > 0 && (have >= len || opening >= OPENING_HERE)
+}
+
 /// How many times one video reloads after ending too early before the end is
 /// believed after all, so a file shorter than it says can't loop forever.
 pub const FALSE_END_RELOADS: u32 = 3;
@@ -1639,16 +1650,14 @@ pub const FALSE_END_RELOADS: u32 = 3;
 ///
 /// When a stream starves for long enough, the player gives up reading and
 /// reports the end of the file. That must not mark the episode watched or skip
-/// to the next one. It is the real end when the whole file is on disk, or when
+/// to the next one. The same goes for a file that is all here: a drive that
+/// stops answering for a moment ends it just as early. It is the real end when
 /// playback reached the last 90 s or the last 8%. With an unknown length, only
 /// a complete file counts.
 #[must_use]
 pub fn is_real_end(position: f64, duration: f64, file_complete: bool) -> bool {
-    if file_complete {
-        return true;
-    }
     if duration <= 0.0 {
-        return false;
+        return file_complete;
     }
     position >= duration - REAL_END_SECS || position >= duration * REAL_END_SHARE
 }
@@ -2061,10 +2070,23 @@ mod tests {
         use super::is_real_end;
         let length = 2580.0;
         assert!(!is_real_end(600.0, length, false), "stalled at 10 minutes");
-        assert!(is_real_end(600.0, length, true), "the file is all here");
+        assert!(!is_real_end(600.0, length, true), "the drive didn't answer");
         assert!(is_real_end(2500.0, length, false), "in the last 90 s");
         assert!(is_real_end(2400.0, length, false), "past 92%");
         assert!(!is_real_end(2300.0, length, false), "before the credits");
+    }
+
+    #[test]
+    fn a_copy_here_plays_once_its_opening_is_here() {
+        use super::starts_from_here;
+        let (len, mb) = (600 << 20, 1 << 20);
+        assert!(
+            starts_from_here(len, len, 0),
+            "all of it, however it was read"
+        );
+        assert!(starts_from_here(len, 20 * mb, 20 * mb));
+        assert!(!starts_from_here(len, 20 * mb, 0), "only a later part");
+        assert!(!starts_from_here(0, 0, 0), "not known yet");
     }
 
     #[test]

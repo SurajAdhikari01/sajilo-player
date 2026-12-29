@@ -2,6 +2,7 @@
 
 mod access;
 mod addon_link;
+mod app_menu;
 mod big_screen;
 mod calendar;
 mod carousel;
@@ -28,6 +29,7 @@ mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
+mod queue;
 mod review;
 mod scroll_lock;
 mod search;
@@ -72,9 +74,10 @@ mod frame;
 mod notices;
 mod palette;
 use frame::{
-    VolumeSaver, dim_picture, local_key_matches, next_episode, now_playing_info, playing_title_id,
+    VolumeSaver, dim_picture, local_key_matches, now_playing_info, playing_title_id,
     subtitle_query_for, timer_card,
 };
+use queue::next_episode;
 mod window;
 use window::PopOut;
 mod chrome;
@@ -348,6 +351,8 @@ impl Screen {
     reason = "independent window flags, each set by its own control"
 )]
 pub struct SajiloApp {
+    /// The sidebar is open over the player's page (see `app_menu`).
+    app_menu: bool,
     /// One direction per scroll gesture (see `scroll_lock`).
     scroll_lock: scroll_lock::ScrollLock,
     /// Game controllers, listened to from the first frame on.
@@ -528,6 +533,7 @@ impl SajiloApp {
             video,
             render_px: [1280, 720],
             fullscreen: false,
+            app_menu: false,
             last_playing: None,
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),

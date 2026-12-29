@@ -20,6 +20,7 @@ impl SajiloApp {
         if on {
             // macOS does not always report native full screen, so a window that is
             // maximized or already covers its monitor counts too.
+            // Elsewhere a maximized window still has its title bar and the panel.
             let window_full = ctx.input(|i| {
                 let v = i.viewport();
                 let covers_monitor = match (v.outer_rect, v.monitor_size) {
@@ -28,15 +29,22 @@ impl SajiloApp {
                     }
                     _ => false,
                 };
-                v.fullscreen.unwrap_or(false) || v.maximized.unwrap_or(false) || covers_monitor
+                v.fullscreen.unwrap_or(false)
+                    || (cfg!(target_os = "macos")
+                        && (v.maximized.unwrap_or(false) || covers_monitor))
             });
+            // Moving a maximized window would shrink it for good.
+            let movable = !ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             tracing::debug!(window_full, "entering video full screen");
             self.window_made_fullscreen = !window_full;
             if !window_full {
                 self.end_pop_out(ctx);
                 let main_screen = self.snapshot.borrow().settings.fullscreen_screen
                     == torrent::library::FullscreenScreen::Main;
-                if main_screen && let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+                if main_screen
+                    && movable
+                    && let Some(rect) = ctx.input(|i| i.viewport().outer_rect)
+                {
                     // The main screen's top left is the desktop's origin on every
                     // system; step in so the menu bar or taskbar can't catch it.
                     self.fullscreen_return = Some((rect.min, false));
@@ -49,6 +57,20 @@ impl SajiloApp {
             if let Some((_, waiting)) = &mut self.fullscreen_return {
                 *waiting = true;
             }
+        }
+    }
+
+    /// F11, as in browsers and other players on Linux and Windows: the video fills
+    /// the screen while one plays, else the window does.
+    pub(super) fn full_screen_key(&mut self, ctx: &egui::Context, playing: bool) {
+        if !ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            return;
+        }
+        if playing {
+            self.set_fullscreen(ctx, !self.fullscreen);
+        } else {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
         }
     }
 

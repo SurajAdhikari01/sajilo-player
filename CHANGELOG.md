@@ -5,6 +5,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Pick the season from a menu in the list of episodes beside the video.
+- F11 for full screen: the video while one plays, else the window.
+- Every quality in the list of streams has a line under it, "12 streams", that opens the
+  streams themselves. It stays closed until you press it.
+- A menu button at the top left beside the video slides the sidebar in, with the rest
+  darkened. Press beside it, or Escape, to go back to the video.
+
+### Fixed
+
+- An episode no longer ends in the middle and jumps to the next one when the drive
+  stops answering for a moment. Reads and writes are tried again for a few seconds, and
+  an episode only counts as finished near its end.
+- An episode already on the computer plays from there at once. A series that comes as
+  one torrent for each episode had it look for a stream first ("connecting to peers").
+  One press on it in the list beside the video plays it, whichever torrent it is in.
+- The list of episodes beside the video shows what is watched and downloaded in every
+  torrent of the series, not only the one playing, and Next goes on in the others.
+- When a video ends, the page of its title opens with all its episodes, not a page of
+  that one download.
+- Linux and Windows: full screen fills the screen from a maximized window too. The
+  title bar stayed on top.
+- Linux: the app has its icon in menus, the dock and the task switcher.
+- In a low window the links in the sidebar no longer run into the profile at the bottom:
+  they sit closer, then scroll.
+
 ## [0.8.2] - 2026-12-26
 
 ### Added

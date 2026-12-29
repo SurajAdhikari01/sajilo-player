@@ -755,7 +755,10 @@ pub fn meta_line(show: &ShowView) -> String {
         if seasons > 1 {
             parts.push(tf(format!("{seasons} seasons")));
         }
-        parts.push(tf(format!("{} episodes", show.episodes.len())));
+        parts.push(match show.episodes.len() {
+            1 => t("1 episode").to_owned(),
+            n => tf(format!("{n} episodes")),
+        });
     }
     parts.join("  ·  ")
 }

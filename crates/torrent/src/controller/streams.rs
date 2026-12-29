@@ -148,6 +148,11 @@ impl Controller {
         // A link found now helps the next search (names releases go by).
         self.ensure_anime_link_for(&title.id);
         let request = StreamRequest { title, ..request };
+        if request.auto_play
+            && let Some(copy) = self.copy_here(&request)
+        {
+            return self.play_copy(request, copy).await;
+        }
         self.auto_play = request.auto_play.then(|| request.clone());
         if !(underway && request.auto_play) {
             self.streams_search += 1;
@@ -181,6 +186,57 @@ impl Controller {
         }
         self.search_streams(&request, warm);
         Ok(())
+    }
+
+    /// The copy of `request`'s video on this computer, when it can start now and
+    /// is in the language chosen. A version asked for by name is looked for.
+    fn copy_here(&self, request: &StreamRequest) -> Option<crate::streams::Candidate> {
+        if self.prefer_release.is_some() {
+            return None;
+        }
+        let (title, key) = (&request.title.id, &request.video_key);
+        let copies = self.local_candidates(title, key);
+        self.in_chosen_audio(title, key, copies, false)
+            .into_iter()
+            .find(|copy| {
+                let crate::streams::Source::Torrent {
+                    infohash: Some(hash),
+                    file_idx: Some(file),
+                    ..
+                } = &copy.source
+                else {
+                    return false;
+                };
+                self.loaded.get(hash).is_some_and(|loaded| {
+                    let video = loaded.videos.iter().find(|v| v.file_id == *file);
+                    let len = video.map_or(0, |v| v.len);
+                    let have = Engine::stats(&loaded.handle)
+                        .file_progress
+                        .get(*file)
+                        .copied()
+                        .unwrap_or(0);
+                    let opening = self.engine.contiguous_from(&loaded.handle, *file, 0);
+                    crate::planner::starts_from_here(len, have, opening)
+                })
+            })
+    }
+
+    /// Plays the copy on this computer: nothing is looked for.
+    async fn play_copy(
+        &mut self,
+        request: StreamRequest,
+        copy: crate::streams::Candidate,
+    ) -> anyhow::Result<()> {
+        tracing::info!(title = %request.title.name, video = %request.video_key, "playing the copy on this computer");
+        self.play_pressed();
+        if self.playing.is_some() || self.playing_direct.is_some() || self.playing_live.is_some() {
+            self.stop_playing()?;
+        }
+        self.auto_play = None;
+        self.streams.auto_play = false;
+        self.last_error = None;
+        self.begin_loading_state(&request);
+        Box::pin(self.start_stream_race(request, vec![copy])).await
     }
 
     /// Plays `request` from what is already known: a warmed-up source, or the

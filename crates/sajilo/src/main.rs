@@ -144,8 +144,12 @@ fn main() -> anyhow::Result<()> {
         })
         .context("starting the core")?;
 
+    let viewport = eframe::egui::ViewportBuilder::default();
+    // Linux desktops match the window with its menu entry, and so its icon, by this.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("sajilo");
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Sajilo")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0])
