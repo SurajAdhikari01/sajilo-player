@@ -831,6 +831,17 @@ pub(super) fn format_speed(speed: f64) -> String {
     format!("{}×", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
+/// The gear turns as its menu opens and back as it closes, by two of its six
+/// teeth, so it looks the same at rest.
+fn gear_turn(ui: &Ui, response: &egui::Response) -> f32 {
+    let menu = egui::Popup::default_response_id(response);
+    let open = egui::Popup::is_id_open(ui.ctx(), menu);
+    let turned =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("gear"), open, theme::motion_secs(0.35));
+    super::ease(turned) * std::f32::consts::TAU / 3.0
+}
+
 fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
     let response = ui
         .interact(rect, ui.scope_id().with(tip), Sense::click())
@@ -847,14 +858,31 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
             Color32::from_white_alpha(alpha(28.0 * hover)),
         );
     }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        icons::icon(icon),
-        FontId::proportional(22.0),
+    let gear = matches!(icon, Icon::Settings);
+    let (nudge, turn) = if gear {
+        (0.0, gear_turn(ui, &response))
+    } else if matches!(icon, Icon::SkipForward) {
+        // Hops the way it skips.
+        let hop = theme::since_click(ui, &response, 0.3);
+        (
+            hop.map_or(0.0, |t| 5.0 * (t * std::f32::consts::PI).sin()),
+            0.0,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    theme::turned(
+        ui,
+        rect.center() + vec2(nudge, 0.0),
+        &icons::icon(icon),
+        22.0,
         Color32::WHITE,
+        turn,
     );
     theme::sink(ui, from, &response);
+    if !gear && !matches!(icon, Icon::SkipForward) {
+        theme::pop(ui, from, &response, true);
+    }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

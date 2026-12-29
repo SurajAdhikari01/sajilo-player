@@ -13,6 +13,11 @@ const BAR_SNUG: f32 = 760.0;
 /// And below this Add Media too, and the page's name is left to the sidebar.
 const BAR_TIGHT: f32 = 480.0;
 
+/// With less room than this for the path, it starts at the title's own name.
+const WHOLE_PATH: f32 = 360.0;
+/// And with less than this, at the episode.
+const SHOW_PATH: f32 = 240.0;
+
 /// Height of the sidebar's bottom row: the profile, phone and settings.
 const SIDEBAR_FOOT: f32 = 72.0;
 
@@ -267,10 +272,9 @@ impl SajiloApp {
             // stop before the search box.
             let buttons_id = egui::Id::NULL.with(("toolbar-buttons", player_page));
             let buttons: f32 = ui.data(|d| d.get_temp(buttons_id)).unwrap_or(290.0);
-            let search = super::search_bar::NARROWEST + 40.0;
             let left = ui
                 .scope(|ui| {
-                    ui.set_max_width((bar.width() - buttons - search).max(160.0));
+                    ui.set_max_width(super::search_bar::path_room(bar.width(), buttons));
                     self.toolbar_place(ui, snap, player_page, bar);
                 })
                 .response
@@ -341,10 +345,12 @@ impl SajiloApp {
                             (crate::ui::i18n::t("Movies"), Screen::Movies)
                         }
                     };
-                    if Self::breadcrumb_link(ui, kind_label).clicked() {
-                        self.go(kind_screen);
+                    if ui.available_width() >= WHOLE_PATH {
+                        if Self::breadcrumb_link(ui, kind_label).clicked() {
+                            self.go(kind_screen);
+                        }
+                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
                     }
-                    ui.label(RichText::new("/").size(15.0).color(theme::muted()));
                     here(ui, &t.name);
                 } else {
                     ui.label(
@@ -372,10 +378,12 @@ impl SajiloApp {
                     } else {
                         (t("Movies"), Screen::Movies)
                     };
-                    if Self::breadcrumb_link(ui, kind_label).clicked() {
-                        self.go(kind_screen);
+                    if ui.available_width() >= WHOLE_PATH {
+                        if Self::breadcrumb_link(ui, kind_label).clicked() {
+                            self.go(kind_screen);
+                        }
+                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
                     }
-                    ui.label(RichText::new("/").size(15.0).color(theme::muted()));
                     let playing_ep = s.episodes.iter().find(|e| e.playing);
                     let title_target = s.title_id.clone();
                     let title_card = title_target.as_deref().and_then(|tid| {
@@ -387,17 +395,32 @@ impl SajiloApp {
                     if s.is_series
                         && let Some(ep) = playing_ep
                     {
-                        if let Some(tid) = title_target {
-                            if Self::breadcrumb_link(ui, &s.title).clicked() {
+                        // The episode keeps the larger part, however long the show's name.
+                        let share = ui.available_width() * 0.4;
+                        let whole = ui.available_width() >= SHOW_PATH;
+                        if !whole {
+                            // Only the episode fits.
+                        } else if let Some(tid) = title_target {
+                            let show = ui.scope(|ui| {
+                                ui.set_max_width(share);
+                                Self::breadcrumb_link(ui, &s.title)
+                            });
+                            if show.inner.clicked() {
                                 if let Some(card) = title_card {
                                     self.send(Command::OpenTitle(Box::new(card)));
                                 }
                                 self.go(Screen::Detail(tid));
                             }
                         } else {
-                            ui.label(RichText::new(&s.title).size(15.0).color(theme::muted()));
+                            ui.scope(|ui| {
+                                ui.set_max_width(share);
+                                let name = RichText::new(&s.title).size(15.0);
+                                ui.add(egui::Label::new(name.color(theme::muted())).truncate());
+                            });
                         }
-                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
+                        if whole {
+                            ui.label(RichText::new("/").size(15.0).color(theme::muted()));
+                        }
                         let ep_name = ep.title.as_deref().unwrap_or(&ep.file_name);
                         here(ui, &format!("{} · {ep_name}", ep.label));
                     } else {
@@ -607,6 +630,7 @@ impl SajiloApp {
                 } else {
                     theme::muted()
                 }))
+                .truncate()
                 .sense(egui::Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -794,15 +818,15 @@ impl SajiloApp {
         };
         let from = theme::mark(ui);
         ui.painter().rect_filled(rect, theme::RADIUS_SM, fill);
-        // The gear turns a tooth under the pointer.
-        let turn = if theme::reduce_motion() { 0.0 } else { hover };
+        // A click turns the gear by two of its six teeth.
+        let turn = theme::since_click(ui, &response, 0.35).map_or(0.0, ease);
         theme::turned(
             ui,
             rect.center(),
             &icons::icon(Icon::Settings),
             17.0,
             if active { ACCENT } else { theme::text() },
-            turn * std::f32::consts::FRAC_PI_4,
+            turn * std::f32::consts::TAU / 3.0,
         );
         theme::sink(ui, from, &response);
         response
@@ -903,22 +927,20 @@ pub(super) fn sidebar_nav_item(
     } else {
         theme::text_soft().lerp_to_gamma(theme::text(), hover)
     };
-    // The row leans towards its page.
-    let lean = if theme::reduce_motion() { 0.0 } else { hover };
     let icon_color = if active && label == "Watchlist" {
         theme::warn()
     } else {
         color
     };
     ui.painter().text(
-        egui::pos2(2.0f32.mul_add(lean, rect.left() + 10.0), rect.center().y),
+        egui::pos2(rect.left() + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
         icons::icon(icon),
         egui::FontId::proportional(15.0),
         icon_color,
     );
     ui.painter().text(
-        egui::pos2(2.0f32.mul_add(lean, rect.left() + 34.0), rect.center().y),
+        egui::pos2(rect.left() + 34.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(13.5),
@@ -1012,15 +1034,16 @@ pub(super) fn nav_response(
     } else {
         theme::muted().gamma_multiply(0.5)
     };
-    // The arrows lean the way they go.
-    let lean = match icon {
-        _ if theme::reduce_motion() => 0.0,
-        Icon::ChevronLeft => -2.0,
-        Icon::ChevronRight => 2.0,
+    // A click makes the arrows hop the way they go.
+    let way = match icon {
+        Icon::ChevronLeft => -4.0,
+        Icon::ChevronRight => 4.0,
         _ => 0.0,
     };
+    let hop = theme::since_click(ui, &response, 0.3)
+        .map_or(0.0, |t| way * (t * std::f32::consts::PI).sin());
     ui.painter().text(
-        rect.center() + vec2(lean * hover, 0.0),
+        rect.center() + vec2(hop, 0.0),
         egui::Align2::CENTER_CENTER,
         icons::icon(icon),
         egui::FontId::proportional(17.0),

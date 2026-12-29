@@ -13,6 +13,12 @@ use crate::ui::i18n::t;
 pub(super) const NARROWEST: f32 = 180.0;
 /// The narrowest it gets on its own page, where it can't be done without.
 const NARROWEST_OPEN: f32 = 110.0;
+/// How narrow it gets to stay in the middle.
+const SNUG: f32 = 240.0;
+/// Room for the names that is worth more than the box, buttons before them included.
+const LEAST_PATH: f32 = 380.0;
+/// Room for a show's name and its episode's, most of the time.
+const LONG_PATH: f32 = 700.0;
 const HEIGHT: f32 = 32.0;
 /// Kept free on both sides of the box.
 const GAP: f32 = 16.0;
@@ -23,6 +29,17 @@ fn field_id() -> egui::Id {
 
 fn closed_width(bar: Rect) -> f32 {
     (bar.width() * 0.34).clamp(NARROWEST, 420.0)
+}
+
+/// How wide the names on the left may get, in a bar `width` wide with `buttons`
+/// on its right: an ordinary name whole, a very long one not far past what keeps
+/// the box in the middle. In a short bar the box gives way to its button first.
+pub(super) fn path_room(width: f32, buttons: f32) -> f32 {
+    let beside_box = width - buttons - NARROWEST - 40.0;
+    if beside_box < LEAST_PATH {
+        return (width - buttons - HEIGHT - 24.0).max(160.0);
+    }
+    beside_box.min((width / 2.0 - SNUG / 2.0 - GAP).max(LONG_PATH))
 }
 
 /// How far what is left of the box may reach while the box is in the middle.
@@ -43,7 +60,14 @@ fn place(bar: Rect, free: egui::Rangef, open: bool) -> Option<Rect> {
     } else {
         closed_width(bar)
     };
-    let width = want.min(room);
+    // Beside a long name it gets narrower before it leaves the middle.
+    let middle = bar.center().x;
+    let centred = 2.0 * (middle - free.min - GAP).min(free.max - GAP - middle);
+    let width = if !open && centred >= SNUG {
+        want.min(centred)
+    } else {
+        want.min(room)
+    };
     let left = (bar.center().x - width / 2.0).clamp(free.min + GAP, free.max - GAP - width);
     Some(Rect::from_min_size(
         pos2(left.round(), bar.center().y - HEIGHT / 2.0),
@@ -351,6 +375,21 @@ mod tests {
             self.frames(vec![press(true)]);
             self.frames(vec![press(false)]);
         }
+    }
+
+    #[test]
+    fn long_names_leave_the_box_its_place() {
+        // The names end before the buttons, with room for the box or its button.
+        for width in [652.0f32, 900.0, 1280.0, 1440.0, 1920.0, 2560.0] {
+            let names = path_room(width, 218.0);
+            assert!(names <= width - 218.0 - HEIGHT, "{width}: {names}");
+            assert!(names >= 370.0, "{width}: {names}");
+        }
+        // In a wide window even the longest name leaves the box in the middle.
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, HEIGHT));
+        let free = egui::Rangef::new(path_room(1920.0, 218.0), 1702.0);
+        let middle = place(bar, free, false).map(|rect| rect.center().x);
+        assert_eq!(middle, Some(960.0));
     }
 
     #[test]
