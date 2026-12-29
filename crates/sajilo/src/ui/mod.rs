@@ -199,7 +199,7 @@ const MOVE_SECS: f64 = 0.42;
 #[derive(Default)]
 struct Motion {
     mode: Option<VideoMode>,
-    /// The mode before the current move, to fade the full-screen backdrop out.
+    /// The mode before the current move.
     previous: Option<VideoMode>,
     /// Where the move started; `None` grows it in from its target (opening).
     from: Option<Rect>,
@@ -265,21 +265,9 @@ impl Motion {
     }
 
     /// Whether the video goes from its page into full screen. The page stays as
-    /// it was behind it, and only darkens.
+    /// it was, and the growing video covers it.
     fn leaves_page(&self) -> bool {
         self.mode == Some(VideoMode::Full) && self.previous == Some(VideoMode::Page)
-    }
-
-    /// How dark the full-screen backdrop behind the video is (0–1): it fades in on
-    /// the way into full screen and out on the way back.
-    fn backdrop(&self, now: f64) -> f32 {
-        let t = self.progress(now);
-        match (self.previous, self.mode) {
-            // Dark well before the video has grown over the page.
-            (_, Some(VideoMode::Full)) => 1.0 - (1.0 - t).powi(3),
-            (Some(VideoMode::Full), _) => 1.0 - ease(t),
-            _ => 0.0,
-        }
     }
 
     /// The closed video's last spot and how far its fade-out is (0–1), while it lasts.
@@ -950,15 +938,8 @@ mod motion_tests {
         assert!(!motion.leaves_page());
         motion.update(Some(VideoMode::Full), 10.0);
         assert!(motion.leaves_page());
-        let dark = [10.0, 10.1, 10.2, 11.0].map(|now| motion.backdrop(now));
-        assert!(dark.is_sorted(), "{dark:?}");
-        assert!(
-            dark[0] < 0.01 && dark[1] > 0.5 && dark[3] > 0.99,
-            "{dark:?}"
-        );
         motion.update(Some(VideoMode::Page), 20.0);
         assert!(!motion.leaves_page());
-        assert!(motion.backdrop(20.0) > 0.99 && motion.backdrop(21.0) < 0.01);
         // From the corner there is no such page: what was open stays.
         motion.update(Some(VideoMode::Mini), 30.0);
         motion.update(Some(VideoMode::Full), 40.0);

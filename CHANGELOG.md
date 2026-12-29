@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   could win, and an episode fetched ahead could be one; now a dub plays only when you
   choose it, or when there is nothing else.
 - Going full screen no longer flashes the sidebar behind the video: the page stays as it
-  was and darkens while the video fills the screen.
+  was and the video grows over it, with no dark flash on the way in or out.
 - An episode that isn't out yet says so, with the day it comes out, in every list and
   under the video. It is no longer fetched ahead, and playing one warns that the copy
   may be a leak or a fake. Days now come from streaming, not only from television.

@@ -6,6 +6,7 @@
 use crate::remote::Remote;
 use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use resting::{pointer_resting, still_since_landing};
 
 use super::access;
 use super::icons::{self, Icon};
@@ -24,6 +25,7 @@ pub(in crate::ui) use episodes::*;
 mod menus;
 pub(in crate::ui) use menus::*;
 mod prompts;
+mod resting;
 
 mod pace;
 pub(in crate::ui) use pace::pace_card;
@@ -148,9 +150,6 @@ pub struct VideoFrame<'a> {
     pub ambient: Option<crate::video::Ambient>,
     /// The size mpv draws at; the texture is this big until it is changed.
     pub render_px: &'a mut [i32; 2],
-    /// How black the box behind the picture is, 0 to 1. Less on the way into and
-    /// out of full screen, where the whole page darkens instead.
-    pub box_shade: f32,
     /// Seek-bar preview frames.
     pub thumbnails: &'a crate::thumbnails::Thumbnailer,
     /// Piece map of the playing file (0–255 per cell), to know what is downloaded.
@@ -458,8 +457,7 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
     }
 
     let radius = if compact { 12 } else { 0 };
-    let shade = Color32::BLACK.gamma_multiply(video.box_shade);
-    ui.painter().rect_filled(rect, radius, shade);
+    ui.painter().rect_filled(rect, radius, Color32::BLACK);
     if let Some(texture) = video.texture {
         let (place, part) = glide::placed(rect, made, video.state.aspect, video.picture.0.fit);
         egui::Image::new((texture, place.size()))
@@ -583,10 +581,11 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
     // Keep the controls (and so any open menu) up while a menu is open, even when the
     // pointer moves onto the part of the menu that sticks out above the video.
     // Otherwise they hide after a short rest of the mouse, unless it is on the bar itself.
+    let landed = !small && still_since_landing(ui.ctx(), video.moving);
     let show_controls = !video.moving
         && (status.paused
             || egui::Popup::is_any_open(ui.ctx())
-            || (ui.rect_contains_pointer(rect) && !pointer_resting(ui, rect)));
+            || (!landed && ui.rect_contains_pointer(rect) && !pointer_resting(ui, rect)));
     // Fade the controls in and out instead of popping them.
     let opacity =
         ui.ctx()
@@ -715,40 +714,6 @@ fn wheel_step(volume: f64, delta: f32) -> Option<f64> {
     }
     let next = f64::from(delta).mul_add(0.1, volume).clamp(0.0, 100.0);
     ((next - volume).abs() > f64::EPSILON).then_some(next)
-}
-
-/// Seconds without mouse movement before the controls hide.
-const HIDE_AFTER_SECS: f64 = 2.5;
-
-/// Whether the mouse has been still over the video (but not on its control bar) for
-/// `HIDE_AFTER_SECS`.
-fn pointer_resting(ui: &Ui, rect: Rect) -> bool {
-    let id = ui.scope_id().with("pointer-last-moved");
-    let (now, moved) = ui.input(|i| {
-        (
-            i.time,
-            i.pointer.delta() != Vec2::ZERO || i.pointer.any_down(),
-        )
-    });
-    let last = if moved {
-        ui.ctx().data_mut(|d| d.insert_temp(id, now));
-        now
-    } else {
-        ui.ctx().data_mut(|d| *d.get_temp_mut_or(id, now))
-    };
-    let on_bar = ui
-        .ctx()
-        .pointer_hover_pos()
-        .is_some_and(|p| p.y >= rect.bottom() - 96.0);
-    let idle = now - last;
-    if idle < HIDE_AFTER_SECS {
-        #[expect(clippy::cast_possible_truncation, reason = "a few seconds")]
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f32(
-                (HIDE_AFTER_SECS - idle) as f32,
-            ));
-    }
-    !on_bar && idle >= HIDE_AFTER_SECS
 }
 
 /// The last frame the full player drew in.

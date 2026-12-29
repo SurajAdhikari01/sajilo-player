@@ -612,7 +612,6 @@ impl SajiloApp {
                                 texture,
                                 ambient,
                                 render_px: &mut *render_px,
-                                box_shade: 1.0,
                                 thumbnails,
                                 pieces: &playing_pieces,
                                 has_next,
@@ -675,7 +674,6 @@ impl SajiloApp {
                             texture,
                             ambient,
                             render_px: &mut *render_px,
-                            box_shade: 1.0,
                             thumbnails,
                             pieces: &playing_pieces,
                             has_next,
@@ -790,7 +788,6 @@ impl SajiloApp {
                                                 texture,
                                                 ambient,
                                                 render_px: &mut *render_px,
-                                                box_shade: 1.0,
                                                 thumbnails,
                                                 pieces: &playing_pieces,
                                                 has_next,
@@ -875,7 +872,6 @@ impl SajiloApp {
                 VideoMode::Page => slot.get().unwrap_or(mini),
             };
             let (rect, opacity) = self.motion.place(target, now);
-            let backdrop = self.motion.backdrop(now);
             let unused = std::cell::Cell::new(None);
             let mut video = VideoFrame {
                 mpv,
@@ -883,7 +879,6 @@ impl SajiloApp {
                 texture,
                 ambient,
                 render_px: &mut self.render_px,
-                box_shade: if moving { 1.0 - backdrop } else { 1.0 },
                 thumbnails: &self.thumbnails,
                 pieces: &playing_pieces,
                 has_next,
@@ -934,13 +929,6 @@ impl SajiloApp {
                 .constrain(false)
                 .order(egui::Order::Middle)
                 .show(&ctx, |ui| {
-                    if backdrop > 0.0 && backdrop < 1.0 {
-                        ui.painter().with_clip_rect(screen).rect_filled(
-                            screen,
-                            0,
-                            Color32::BLACK.gamma_multiply(backdrop),
-                        );
-                    }
                     ui.multiply_opacity(opacity);
                     player_view::show(ui, &mut video, rect.size(), place)
                 });
