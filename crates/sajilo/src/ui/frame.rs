@@ -472,7 +472,13 @@ impl SajiloApp {
                             .inner_margin(vec2(14.0, 14.0)),
                     )
                     .show(ui, |ui| {
-                        self.sidebar(ui, &snap, mode == Some(VideoMode::Mini), &mut mini_dock);
+                        self.sidebar(
+                            ui,
+                            &snap,
+                            mode == Some(VideoMode::Mini),
+                            &mut mini_dock,
+                            0.0,
+                        );
                     });
             }
 

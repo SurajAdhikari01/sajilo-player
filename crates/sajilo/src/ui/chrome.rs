@@ -7,17 +7,28 @@ use crate::ui::i18n::{t, tf};
 const SIDEBAR_FOOT: f32 = 72.0;
 
 impl SajiloApp {
+    /// `beside` is room left before the logo, for the button that closes the menu.
     pub(super) fn sidebar(
         &mut self,
         ui: &mut egui::Ui,
         snap: &Snapshot,
         show_mini_dock: bool,
         mini_dock: &mut Option<Rect>,
+        beside: f32,
     ) {
         ui.vertical(|ui| {
-            ui.add_space(4.0);
+            // In line with the button that closes the menu, where there is one.
+            let (above, below) = if beside > 0.0 {
+                (0.0, 20.0)
+            } else {
+                (4.0, 16.0)
+            };
+            ui.add_space(above);
             // Brand row
             ui.horizontal(|ui| {
+                if beside > 0.0 {
+                    ui.add_space(beside);
+                }
                 let logo = self.logo.get_or_insert_with(|| {
                     ui.ctx().load_texture(
                         "sajilo-logo",
@@ -52,7 +63,7 @@ impl SajiloApp {
                 }
             });
 
-            ui.add_space(16.0);
+            ui.add_space(below);
 
             // Sidebar Search Input (/)
             let search_id = ui.make_persistent_id("title-search");
@@ -319,8 +330,12 @@ impl SajiloApp {
             let can_fwd = self.history.can_go_forward(&self.screen, there);
             ui.spacing_mut().item_spacing.x = 4.0;
             // The player page hides the sidebar: this brings it back over the page.
-            if player_page && nav_button(ui, Icon::Menu, true, t("Menu")) {
-                self.app_menu = !self.app_menu;
+            if player_page {
+                let menu = nav_response(ui, Icon::Menu, true, t("Menu"));
+                self.app_menu_at = menu.rect;
+                if menu.clicked() {
+                    self.app_menu = !self.app_menu;
+                }
             }
             if nav_button(ui, Icon::ChevronLeft, can_back, t("Back")) {
                 self.go_back();
@@ -943,6 +958,16 @@ pub(super) fn sidebar_nav_item(
 /// up under the pointer, its icon faint while there is nowhere to go. Returns
 /// whether it was clicked while enabled.
 pub(super) fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str) -> bool {
+    nav_response(ui, icon, enabled, tip).clicked() && enabled
+}
+
+/// The same button, for who needs to know where it is.
+pub(super) fn nav_response(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    enabled: bool,
+    tip: &str,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
     let response = if enabled {
         response
@@ -975,7 +1000,7 @@ pub(super) fn nav_button(ui: &mut egui::Ui, icon: Icon, enabled: bool, tip: &str
         egui::FontId::proportional(17.0),
         ink,
     );
-    access::button(response, tip).clicked() && enabled
+    access::button(response, tip)
 }
 
 /// What a TV plays while the viewer does something else here, with its remote.

@@ -353,6 +353,8 @@ impl Screen {
 pub struct SajiloApp {
     /// The sidebar is open over the player's page (see `app_menu`).
     app_menu: bool,
+    /// Where the toolbar's menu button is: the open menu keeps one there to close it.
+    app_menu_at: Rect,
     /// One direction per scroll gesture (see `scroll_lock`).
     scroll_lock: scroll_lock::ScrollLock,
     /// Game controllers, listened to from the first frame on.
@@ -534,6 +536,7 @@ impl SajiloApp {
             render_px: [1280, 720],
             fullscreen: false,
             app_menu: false,
+            app_menu_at: Rect::NOTHING,
             last_playing: None,
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),

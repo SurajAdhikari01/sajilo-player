@@ -12,7 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Every quality in the list of streams has a line under it, "12 streams", that opens the
   streams themselves. It stays closed until you press it.
 - A menu button at the top left beside the video slides the sidebar in, with the rest
-  darkened. Press beside it, or Escape, to go back to the video.
+  darkened. Press the same button again, beside the menu, or Escape, to go back to the
+  video.
 
 ### Fixed
 
