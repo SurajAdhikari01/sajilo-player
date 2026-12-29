@@ -612,6 +612,7 @@ fn drawer_row(
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     let painter = ui.painter();
 
     if ep.playing {
@@ -740,6 +741,7 @@ fn drawer_row(
         }
     }
 
+    theme::sink(ui, from, &response);
     if response.clicked() && !ep.playing {
         actions.push(Action::Play {
             show: show.id.clone(),

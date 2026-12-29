@@ -951,6 +951,7 @@ fn action_icon(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
     let hover =
         ui.ctx()
             .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    let from = theme::mark(ui);
     let painter = ui.painter();
     let radius = theme::CONTROL_RADIUS;
     if on {
@@ -980,6 +981,8 @@ fn action_icon(ui: &mut Ui, icon: Icon, on: bool, tip: &str) -> egui::Response {
         FontId::proportional(19.0),
         if on { ACCENT } else { theme::text() },
     );
+    theme::sink(ui, from, &response);
+    theme::pop(ui, from, &response, on);
     response
 }
 

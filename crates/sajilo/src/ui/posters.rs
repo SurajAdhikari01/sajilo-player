@@ -122,6 +122,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
     );
     let image = Rect::from_min_size(outer.min, vec2(width, height));
     let image = Rect::from_center_size(image.center(), image.size() * 0.03f32.mul_add(hover, 1.0));
+    let from = theme::mark(ui);
     let (top, bottom) = theme::title_colors(&card.name);
     if let Some(url) = &card.poster {
         theme::cover_or_colors(ui, Some(url), image, 2.0 / 3.0, RADIUS, (top, bottom));
@@ -188,6 +189,7 @@ pub fn sized(ui: &mut Ui, row: &str, card: &TitleCard, width: f32) -> Response {
             super::theme::warn(),
         );
     }
+    theme::sink(ui, from, &response);
     info_card(ui, row, card, image, response.hovered());
     response
 }

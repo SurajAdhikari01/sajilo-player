@@ -4,11 +4,11 @@
 use super::queue::next_episode;
 use super::{
     ACCENT, Action, Align2, CentralPanel, Color32, Command, Duration, Frame, Icon, Instant, Key,
-    PAGE_FADE_SECS, Rect, RichText, SajiloApp, Screen, ScrollArea, Snapshot, SubtitleQuery,
-    VideoFrame, VideoMode, VideoSurface, ViewportCommand, access, calendar, detail, downloads,
-    ease, egui, following, genre, home, icons, launch, launching_show_view, library, phone_link,
-    player_view, posters, search, settings, stats, theme, title_page, together, tv, vec2,
-    watch_view, welcome,
+    PAGE_FADE_SECS, PAGE_RISE, Rect, RichText, SajiloApp, Screen, ScrollArea, Snapshot,
+    SubtitleQuery, VideoFrame, VideoMode, VideoSurface, ViewportCommand, access, calendar, detail,
+    downloads, ease, egui, following, genre, home, icons, launch, launching_show_view, library,
+    phone_link, player_view, posters, search, settings, stats, theme, title_page, together, tv,
+    vec2, watch_view, welcome,
 };
 use crate::ui::i18n::t;
 use torrent::library::TitleKind;
@@ -348,6 +348,7 @@ impl SajiloApp {
             .filter(|_| texture.is_some() && snap.settings.ambient_light)
             .and_then(|video| video.ambient(frame, player_state.aspect));
         self.app_menu_keys(&ctx);
+        self.search_keys(&ctx);
         player_view::page_shortcuts(&ctx, active.is_some());
         self.full_screen_key(&ctx, active.is_some());
         if let (Some(mpv), Some(())) = (self.mpv, &active) {
@@ -511,6 +512,8 @@ impl SajiloApp {
                     Self::status_bar(ui, &snap, player_show, shown, &mut actions);
                 });
 
+            // A page switched to rises the last few points into place.
+            let rising = std::cell::Cell::new(None);
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(theme::bg()))
                 .show(ui, |ui| {
@@ -537,6 +540,11 @@ impl SajiloApp {
                         });
                     if page_in < 1.0 && !player_page {
                         ui.multiply_opacity(ease(page_in));
+                        // Live TV holds the video, which doesn't move with it.
+                        if self.screen != Screen::Tv {
+                            rising
+                                .set(Some((theme::mark(ui), (1.0 - page_in).powi(3) * PAGE_RISE)));
+                        }
                         ctx.request_repaint();
                     }
                     // First-run onboarding when no sources or library titles exist yet.
@@ -842,6 +850,9 @@ impl SajiloApp {
                             access::keep_in_sight(ui);
                         });
                 });
+            if let Some((from, by)) = rising.get() {
+                theme::lift(ui, from, by);
+            }
         }
         self.show_app_menu(&ctx, &snap, sidebar_hidden);
         if mode == Some(VideoMode::Page) && !floating {

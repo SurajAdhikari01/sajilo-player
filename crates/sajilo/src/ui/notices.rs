@@ -193,7 +193,7 @@ impl SajiloApp {
         let age = self
             .notice_seen
             .map_or(0.0, |(_, at)| at.elapsed().as_secs_f32());
-        let slide = ease((age / 0.2).clamp(0.0, 1.0));
+        let slide = come_and_go(ctx, age, 20.0);
         let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
         let icon = match &notice.undo {
             Some(Undo::Last) if notice.text.starts_with("Removed") => Icon::Trash2,
@@ -269,7 +269,12 @@ impl SajiloApp {
             .toast
             .as_ref()
             .map_or(1.0, |(_, at)| at.elapsed().as_secs_f32());
-        let slide = ease((age / 0.2).clamp(0.0, 1.0));
+        // The player's warning has no time of its own: it stays.
+        let slide = if toast.is_some() {
+            come_and_go(ctx, age, 8.0)
+        } else {
+            1.0
+        };
         let offset_x = (1.0 - slide).mul_add(28.0, -20.0);
         let is_error = snap.last_error.as_deref() == Some(message) || mpv_warning == Some(message);
         let accent = if is_error {
@@ -326,6 +331,22 @@ pub(super) struct NoteCard<'a> {
     pub icon: (Icon, Color32),
     pub text: &'a str,
     pub action: Option<&'a str>,
+}
+
+/// How far a note is in, 0 to 1, `age` seconds after it came: it slides in, and
+/// out again before its `stay` seconds are over.
+fn come_and_go(ctx: &egui::Context, age: f32, stay: f32) -> f32 {
+    const SECS: f32 = 0.2;
+    if theme::reduce_motion() {
+        return 1.0;
+    }
+    let leaves = stay - SECS - age;
+    if age < SECS || leaves <= 0.0 {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(Duration::from_secs_f32(leaves));
+    }
+    ease((age.min(stay - age) / SECS).clamp(0.0, 1.0))
 }
 
 impl NoteCard<'_> {

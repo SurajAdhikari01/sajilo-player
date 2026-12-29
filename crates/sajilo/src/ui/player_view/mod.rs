@@ -871,11 +871,15 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         .interact(rect, ui.scope_id().with(tip), Sense::click())
         .on_hover_text(tip);
     let response = access::button(response, tip);
-    if response.hovered() {
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
+    if hover > 0.0 {
         ui.painter().circle_filled(
             rect.center(),
             rect.width().min(rect.height()) / 2.0 - 2.0,
-            Color32::from_white_alpha(28),
+            Color32::from_white_alpha(alpha(28.0 * hover)),
         );
     }
     ui.painter().text(
@@ -885,6 +889,7 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         FontId::proportional(22.0),
         Color32::WHITE,
     );
+    theme::sink(ui, from, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -893,11 +898,11 @@ fn round_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         .interact(rect, ui.scope_id().with(("round", tip)), Sense::click())
         .on_hover_text(tip);
     let response = access::button(response, tip);
-    let fill = if response.hovered() {
-        ACCENT
-    } else {
-        Color32::from_black_alpha(160)
-    };
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let fill = Color32::from_black_alpha(160).lerp_to_gamma(ACCENT, hover);
+    let from = theme::mark(ui);
     ui.painter()
         .circle(rect.center(), rect.width() / 2.0, fill, Stroke::NONE);
     ui.painter().text(
@@ -907,6 +912,7 @@ fn round_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         FontId::proportional(rect.width() * 0.45),
         Color32::WHITE,
     );
+    theme::sink(ui, from, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

@@ -33,6 +33,7 @@ mod queue;
 mod review;
 mod scroll_lock;
 mod search;
+mod search_bar;
 mod settings;
 mod settings_index;
 mod sleep;
@@ -294,6 +295,8 @@ impl Motion {
 /// not jump on their first frame.
 /// How long a page takes to fade in after switching to it.
 const PAGE_FADE_SECS: f32 = 0.18;
+/// How far it rises as it does.
+const PAGE_RISE: f32 = 12.0;
 
 fn ease(t: f32) -> f32 {
     if t < 0.5 {
@@ -362,6 +365,10 @@ pub struct SajiloApp {
     app_menu: bool,
     /// Where the toolbar's menu button is: the open menu keeps one there to close it.
     app_menu_at: Rect,
+    /// The cursor was in the search box last frame (see `search_bar`).
+    search_typing: bool,
+    /// The search page was open last frame.
+    search_open: bool,
     /// One direction per scroll gesture (see `scroll_lock`).
     scroll_lock: scroll_lock::ScrollLock,
     /// Game controllers, listened to from the first frame on.
@@ -544,6 +551,8 @@ impl SajiloApp {
             fullscreen: false,
             app_menu: false,
             app_menu_at: Rect::NOTHING,
+            search_typing: false,
+            search_open: false,
             last_playing: None,
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),

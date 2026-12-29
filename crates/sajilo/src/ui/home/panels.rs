@@ -173,6 +173,7 @@ pub(super) fn coming_row(
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     if hover > 0.0 {
         ui.painter().rect_filled(
             cell.expand(10.0),
@@ -242,6 +243,7 @@ pub(super) fn coming_row(
         ui.painter()
             .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
+    theme::sink(ui, from, &response);
     response
 }
 
@@ -370,6 +372,7 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     if hover > 0.0 {
         ui.painter().rect_filled(
             cell.expand(10.0),
@@ -431,6 +434,7 @@ pub(super) fn up_next_row(ui: &Ui, title: &TitleView, cell: Rect, actions: &mut 
         ui.painter()
             .galley(pos2(left + theme::play_room(13.0), y), g, theme::muted());
     }
+    theme::sink(ui, from, &response);
     response.context_menu(|ui| crate::ui::library::menu(ui, title, actions));
     if response.clicked() {
         actions.push(Action::ResumeTitle(title.id.clone()));
@@ -507,6 +511,7 @@ pub(super) fn show_card(
         response.hovered(),
         theme::HOVER_SECS,
     );
+    let from = theme::mark(ui);
     ui.painter().rect_filled(
         rect,
         CARD_RADIUS,
@@ -581,6 +586,7 @@ pub(super) fn show_card(
             theme::muted(),
         );
     }
+    theme::sink(ui, from, &response);
     response
 }
 

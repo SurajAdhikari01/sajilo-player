@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use torrent::controller::{EpisodeView, ShowView};
 
 mod controls;
+mod feel;
 mod paint;
 pub use controls::*;
+pub use feel::*;
 pub use paint::*;
 
 // Two palettes: Obsidian dark (#10131A canvas, #1D2027 cards) and a light one
@@ -666,6 +668,7 @@ impl<'a> Btn<'a> {
         let padding = ui.spacing().button_padding;
         let themed = ui.ctx().global_style().spacing.button_padding;
         ui.spacing_mut().button_padding = padding.max(themed);
+        let from = mark(ui);
         let response = ui.add_enabled(
             self.enabled,
             egui::Button::new(text)
@@ -693,6 +696,7 @@ impl<'a> Btn<'a> {
                 Color32::from_white_alpha(alpha).gamma_multiply(hover),
             );
         }
+        sink(ui, from, &response);
         // Icon glyphs mean nothing read aloud.
         let response = super::access::button(response, self.text);
         if self.enabled {
@@ -971,8 +975,10 @@ pub fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
     let track = surface_highest().lerp_to_gamma(ACCENT, t);
     ui.painter().rect_filled(rect, 11, track);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    ui.painter()
-        .circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
+    // The knob stretches on its way across.
+    let stretch = (t * std::f32::consts::PI).sin() * 5.0;
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(16.0 + stretch, 16.0));
+    ui.painter().rect_filled(knob, 8, Color32::WHITE);
 }
 
 /// Paints a skeleton placeholder that gently pulses while content loads.

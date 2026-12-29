@@ -1,7 +1,17 @@
 //! The sidebar, top bar and status bar around every page.
 
-use super::*;
+use super::access::Named as _;
+use super::{
+    ACCENT, Action, Align, Align2, Command, Icon, Key, Layout, MARGIN, Rect, RichText, SajiloApp,
+    Screen, Settings, Snapshot, access, ease, egui, home_sharing_card, icons, launching_show_view,
+    library, profiles, theme, vec2, watch_view,
+};
 use crate::ui::i18n::{t, tf};
+
+/// Below this the top bar's Offline button is only its icon.
+const BAR_SNUG: f32 = 760.0;
+/// And below this Add Media too, and the page's name is left to the sidebar.
+const BAR_TIGHT: f32 = 480.0;
 
 /// Height of the sidebar's bottom row: the profile, phone and settings.
 const SIDEBAR_FOOT: f32 = 72.0;
@@ -64,99 +74,6 @@ impl SajiloApp {
 
             ui.add_space(below);
 
-            // Sidebar Search Input (/)
-            let search_id = ui.make_persistent_id("title-search");
-            let typing = ui.ctx().memory(|m| m.focused().is_some());
-            if !typing && ui.input(|i| i.key_pressed(Key::Slash) && !i.modifiers.shift) {
-                ui.ctx().memory_mut(|m| m.request_focus(search_id));
-            }
-            let focused = ui.ctx().memory(|m| m.has_focus(search_id));
-            let stroke = if focused {
-                egui::Stroke::new(1.0, ACCENT)
-            } else {
-                egui::Stroke::new(1.0, theme::border())
-            };
-            egui::Frame::new()
-                .fill(theme::surface())
-                .stroke(stroke)
-                .corner_radius(theme::RADIUS_SM)
-                .inner_margin(vec2(10.0, 4.0))
-                .show(ui, |ui| {
-                    ui.set_height(26.0);
-                    ui.horizontal_centered(|ui| {
-                        ui.label(RichText::new(icons::icon(Icon::Search)).size(13.5).color(
-                            if focused {
-                                theme::text()
-                            } else {
-                                theme::muted()
-                            },
-                        ));
-                        let search = ui.add(
-                            TextEdit::singleline(&mut self.title_search.query)
-                                .id(search_id)
-                                .frame(Frame::NONE)
-                                .align(Align2::LEFT_CENTER)
-                                .hint_text(
-                                    RichText::new(t("Search")).size(13.0).color(theme::muted()),
-                                )
-                                .font(egui::FontId::proportional(13.0))
-                                .desired_width((ui.available_width() - 26.0).max(60.0)),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if self.title_search.query.is_empty() {
-                                egui::Frame::new()
-                                    .fill(theme::surface_highest())
-                                    .corner_radius(theme::RADIUS_XS)
-                                    .inner_margin(vec2(5.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("/")
-                                                .size(10.5)
-                                                .monospace()
-                                                .color(theme::muted()),
-                                        );
-                                    });
-                            } else if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(icons::icon(Icon::X))
-                                            .size(12.0)
-                                            .color(theme::muted()),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_text(t("Clear search (Esc)"))
-                                .pipe_name("Clear search (Esc)")
-                                .clicked()
-                            {
-                                self.title_search.query.clear();
-                            }
-                        });
-                        if search.changed() {
-                            self.title_search.typed();
-                            if !self.title_search.query.trim().is_empty() {
-                                self.visit(Screen::Search);
-                            }
-                        }
-                        let entered =
-                            search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if entered && !self.title_search.query.trim().is_empty() {
-                            self.visit(Screen::Search);
-                        }
-                        if let Some(query) = self.title_search.due(entered) {
-                            self.send(Command::SearchTitles(query));
-                        } else if self.title_search.waiting() {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(100));
-                        }
-                        if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            self.title_search.query.clear();
-                            search.surrender_focus();
-                        }
-                    });
-                });
-
-            ui.add_space(16.0);
             self.sidebar_links(ui, snap, show_mini_dock);
 
             // Bottom area: optional Mini-Player Dock + Profile Switcher + Settings
@@ -216,6 +133,9 @@ impl SajiloApp {
     }
 
     fn sidebar_link_rows(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let top = ui.cursor().top();
+        let pill = ui.painter().add(egui::Shape::Noop);
+        let mut here = None;
         for (icon, label, screen) in [
             (Icon::House, t("Home"), Screen::Home),
             (Icon::Tv, t("Series"), Screen::Series),
@@ -226,7 +146,9 @@ impl SajiloApp {
         ] {
             let active = self.screen == screen
                 || (screen == Screen::Home && matches!(self.screen, Screen::Title(_)));
-            if sidebar_nav_item(ui, icon, label, None, active).clicked() {
+            let row = sidebar_nav_item(ui, icon, label, None, active);
+            here = active.then_some(row.rect).or(here);
+            if row.clicked() {
                 self.go(screen);
             }
         }
@@ -270,10 +192,13 @@ impl SajiloApp {
             (Icon::ChartColumn, t("Stats"), 0, Screen::Review),
         ] {
             let active = self.screen == screen;
-            if sidebar_nav_item(ui, icon, label, (count > 0).then_some(count), active).clicked() {
+            let row = sidebar_nav_item(ui, icon, label, Some(count), active);
+            here = active.then_some(row.rect).or(here);
+            if row.clicked() {
                 self.go(screen);
             }
         }
+        slide_pill(ui, pill, top, here);
     }
 
     /// Sun/moon button at the top right: flips between the dark and light looks.
@@ -284,21 +209,33 @@ impl SajiloApp {
         } else {
             (Icon::Sun, t("Switch to light"))
         };
-        let clicked = ui
-            .add(
-                egui::Button::new(
-                    RichText::new(icons::icon(icon))
-                        .size(16.0)
-                        .color(theme::text()),
-                )
-                .fill(theme::surface())
-                .stroke(egui::Stroke::new(1.0, theme::border()))
-                .corner_radius(theme::RADIUS_SM)
-                .min_size(vec2(32.0, 32.0)),
-            )
+        let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+        let response = access::button(response, tip)
             .on_hover_text(tip)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked();
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+        let from = theme::mark(ui);
+        ui.painter().rect(
+            rect,
+            theme::RADIUS_SM,
+            theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
+            egui::Stroke::new(1.0, theme::border()),
+            egui::StrokeKind::Inside,
+        );
+        // The new sun or moon rolls in.
+        let rolled = theme::since_click(ui, &response, 0.4).map_or(1.0, ease);
+        theme::turned(
+            ui,
+            rect.center(),
+            &icons::icon(icon),
+            6.0f32.mul_add(rolled, 10.0),
+            theme::text(),
+            (rolled - 1.0) * std::f32::consts::PI,
+        );
+        theme::sink(ui, from, &response);
+        let clicked = response.clicked();
         if clicked {
             self.toggle_appearance(snap);
         }
@@ -321,311 +258,343 @@ impl SajiloApp {
         self.send(Command::UpdateSettings(settings));
     }
 
+    /// The top bar: where you are on the left, the search box in the middle, and
+    /// the page's buttons on the right.
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, player_page: bool) {
         ui.horizontal_centered(|ui| {
-            ui.add_space(16.0);
-            let there = |s: &Screen| Self::still_there(snap, s);
-            let can_back = self.history.can_go_back(&self.screen, there);
-            let can_fwd = self.history.can_go_forward(&self.screen, there);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            // The player page hides the sidebar: this brings it back over the page.
-            if player_page {
-                let menu = nav_response(ui, Icon::Menu, true, t("Menu"));
-                self.app_menu_at = menu.rect;
-                if menu.clicked() {
-                    self.app_menu = !self.app_menu;
-                }
-            }
-            if nav_button(ui, Icon::ChevronLeft, can_back, t("Back")) {
-                self.go_back();
-            }
-            if nav_button(ui, Icon::ChevronRight, can_fwd, t("Forward")) {
-                self.go_forward();
-            }
-            // And a quick way home.
-            if player_page && nav_button(ui, Icon::House, true, t("Home")) {
-                self.go(Screen::Home);
-            }
-            ui.spacing_mut().item_spacing.x = 8.0;
-            // Pages with their own big heading don't repeat it up here.
-            let own_heading = matches!(
-                self.screen,
-                Screen::Library
-                    | Screen::Watchlist
-                    | Screen::Favorites
-                    | Screen::Following
-                    | Screen::Calendar
-                    | Screen::Search
-            );
-            if !own_heading {
-                ui.add_space(6.0);
-                let (bar, _) = ui.allocate_exact_size(vec2(1.0, 18.0), egui::Sense::hover());
-                ui.painter().rect_filled(bar, 0, theme::border());
-                ui.add_space(6.0);
-            }
-            match &self.screen {
-                Screen::Detail(_) => {
-                    if let Some(t) = snap.detail.title.as_ref() {
-                        let (kind_label, kind_screen) = match t.kind {
-                            torrent::library::TitleKind::Series => {
-                                (crate::ui::i18n::t("Series"), Screen::Series)
-                            }
-                            torrent::library::TitleKind::Movie => {
-                                (crate::ui::i18n::t("Movies"), Screen::Movies)
-                            }
-                        };
-                        if Self::breadcrumb_link(ui, kind_label).clicked() {
-                            self.go(kind_screen);
-                        }
-                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
-                        ui.label(
-                            RichText::new(&t.name)
-                                .size(16.0)
-                                .strong()
-                                .color(theme::text()),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new(t("Title"))
-                                .size(18.0)
-                                .strong()
-                                .color(theme::text()),
-                        );
-                    }
-                }
-                Screen::Title(id) => {
-                    let temp_show =
-                        snap.shows
-                            .iter()
-                            .find(|s| &s.id == id)
-                            .cloned()
-                            .or_else(|| {
-                                self.launching
-                                    .as_ref()
-                                    .map(|l| launching_show_view(l, snap))
-                            });
-                    if let Some(s) = temp_show.as_ref() {
-                        let (kind_label, kind_screen) = if s.is_series {
-                            (t("Series"), Screen::Series)
-                        } else {
-                            (t("Movies"), Screen::Movies)
-                        };
-                        if Self::breadcrumb_link(ui, kind_label).clicked() {
-                            self.go(kind_screen);
-                        }
-                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
-                        let playing_ep = s.episodes.iter().find(|e| e.playing);
-                        let title_target = s.title_id.clone();
-                        let title_card = title_target.as_deref().and_then(|tid| {
-                            snap.titles
-                                .iter()
-                                .find(|t| t.id == tid)
-                                .map(library::card_of)
-                        });
-                        if s.is_series
-                            && let Some(ep) = playing_ep
-                        {
-                            if let Some(tid) = title_target {
-                                if Self::breadcrumb_link(ui, &s.title).clicked() {
-                                    if let Some(card) = title_card {
-                                        self.send(Command::OpenTitle(Box::new(card)));
-                                    }
-                                    self.go(Screen::Detail(tid));
-                                }
-                            } else {
-                                ui.label(RichText::new(&s.title).size(15.0).color(theme::muted()));
-                            }
-                            ui.label(RichText::new("/").size(15.0).color(theme::muted()));
-                            let ep_name = ep.title.as_deref().unwrap_or(&ep.file_name);
-                            ui.label(
-                                RichText::new(format!("{} · {ep_name}", ep.label))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme::text()),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(&s.title)
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme::text()),
-                            );
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new(t("Playing"))
-                                .size(18.0)
-                                .strong()
-                                .color(theme::text()),
-                        );
-                    }
-                }
-                other => {
-                    let label = match other {
-                        Screen::Home => t("Home"),
-                        Screen::Series => t("Series"),
-                        Screen::Movies => t("Movies"),
-                        Screen::Downloads => t("Downloads"),
-                        Screen::Watchlist => t("Watchlist"),
-                        Screen::Favorites => t("Favorites"),
-                        Screen::Following => t("Following"),
-                        Screen::Calendar => t("Calendar"),
-                        Screen::Tv => t("Live TV"),
-                        Screen::Library => t("Library"),
-                        Screen::Search => t("Search"),
-                        Screen::Settings => t("Settings"),
-                        Screen::Genre(_) => t("Genre"),
-                        Screen::Together => t("Watch together"),
-                        Screen::Review => t("Stats"),
-                        Screen::Detail(_) | Screen::Title(_) => "",
-                    };
-                    if !own_heading {
-                        ui.label(
-                            RichText::new(label)
-                                .size(16.0)
-                                .family(theme::semibold())
-                                .color(theme::text()),
-                        );
-                    }
-                }
-            }
-            // The page's own numbers, leaving the right-hand buttons their room.
-            theme::bar_stats(ui, 380.0);
-            if self.screen == Screen::Tv && !snap.tv.channels.is_empty() {
-                ui.add_space(10.0);
-                let total = snap.tv.channels.len();
-                let shown: usize = ui
-                    .data_mut(|d| d.get_temp(egui::Id::NULL.with("tv-filtered-count")))
-                    .unwrap_or(total);
-                let count_text = if shown == total {
-                    tf(format!("{total} channels"))
-                } else {
-                    tf(format!("{shown} of {total} channels"))
-                };
-                ui.label(RichText::new(count_text).size(13.0).color(theme::muted()));
-            }
+            let bar = ui.max_rect();
+            // As wide as the buttons on the right were a frame ago, so long names
+            // stop before the search box.
+            let buttons_id = egui::Id::NULL.with(("toolbar-buttons", player_page));
+            let buttons: f32 = ui.data(|d| d.get_temp(buttons_id)).unwrap_or(290.0);
+            let search = super::search_bar::NARROWEST + 40.0;
+            let left = ui
+                .scope(|ui| {
+                    ui.set_max_width((bar.width() - buttons - search).max(160.0));
+                    self.toolbar_place(ui, snap, player_page, bar);
+                })
+                .response
+                .rect
+                .right();
+            let right = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.toolbar_buttons(ui, snap, player_page, bar.width());
+                    ui.min_rect().left()
+                })
+                .inner;
+            ui.data_mut(|d| d.insert_temp(buttons_id, bar.right() - right));
+            self.search_bar(ui, egui::Rangef::new(left, right), player_page);
+        });
+    }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(MARGIN);
-                if !player_page {
-                    self.appearance_toggle(ui, snap);
-                }
-                if player_page
-                    && let Screen::Title(id) = &self.screen
-                    && let Some(show) =
-                        snap.shows
-                            .iter()
-                            .find(|s| &s.id == id)
-                            .cloned()
-                            .or_else(|| {
-                                self.launching
-                                    .as_ref()
-                                    .map(|l| launching_show_view(l, snap))
-                            })
-                {
-                    let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
-                    let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
-                    let open: bool = ui
-                        .data_mut(|d| d.get_temp(open_id))
-                        .unwrap_or(show.is_series);
-                    let tab: watch_view::DrawerTab =
-                        ui.data_mut(|d| d.get_temp(tab_id)).unwrap_or_default();
-                    let top_bar_btn = |label: String, active: bool| {
-                        egui::Button::new(RichText::new(label).size(13.0).color(if active {
-                            theme::text()
-                        } else {
-                            theme::muted()
-                        }))
-                        .fill(if active {
-                            theme::surface_highest()
-                        } else {
-                            theme::surface()
-                        })
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            if active {
-                                theme::text().gamma_multiply(0.18)
-                            } else {
-                                theme::border()
-                            },
-                        ))
-                        .corner_radius(theme::RADIUS_SM)
-                        .min_size(vec2(0.0, 30.0))
+    /// Back, forward, and the name of the page with its numbers.
+    fn toolbar_place(&mut self, ui: &mut egui::Ui, snap: &Snapshot, player_page: bool, bar: Rect) {
+        ui.add_space(16.0);
+        let there = |s: &Screen| Self::still_there(snap, s);
+        let can_back = self.history.can_go_back(&self.screen, there);
+        let can_fwd = self.history.can_go_forward(&self.screen, there);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        // The player page hides the sidebar: this brings it back over the page.
+        if player_page {
+            let menu = nav_response(ui, Icon::Menu, true, t("Menu"));
+            self.app_menu_at = menu.rect;
+            if menu.clicked() {
+                self.app_menu = !self.app_menu;
+            }
+        }
+        if nav_button(ui, Icon::ChevronLeft, can_back, t("Back")) {
+            self.go_back();
+        }
+        if nav_button(ui, Icon::ChevronRight, can_fwd, t("Forward")) {
+            self.go_forward();
+        }
+        // And a quick way home.
+        if player_page && nav_button(ui, Icon::House, true, t("Home")) {
+            self.go(Screen::Home);
+        }
+        ui.spacing_mut().item_spacing.x = 8.0;
+        // Pages with their own big heading don't repeat it up here.
+        let own_heading = matches!(
+            self.screen,
+            Screen::Library
+                | Screen::Watchlist
+                | Screen::Favorites
+                | Screen::Following
+                | Screen::Calendar
+                | Screen::Search
+        ) || (bar.width() < BAR_TIGHT
+            && !matches!(self.screen, Screen::Detail(_) | Screen::Title(_)));
+        if !own_heading {
+            ui.add_space(6.0);
+            let (line, _) = ui.allocate_exact_size(vec2(1.0, 18.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0, theme::border());
+            ui.add_space(6.0);
+        }
+        match &self.screen {
+            Screen::Detail(_) => {
+                if let Some(t) = snap.detail.title.as_ref() {
+                    let (kind_label, kind_screen) = match t.kind {
+                        torrent::library::TitleKind::Series => {
+                            (crate::ui::i18n::t("Series"), Screen::Series)
+                        }
+                        torrent::library::TitleKind::Movie => {
+                            (crate::ui::i18n::t("Movies"), Screen::Movies)
+                        }
                     };
-                    if show.is_series {
-                        let ep_active = open && tab == watch_view::DrawerTab::Episodes;
-                        let btn = top_bar_btn(
-                            icons::with_label(Icon::PanelRight, t("Episodes")),
-                            ep_active,
-                        );
-                        if ui
-                            .add(btn)
-                            .on_hover_text(t("Toggle episode drawer"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            ui.data_mut(|d| {
-                                if ep_active {
-                                    d.insert_temp(open_id, false);
-                                } else {
-                                    d.insert_temp(open_id, true);
-                                    d.insert_temp(tab_id, watch_view::DrawerTab::Episodes);
-                                }
-                            });
-                        }
-                        ui.add_space(8.0);
+                    if Self::breadcrumb_link(ui, kind_label).clicked() {
+                        self.go(kind_screen);
                     }
-                    if let Some(q) = show.quality.as_deref() {
-                        let streams_active = open && tab == watch_view::DrawerTab::Streams;
-                        let q_btn = top_bar_btn(q.to_owned(), streams_active);
-                        let resp = ui
-                            .add(q_btn)
-                            .on_hover_text(t("Click to switch stream or quality"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.clicked() && show.title_id.is_some() {
-                            ui.data_mut(|d| {
-                                if streams_active {
-                                    if show.is_series {
-                                        d.insert_temp(tab_id, watch_view::DrawerTab::Episodes);
-                                    } else {
-                                        d.insert_temp(open_id, false);
-                                    }
-                                } else {
-                                    d.insert_temp(open_id, true);
-                                    d.insert_temp(tab_id, watch_view::DrawerTab::Streams);
-                                }
-                            });
-                        }
-                    }
-                    return;
+                    ui.label(RichText::new("/").size(15.0).color(theme::muted()));
+                    here(ui, &t.name);
+                } else {
+                    ui.label(
+                        RichText::new(t("Title"))
+                            .size(18.0)
+                            .strong()
+                            .color(theme::text()),
+                    );
                 }
-                if theme::Btn::new(
-                    &icons::with_label(Icon::Plus, t("Add Media")),
-                    theme::Kind::Primary,
-                )
-                .size(theme::Size::Small)
-                .show(ui)
-                .on_hover_text(t("Add a magnet link, torrent URL or .torrent file"))
-                .clicked()
+            }
+            Screen::Title(id) => {
+                let temp_show = snap
+                    .shows
+                    .iter()
+                    .find(|s| &s.id == id)
+                    .cloned()
+                    .or_else(|| {
+                        self.launching
+                            .as_ref()
+                            .map(|l| launching_show_view(l, snap))
+                    });
+                if let Some(s) = temp_show.as_ref() {
+                    let (kind_label, kind_screen) = if s.is_series {
+                        (t("Series"), Screen::Series)
+                    } else {
+                        (t("Movies"), Screen::Movies)
+                    };
+                    if Self::breadcrumb_link(ui, kind_label).clicked() {
+                        self.go(kind_screen);
+                    }
+                    ui.label(RichText::new("/").size(15.0).color(theme::muted()));
+                    let playing_ep = s.episodes.iter().find(|e| e.playing);
+                    let title_target = s.title_id.clone();
+                    let title_card = title_target.as_deref().and_then(|tid| {
+                        snap.titles
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .map(library::card_of)
+                    });
+                    if s.is_series
+                        && let Some(ep) = playing_ep
+                    {
+                        if let Some(tid) = title_target {
+                            if Self::breadcrumb_link(ui, &s.title).clicked() {
+                                if let Some(card) = title_card {
+                                    self.send(Command::OpenTitle(Box::new(card)));
+                                }
+                                self.go(Screen::Detail(tid));
+                            }
+                        } else {
+                            ui.label(RichText::new(&s.title).size(15.0).color(theme::muted()));
+                        }
+                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
+                        let ep_name = ep.title.as_deref().unwrap_or(&ep.file_name);
+                        here(ui, &format!("{} · {ep_name}", ep.label));
+                    } else {
+                        here(ui, &s.title);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(t("Playing"))
+                            .size(18.0)
+                            .strong()
+                            .color(theme::text()),
+                    );
+                }
+            }
+            other => {
+                let label = match other {
+                    Screen::Home => t("Home"),
+                    Screen::Series => t("Series"),
+                    Screen::Movies => t("Movies"),
+                    Screen::Downloads => t("Downloads"),
+                    Screen::Watchlist => t("Watchlist"),
+                    Screen::Favorites => t("Favorites"),
+                    Screen::Following => t("Following"),
+                    Screen::Calendar => t("Calendar"),
+                    Screen::Tv => t("Live TV"),
+                    Screen::Library => t("Library"),
+                    Screen::Search => t("Search"),
+                    Screen::Settings => t("Settings"),
+                    Screen::Genre(_) => t("Genre"),
+                    Screen::Together => t("Watch together"),
+                    Screen::Review => t("Stats"),
+                    Screen::Detail(_) | Screen::Title(_) => "",
+                };
+                if !own_heading {
+                    ui.label(
+                        RichText::new(label)
+                            .size(16.0)
+                            .family(theme::semibold())
+                            .color(theme::text()),
+                    );
+                }
+            }
+        }
+        // The page's own numbers, as many as leave the search box in the middle.
+        let reserve = ui.max_rect().right() - super::search_bar::centred_left(bar);
+        theme::bar_stats(ui, reserve.max(0.0));
+        if self.screen == Screen::Tv && !snap.tv.channels.is_empty() {
+            ui.add_space(10.0);
+            let total = snap.tv.channels.len();
+            let shown: usize = ui
+                .data_mut(|d| d.get_temp(egui::Id::NULL.with("tv-filtered-count")))
+                .unwrap_or(total);
+            let count_text = if shown == total {
+                tf(format!("{total} channels"))
+            } else {
+                tf(format!("{shown} of {total} channels"))
+            };
+            ui.label(RichText::new(count_text).size(13.0).color(theme::muted()));
+        }
+    }
+
+    /// The buttons at the right end of the top bar, from the right.
+    fn toolbar_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        player_page: bool,
+        width: f32,
+    ) {
+        ui.add_space(MARGIN);
+        if !player_page {
+            self.appearance_toggle(ui, snap);
+        }
+        if player_page
+            && let Screen::Title(id) = &self.screen
+            && let Some(show) = snap
+                .shows
+                .iter()
+                .find(|s| &s.id == id)
+                .cloned()
+                .or_else(|| {
+                    self.launching
+                        .as_ref()
+                        .map(|l| launching_show_view(l, snap))
+                })
+        {
+            let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
+            let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
+            let open: bool = ui
+                .data_mut(|d| d.get_temp(open_id))
+                .unwrap_or(show.is_series);
+            let tab: watch_view::DrawerTab =
+                ui.data_mut(|d| d.get_temp(tab_id)).unwrap_or_default();
+            let top_bar_btn = |label: String, active: bool| {
+                egui::Button::new(RichText::new(label).size(13.0).color(if active {
+                    theme::text()
+                } else {
+                    theme::muted()
+                }))
+                .fill(if active {
+                    theme::surface_highest()
+                } else {
+                    theme::surface()
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if active {
+                        theme::text().gamma_multiply(0.18)
+                    } else {
+                        theme::border()
+                    },
+                ))
+                .corner_radius(theme::RADIUS_SM)
+                .min_size(vec2(0.0, 30.0))
+            };
+            if show.is_series {
+                let ep_active = open && tab == watch_view::DrawerTab::Episodes;
+                let btn = top_bar_btn(
+                    icons::with_label(Icon::PanelRight, t("Episodes")),
+                    ep_active,
+                );
+                if ui
+                    .add(btn)
+                    .on_hover_text(t("Toggle episode drawer"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
                 {
-                    self.add_open = true;
+                    ui.data_mut(|d| {
+                        if ep_active {
+                            d.insert_temp(open_id, false);
+                        } else {
+                            d.insert_temp(open_id, true);
+                            d.insert_temp(tab_id, watch_view::DrawerTab::Episodes);
+                        }
+                    });
                 }
                 ui.add_space(8.0);
-                let offline_on = snap.settings.offline_mode;
-                if theme::pill(
-                    ui,
-                    &icons::with_label(Icon::HardDrive, t("Offline")),
-                    offline_on,
-                )
-                .on_hover_text(t(
-                    "Travel / Offline Mode: show only titles ready on this device.",
-                ))
-                .clicked()
-                {
-                    self.send(Command::SetOfflineMode(!offline_on));
+            }
+            if let Some(q) = show.quality.as_deref() {
+                let streams_active = open && tab == watch_view::DrawerTab::Streams;
+                let q_btn = top_bar_btn(q.to_owned(), streams_active);
+                let resp = ui
+                    .add(q_btn)
+                    .on_hover_text(t("Click to switch stream or quality"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() && show.title_id.is_some() {
+                    ui.data_mut(|d| {
+                        if streams_active {
+                            if show.is_series {
+                                d.insert_temp(tab_id, watch_view::DrawerTab::Episodes);
+                            } else {
+                                d.insert_temp(open_id, false);
+                            }
+                        } else {
+                            d.insert_temp(open_id, true);
+                            d.insert_temp(tab_id, watch_view::DrawerTab::Streams);
+                        }
+                    });
                 }
-            });
-        });
+            }
+            return;
+        }
+        // Only the icon where the bar is short.
+        let words = |icon, label, from: f32| {
+            if width < from {
+                icons::icon(icon)
+            } else {
+                icons::with_label(icon, label)
+            }
+        };
+        if theme::Btn::new(
+            &words(Icon::Plus, t("Add Media"), BAR_TIGHT),
+            theme::Kind::Primary,
+        )
+        .size(theme::Size::Small)
+        .show(ui)
+        .on_hover_text(t("Add a magnet link, torrent URL or .torrent file"))
+        .pipe_name(t("Add Media"))
+        .clicked()
+        {
+            self.add_open = true;
+        }
+        ui.add_space(8.0);
+        let offline_on = snap.settings.offline_mode;
+        if theme::pill(
+            ui,
+            &words(Icon::HardDrive, t("Offline"), BAR_SNUG),
+            offline_on,
+        )
+        .on_hover_text(t(
+            "Travel / Offline Mode: show only titles ready on this device.",
+        ))
+        .pipe_name(t("Offline"))
+        .clicked()
+        {
+            self.send(Command::SetOfflineMode(!offline_on));
+        }
     }
 
     pub(super) fn breadcrumb_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -744,6 +713,7 @@ impl SajiloApp {
         let hover =
             ui.ctx()
                 .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+        let from = theme::mark(ui);
         ui.painter().rect_filled(
             rect,
             theme::RADIUS_SM,
@@ -777,6 +747,7 @@ impl SajiloApp {
                 egui::Color32::WHITE,
             );
         }
+        theme::sink(ui, from, &response);
         let hover_text = match (home.watching(), on_now) {
             _ if knocking > 0 => t("A device is asking to join").to_owned(),
             _ if !home.enabled => t("Watch on phones and TVs (off)").to_owned(),
@@ -821,14 +792,19 @@ impl SajiloApp {
         } else {
             theme::surface().lerp_to_gamma(theme::border(), hover)
         };
+        let from = theme::mark(ui);
         ui.painter().rect_filled(rect, theme::RADIUS_SM, fill);
-        ui.painter().text(
+        // The gear turns a tooth under the pointer.
+        let turn = if theme::reduce_motion() { 0.0 } else { hover };
+        theme::turned(
+            ui,
             rect.center(),
-            Align2::CENTER_CENTER,
-            icons::icon(Icon::Settings),
-            egui::FontId::proportional(17.0),
+            &icons::icon(Icon::Settings),
+            17.0,
             if active { ACCENT } else { theme::text() },
+            turn * std::f32::consts::FRAC_PI_4,
         );
+        theme::sink(ui, from, &response);
         response
             .on_hover_text(t("Settings"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -891,7 +867,14 @@ impl SajiloApp {
     }
 }
 
-/// A top-bar link: muted text, with a soft pill behind the page you are on.
+/// The page you are on, at the end of its path; cut short when there is no room.
+fn here(ui: &mut egui::Ui, name: &str) {
+    let text = RichText::new(name).size(16.0).strong().color(theme::text());
+    ui.add(egui::Label::new(text).truncate());
+}
+
+/// A sidebar link. The page you are on has the sliding pill
+/// behind it.
 pub(super) fn sidebar_nav_item(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -907,10 +890,8 @@ pub(super) fn sidebar_nav_item(
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
-    if active {
-        ui.painter()
-            .rect_filled(rect, theme::RADIUS_SM, theme::surface_highest());
-    } else if hover > 0.0 {
+    let from = theme::mark(ui);
+    if !active && hover > 0.0 {
         ui.painter().rect_filled(
             rect,
             theme::RADIUS_SM,
@@ -922,35 +903,73 @@ pub(super) fn sidebar_nav_item(
     } else {
         theme::text_soft().lerp_to_gamma(theme::text(), hover)
     };
+    // The row leans towards its page.
+    let lean = if theme::reduce_motion() { 0.0 } else { hover };
     let icon_color = if active && label == "Watchlist" {
         theme::warn()
     } else {
         color
     };
     ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::pos2(2.0f32.mul_add(lean, rect.left() + 10.0), rect.center().y),
         Align2::LEFT_CENTER,
         icons::icon(icon),
         egui::FontId::proportional(15.0),
         icon_color,
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 34.0, rect.center().y),
+        egui::pos2(2.0f32.mul_add(lean, rect.left() + 34.0), rect.center().y),
         Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(13.5),
         color,
     );
     if let Some(count) = count {
-        ui.painter().text(
-            egui::pos2(rect.right() - 10.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            count.to_string(),
-            egui::FontId::monospace(11.5),
-            theme::muted(),
-        );
+        let fresh = theme::fresh(ui, egui::Id::NULL.with(("sidebar-count", label)), count);
+        if count > 0 {
+            ui.painter().text(
+                egui::pos2(rect.right() - 10.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                count.to_string(),
+                egui::FontId::monospace(3.0f32.mul_add(fresh, 11.5)),
+                theme::muted().lerp_to_gamma(ACCENT, fresh),
+            );
+        }
     }
+    theme::sink(ui, from, &response);
     response
+}
+
+/// Paints the pill behind the page you are on in `slot`, under the rows. It
+/// slides from the last one; `top` is where the rows start, so scrolling them
+/// doesn't count as a move.
+fn slide_pill(ui: &egui::Ui, slot: egui::layers::ShapeIdx, top: f32, here: Option<Rect>) {
+    let id = egui::Id::NULL.with("sidebar-pill");
+    let shown =
+        ui.ctx()
+            .animate_bool_with_time(id.with("shown"), here.is_some(), theme::HOVER_SECS);
+    let last: Option<Rect> = ui.data(|d| d.get_temp(id));
+    let Some(rect) = here
+        .map(|rect| rect.translate(vec2(0.0, -top)))
+        .or(last)
+        .filter(|_| shown > 0.0)
+    else {
+        return;
+    };
+    ui.data_mut(|d| d.insert_temp(id, rect));
+    let secs = theme::motion_secs(0.18);
+    let y = ui
+        .ctx()
+        .animate_value_with_time(id.with("y"), rect.top(), secs);
+    let at = Rect::from_min_size(egui::pos2(rect.left(), top + y), rect.size());
+    ui.painter().set(
+        slot,
+        egui::Shape::rect_filled(
+            at,
+            theme::RADIUS_SM,
+            theme::surface_highest().gamma_multiply(shown),
+        ),
+    );
 }
 
 /// A back, forward or home button in the toolbar: a 32 px square that lights
@@ -980,6 +999,7 @@ pub(super) fn nav_response(
         enabled && response.hovered(),
         theme::HOVER_SECS,
     );
+    let from = theme::mark(ui);
     if hover > 0.0 {
         ui.painter().rect_filled(
             rect,
@@ -992,13 +1012,23 @@ pub(super) fn nav_response(
     } else {
         theme::muted().gamma_multiply(0.5)
     };
+    // The arrows lean the way they go.
+    let lean = match icon {
+        _ if theme::reduce_motion() => 0.0,
+        Icon::ChevronLeft => -2.0,
+        Icon::ChevronRight => 2.0,
+        _ => 0.0,
+    };
     ui.painter().text(
-        rect.center(),
+        rect.center() + vec2(lean * hover, 0.0),
         egui::Align2::CENTER_CENTER,
         icons::icon(icon),
         egui::FontId::proportional(17.0),
         ink,
     );
+    if enabled {
+        theme::sink(ui, from, &response);
+    }
     access::button(response, tip)
 }
 

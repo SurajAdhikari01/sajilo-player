@@ -870,6 +870,7 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
         } else {
             t("Switch or manage profiles")
         });
+    let from = theme::mark(ui);
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, theme::RADIUS_SM, theme::surface_hover());
@@ -903,5 +904,6 @@ pub fn top_button(ui: &mut Ui, profile: &ProfileView, private: bool) -> egui::Re
             theme::muted()
         },
     );
+    theme::sink(ui, from, &response);
     response
 }

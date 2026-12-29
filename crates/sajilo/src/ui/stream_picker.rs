@@ -316,6 +316,7 @@ fn card(
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     let painter = ui.painter();
     painter.rect_filled(
         whole,
@@ -402,6 +403,7 @@ fn card(
         foot,
         theme::muted(),
     );
+    theme::sink(ui, from, &response);
     let listed = streams_line(ui, below, index, streams, open);
     if response.clicked() {
         Some(Pressed::Play)

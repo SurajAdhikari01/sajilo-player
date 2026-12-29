@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The search box is in the middle of the top bar, on every page. Click it, or press /,
+  and it widens into the search page; Escape empties it, then goes back.
+- Controls answer the pointer: buttons, posters, episodes and cards sink while pressed,
+  hearts and ticks pop, the sidebar's highlight slides to the page you open, pages rise
+  into place, and notices slide out as they came. Settings, Reduce motion turns it off.
 - Pick the season from a menu in the list of episodes beside the video.
 - F11 for full screen: the video while one plays, else the window.
 - Every quality in the list of streams has a line under it, "12 streams", that opens the
