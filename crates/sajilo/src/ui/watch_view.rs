@@ -398,22 +398,8 @@ fn episode_drawer(
             theme::text(),
         );
     }
-    // How much of the season is watched: a short bar and the count beside it.
-    let track = Rect::from_min_size(pos2(head.left() + 2.0, head.top() + 38.0), vec2(96.0, 4.0));
-    child.painter().rect_filled(track, 2, theme::wash(24));
-    #[expect(clippy::cast_precision_loss, reason = "episode counts are small")]
-    let share = if visible.is_empty() {
-        0.0
-    } else {
-        watched as f32 / visible.len() as f32
-    };
-    if share > 0.0 {
-        let mut done = track;
-        done.set_width(track.width() * share);
-        child.painter().rect_filled(done, 2, ACCENT);
-    }
     child.painter().text(
-        pos2(track.right() + 10.0, track.center().y),
+        pos2(head.left() + 2.0, head.top() + 40.0),
         egui::Align2::LEFT_CENTER,
         tf(format!("{watched} of {} watched", visible.len())),
         FontId::proportional(12.0),

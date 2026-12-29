@@ -15,7 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hearts and ticks pop, the sidebar's highlight slides to the page you open, pages rise
   into place, and notices slide out as they came. The player's icons move too: the gear
   turns as its menu opens, and Next hops forward. Settings, Reduce motion turns it off.
-- Pick the season from a menu in the list of episodes beside the video.
+- Pick the season from a menu in the list of episodes beside the video, or with the
+  arrows beside it. The line that filled up under it is gone; the count says it.
 - F11 for full screen: the video while one plays, else the window.
 - Every quality in the list of streams has a line under it, "12 streams", that opens the
   streams themselves. It stays closed until you press it.
