@@ -10,7 +10,7 @@ use eframe::egui::{
 use super::theme::{self, ACCENT};
 
 /// Who made the app, shown here and at the end of Settings.
-pub const DEVELOPER: &str = "Suraj Adhikari";
+const DEVELOPER: &str = "Suraj Adhikari";
 
 const WORD: &str = "Sajilo";
 /// Each letter starts this long after the one before it.

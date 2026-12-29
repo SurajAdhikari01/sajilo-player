@@ -4,11 +4,11 @@
 use super::queue::next_episode;
 use super::{
     ACCENT, Action, Align2, CentralPanel, Color32, Command, Duration, Frame, Icon, Instant, Key,
-    PAGE_FADE_SECS, PAGE_RISE, Rect, RichText, SajiloApp, Screen, ScrollArea, Snapshot,
-    SubtitleQuery, VideoFrame, VideoMode, VideoSurface, ViewportCommand, access, calendar, detail,
-    downloads, ease, egui, following, genre, home, icons, launch, launching_show_view, library,
-    phone_link, player_view, posters, search, settings, stats, theme, title_page, together, tv,
-    vec2, watch_view, welcome,
+    PAGE_FADE_SECS, PAGE_RISE, PlayerAction, Rect, RichText, SajiloApp, Screen, ScrollArea,
+    Snapshot, SubtitleQuery, VideoFrame, VideoMode, VideoSurface, ViewportCommand, access,
+    calendar, detail, downloads, ease, egui, following, genre, home, icons, launch, library,
+    phone_link, player_page_show, player_view, posters, search, settings, stats, theme, title_page,
+    together, tv, vec2, watch_view, welcome,
 };
 use crate::ui::i18n::t;
 use torrent::library::TitleKind;
@@ -80,7 +80,7 @@ impl SajiloApp {
                 self.fullscreen = false;
                 self.window_made_fullscreen = false;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                crate::full_screen::set(&ctx, false);
                 ctx.request_repaint();
             }
         }
@@ -100,7 +100,7 @@ impl SajiloApp {
             && !self.fullscreen
             && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            crate::full_screen::set(&ctx, false);
         }
         // A poster the pointer rested on last frame: warm its stream up now.
         if let Some(card) = posters::take_warm(&ctx) {
@@ -197,10 +197,14 @@ impl SajiloApp {
         self.add_dropped_files(&ctx);
         if let Screen::Title(id) = &self.screen
             && !snap.shows.iter().any(|s| &s.id == id)
-            && self.launching.as_ref().is_none_or(|l| &l.title_id != id)
+            && self.launching.is_none()
+            && !super::plays_on(&snap, id)
             && snap.loading_state.is_none()
         {
+            // Its video closed: on to the title's own page, or Home.
+            let id = id.clone();
             self.screen = Screen::Home;
+            self.open_library_title(&snap, &id, None);
         }
 
         // The player's page of one torrent, with nothing playing on it any more:
@@ -220,7 +224,11 @@ impl SajiloApp {
 
         // Leave full screen when the video stops (unless failing over to another source).
         if snap.now_playing != self.last_playing {
-            if snap.now_playing.is_none() && snap.loading_state.is_none() {
+            // One being started stops the one before: that isn't leaving.
+            if snap.now_playing.is_none()
+                && snap.loading_state.is_none()
+                && self.launching.is_none()
+            {
                 self.set_fullscreen(&ctx, false);
                 // The video closed: its page without the player is the title's.
                 if let Screen::Title(id) = &self.screen {
@@ -228,6 +236,8 @@ impl SajiloApp {
                     self.open_show(&snap, &id);
                 }
             }
+            // Something asked for since a start was called off is meant to play.
+            let wanted = self.launching.is_some() || self.awaiting_play.is_some();
             // A result played from Search or failover: show it on its title page.
             if let Some((show, _)) = &snap.now_playing
                 && (self
@@ -246,40 +256,40 @@ impl SajiloApp {
                     .cancelled_launch
                     .take()
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(120))
-                    && self.awaiting_play.is_none()
+                    && !wanted
                 {
                     self.send(Command::StopPlayback);
                 }
             }
             self.last_playing.clone_from(&snap.now_playing);
         }
-        // Until the new video plays, any frame is the old video's last ones,
-        // drawn before the controller stopped it.
         let nothing_playing = snap.now_playing.is_none()
             && snap.now_playing_direct.is_none()
             && snap.now_playing_live.is_none();
-        if self.launching.is_some()
-            && nothing_playing
-            && let Some(video) = &mut self.video
-            && video.has_fresh_frame()
-        {
-            video.clear();
-        }
-        // The video being started is playing and has drawn its first frame:
-        // the player takes over. Without a frame the player would show black or
-        // a frame left from the video before.
-        let has_frame = self
-            .video
+        let player_state = self
+            .player_state
             .as_ref()
-            .is_none_or(VideoSurface::has_fresh_frame);
-        let started = has_frame
-            && self.launching.as_ref().is_some_and(|l| {
-                snap.now_playing_direct
-                    .as_ref()
-                    .is_some_and(|(t, k)| *t == l.title_id && *k == l.video_key)
-            });
-        if started && let Some(l) = self.launching.take() {
-            super::stats::record_first_frame(&ctx, l.waited());
+            .map(|rx| rx.borrow().clone())
+            .unwrap_or_default();
+        // The video before this one can go on until the controller has stopped
+        // it. Nothing of it shows once another is being started.
+        if self
+            .launching
+            .as_mut()
+            .is_some_and(|l| l.follow(&player_state))
+            && let Some(video) = &mut self.video
+        {
+            video.draw_again();
+        }
+        let opening = self.launching.as_ref().is_some_and(|l| !l.shown());
+        // On to the download's page. `last_playing` can't tell when the version
+        // picked is the one that played or was starting already.
+        if self.launching.as_ref().is_some_and(launch::Launch::shown)
+            && let Some((show, _)) = &snap.now_playing
+            && matches!(&self.screen, Screen::Title(id) if id != show)
+        {
+            self.screen = Screen::Title(show.clone());
+            self.season = None;
         }
 
         let playing = snap.now_playing.clone();
@@ -323,7 +333,8 @@ impl SajiloApp {
         let active = (playing.is_some()
             || snap.now_playing_direct.is_some()
             || snap.now_playing_live.is_some())
-        .then_some(());
+        .then_some(())
+        .filter(|()| !opening);
         // mpv can request its first frame before the controller publishes playback.
         let render_active = active.is_some() || self.launching.is_some();
         let video_fresh_frame = self
@@ -331,17 +342,10 @@ impl SajiloApp {
             .as_ref()
             .is_some_and(VideoSurface::has_fresh_frame);
         let texture = match (&mut self.video, render_active) {
-            (Some(video), true) => video.texture(frame, self.render_px),
+            // Drawn even while hidden: mpv waits for its pictures to be taken.
+            (Some(video), true) => video.texture(frame, self.render_px).filter(|_| !opening),
             _ => None,
         };
-        let player_state = self
-            .player_state
-            .as_ref()
-            .map(|rx| rx.borrow().clone())
-            .unwrap_or_default();
-        if let Some(launch) = &mut self.launching {
-            launch.follow(&player_state);
-        }
         let ambient = self
             .video
             .as_mut()
@@ -414,19 +418,25 @@ impl SajiloApp {
         }
 
         // Where the video lives now; a change animates it from its last spot.
-        let playing_here = |screen: &Screen| matches!((screen, &playing), (Screen::Title(id), Some((show, _))) if id == show);
-        let on_playing_page = playing_here(&self.screen)
-            || (self.screen == Screen::Tv && snap.now_playing_live.is_some());
+        let on_playing_page = match &self.screen {
+            Screen::Title(id) => super::plays_on(&snap, id),
+            Screen::Tv => snap.now_playing_live.is_some(),
+            _ => false,
+        };
+        let (full, zoomed) = self.follow_zoom(&ctx);
         let mode = match (&active, self.mpv) {
-            (Some(()), Some(_)) if self.fullscreen || self.popped.is_some() => {
-                Some(VideoMode::Full)
-            }
+            (Some(()), Some(_)) if full || self.popped.is_some() => Some(VideoMode::Full),
             (Some(()), Some(_)) if on_playing_page => Some(VideoMode::Page),
             (Some(()), Some(_)) => Some(VideoMode::Mini),
             _ => None,
         };
         let now = ctx.input(|i| i.time);
         self.motion.update(mode, now);
+        // A start in full screen fills it already.
+        let whole_window = full || self.popped.is_some();
+        if zoomed || (whole_window && self.launching.is_some()) {
+            self.motion.land();
+        }
         let suppress_open_float = self.launching.is_some()
             && mode == Some(VideoMode::Page)
             && self.motion.previous.is_none();
@@ -440,15 +450,45 @@ impl SajiloApp {
         let mut mini_dock: Option<Rect> = None;
         let mut sidebar_hidden = false;
         let mut actions = self.desktop_hooks(&ctx, &snap, active.is_some(), &player_state);
+        // Started, but its page was left meanwhile: the mini player has it.
+        if video_fresh_frame
+            && !whole_window
+            && !matches!(self.screen, Screen::Title(_))
+            && self.launching.as_ref().is_some_and(launch::Launch::shown)
+        {
+            actions.push(Action::ClearLaunch);
+        }
         access::paint_focus_ring(&ctx);
         if !matches!(mode, Some(VideoMode::Full | VideoMode::Page)) {
             access::start_somewhere(&ctx);
         }
         actions.extend(self.sleep_and_still_there(&ctx, &snap, active.is_some(), &player_state));
-        if mode == Some(VideoMode::Full) && !moving {
+        if (mode == Some(VideoMode::Full) && !moving) || (whole_window && self.launching.is_some())
+        {
             CentralPanel::no_frame()
                 .frame(Frame::new().fill(Color32::BLACK))
-                .show(ui, |_| {});
+                .show(ui, |ui| {
+                    let Some(launch) = &mut self.launching else {
+                        return;
+                    };
+                    match launch::show_in_video_rect(
+                        ui,
+                        ui.max_rect(),
+                        launch,
+                        &snap,
+                        video_fresh_frame,
+                        self.stats_for_nerds,
+                    ) {
+                        launch::Outcome::Wait => {}
+                        launch::Outcome::ChooseStream => {
+                            // The list of streams is on the page.
+                            actions.push(Action::Video(PlayerAction::ToggleFullscreen));
+                            actions.push(Action::Video(PlayerAction::SwitchSource));
+                        }
+                        launch::Outcome::Retry => actions.push(Action::RetryLaunch),
+                        launch::Outcome::Finished => actions.push(Action::ClearLaunch),
+                    }
+                });
         } else {
             let player_page = matches!(self.screen, Screen::Title(_))
                 && (mode == Some(VideoMode::Page)
@@ -467,6 +507,7 @@ impl SajiloApp {
 
             if !player_page {
                 egui::Panel::left("sidebar")
+                    .resizable(false)
                     .exact_size(super::app_menu::WIDTH)
                     .frame(
                         Frame::new()
@@ -599,12 +640,7 @@ impl SajiloApp {
                     let stats_for_nerds = self.stats_for_nerds;
                     // Dedicated theater player fills CentralPanel edge-to-edge.
                     if player_page && let Screen::Title(id) = &self.screen {
-                        let show_view = snap
-                            .shows
-                            .iter()
-                            .find(|s| &s.id == id)
-                            .cloned()
-                            .or_else(|| launching.as_ref().map(|l| launching_show_view(l, &snap)));
+                        let show_view = player_page_show(launching.as_ref(), &snap, id);
                         if let Some(show) = show_view.as_ref() {
                             let mut video = mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
                                 mpv,
@@ -780,6 +816,11 @@ impl SajiloApp {
                                     }
                                 }
                                 Screen::Title(id) => {
+                                    if snap.shows.iter().all(|s| &s.id != id) {
+                                        // On its way, with nothing known to show yet.
+                                        ui.add_space(ui.available_height() * 0.42);
+                                        ui.vertical_centered(egui::Ui::spinner);
+                                    }
                                     if let Some(show) = snap.shows.iter().find(|s| &s.id == id) {
                                         let mut video =
                                             mpv.filter(|_| on_playing_page).map(|mpv| VideoFrame {
@@ -856,6 +897,15 @@ impl SajiloApp {
             self.motion.drawn = slot.get();
         }
 
+        let layer = egui::Id::NULL.with("sajilo-video");
+        // egui hides a layer the first time it shows, to measure it, which left the
+        // video black for a frame on its way to full screen. Do that ahead, empty.
+        if !floating && egui::AreaState::load(&ctx, layer).is_none() {
+            egui::Area::new(layer)
+                .fixed_pos(egui::Pos2::ZERO)
+                .interactable(false)
+                .show(&ctx, |_| {});
+        }
         // The video floats above the page while it moves, as the mini player, and in
         // full screen.
         if let (Some(mode), Some(mpv), true) = (mode, self.mpv, floating) {
@@ -924,7 +974,9 @@ impl SajiloApp {
                 VideoMode::Mini => player_view::Place::Mini,
                 VideoMode::Page => player_view::Place::Page,
             };
-            let shown = egui::Area::new(egui::Id::NULL.with("sajilo-video"))
+            // Never faded in: it stands over black, so that is a dark flash.
+            let shown = egui::Area::new(layer)
+                .fade_in(false)
                 .fixed_pos(rect.min)
                 .constrain(false)
                 .order(egui::Order::Middle)
@@ -943,7 +995,9 @@ impl SajiloApp {
         }
         // A closed video shrinks and fades out from where it was.
         if let (Some((rect, t)), Some(texture)) = (
-            self.motion.closing(now),
+            self.motion
+                .closing(now)
+                .filter(|_| self.launching.is_none()),
             self.video.as_ref().and_then(VideoSurface::last_texture),
         ) {
             let painter = ctx.layer_painter(egui::LayerId::new(

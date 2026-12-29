@@ -16,7 +16,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   into place, and notices slide out as they came. The player's icons move too: the gear
   turns as its menu opens, and Next hops forward. Settings, Reduce motion turns it off.
 - Pick the season from a menu in the list of episodes beside the video, or with the
-  arrows beside it. The line that filled up under it is gone; the count says it.
+  arrows on either side of it, all in one line with how many are watched. The line that
+  filled up under it is gone; the count says it.
+- The player's menus are sorted. Audio & subtitles has a tab for each: pick a subtitle,
+  add one, adjust it, with the rarely used options under More; loudness and audio sync
+  sit with the audio tracks. Settings is in three groups: Playback, This video, Window.
+  A track with no language says so, in place of "Track 1".
+- Playback speed is easier to set: large figures, a slider with − and + for fine steps,
+  and 1.0, 1.25, 1.5, 2.0 and 3.0 one press away. It now goes up to 3×.
+- **The browser and phone player has everything within reach.** Subtitles are listed by
+  language: those in the video, files that came with it, and a search online. Set their
+  timing, size and backing; pick the sound track, speed and quality; skip the intro; open
+  the list of episodes or go to the next one. A computer's browser has volume and keys.
 - F11 for full screen: the video while one plays, else the window.
 - Every quality in the list of streams has a line under it, "12 streams", that opens the
   streams themselves. It stays closed until you press it.
@@ -24,16 +35,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   darkened. Press the same button again, beside the menu, or Escape, to go back to the
   video.
 
+### Changed
+
+- The bar at the bottom links to Sajilo on GitHub, in place of who made it.
+- The player's menus are nearly solid in both looks, so they read well over any picture.
+
 ### Fixed
 
+- Playing something else while a video is in the small player, or from a title's page, no
+  longer shows the old video's picture for a few seconds, or an empty page. The loading
+  screen comes at once and stays until the new video has a picture, and the old one stops.
+- After backing out of a video that was still starting, the next one opened within two
+  minutes was stopped at once, and its loading screen stayed up for good. It plays now.
+- Picking a version of the video that is already starting no longer opens an empty page
+  with the video in the small player.
+- "Ready on this computer" is said only of a whole copy; one that is still downloading says
+  how much of it is here.
+- The line beside the sidebar no longer shows a resize cursor: it can't be moved.
+- A video that plays from a link or from your own files gets the player's page as well.
+- The loading screen's text is readable in the light look, and it fills the screen when a
+  video is started in full screen. The list beside it keeps its watched ticks meanwhile.
 - A film or series plays in the language it was made in. A dub that connected first
   could win, and an episode fetched ahead could be one; now a dub plays only when you
   choose it, or when there is nothing else.
 - The "Who's watching?" page, the banner on the Stats page, the player's menus and the
   charts of a download follow the light look; they were dark, or white on white.
 - A switch that is off can be seen on the light look; it was white on pale pink.
-- Going full screen no longer flashes the sidebar behind the video: the page stays as it
-  was and the video grows over it, with no dark flash on the way in or out.
+- Going on with a video on the phone starts where you are on the computer. The code it
+  scans always said "from the start".
+- The phone's pages no longer show the word "null", its controls come up with a tap and
+  stay up, and its subtitles load every time, in step with the sound after any jump.
+- Going full screen no longer flashes the sidebar behind the video, or goes dark on the
+  way. On a Mac the window itself now grows with the video playing in it, instead of
+  macOS fading from one picture to another.
 - An episode that isn't out yet says so, with the day it comes out, in every list and
   under the video. It is no longer fetched ahead, and playing one warns that the copy
   may be a leak or a fake. Days now come from streaming, not only from television.

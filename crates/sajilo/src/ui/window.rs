@@ -8,7 +8,62 @@ use super::{
 };
 use crate::ui::i18n::{t, tf};
 
+/// The window going in or out of full screen on a Mac.
+///
+/// The window itself grows or shrinks (see `full_screen.rs`), and it is the
+/// movement: all stays as it was until its size changes, and from then on the
+/// video fills the window, whatever size that has, drawn at every step.
+pub(super) struct Zoom {
+    /// Whether the video filled the window before.
+    was_full: bool,
+    from: egui::Vec2,
+    since: Instant,
+    /// The window has begun to change its size.
+    resized: bool,
+}
+
+/// The longest a zoom takes.
+const ZOOM: Duration = Duration::from_millis(1000);
+
 impl SajiloApp {
+    fn zoom_window(&mut self, ctx: &egui::Context, on: bool) {
+        if cfg!(target_os = "macos") {
+            self.zoom = Some(Zoom {
+                was_full: self
+                    .zoom
+                    .take()
+                    .filter(|zoom| !zoom.resized)
+                    .map_or(!on, |zoom| zoom.was_full),
+                from: ctx.content_rect().size(),
+                since: Instant::now(),
+                resized: false,
+            });
+        }
+        crate::full_screen::set(ctx, on);
+    }
+
+    /// Whether the video fills the window in this frame, and whether the window
+    /// has just begun to change its size.
+    pub(super) fn follow_zoom(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        let Some(zoom) = &mut self.zoom else {
+            return (self.fullscreen, false);
+        };
+        if zoom.since.elapsed() >= ZOOM {
+            self.zoom = None;
+            return (self.fullscreen, false);
+        }
+        ctx.request_repaint();
+        let now = (ctx.content_rect().size() - zoom.from).length() > 1.0;
+        let just_now = now && !zoom.resized;
+        zoom.resized |= now;
+        let full = if zoom.resized {
+            self.fullscreen
+        } else {
+            zoom.was_full
+        };
+        (full, just_now)
+    }
+
     /// Video full screen. The window itself only changes state when it was not
     /// already full screen, so leaving video full screen never takes the app out of
     /// a full-screen window the viewer chose.
@@ -50,10 +105,10 @@ impl SajiloApp {
                     self.fullscreen_return = Some((rect.min, false));
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(48.0, 48.0)));
                 }
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+                self.zoom_window(ctx, true);
             }
         } else if std::mem::take(&mut self.window_made_fullscreen) {
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.zoom_window(ctx, false);
             if let Some((_, waiting)) = &mut self.fullscreen_return {
                 *waiting = true;
             }
@@ -70,7 +125,7 @@ impl SajiloApp {
             self.set_fullscreen(ctx, !self.fullscreen);
         } else {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            crate::full_screen::set(ctx, !full);
         }
     }
 
@@ -100,7 +155,7 @@ impl SajiloApp {
             // macOS animates out of full screen and ignores a resize meanwhile, which
             // left a full-screen window with the video in one corner. Leave full
             // screen first; the window floats once it has.
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            crate::full_screen::set(ctx, false);
             self.window_made_fullscreen = false;
             self.pop_out_pending = Some(Instant::now());
             return;
@@ -179,9 +234,9 @@ impl SajiloApp {
 
     pub(super) fn toggle_mini_player(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         self.set_fullscreen(ctx, false);
-        let on_playing_page = match (&self.screen, &snap.now_playing) {
-            (Screen::Title(id), Some((show, _))) => id == show,
-            (Screen::Tv, _) => snap.now_playing_live.is_some(),
+        let on_playing_page = match &self.screen {
+            Screen::Title(id) => super::plays_on(snap, id),
+            Screen::Tv => snap.now_playing_live.is_some(),
             _ => false,
         };
         if on_playing_page {
@@ -190,6 +245,8 @@ impl SajiloApp {
             self.go(Screen::Tv);
         } else if let Some((show, _)) = &snap.now_playing {
             self.go(Screen::Title(show.clone()));
+        } else if let Some((title, _)) = &snap.now_playing_direct {
+            self.go(Screen::Title(title.clone()));
         }
     }
 
@@ -222,7 +279,7 @@ impl SajiloApp {
             }
             M::FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+                crate::full_screen::set(ctx, !full);
             }
             M::Appearance => actions.push(Action::ToggleAppearance),
             M::Shortcuts => player_view::toggle_shortcuts(ctx),

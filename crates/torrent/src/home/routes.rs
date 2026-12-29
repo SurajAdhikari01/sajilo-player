@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 mod browse;
 mod gate;
 mod party;
+mod subs;
 
 pub use browse::{FIND_GRACE, Finder, Getting, Want};
 
@@ -100,6 +101,10 @@ pub struct HomeShared {
     found: Mutex<browse::Found>,
     /// Episodes devices asked for: (title id, key) → how it goes.
     wants: Mutex<HashMap<(String, String), Want>>,
+    /// Subtitles found online for a video, by its key, until one is picked.
+    subtitle_hits: Mutex<HashMap<String, Vec<crate::subtitles::SubtitleHit>>>,
+    /// Openings and credits looked up this run, by video key.
+    skips: Mutex<HashMap<String, crate::skipdb::Segments>>,
 }
 
 impl HomeShared {
@@ -127,6 +132,8 @@ impl HomeShared {
             finder: RwLock::new(Finder::default()),
             found: Mutex::new(browse::Found::default()),
             wants: Mutex::new(HashMap::new()),
+            subtitle_hits: Mutex::new(HashMap::new()),
+            skips: Mutex::new(HashMap::new()),
         }
     }
 
@@ -610,6 +617,10 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/title/{id}", get(browse::title))
         .route("/api/get", post(browse::get_episode))
         .route("/api/want", get(browse::want))
+        .route("/api/subs/{key}", get(subs::list).post(subs::add))
+        .route("/api/subs/{key}/find", get(subs::find))
+        .route("/api/subs/{key}/{id}", get(subs::file))
+        .route("/api/skip/{key}", get(subs::skip))
         .route("/api/party", post(party::start))
         .route("/api/parties", get(party::list))
         .route("/api/party/{id}", get(party::check).post(party::set))

@@ -1448,6 +1448,13 @@ impl Controller {
                     return Ok(());
                 }
                 self.clear_prewarms();
+                // What plays now must not go on under the loading screen.
+                if self.playing.is_some()
+                    || self.playing_direct.is_some()
+                    || self.playing_live.is_some()
+                {
+                    self.stop_playing()?;
+                }
                 self.play_stream(*request, *candidate).await?;
             }
             Command::BlockStream { request, candidate } => {
@@ -1637,8 +1644,12 @@ impl Controller {
                         .collect();
                     (kind, video_id, addons)
                 });
-                let has_addons = addon_ask.as_ref().is_some_and(|(_, _, a)| !a.is_empty());
-                if key.is_empty() && subdl_key.is_empty() && !has_addons {
+                let sources = subtitles::Sources {
+                    opensubtitles_key: key,
+                    subdl_key,
+                    addons: addon_ask,
+                };
+                if !sources.any() {
                     self.subtitle_search.error = Some(
                         "Add a free OpenSubtitles or SubDL API key in Settings, or install a subtitles add-on, to search subtitles."
                             .to_owned(),
@@ -1648,57 +1659,7 @@ impl Controller {
                 self.subtitle_search.loading = true;
                 let tx = self.catalog_tx.clone();
                 tokio::spawn(async move {
-                    let online = async {
-                        if key.is_empty() {
-                            Ok(Vec::new())
-                        } else {
-                            auto_subtitles::search_by_id_then_words(&key, &query).await
-                        }
-                    };
-                    let subdl = async {
-                        if subdl_key.is_empty() {
-                            Ok(Vec::new())
-                        } else {
-                            subtitles::search_subdl(&subdl_key, &query).await
-                        }
-                    };
-                    let from_addons = async {
-                        match addon_ask {
-                            Some((kind, video_id, addons)) if !addons.is_empty() => {
-                                subtitles::from_addons(
-                                    addons,
-                                    kind.stremio(),
-                                    &video_id,
-                                    &query.languages,
-                                )
-                                .await
-                            }
-                            _ => Vec::new(),
-                        }
-                    };
-                    let (online, subdl, from_addons) = tokio::join!(online, subdl, from_addons);
-                    let mut combined = Vec::new();
-                    let mut err = None;
-                    match online {
-                        Ok(hits) => combined.extend(hits),
-                        Err(e) => err = Some(e),
-                    }
-                    match subdl {
-                        Ok(hits) => combined.extend(hits),
-                        Err(e) => {
-                            if err.is_none() {
-                                err = Some(e);
-                            }
-                        }
-                    }
-                    combined.extend(from_addons);
-                    let found = if combined.is_empty()
-                        && let Some(e) = err
-                    {
-                        Err(e)
-                    } else {
-                        Ok(combined)
-                    };
+                    let found = subtitles::search_everywhere(sources, &query).await;
                     let _closed_receiver_is_fine =
                         tx.send(CatalogReply::SubtitleSearch(found)).await;
                 });

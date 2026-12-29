@@ -1,10 +1,11 @@
 //! The player's two menus, built from one set of parts so they look and behave
 //! alike:
 //!
-//! - **Audio & subtitles**: pick tracks, then Timing and Style pages.
-//! - **Settings**: Speed, Picture, Sound, Sleep timer and Intro pages, then
-//!   window actions (mini-player, float on top, screenshot, shortcuts).
-//!   Picture and Sound can be kept for one title.
+//! - **Audio & subtitles**: a tab for each. Subtitles: pick one, add one, adjust
+//!   it; what few people use is on its More page. Audio: pick a track, loudness
+//!   and sync.
+//! - **Settings**: Playback, This video and Window, each a card of rows.
+//!   Picture and loudness can be kept for one title.
 //!
 //! Each menu is a stack of pages: the first lists rows that show their current
 //! value and open a page; a page has a back arrow to return. Every row has the
@@ -27,9 +28,6 @@ use super::theme;
 /// Width of every player menu but the episode list.
 pub const PANEL_WIDTH: f32 = 340.0;
 
-/// The speeds offered, slowest first.
-pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-
 /// Which page of a menu shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Page {
@@ -37,7 +35,7 @@ enum Page {
     Main,
     Speed,
     Picture,
-    Sound,
+    Audio,
     Sleep,
     Intro,
     Chapters,
@@ -47,6 +45,7 @@ enum Page {
     SubtitleStyle,
     SecondSubtitle,
     Learn,
+    MoreSubtitles,
 }
 
 fn page(ui: &Ui, id: egui::Id) -> Page {
@@ -80,23 +79,7 @@ pub fn settings_menu(
             if header(ui, t("Playback speed"), true) {
                 go(ui, id, Page::Main);
             }
-            let speed = status.speed;
-            menu_card(ui, |ui| {
-                for &option in &SPEEDS {
-                    if menu_row(
-                        ui,
-                        (speed - option).abs() < 0.01,
-                        None,
-                        &speed_label(option),
-                        "",
-                    )
-                    .clicked()
-                    {
-                        mpv.set_property("speed", option);
-                        go(ui, id, Page::Main);
-                    }
-                }
-            });
+            super::speed_page::show(ui, mpv, status.speed);
             hint(
                 ui,
                 t(
@@ -175,55 +158,6 @@ pub fn settings_menu(
             });
             scope_switch(ui, video, actions);
         }
-        Page::Sound => {
-            if header(ui, t("Sound"), true) {
-                go(ui, id, Page::Main);
-            }
-            let (picture, own) = video.picture;
-            menu_card(ui, |ui| {
-                if switch_row(
-                    ui,
-                    picture.loudness,
-                    t("Level loudness"),
-                    t("Quiet voices louder, loud scenes softer"),
-                ) {
-                    actions.push(PlayerAction::SetLook {
-                        look: Some(Picture {
-                            loudness: !picture.loudness,
-                            ..picture
-                        }),
-                        own,
-                    });
-                }
-            });
-            ui.add_space(6.0);
-            menu_heading(ui, t("Audio sync"));
-            menu_card(ui, |ui| {
-                adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, t("Sound"));
-                if let Some(output) = video.sound_output {
-                    let kept = output.delay.is_some();
-                    let label = tf(format!("Always on {}", output.name));
-                    if switch_row(
-                        ui,
-                        kept,
-                        &label,
-                        t("For headphones or speakers that play late"),
-                    ) {
-                        actions.push(PlayerAction::KeepOutputDelay(!kept));
-                    }
-                }
-            });
-            let kept = video.sound_output.is_some_and(|o| o.delay.is_some());
-            hint(
-                ui,
-                t(if kept {
-                    "Move the sound if voices and lips don't match. Kept for every video you play there."
-                } else {
-                    "Move the sound if voices and lips don't match. Kept for this video and the rest of its release."
-                }),
-            );
-            scope_switch(ui, video, actions);
-        }
         Page::Sleep => {
             if header(ui, t("Sleep timer"), true) {
                 go(ui, id, Page::Main);
@@ -286,80 +220,91 @@ pub fn settings_menu(
             );
         }
         Page::Main
+        | Page::Audio
+        | Page::MoreSubtitles
         | Page::SubtitleTiming
         | Page::SubtitleStyle
         | Page::SecondSubtitle
         | Page::Learn => {
             header(ui, t("Settings"), false);
-            menu_card(ui, |ui| {
-                // A live channel plays at the live edge: there is nothing to speed up into.
-                if video.live.is_none() {
-                    let speed = status.speed;
-                    if nav_row(ui, Icon::Gauge, t("Speed"), &speed_label(speed)).clicked() {
-                        go(ui, id, Page::Speed);
-                    }
-                }
-                let fit = picture_label(video.picture.0);
-                if nav_row(ui, Icon::Scaling, t("Picture"), &fit).clicked() {
-                    go(ui, id, Page::Picture);
-                }
-                if nav_row(ui, Icon::AudioLines, t("Sound"), &sound_label(video)).clicked() {
-                    go(ui, id, Page::Sound);
-                }
-                let sleep = sleep_label(video.sleep, std::time::Instant::now())
-                    .unwrap_or_else(|| t("Off").to_owned());
-                if nav_row(ui, Icon::Moon, t("Sleep timer"), &sleep).clicked() {
-                    go(ui, id, Page::Sleep);
-                }
-                // Only episodes share an opening; a movie shows it when it has one.
-                let has_intro = video.heading.episode.is_some() || video.marks.intro.is_some();
-                if video.live.is_none() && !video.state.chapters.is_empty() {
-                    let count = video.state.chapters.len().to_string();
-                    if nav_row(ui, Icon::List, t("Chapters"), &count).clicked() {
-                        go(ui, id, Page::Chapters);
-                    }
-                }
-                if video.live.is_none() && has_intro {
-                    let intro = intro_label(video.marks.intro, video.intro_source);
-                    if nav_row(ui, Icon::SkipForward, t("Intro"), &intro).clicked() {
-                        go(ui, id, Page::Intro);
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            menu_card(ui, |ui| {
-                if folded
-                    && action_row(ui, Icon::PictureInPicture2, t("Mini-player"), &["P"]).clicked()
-                {
-                    actions.push(PlayerAction::TogglePip);
-                    ui.close();
-                }
-                if action_row(ui, Icon::Pin, t("Float on top"), &["Shift", "P"]).clicked() {
-                    actions.push(PlayerAction::TogglePopOut);
-                    ui.close();
-                }
-                if action_row(ui, Icon::Camera, t("Screenshot"), &[]).clicked() {
-                    screenshot(mpv);
-                    ui.close();
-                }
-                if video.live.is_none()
-                    && nav_row(ui, Icon::Clapperboard, t("Make a clip"), "").clicked()
-                {
-                    go(ui, id, Page::Clip);
-                }
-                if video.live.is_none()
-                    && super::player_view::outside::any(ui)
-                    && nav_row(ui, Icon::ExternalLink, t("Open in another player"), "").clicked()
-                {
-                    go(ui, id, Page::OpenIn);
-                }
-                if action_row(ui, Icon::Keyboard, t("Keyboard shortcuts"), &["?"]).clicked() {
-                    toggle_shortcuts(ui.ctx());
-                    ui.close();
-                }
-            });
+            settings_rows(ui, id, video, status, folded, actions);
         }
     }
+}
+
+/// The first page of Settings: how it plays, what to do with this video, and
+/// the window.
+fn settings_rows(
+    ui: &mut Ui,
+    id: egui::Id,
+    video: &VideoFrame<'_>,
+    status: &Status,
+    folded: bool,
+    actions: &mut Vec<PlayerAction>,
+) {
+    let live = video.live.is_some();
+    menu_heading(ui, t("Playback"));
+    menu_card(ui, |ui| {
+        // A live channel plays at the live edge: there is nothing to speed up into.
+        if !live && nav_row(ui, Icon::Gauge, t("Speed"), &speed_label(status.speed)).clicked() {
+            go(ui, id, Page::Speed);
+        }
+        let fit = picture_label(video.picture.0);
+        if nav_row(ui, Icon::Scaling, t("Picture"), &fit).clicked() {
+            go(ui, id, Page::Picture);
+        }
+        let sleep = sleep_label(video.sleep, std::time::Instant::now())
+            .unwrap_or_else(|| t("Off").to_owned());
+        if nav_row(ui, Icon::Moon, t("Sleep timer"), &sleep).clicked() {
+            go(ui, id, Page::Sleep);
+        }
+    });
+    ui.add_space(6.0);
+    menu_heading(ui, t(if live { "This channel" } else { "This video" }));
+    menu_card(ui, |ui| {
+        if !live && !video.state.chapters.is_empty() {
+            let count = video.state.chapters.len().to_string();
+            if nav_row(ui, Icon::List, t("Chapters"), &count).clicked() {
+                go(ui, id, Page::Chapters);
+            }
+        }
+        // Only episodes share an opening; a movie shows it when it has one.
+        if !live && (video.heading.episode.is_some() || video.marks.intro.is_some()) {
+            let intro = intro_label(video.marks.intro, video.intro_source);
+            if nav_row(ui, Icon::SkipForward, t("Intro"), &intro).clicked() {
+                go(ui, id, Page::Intro);
+            }
+        }
+        if action_row(ui, Icon::Camera, t("Screenshot"), &[]).clicked() {
+            screenshot(video.mpv);
+            ui.close();
+        }
+        if !live && nav_row(ui, Icon::Clapperboard, t("Make a clip"), "").clicked() {
+            go(ui, id, Page::Clip);
+        }
+        if !live
+            && super::player_view::outside::any(ui)
+            && nav_row(ui, Icon::ExternalLink, t("Open in another player"), "").clicked()
+        {
+            go(ui, id, Page::OpenIn);
+        }
+    });
+    ui.add_space(6.0);
+    menu_heading(ui, t("Window"));
+    menu_card(ui, |ui| {
+        if folded && action_row(ui, Icon::PictureInPicture2, t("Mini-player"), &["P"]).clicked() {
+            actions.push(PlayerAction::TogglePip);
+            ui.close();
+        }
+        if action_row(ui, Icon::Pin, t("Float on top"), &["Shift", "P"]).clicked() {
+            actions.push(PlayerAction::TogglePopOut);
+            ui.close();
+        }
+        if action_row(ui, Icon::Keyboard, t("Keyboard shortcuts"), &["?"]).clicked() {
+            toggle_shortcuts(ui.ctx());
+            ui.close();
+        }
+    });
 }
 
 /// The Audio & subtitles menu.
@@ -378,6 +323,10 @@ pub fn subtitles_menu(
             }
             menu_card(ui, |ui| {
                 adjust_delay(ui, mpv, "sub-delay", video.state.sub_delay, t("Subtitles"));
+                // A live channel has no file to sync against.
+                if video.live.is_some() {
+                    return;
+                }
                 menu_divider(ui);
                 let sync_label = if video.subsync_busy {
                     t("Syncing to speech...")
@@ -411,7 +360,7 @@ pub fn subtitles_menu(
         }
         Page::SecondSubtitle => {
             if header(ui, t("Second subtitle"), true) {
-                go(ui, id, Page::Main);
+                go(ui, id, Page::MoreSubtitles);
             }
             track_menu(ui, mpv, video.state, "sub", "secondary-sid");
             hint(
@@ -423,7 +372,7 @@ pub fn subtitles_menu(
         }
         Page::Learn => {
             if header(ui, t("Learn a language"), true) {
-                go(ui, id, Page::Main);
+                go(ui, id, Page::MoreSubtitles);
             }
             super::player_view::learn_menu(ui, video, actions);
             hint(
@@ -433,75 +382,29 @@ pub fn subtitles_menu(
                 ),
             );
         }
-        _ => {
-            header(ui, t("Audio & subtitles"), false);
-            menu_heading(ui, t("Audio"));
+        Page::MoreSubtitles => {
+            if header(ui, t("More for subtitles"), true) {
+                go(ui, id, Page::Main);
+            }
+            more_subtitle_rows(ui, id, video, actions);
+        }
+        Page::Audio => {
+            tabs(ui, id, 1);
             track_menu(ui, mpv, video.state, "audio", "aid");
-            ui.add_space(6.0);
-            menu_heading(ui, t("Subtitles"));
+            // These change the sound of this computer, not of the TV.
+            if !video.cast.covers_player {
+                sound_rows(ui, video, actions);
+            }
+        }
+        _ => {
+            tabs(ui, id, 0);
             track_menu(ui, mpv, video.state, "sub", "sid");
-            ui.add_space(8.0);
-            menu_card(ui, |ui| {
-                if switch_row(
-                    ui,
-                    video.catch_up,
-                    t("After jumping back"),
-                    t("Shows subtitles for 10 seconds, to catch a missed line"),
-                ) {
-                    actions.push(PlayerAction::SetCatchUp(!video.catch_up));
-                }
-                let second = showing_track(video.state, "sub", "secondary-sid");
-                if nav_row(
-                    ui,
-                    Icon::Captions,
-                    t("Second subtitle"),
-                    second.as_deref().unwrap_or_else(|| t("Off")),
-                )
-                .clicked()
-                {
-                    go(ui, id, Page::SecondSubtitle);
-                }
-                let delay = video.state.sub_delay;
-                if nav_row(ui, Icon::Timer, t("Timing"), &delay_label(delay)).clicked() {
-                    go(ui, id, Page::SubtitleTiming);
-                }
-                let learning = if video.learn.choice.on {
-                    t("On")
-                } else {
-                    t("Off")
-                };
-                if nav_row(ui, Icon::Languages, t("Learn a language"), learning).clicked() {
-                    go(ui, id, Page::Learn);
-                }
-                // A live channel has no file to sync against, no title to search
-                // subtitles for, and an outside file can't line up with it.
-                let live = video.live.is_some();
-                if !live {
-                    let sync_label = if video.subsync_busy {
-                        t("Syncing to speech...")
-                    } else {
-                        t("Sync to speech")
-                    };
-                    if ui
-                        .add_enabled_ui(!video.subsync_busy, |ui| {
-                            action_row(ui, Icon::AudioLines, sync_label, &[])
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        actions.push(PlayerAction::SyncSubtitles);
-                    }
-                }
-                let scope = if own {
-                    t("This title")
-                } else {
-                    t("All titles")
-                };
-                if nav_row(ui, Icon::Type, t("Style"), scope).clicked() {
-                    go(ui, id, Page::SubtitleStyle);
-                }
-                if !live {
-                    menu_divider(ui);
+            // A live channel has no title to search subtitles for, and an outside
+            // file can't line up with it.
+            if video.live.is_none() {
+                ui.add_space(6.0);
+                menu_heading(ui, t("Add subtitles"));
+                menu_card(ui, |ui| {
                     if action_row(ui, Icon::Search, t("Search online"), &[]).clicked() {
                         actions.push(PlayerAction::SearchSubtitles);
                         ui.close();
@@ -515,10 +418,143 @@ pub fn subtitles_menu(
                             mpv.command("sub-add", &[&path.to_string_lossy(), "select"]);
                         }
                     }
+                });
+            }
+            ui.add_space(6.0);
+            menu_heading(ui, t("Adjust"));
+            menu_card(ui, |ui| {
+                let delay = video.state.sub_delay;
+                if nav_row(ui, Icon::Timer, t("Timing"), &delay_label(delay)).clicked() {
+                    go(ui, id, Page::SubtitleTiming);
+                }
+                let scope = if own {
+                    t("This title")
+                } else {
+                    t("All titles")
+                };
+                if nav_row(ui, Icon::Type, t("Style"), scope).clicked() {
+                    go(ui, id, Page::SubtitleStyle);
+                }
+                let any = video.catch_up
+                    || video.learn.choice.on
+                    || showing_track(video.state, "sub", "secondary-sid").is_some();
+                let value = if any { t("On") } else { "" };
+                if nav_row(ui, Icon::Ellipsis, t("More"), value).clicked() {
+                    go(ui, id, Page::MoreSubtitles);
                 }
             });
         }
     }
+}
+
+/// The two halves of the Audio & subtitles menu, in place of its title.
+fn tabs(ui: &mut Ui, id: egui::Id, selected: usize) {
+    let labels = ["Subtitles".to_owned(), "Audio".to_owned()];
+    let width = (ui.available_width() - 10.0) / 2.0;
+    let picked = ui
+        .horizontal(|ui| {
+            theme::segmented_tabs(
+                ui,
+                id.with("tabs"),
+                &labels,
+                selected,
+                false,
+                true,
+                width,
+                ROW,
+            )
+        })
+        .inner;
+    if let Some(tab) = picked {
+        go(ui, id, if tab == 0 { Page::Main } else { Page::Audio });
+    }
+    ui.add_space(8.0);
+}
+
+/// What few people use: a second language, learning from the words, and the
+/// line just missed.
+fn more_subtitle_rows(
+    ui: &mut Ui,
+    id: egui::Id,
+    video: &VideoFrame<'_>,
+    actions: &mut Vec<PlayerAction>,
+) {
+    menu_card(ui, |ui| {
+        let second = showing_track(video.state, "sub", "secondary-sid");
+        let second = second.as_deref().unwrap_or_else(|| t("Off"));
+        if nav_row(ui, Icon::Captions, t("Second subtitle"), second).clicked() {
+            go(ui, id, Page::SecondSubtitle);
+        }
+        let learning = if video.learn.choice.on {
+            t("On")
+        } else {
+            t("Off")
+        };
+        if nav_row(ui, Icon::Languages, t("Learn a language"), learning).clicked() {
+            go(ui, id, Page::Learn);
+        }
+    });
+    ui.add_space(8.0);
+    menu_card(ui, |ui| {
+        if switch_row(
+            ui,
+            video.catch_up,
+            t("After jumping back"),
+            t("Shows subtitles for 10 seconds, to catch a missed line"),
+        ) {
+            actions.push(PlayerAction::SetCatchUp(!video.catch_up));
+        }
+    });
+}
+
+/// Loudness and lip sync, under the audio tracks.
+fn sound_rows(ui: &mut Ui, video: &VideoFrame<'_>, actions: &mut Vec<PlayerAction>) {
+    let mpv = video.mpv;
+    ui.add_space(8.0);
+    let (picture, own) = video.picture;
+    menu_card(ui, |ui| {
+        if switch_row(
+            ui,
+            picture.loudness,
+            t("Level loudness"),
+            t("Quiet voices louder, loud scenes softer"),
+        ) {
+            actions.push(PlayerAction::SetLook {
+                look: Some(Picture {
+                    loudness: !picture.loudness,
+                    ..picture
+                }),
+                own,
+            });
+        }
+    });
+    ui.add_space(6.0);
+    menu_heading(ui, t("Audio sync"));
+    menu_card(ui, |ui| {
+        adjust_delay(ui, mpv, "audio-delay", video.state.audio_delay, t("Sound"));
+        if let Some(output) = video.sound_output {
+            let kept = output.delay.is_some();
+            let label = tf(format!("Always on {}", output.name));
+            if switch_row(
+                ui,
+                kept,
+                &label,
+                t("For headphones or speakers that play late"),
+            ) {
+                actions.push(PlayerAction::KeepOutputDelay(!kept));
+            }
+        }
+    });
+    let kept = video.sound_output.is_some_and(|o| o.delay.is_some());
+    hint(
+        ui,
+        t(if kept {
+            "Move the sound if voices and lips don't match. Kept for every video you play there."
+        } else {
+            "Move the sound if voices and lips don't match. Kept for this video and the rest of its release."
+        }),
+    );
+    scope_switch(ui, video, actions);
 }
 
 // ---------------------------------------------------------------- the parts
@@ -780,16 +816,6 @@ fn picture_label(picture: Picture) -> String {
     }
 }
 
-/// "Levelled" when loudness levelling is on, else the audio delay.
-fn sound_label(video: &VideoFrame<'_>) -> String {
-    let delay = delay_label(video.state.audio_delay);
-    if video.picture.0.loudness {
-        format!("Levelled · {delay}")
-    } else {
-        delay
-    }
-}
-
 /// "Normal" for 1×, else the speed such as "1.25×".
 fn speed_label(speed: f64) -> String {
     if (speed - 1.0).abs() < 0.01 {
@@ -917,7 +943,6 @@ mod tests {
         assert_eq!(speed_label(1.0), "Normal");
         assert_eq!(speed_label(1.25), "1.25×");
         assert_eq!(speed_label(0.5), "0.5×");
-        assert!(SPEEDS.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

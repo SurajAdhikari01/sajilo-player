@@ -344,6 +344,13 @@ impl VideoSurface {
         }
     }
 
+    /// Has the picture drawn again: what is in the texture may be from the
+    /// video before the one mpv plays now.
+    pub fn draw_again(&mut self) {
+        self.has_fresh_frame = false;
+        self.new_frame.store(true, Ordering::Release);
+    }
+
     /// Gives back the memory of the last video's picture, once nothing shows it.
     pub fn shrink(&mut self, frame: &mut eframe::Frame) {
         const LEAST: [i32; 2] = [16, 16];

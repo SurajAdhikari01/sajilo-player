@@ -3,8 +3,8 @@
 use super::access::Named as _;
 use super::{
     ACCENT, Action, Align, Align2, Command, Icon, Key, Layout, MARGIN, Rect, RichText, SajiloApp,
-    Screen, Settings, Snapshot, access, ease, egui, home_sharing_card, icons, launching_show_view,
-    library, profiles, theme, vec2, watch_view,
+    Screen, Settings, Snapshot, access, ease, egui, home_sharing_card, icons, library,
+    player_page_show, profiles, theme, vec2, watch_view,
 };
 use crate::ui::i18n::{t, tf};
 
@@ -342,16 +342,7 @@ impl SajiloApp {
                 }
             }
             Screen::Title(id) => {
-                let temp_show = snap
-                    .shows
-                    .iter()
-                    .find(|s| &s.id == id)
-                    .cloned()
-                    .or_else(|| {
-                        self.launching
-                            .as_ref()
-                            .map(|l| launching_show_view(l, snap))
-                    });
+                let temp_show = player_page_show(self.launching.as_ref(), snap, id);
                 if let Some(s) = temp_show.as_ref() {
                     let playing_ep = s.episodes.iter().find(|e| e.playing);
                     let title_target = s.title_id.clone();
@@ -465,16 +456,7 @@ impl SajiloApp {
         }
         if player_page
             && let Screen::Title(id) = &self.screen
-            && let Some(show) = snap
-                .shows
-                .iter()
-                .find(|s| &s.id == id)
-                .cloned()
-                .or_else(|| {
-                    self.launching
-                        .as_ref()
-                        .map(|l| launching_show_view(l, snap))
-                })
+            && let Some(show) = player_page_show(self.launching.as_ref(), snap, id)
         {
             let open_id = egui::Id::NULL.with(("watch-drawer-open", &show.id));
             let tab_id = egui::Id::NULL.with(("watch-drawer-tab", &show.id));
@@ -686,7 +668,7 @@ impl SajiloApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(20.0);
-                credit(ui);
+                project_link(ui);
                 if snap.settings.offline_mode || snap.auto_offline {
                     ui.add_space(8.0);
                     ui.label(
@@ -1127,31 +1109,45 @@ fn cast_bar(ui: &mut egui::Ui, cast: &torrent::controller::CastView, actions: &m
     });
 }
 
-/// The version and who made Sajilo, opening its page on GitHub.
-fn credit(ui: &mut egui::Ui) {
-    let text = format!(
-        "Sajilo {} · Developed by {}",
-        crate::updater::VERSION,
-        super::splash::DEVELOPER
-    );
-    let galley = ui.painter().layout_no_wrap(
-        icons::with_label(Icon::ExternalLink, &text),
-        egui::FontId::proportional(12.0),
-        egui::Color32::PLACEHOLDER,
-    );
-    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
-    let response = crate::ui::access::button(response, &text);
-    let response = response
+/// The version, and Sajilo's page on GitHub behind GitHub's mark.
+fn project_link(ui: &mut egui::Ui) {
+    const MARK: f32 = 14.0;
+    const GAP: f32 = 6.0;
+    let words = |text: String| {
+        let font = egui::FontId::proportional(12.0);
+        ui.painter()
+            .layout_no_wrap(text, font, egui::Color32::PLACEHOLDER)
+    };
+    let name = words("GitHub".to_owned());
+    let version = words(format!("Sajilo {}", crate::updater::VERSION));
+    let size = vec2(MARK + GAP + name.size().x, name.size().y.max(MARK));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = crate::ui::access::button(response, t("Open Sajilo on GitHub"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(t("Open Sajilo on GitHub"));
+        .on_hover_text(super::PROJECT_URL);
     let color = if response.hovered() {
         theme::text()
     } else {
         theme::muted()
     };
-    ui.painter().galley(rect.min, galley, color);
+    let mark = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + MARK / 2.0, rect.center().y),
+        egui::Vec2::splat(MARK),
+    );
+    egui::Image::from_bytes(
+        "bytes://github.png",
+        include_bytes!("../../assets/icons/github.png"),
+    )
+    .tint(color)
+    .paint_at(ui, mark);
+    let middle = rect.center().y - name.size().y / 2.0;
+    ui.painter()
+        .galley(egui::pos2(mark.right() + GAP, middle), name, color);
     if response.clicked() {
         ui.ctx()
             .open_url(egui::OpenUrl::new_tab(super::PROJECT_URL));
     }
+    ui.add_space(8.0);
+    let (rect, _) = ui.allocate_exact_size(version.size(), egui::Sense::hover());
+    ui.painter().galley(rect.min, version, theme::muted());
 }

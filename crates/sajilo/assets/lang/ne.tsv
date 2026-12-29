@@ -874,6 +874,8 @@ Undo a jump	फड्को फिर्ता
 Double speed	दोब्बर गति
 Hold the mouse	माउस थिचिराख्नुहोस्
 Slower or faster	ढिलो वा छिटो
+Slower	ढिलो
+Faster	छिटो
 Fine speed steps	गतिको सानो फेरबदल
 Previous or next frame	अघिल्लो वा अर्को फ्रेम
 Skip intro (when shown)	सुरुवात छोड्नुहोस् (देखिएको बेला)
@@ -1368,6 +1370,7 @@ Uses less data. Good on slow internet.	कम डाटा लाग्छ। �
 A simple picture that plays anywhere.	जहाँ पनि चल्ने साधारण चित्र।
 Standard	साधारण
 Ready on this computer	यो कम्प्युटरमा तयार
+{}% on this computer	यो कम्प्युटरमा {}%
 Starts right away	तुरुन्तै सुरु हुन्छ
 Starts fast	छिटो सुरु हुन्छ
 Starts in a moment	एकै छिनमा सुरु हुन्छ
@@ -1495,3 +1498,9 @@ Coming {}	{} मा आउँदै
 Not out until {}. This copy may be a leak or a fake.	{} सम्म निस्किएको छैन। यो प्रति चुहिएको वा नक्कली हुन सक्छ।
 {} isn't out until {}. A copy shared before that may be a leak or a fake.	{} {} सम्म निस्कँदैन। त्यसअघि बाँडिएको प्रति चुहिएको वा नक्कली हुन सक्छ।
 Search movies, series, people	फिल्म, सिरिज, व्यक्ति खोज्नुहोस्
+This video	यो भिडियो
+This channel	यो च्यानल
+Add subtitles	उपशीर्षक थप्नुहोस्
+Adjust	मिलाउनुहोस्
+More for subtitles	उपशीर्षकका थप कुरा
+Unknown language	भाषा थाहा छैन

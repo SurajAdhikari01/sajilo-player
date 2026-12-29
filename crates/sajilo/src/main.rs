@@ -13,6 +13,7 @@
 
 mod app_icon;
 mod artwork;
+mod full_screen;
 mod gamepad;
 mod lid_hold;
 mod logging;
@@ -95,6 +96,8 @@ fn main() -> anyhow::Result<()> {
         return lid_hold::hold_until_input_closes();
     }
     torrent::update::clean_up();
+    // A second library remembers its own window, not this one's.
+    let persistence_path = args.data_dir.as_ref().map(|dir| dir.join("app.ron"));
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
     logging::init(&data_dir);
@@ -155,6 +158,7 @@ fn main() -> anyhow::Result<()> {
             .with_min_inner_size([900.0, 560.0])
             .with_icon(std::sync::Arc::new(app_icon::icon_data())),
         renderer: eframe::Renderer::Glow,
+        persistence_path,
         ..Default::default()
     };
     let runtime_handle = runtime.handle().clone();

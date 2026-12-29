@@ -219,7 +219,23 @@ pub(in crate::ui) fn menu_row(
 pub(in crate::ui) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
     let title = crate::ui::i18n::t(title);
     let detail = crate::ui::i18n::t(detail);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    // What it does may take a second line; it is never cut short in the first.
+    let max_width = ui.available_width() - 70.0;
+    let mut job = egui::text::LayoutJob::simple(
+        detail.to_owned(),
+        FontId::proportional(11.5),
+        theme::muted(),
+        max_width,
+    );
+    job.wrap.max_rows = 2;
+    let detail = ui.painter().layout_job(job);
+    let more = if detail.rows.len() > 1 {
+        detail.size().y / 2.0
+    } else {
+        0.0
+    };
+    let size = vec2(ui.available_width(), 46.0 + more);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response =
         access::switch(response, title, on).on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
@@ -232,30 +248,22 @@ pub(in crate::ui) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str
     let knob = Rect::from_center_size(pos2(rect.right() - 29.0, rect.center().y), vec2(38.0, 22.0));
     theme::paint_switch(ui, knob, response.id, on);
     let left = rect.left() + 12.0;
-    let max_width = knob.left() - left - 10.0;
-    for (text, size, color, top) in [
-        (title, 14.0, theme::text(), true),
-        (detail, 11.5, theme::muted(), false),
-    ] {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            text.to_owned(),
-            FontId::proportional(size),
-            color,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
-        let galley = ui.painter().layout_job(job);
-        let y = if top {
-            rect.top() + 6.0
-        } else {
-            rect.bottom() - 8.0 - galley.size().y
-        };
-        ui.painter().galley(pos2(left, y), galley, color);
-    }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        title.to_owned(),
+        FontId::proportional(14.0),
+        theme::text(),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let title = ui.painter().layout_job(job);
+    ui.painter()
+        .galley(pos2(left, rect.top() + 6.0), title, theme::text());
+    let top = rect.bottom() - 8.0 - detail.size().y;
+    ui.painter().galley(pos2(left, top), detail, theme::muted());
     response.clicked()
 }
 
 /// A small round button with an icon, for the timing stepper.
-pub(super) fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
+pub(in crate::ui) fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
     let response = access::button(response, tip)
         .on_hover_text(tip)
@@ -566,7 +574,10 @@ pub(super) fn track_text(track: &Track) -> (String, String) {
         (None, Some(title)) => title.to_owned(),
         (None, None) if !track.lang.is_empty() => track.lang.clone(),
         (None, None) if track.external => t("Loaded subtitles").to_owned(),
-        (None, None) => tf(format!("Track {}", track.id)),
+        (None, None) => {
+            detail.push(tf(format!("Track {}", track.id)));
+            t("Unknown language").to_owned()
+        }
     };
     if let Some(kind) = codec_name(&track.codec) {
         detail.push(kind);

@@ -241,23 +241,6 @@ impl Controller {
     }
 }
 
-/// Searches OpenSubtitles for exactly this title, or by its name when it has
-/// nothing under the title's id.
-pub(super) async fn search_by_id_then_words(
-    api_key: &str,
-    query: &SubtitleQuery,
-) -> anyhow::Result<Vec<SubtitleHit>> {
-    let hits = subtitles::search(api_key, query).await?;
-    if !hits.is_empty() || query.imdb_id.is_none() {
-        return Ok(hits);
-    }
-    let words = SubtitleQuery {
-        imdb_id: None,
-        ..query.clone()
-    };
-    subtitles::search(api_key, &words).await
-}
-
 /// Searches OpenSubtitles and add-ons, picks the best hit and fetches it: a saved
 /// file's path, or an add-on's checked link.
 async fn find_and_fetch(

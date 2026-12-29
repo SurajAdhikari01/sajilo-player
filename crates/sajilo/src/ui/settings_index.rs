@@ -301,7 +301,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::LevelLoudness,
         "Level loudness",
         "Even out quiet dialogue and loud scenes.",
-        "Player menu → Sound",
+        "Player menu → Audio & subtitles → Audio",
         &[
             "volume",
             "dialogue",
@@ -357,7 +357,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::AudioSync,
         "Audio sync",
         "Move the sound earlier or later than the picture.",
-        "Player menu → Sound",
+        "Player menu → Audio & subtitles → Audio",
         &["audio delay", "lip sync", "out of sync"],
     ),
     in_player(

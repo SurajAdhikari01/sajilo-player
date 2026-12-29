@@ -35,6 +35,16 @@ pub struct Finder {
     pub tmdb_key: Option<String>,
     /// Enabled add-ons.
     pub addons: Vec<crate::discovery::Addon>,
+    /// Where subtitles found online are saved.
+    pub subtitles_dir: Option<std::path::PathBuf>,
+    /// OpenSubtitles' key, if any.
+    pub subtitles_key: String,
+    /// `SubDL`'s key, if any.
+    pub subdl_key: String,
+    /// The languages subtitles are wanted in, such as `en,ne`.
+    pub subtitle_languages: String,
+    /// Openings may be looked up online, to offer skipping them.
+    pub skip_lookup: bool,
 }
 
 /// An episode a device asked the computer to get.

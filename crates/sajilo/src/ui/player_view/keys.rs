@@ -268,7 +268,7 @@ const NUDGES: [Nudge; 6] = [
 ];
 
 /// The playback speeds offered, slowest first.
-pub(super) const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+pub(super) const SPEEDS: [f64; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 /// The next speed step up or down from `current`; a speed between steps moves to
 /// the nearest step in that direction, and the ends stay put.

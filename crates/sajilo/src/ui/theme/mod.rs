@@ -257,12 +257,13 @@ pub fn veil(alpha: u8) -> Color32 {
         Color32::from_rgba_unmultiplied(250, 247, 248, alpha),
     )
 }
-/// The fill of every player panel.
+/// The fill of every player panel: nearly solid, so its words read well over
+/// any picture, with only a hint of the video behind.
 #[must_use]
 pub fn player_panel() -> Color32 {
     pick(
-        Color32::from_rgba_premultiplied(19, 22, 28, 246),
-        Color32::from_rgb(243, 240, 241),
+        Color32::from_rgba_premultiplied(18, 21, 26, 240),
+        Color32::from_rgba_premultiplied(233, 230, 231, 245),
     )
 }
 /// A group of rows on a player panel.

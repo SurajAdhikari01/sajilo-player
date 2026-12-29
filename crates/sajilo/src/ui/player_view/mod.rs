@@ -1376,9 +1376,9 @@ mod tests {
         assert!((step_speed(1.1, true) - 1.25).abs() < 1e-9);
         assert!((step_speed(1.1, false) - 1.0).abs() < 1e-9);
         // The ends stay put.
-        assert!((step_speed(2.0, true) - 2.0).abs() < 1e-9);
+        assert!((step_speed(3.0, true) - 3.0).abs() < 1e-9);
         assert!((step_speed(0.5, false) - 0.5).abs() < 1e-9);
-        assert!((step_speed(3.0, false) - 2.0).abs() < 1e-9);
+        assert!((step_speed(3.0, false) - 2.5).abs() < 1e-9);
     }
 
     #[test]
@@ -1457,7 +1457,7 @@ mod tests {
         );
         assert_eq!(
             text(&track("", "", false)),
-            ("Track 3".into(), "Text".into())
+            ("Unknown language".into(), "Track 3 · Text".into())
         );
         assert_eq!(text(&track("xx", "", false)), ("xx".into(), "Text".into()));
     }

@@ -819,6 +819,14 @@ pub fn language_name(code: &str) -> Option<&'static str> {
     names.last().copied()
 }
 
+/// [`language_name`] as it is written on its own: `Spanish`.
+#[must_use]
+pub fn language_title(code: &str) -> Option<String> {
+    let name = language_name(code)?;
+    let (first, rest) = name.split_at_checked(1)?;
+    Some(format!("{}{rest}", first.to_ascii_uppercase()))
+}
+
 /// The two-letter code of a language however it is written: `spa`, `Spanish`
 /// and `es-419` are all `es`. Unknown ones come back in lower case.
 #[must_use]

@@ -98,7 +98,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
     ui.add_space(14.0);
     let choices = choices(&streams.candidates);
     if !choices.is_empty() {
-        cards(ui, request, &streams.candidates, &choices, actions);
+        cards(ui, snap, request, &streams.candidates, &choices, actions);
         ui.add_space(14.0);
         let label = if all {
             t("Show fewer").to_owned()
@@ -194,17 +194,27 @@ fn heading(
     });
 }
 
-/// What a quality means, and how soon a version starts, in plain words.
-fn in_words(c: &Candidate) -> (&'static str, &'static str, (&'static str, Color32)) {
-    let (name, means) = match c.quality.as_deref() {
+/// What a quality is called and means, in plain words.
+fn in_words(c: &Candidate) -> (&'static str, &'static str) {
+    match c.quality.as_deref() {
         Some("2160p") => ("4K", "The sharpest picture. Needs fast internet."),
         Some("1080p") => ("Full HD", "A sharp picture on any screen."),
         Some("720p") => ("HD", "Uses less data. Good on slow internet."),
         _ => ("Standard", "A simple picture that plays anywhere."),
-    };
-    let start = if c.local {
-        ("Ready on this computer", theme::good())
-    } else if matches!(c.source, Source::Http { .. }) {
+    }
+}
+
+/// How soon a version starts, `here` of it (0 to 1) being on this computer.
+fn starts(c: &Candidate, here: f32) -> (String, Color32) {
+    if here >= 0.999 {
+        return (t("Ready on this computer").to_owned(), theme::good());
+    }
+    // One that only began to download is no readier than any other.
+    if here >= 0.01 {
+        let part = tf(format!("{:.0}% on this computer", (here * 100.0).floor()));
+        return (part, theme::text_soft());
+    }
+    let (words, color) = if matches!(c.source, Source::Http { .. }) {
         ("Starts right away", theme::good())
     } else {
         match c.seeders {
@@ -213,7 +223,41 @@ fn in_words(c: &Candidate) -> (&'static str, &'static str, (&'static str, Color3
             _ => ("Starts in a moment", theme::text_soft()),
         }
     };
-    (name, means, start)
+    (t(words).to_owned(), color)
+}
+
+/// `part` of `whole`, 0 to 1; 0 when the size isn't known.
+#[expect(clippy::cast_precision_loss, reason = "a share to show")]
+fn share(part: u64, whole: u64) -> f32 {
+    if whole == 0 {
+        return 0.0;
+    }
+    (part as f32 / whole as f32).min(1.0)
+}
+
+/// How much of the version's video is on this computer, 0 to 1.
+fn part_here(snap: &Snapshot, c: &Candidate, video_key: &str) -> f32 {
+    let Source::Torrent {
+        infohash: Some(hash),
+        file_idx,
+        ..
+    } = &c.source
+    else {
+        return 0.0;
+    };
+    snap.shows
+        .iter()
+        .find(|s| &s.id == hash)
+        .and_then(|s| {
+            s.episodes.iter().find(|e| {
+                file_idx.map_or_else(
+                    || super::local_key_matches(e, video_key, s),
+                    |file| e.file_id == file,
+                )
+            })
+        })
+        .filter(|e| !e.deleted)
+        .map_or(0.0, |e| share(e.downloaded, e.size))
 }
 
 const CARD_H: f32 = 124.0;
@@ -243,6 +287,7 @@ fn alike<'a>(
 /// streams of its quality, closed until asked for, under its own row.
 fn cards(
     ui: &mut Ui,
+    snap: &Snapshot,
     request: &StreamRequest,
     candidates: &[Candidate],
     choices: &[&Candidate],
@@ -262,7 +307,9 @@ fn cards(
             for candidate in line {
                 let name = in_words(candidate).0;
                 let streams = alike(candidates, candidate).count();
-                match card(ui, candidate, index, each, streams, open == Some(name)) {
+                let start = starts(candidate, part_here(snap, candidate, &request.video_key));
+                let shown = open == Some(name);
+                match card(ui, candidate, index, each, (streams, shown), start) {
                     Some(Pressed::Play) => actions.push(Action::PlayStream {
                         request: Box::new(request.clone()),
                         candidate: Box::new((*candidate).clone()),
@@ -296,11 +343,11 @@ fn card(
     candidate: &Candidate,
     index: usize,
     width: f32,
-    streams: usize,
-    open: bool,
+    (streams, open): (usize, bool),
+    (start, start_color): (String, Color32),
 ) -> Option<Pressed> {
-    let (name, means, (start, start_color)) = in_words(candidate);
-    let (name, means, start) = (t(name), t(means), t(start));
+    let (name, means) = in_words(candidate);
+    let (name, means) = (t(name), t(means));
     let best = index == 0 && candidate.rejected.is_none();
     let (whole, _) = ui.allocate_exact_size(vec2(width, CARD_H + LIST_H), Sense::hover());
     let (rect, below) = whole.split_top_bottom_at_y(whole.top() + CARD_H);
@@ -384,11 +431,8 @@ fn card(
         means,
         theme::muted(),
     );
-    let mut foot = egui::text::LayoutJob::simple_singleline(
-        start.to_owned(),
-        FontId::proportional(13.0),
-        start_color,
-    );
+    let mut foot =
+        egui::text::LayoutJob::simple_singleline(start, FontId::proportional(13.0), start_color);
     if let Some(size) = candidate.size {
         foot.append(
             &format!("  ·  {}", theme::format_bytes(size)),
@@ -747,7 +791,7 @@ fn row(
         chips.push((t("Top pick"), ACCENT));
     }
     if candidate.local {
-        chips.push((t("On this computer"), theme::good()));
+        chips.push((t("In your library"), theme::text_soft()));
     }
     if candidate.is_pack() {
         chips.push((t("Season pack"), theme::text_soft()));
@@ -932,6 +976,14 @@ mod tests {
             blocked: None,
             why_won: None,
         }
+    }
+
+    #[test]
+    fn only_a_whole_copy_is_called_ready() {
+        let c = version("1080p", 40);
+        assert_eq!(super::starts(&c, 1.0).0, "Ready on this computer");
+        assert_eq!(super::starts(&c, 0.429).0, "42% on this computer");
+        assert_eq!(super::starts(&c, 0.0).0, "Starts fast", "just begun");
     }
 
     #[test]

@@ -180,11 +180,7 @@ pub(super) fn details_bar(
             )
             .clicked()
             {
-                actions.push(Action::SetWatched {
-                    show: show.id.clone(),
-                    file_id: ep.file_id,
-                    watched: !watched,
-                });
+                actions.push(set_watched(show, ep, !watched));
             }
         }
         if let Some(t) = title_view
@@ -383,52 +379,28 @@ fn episode_drawer(
             .max_rect(inner)
             .layout(Layout::top_down(Align::Min)),
     );
-    // Title and how much of the season is watched, the season arrows on the right.
-    let (head, _) = child.allocate_exact_size(vec2(inner.width(), 48.0), Sense::hover());
+    // One line: the season with an arrow at each side, and how much is watched.
+    let (head, _) = child.allocate_exact_size(vec2(inner.width(), HEAD), Sense::hover());
     let heading =
         current_season.map_or_else(|| t("Episodes").to_owned(), |s| tf(format!("Season {s}")));
     if seasons.len() > 1 {
-        season_menu(&mut child, head, &show.id, heading, &seasons, season);
+        season_picker(&child, head, &heading, &seasons, current_season, season);
     } else {
         child.painter().text(
-            pos2(head.left() + 2.0, head.top() + 13.0),
+            pos2(head.left() + 2.0, head.center().y),
             egui::Align2::LEFT_CENTER,
             heading,
-            FontId::proportional(18.0),
+            FontId::new(16.0, theme::medium()),
             theme::text(),
         );
     }
     child.painter().text(
-        pos2(head.left() + 2.0, head.top() + 40.0),
-        egui::Align2::LEFT_CENTER,
+        pos2(head.right() - 2.0, head.center().y),
+        egui::Align2::RIGHT_CENTER,
         tf(format!("{watched} of {} watched", visible.len())),
-        FontId::proportional(12.0),
+        FontId::proportional(12.5),
         theme::muted(),
     );
-    if seasons.len() > 1
-        && let Some(idx) = current_season.and_then(|cur| seasons.iter().position(|&s| s == cur))
-    {
-        let next =
-            Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(30.0, 30.0));
-        let previous = next.translate(vec2(-36.0, 0.0));
-        let to_previous = idx.checked_sub(1);
-        let to_next = Some(idx + 1).filter(|&i| i < seasons.len());
-        for (button, icon, tip, to) in [
-            (
-                previous,
-                Icon::ChevronLeft,
-                t("Previous season"),
-                to_previous,
-            ),
-            (next, Icon::ChevronRight, t("Next season"), to_next),
-        ] {
-            if round_arrow(&child, button, icon, tip, to.is_some()).clicked()
-                && let Some(to) = to
-            {
-                *season = Some(seasons[to]);
-            }
-        }
-    }
     child.add_space(10.0);
 
     egui::ScrollArea::vertical()
@@ -450,6 +422,24 @@ fn episode_drawer(
                 }
             }
         });
+}
+
+/// Marks `ep`, by its file, or by its number when it plays from no torrent.
+fn set_watched(show: &ShowView, ep: &EpisodeView, watched: bool) -> Action {
+    match (&show.title_id, ep.season.zip(ep.episode)) {
+        (Some(title), Some((season, episode))) if ep.file_id == queue::ELSEWHERE => {
+            Action::Send(Command::SetVideoWatched {
+                title: title.clone(),
+                video_key: Some(episode_key(season, episode)),
+                watched,
+            })
+        }
+        _ => Action::SetWatched {
+            show: show.id.clone(),
+            file_id: ep.file_id,
+            watched,
+        },
+    }
 }
 
 /// Plays an episode the playing torrent doesn't hold: from the torrent on this
@@ -785,62 +775,87 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
     job
 }
 
-/// The season on show, as a menu of all of them, at the top left of `head`.
-fn season_menu(
-    ui: &mut Ui,
+/// How tall the line above the episodes is.
+const HEAD: f32 = 34.0;
+
+/// The season on show between two arrows, as one control at the left of
+/// `head`; the season itself opens a menu of all of them.
+fn season_picker(
+    ui: &Ui,
     head: Rect,
-    show: &str,
-    heading: String,
+    heading: &str,
     seasons: &[u32],
+    current: Option<u32>,
     season: &mut Option<u32>,
 ) {
-    let place = Rect::from_min_size(head.min - vec2(0.0, 6.0), vec2(180.0, 30.0));
-    // Placed over the head, which has its room already: the list stays below.
-    let mut ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(place)
-            .layout(Layout::left_to_right(Align::Center)),
+    let name = ui.painter().layout_no_wrap(
+        format!("{heading}  {}", char::from(Icon::ChevronDown)),
+        FontId::new(13.5, theme::medium()),
+        theme::text(),
     );
-    egui::ComboBox::from_id_salt(("watch-season", show))
-        .selected_text(RichText::new(heading).size(15.0))
-        .height(420.0)
-        .show_ui(&mut ui, |ui| {
-            for &number in seasons {
-                let label = tf(format!("Season {number}"));
-                ui.selectable_value(season, Some(number), label);
-            }
-        });
+    let middle = name.size().x + 20.0;
+    let whole = Rect::from_min_size(head.min, vec2(HEAD.mul_add(2.0, middle), HEAD));
+    ui.painter()
+        .rect_filled(whole, theme::RADIUS_MD, theme::wash(14));
+    let at = current.and_then(|cur| seasons.iter().position(|&s| s == cur));
+    let previous = at.and_then(|i| i.checked_sub(1)).map(|i| seasons[i]);
+    let next = at.and_then(|i| seasons.get(i + 1)).copied();
+    let end = vec2(HEAD, HEAD);
+    let left = Rect::from_min_size(whole.min, end);
+    let right = Rect::from_min_size(whole.right_top() - vec2(HEAD, 0.0), end);
+    for (place, icon, tip, to) in [
+        (left, Icon::ChevronLeft, t("Previous season"), previous),
+        (right, Icon::ChevronRight, t("Next season"), next),
+    ] {
+        if season_part(ui, place, tip, to.is_some()).clicked() && to.is_some() {
+            *season = to;
+        }
+        ui.painter().text(
+            place.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::icon(icon),
+            FontId::proportional(16.0),
+            theme::text().gamma_multiply(if to.is_some() { 0.92 } else { 0.3 }),
+        );
+    }
+    let centre = Rect::from_min_max(left.right_top(), right.left_bottom());
+    let open = season_part(ui, centre, heading, true);
+    ui.painter()
+        .galley(centre.center() - name.size() / 2.0, name, theme::text());
+    egui::Popup::menu(&open).width(150.0).show(|ui| {
+        egui::ScrollArea::vertical()
+            .max_height(420.0)
+            .show(ui, |ui| {
+                for &number in seasons {
+                    let label = tf(format!("Season {number}"));
+                    if ui
+                        .selectable_label(current == Some(number), label)
+                        .clicked()
+                    {
+                        *season = Some(number);
+                    }
+                }
+            });
+    });
 }
 
-/// A round arrow button for changing season; faint and inert at either end.
-fn round_arrow(ui: &Ui, rect: Rect, icon: Icon, tip: &str, enabled: bool) -> egui::Response {
+/// One pressable part of the season control, lit under the pointer.
+fn season_part(ui: &Ui, rect: Rect, name: &str, enabled: bool) -> egui::Response {
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let response = ui
-        .interact(rect, ui.scope_id().with(tip), sense)
-        .on_hover_text(tip);
-    let fill = if enabled && response.hovered() {
-        theme::wash(34)
-    } else {
-        theme::wash(14)
-    };
-    ui.painter()
-        .circle_filled(rect.center(), rect.width() / 2.0, fill);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::icon(icon),
-        FontId::proportional(16.0),
-        theme::text().gamma_multiply(if enabled { 0.92 } else { 0.3 }),
-    );
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
+    let response = ui.interact(rect, ui.scope_id().with(("season", name)), sense);
+    let response = super::access::button(response, name);
+    if !enabled {
+        return response;
     }
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_MD, theme::wash(20));
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

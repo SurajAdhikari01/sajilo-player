@@ -398,6 +398,18 @@ impl Controller {
         Ok(())
     }
 
+    /// Plays `file_id` when `show` has loaded. That can take a while: what plays
+    /// now stops, rather than going on under the loading screen.
+    fn play_once_loaded(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
+        let before = self.playing.clone();
+        self.stop_playing()?;
+        if let Some((before, _)) = before {
+            self.apply_plan(&before);
+        }
+        self.pending_play = Some((show.to_owned(), file_id));
+        Ok(())
+    }
+
     fn leave_playing_for(&mut self, show: &str, file_id: usize) {
         if self
             .playing
@@ -911,8 +923,7 @@ impl Controller {
         // first; otherwise every read of the stream fails and mpv closes at once.
         self.revive_failed(true).await;
         if self.loading.contains(show) {
-            self.pending_play = Some((show.to_owned(), file_id));
-            return Ok(());
+            return self.play_once_loaded(show, file_id);
         }
         self.mark_used(show);
         let was_deleted = self.library.is_deleted(show, file_id);
