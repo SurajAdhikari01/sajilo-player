@@ -188,12 +188,12 @@ fn card(
     mpv: &Remote,
     actions: &mut Vec<PlayerAction>,
 ) {
-    egui::Area::new(egui::Id::NULL.with("learn-card"))
+    let area = egui::Area::new(egui::Id::NULL.with("learn-card"))
         .order(egui::Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM)
-        .fixed_pos(bottom)
-        .show(ui.ctx(), |ui| {
-            theme::darken(ui.style_mut());
+        .fixed_pos(bottom);
+    theme::in_page_look(|| {
+        area.show(ui.ctx(), |ui| {
             panel_frame().show(ui, |ui| {
                 ui.set_width(360.0);
                 ui.horizontal(|ui| {
@@ -254,7 +254,8 @@ fn card(
                     }
                 });
             });
-        });
+        })
+    });
 }
 
 /// A small ✕; true when clicked.

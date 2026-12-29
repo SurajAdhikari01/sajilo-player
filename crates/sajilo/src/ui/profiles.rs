@@ -134,7 +134,8 @@ impl Picker {
             .show(ctx, |ui| {
                 // Takes every click, so nothing behind it reacts.
                 ui.allocate_rect(screen, Sense::click());
-                ui.painter().rect_filled(screen, 0, theme::scrim(250));
+                ui.painter()
+                    .rect_filled(screen, 0, theme::bg().gamma_multiply(0.98));
                 let width = (screen.width() - 96.0).min(1000.0);
                 let column = Rect::from_center_size(screen.center(), vec2(width, screen.height()));
                 let mut ui = ui.new_child(
@@ -330,7 +331,7 @@ impl Picker {
                             ui.painter().circle_stroke(
                                 rect.center(),
                                 14.5,
-                                Stroke::new(2.0, Color32::WHITE),
+                                Stroke::new(2.0, theme::ink(255)),
                             );
                         }
                         if response.clicked() {
@@ -676,9 +677,9 @@ fn tile(ui: &mut Ui, profile: &ProfileView, manage: bool, active: bool) -> egui:
     paint_avatar(ui, picture, profile, 54.0);
     if hovered || active {
         let stroke = if hovered {
-            Stroke::new(3.0, Color32::WHITE)
+            Stroke::new(3.0, theme::ink(255))
         } else {
-            Stroke::new(2.0, Color32::from_white_alpha(90))
+            Stroke::new(2.0, theme::ink(90))
         };
         ui.painter()
             .rect_stroke(picture, theme::RADIUS_LG, stroke, egui::StrokeKind::Outside);
@@ -731,7 +732,7 @@ fn add_tile(ui: &mut Ui) -> egui::Response {
         Stroke::new(
             1.5,
             if hovered {
-                Color32::WHITE
+                theme::ink(255)
             } else {
                 theme::border()
             },
@@ -773,7 +774,7 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
     theme::vertical_gradient(
         ui,
         Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y)),
-        theme::wash(28),
+        Color32::from_white_alpha(28),
         Color32::TRANSPARENT,
     );
     let initial: String = profile
@@ -800,7 +801,7 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, profile: &ProfileView, letter: f32) {
             Align2::CENTER_CENTER,
             "KIDS",
             FontId::proportional(10.5),
-            Color32::WHITE,
+            theme::ink(255),
         );
     }
 }

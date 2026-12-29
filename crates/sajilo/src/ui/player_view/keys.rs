@@ -408,7 +408,7 @@ pub(super) fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
     ui.painter()
         .rect_filled(rect, 0, Color32::from_black_alpha(110));
     let painter = ui.painter().with_clip_rect(box_rect);
-    painter.rect_filled(box_rect, theme::RADIUS_LG, player_menu::PANEL_FILL);
+    painter.rect_filled(box_rect, theme::RADIUS_LG, theme::player_panel());
     painter.rect_stroke(
         box_rect,
         theme::RADIUS_LG,
@@ -421,7 +421,7 @@ pub(super) fn shortcuts_overlay(ui: &Ui, rect: Rect, help_id: egui::Id) {
         Align2::LEFT_CENTER,
         t("Keyboard shortcuts"),
         FontId::proportional(18.0),
-        Color32::WHITE,
+        theme::ink(255),
     );
     let close = Rect::from_center_size(
         pos2(inner.right() - 12.0, inner.top() + 14.0),
@@ -490,15 +490,9 @@ pub(super) fn shortcut_column(
                 Align2::LEFT_CENTER,
                 what,
                 FontId::proportional(13.5),
-                Color32::from_gray(225),
+                theme::ink(225),
             );
-            player_menu::keycaps(
-                painter,
-                column.right(),
-                mid,
-                keys,
-                Color32::from_white_alpha(16),
-            );
+            player_menu::keycaps(painter, column.right(), mid, keys, theme::ink(16));
             y += row;
         }
     }

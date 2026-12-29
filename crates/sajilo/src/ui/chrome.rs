@@ -13,9 +13,7 @@ const BAR_SNUG: f32 = 760.0;
 /// And below this Add Media too, and the page's name is left to the sidebar.
 const BAR_TIGHT: f32 = 480.0;
 
-/// With less room than this for the path, it starts at the title's own name.
-const WHOLE_PATH: f32 = 360.0;
-/// And with less than this, at the episode.
+/// With less room than this for the names, only the episode's shows.
 const SHOW_PATH: f32 = 240.0;
 
 /// Height of the sidebar's bottom row: the profile, phone and settings.
@@ -312,10 +310,6 @@ impl SajiloApp {
         if nav_button(ui, Icon::ChevronRight, can_fwd, t("Forward")) {
             self.go_forward();
         }
-        // And a quick way home.
-        if player_page && nav_button(ui, Icon::House, true, t("Home")) {
-            self.go(Screen::Home);
-        }
         ui.spacing_mut().item_spacing.x = 8.0;
         // Pages with their own big heading don't repeat it up here.
         let own_heading = matches!(
@@ -337,20 +331,6 @@ impl SajiloApp {
         match &self.screen {
             Screen::Detail(_) => {
                 if let Some(t) = snap.detail.title.as_ref() {
-                    let (kind_label, kind_screen) = match t.kind {
-                        torrent::library::TitleKind::Series => {
-                            (crate::ui::i18n::t("Series"), Screen::Series)
-                        }
-                        torrent::library::TitleKind::Movie => {
-                            (crate::ui::i18n::t("Movies"), Screen::Movies)
-                        }
-                    };
-                    if ui.available_width() >= WHOLE_PATH {
-                        if Self::breadcrumb_link(ui, kind_label).clicked() {
-                            self.go(kind_screen);
-                        }
-                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
-                    }
                     here(ui, &t.name);
                 } else {
                     ui.label(
@@ -373,17 +353,6 @@ impl SajiloApp {
                             .map(|l| launching_show_view(l, snap))
                     });
                 if let Some(s) = temp_show.as_ref() {
-                    let (kind_label, kind_screen) = if s.is_series {
-                        (t("Series"), Screen::Series)
-                    } else {
-                        (t("Movies"), Screen::Movies)
-                    };
-                    if ui.available_width() >= WHOLE_PATH {
-                        if Self::breadcrumb_link(ui, kind_label).clicked() {
-                            self.go(kind_screen);
-                        }
-                        ui.label(RichText::new("/").size(15.0).color(theme::muted()));
-                    }
                     let playing_ep = s.episodes.iter().find(|e| e.playing);
                     let title_target = s.title_id.clone();
                     let title_card = title_target.as_deref().and_then(|tid| {

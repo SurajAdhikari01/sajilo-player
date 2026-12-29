@@ -9,7 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The search box is in the middle of the top bar, on every page. Click it, or press /,
   and it widens into the search page; Escape empties it, then goes back. Long show and
-  episode names beside it are cut short; point at one to read it whole.
+  episode names beside it are cut short; point at one to read it whole. Home and "Series /"
+  are gone from the bar, as the sidebar and the menu have them.
 - Controls answer the pointer: buttons, posters, episodes and cards sink while pressed,
   hearts and ticks pop, the sidebar's highlight slides to the page you open, pages rise
   into place, and notices slide out as they came. The player's icons move too: the gear
@@ -27,6 +28,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A film or series plays in the language it was made in. A dub that connected first
   could win, and an episode fetched ahead could be one; now a dub plays only when you
   choose it, or when there is nothing else.
+- The "Who's watching?" page, the banner on the Stats page, the player's menus and the
+  charts of a download follow the light look; they were dark, or white on white.
+- A switch that is off can be seen on the light look; it was white on pale pink.
 - Going full screen no longer flashes the sidebar behind the video: the page stays as it
   was and the video grows over it, with no dark flash on the way in or out.
 - An episode that isn't out yet says so, with the day it comes out, in every list and

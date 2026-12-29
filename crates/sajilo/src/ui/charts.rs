@@ -41,7 +41,7 @@ pub fn line_chart(
         egui::Align2::LEFT_TOP,
         title,
         FontId::proportional(14.0),
-        Color32::WHITE,
+        theme::ink(255),
     );
     let mut x = rect.right() - pad;
     for s in series.iter().rev() {
@@ -49,11 +49,11 @@ pub fn line_chart(
         let value = painter.layout_no_wrap(
             format_value(latest, unit),
             FontId::proportional(12.0),
-            Color32::WHITE,
+            theme::ink(255),
         );
         x -= value.size().x;
         let y = rect.top() + pad + 1.0;
-        painter.galley(pos2(x, y), value, Color32::WHITE);
+        painter.galley(pos2(x, y), value, theme::ink(255));
         let name = painter.layout_no_wrap(
             s.name.to_owned(),
             FontId::proportional(12.0),
@@ -80,7 +80,7 @@ pub fn line_chart(
             .mul_add(-f32_from(f64::from(i) / 2.0), plot.bottom());
         painter.line_segment(
             [pos2(plot.left(), y), pos2(plot.right(), y)],
-            Stroke::new(1.0, Color32::from_white_alpha(10)),
+            Stroke::new(1.0, theme::ink(10)),
         );
     }
     if top > 0.0 {
@@ -142,7 +142,7 @@ pub fn line_chart(
         let index = ((pointer.x - plot.left()) / step).round();
         painter.line_segment(
             [pos2(pointer.x, plot.top()), pos2(pointer.x, plot.bottom())],
-            Stroke::new(1.0, Color32::from_white_alpha(40)),
+            Stroke::new(1.0, theme::ink(40)),
         );
         let lines: Vec<String> = series
             .iter()
@@ -211,11 +211,11 @@ pub fn piece_grid(ui: &mut Ui, cells: &[u8], read_head: Option<f32>, width: f32)
     }
     if let Some(head) = head_cell {
         let cell = cell_rect(head);
-        painter.rect_filled(cell, 2.0, Color32::WHITE);
+        painter.rect_filled(cell, 2.0, theme::ink(255));
         painter.rect_stroke(
             cell.expand(2.0),
             3.0,
-            Stroke::new(1.0, Color32::from_white_alpha(120)),
+            Stroke::new(1.0, theme::ink(120)),
             egui::StrokeKind::Outside,
         );
     }

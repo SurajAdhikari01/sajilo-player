@@ -561,14 +561,14 @@ pub fn header(ui: &mut Ui, title: &str, back: bool) -> bool {
     let mut left = rect.left() + 8.0;
     if back {
         if response.hovered() {
-            painter.rect_filled(rect, theme::RADIUS_SM, Color32::from_white_alpha(12));
+            painter.rect_filled(rect, theme::RADIUS_SM, theme::ink(12));
         }
         painter.text(
             pos2(left + 8.0, rect.center().y),
             Align2::CENTER_CENTER,
             icons::icon(Icon::ChevronLeft),
             FontId::proportional(18.0),
-            Color32::WHITE,
+            theme::ink(255),
         );
         left += 24.0;
     }
@@ -577,7 +577,7 @@ pub fn header(ui: &mut Ui, title: &str, back: bool) -> bool {
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(16.0),
-        Color32::WHITE,
+        theme::ink(255),
     );
     ui.add_space(6.0);
     response.clicked()
@@ -615,7 +615,7 @@ pub fn action_row(ui: &mut Ui, icon: Icon, title: &str, keys: &[&str]) -> egui::
         rect.right() - 10.0,
         rect.center().y,
         keys,
-        Color32::from_white_alpha(10),
+        theme::ink(10),
     );
     response
 }
@@ -630,25 +630,21 @@ fn row_frame(ui: &mut Ui, icon: Icon, title: &str, spoken: &str) -> (Rect, egui:
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let painter = ui.painter();
     if hover > 0.0 {
-        painter.rect_filled(
-            rect,
-            theme::RADIUS_SM,
-            Color32::from_white_alpha(alpha(14.0 * hover)),
-        );
+        painter.rect_filled(rect, theme::RADIUS_SM, theme::ink(alpha(14.0 * hover)));
     }
     painter.text(
         pos2(rect.left() + 20.0, rect.center().y),
         Align2::CENTER_CENTER,
         icons::icon(icon),
         FontId::proportional(15.0),
-        Color32::from_white_alpha(210),
+        theme::ink(210),
     );
     painter.text(
         pos2(rect.left() + 42.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.0),
-        Color32::from_white_alpha(230),
+        theme::ink(230),
     );
     (rect, response)
 }
@@ -661,7 +657,7 @@ pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fil
         let galley = painter.layout_no_wrap(
             t(key).to_owned(),
             FontId::proportional(12.0),
-            Color32::WHITE,
+            theme::ink(255),
         );
         let cap = Rect::from_min_max(
             pos2(right - (galley.size().x + 14.0).max(24.0), mid - 11.0),
@@ -671,10 +667,10 @@ pub fn keycaps(painter: &egui::Painter, right: f32, mid: f32, keys: &[&str], fil
         painter.rect_stroke(
             cap,
             theme::RADIUS_XS,
-            Stroke::new(1.0, Color32::from_white_alpha(40)),
+            Stroke::new(1.0, theme::ink(40)),
             egui::StrokeKind::Inside,
         );
-        painter.galley(cap.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        painter.galley(cap.center() - galley.size() / 2.0, galley, theme::ink(255));
         right = cap.left() - 5.0;
     }
     right
@@ -746,7 +742,7 @@ fn hint(ui: &mut Ui, text: &str) {
 /// Every popup's frame, shared with the keyboard shortcuts sheet.
 pub fn panel_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(PANEL_FILL)
+        .fill(theme::player_panel())
         .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(theme::RADIUS_LG)
         .inner_margin(egui::Margin::same(10))
@@ -754,12 +750,9 @@ pub fn panel_frame() -> egui::Frame {
             offset: [0, 14],
             blur: 36,
             spread: 0,
-            color: Color32::from_black_alpha(150),
+            color: Color32::from_black_alpha(if theme::is_light() { 70 } else { 150 }),
         })
 }
-
-/// The fill of every player panel.
-pub const PANEL_FILL: Color32 = theme::PLAYER_PANEL;
 
 // ---------------------------------------------------------------- labels (pure)
 

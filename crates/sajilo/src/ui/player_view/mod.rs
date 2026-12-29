@@ -683,7 +683,7 @@ fn draw(ui: &mut Ui, video: &mut VideoFrame<'_>, size: Vec2, place: Place) -> Ve
             .ctx()
             .data(|d| d.get_temp::<bool>(help_id).unwrap_or(false))
         {
-            shortcuts_overlay(&controls, rect, help_id);
+            theme::in_page_look(|| shortcuts_overlay(&controls, rect, help_id));
         }
     }
     actions
@@ -754,7 +754,7 @@ pub fn page_shortcuts(ctx: &egui::Context, playing: bool) {
         .show(ctx, |ui| {
             // Nothing under the sheet can be clicked; a click beside it closes it.
             let behind = ui.allocate_rect(screen, Sense::click());
-            theme::over_video(ui, |ui| shortcuts_overlay(ui, screen, help_id));
+            shortcuts_overlay(ui, screen, help_id);
             if behind.clicked() {
                 toggle_shortcuts(ctx);
             }
@@ -855,7 +855,7 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         ui.painter().circle_filled(
             rect.center(),
             rect.width().min(rect.height()) / 2.0 - 2.0,
-            Color32::from_white_alpha(alpha(28.0 * hover)),
+            theme::ink(alpha(28.0 * hover)),
         );
     }
     let gear = matches!(icon, Icon::Settings);
@@ -876,7 +876,7 @@ fn icon_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str) -> egui::Response {
         rect.center() + vec2(nudge, 0.0),
         &icons::icon(icon),
         22.0,
-        Color32::WHITE,
+        theme::ink(255),
         turn,
     );
     theme::sink(ui, from, &response);

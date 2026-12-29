@@ -9,16 +9,10 @@ use super::icons::{self, Icon};
 use super::{SajiloApp, Screen, theme};
 use crate::ui::i18n::t;
 
-/// The narrowest box; with less room it is a button.
-pub(super) const NARROWEST: f32 = 180.0;
-/// The narrowest it gets on its own page, where it can't be done without.
-const NARROWEST_OPEN: f32 = 110.0;
-/// How narrow it gets to stay in the middle.
-const SNUG: f32 = 240.0;
+/// The narrowest box; with less room in the middle it is a button.
+const NARROWEST: f32 = 120.0;
 /// Room for the names that is worth more than the box, buttons before them included.
-const LEAST_PATH: f32 = 380.0;
-/// Room for a show's name and its episode's, most of the time.
-const LONG_PATH: f32 = 700.0;
+const LEAST_PATH: f32 = 300.0;
 const HEIGHT: f32 = 32.0;
 /// Kept free on both sides of the box.
 const GAP: f32 = 16.0;
@@ -32,14 +26,15 @@ fn closed_width(bar: Rect) -> f32 {
 }
 
 /// How wide the names on the left may get, in a bar `width` wide with `buttons`
-/// on its right: an ordinary name whole, a very long one not far past what keeps
-/// the box in the middle. In a short bar the box gives way to its button first.
+/// on its right: they are cut short where the box in the middle would get too
+/// narrow. In a short bar the box gives way to its button instead.
 pub(super) fn path_room(width: f32, buttons: f32) -> f32 {
-    let beside_box = width - buttons - NARROWEST - 40.0;
-    if beside_box < LEAST_PATH {
+    let least_box = (width * 0.2).clamp(NARROWEST, 240.0);
+    let room = (width - least_box) / 2.0 - GAP;
+    if room < LEAST_PATH {
         return (width - buttons - HEIGHT - 24.0).max(160.0);
     }
-    beside_box.min((width / 2.0 - SNUG / 2.0 - GAP).max(LONG_PATH))
+    room
 }
 
 /// How far what is left of the box may reach while the box is in the middle.
@@ -48,29 +43,27 @@ pub(super) fn centred_left(bar: Rect) -> f32 {
 }
 
 /// Where the box goes: `bar` is the whole top bar, `free` what its left and
-/// right ends leave. In the middle of the bar when it can be, else as near as
-/// it fits. `None` when there is only room for a button.
+/// right ends leave. Always in the middle, narrower beside a long name; `None`
+/// when only a button fits there. Its own page can't do without it, so there it
+/// may stand beside the middle of a short bar.
 fn place(bar: Rect, free: egui::Rangef, open: bool) -> Option<Rect> {
-    let room = 2.0f32.mul_add(-GAP, free.span());
-    if room < if open { NARROWEST_OPEN } else { NARROWEST } {
-        return None;
-    }
     let want = if open {
         (bar.width() * 0.6).clamp(320.0, 760.0)
     } else {
         closed_width(bar)
     };
-    // Beside a long name it gets narrower before it leaves the middle.
     let middle = bar.center().x;
     let centred = 2.0 * (middle - free.min - GAP).min(free.max - GAP - middle);
-    let width = if !open && centred >= SNUG {
-        want.min(centred)
+    let (width, middle) = if centred >= NARROWEST {
+        (want.min(centred), middle)
+    } else if open {
+        let room = 2.0f32.mul_add(-GAP, free.span());
+        (want.min(room.max(HEIGHT)), free.center())
     } else {
-        want.min(room)
+        return None;
     };
-    let left = (bar.center().x - width / 2.0).clamp(free.min + GAP, free.max - GAP - width);
-    Some(Rect::from_min_size(
-        pos2(left.round(), bar.center().y - HEIGHT / 2.0),
+    Some(Rect::from_center_size(
+        pos2(middle, bar.center().y),
         vec2(width.round(), HEIGHT),
     ))
 }
@@ -290,16 +283,19 @@ mod tests {
         for width in [500.0f32, 652.0, 900.0, 1032.0, 1672.0, 2300.0] {
             let bar = Rect::from_min_size(pos2(248.0, 12.0), vec2(width, 32.0));
             for (left, right) in [(90.0, 290.0), (430.0, 290.0), (240.0, 120.0)] {
+                // The names are cut short first, as the bar does.
+                let left = path_room(width, right).min(left);
                 let free = egui::Rangef::new(bar.left() + left, bar.right() - right);
                 for open in [false, true] {
+                    let middle = bar.center().x;
+                    let beside = (middle - free.min).min(free.max - middle) - GAP;
                     let Some(rect) = place(bar, free, open) else {
-                        let least = if open { NARROWEST_OPEN } else { NARROWEST };
-                        assert!(free.span() < 2.0f32.mul_add(GAP, least));
+                        assert!(!open && beside < NARROWEST / 2.0);
                         continue;
                     };
                     assert!(rect.left() >= free.min && rect.right() <= free.max);
-                    if width >= 1600.0 {
-                        assert!((rect.center().x - bar.center().x).abs() <= 1.0);
+                    if beside >= NARROWEST / 2.0 {
+                        assert!((rect.center().x - middle).abs() <= 1.0, "{width}");
                     }
                 }
             }
@@ -383,13 +379,15 @@ mod tests {
         for width in [652.0f32, 900.0, 1280.0, 1440.0, 1920.0, 2560.0] {
             let names = path_room(width, 218.0);
             assert!(names <= width - 218.0 - HEIGHT, "{width}: {names}");
-            assert!(names >= 370.0, "{width}: {names}");
+            assert!(names >= 300.0, "{width}: {names}");
         }
-        // In a wide window even the longest name leaves the box in the middle.
-        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, HEIGHT));
-        let free = egui::Rangef::new(path_room(1920.0, 218.0), 1702.0);
-        let middle = place(bar, free, false).map(|rect| rect.center().x);
-        assert_eq!(middle, Some(960.0));
+        // Even the longest name leaves the box in the middle.
+        for width in [900.0f32, 1280.0, 1440.0, 1920.0] {
+            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, HEIGHT));
+            let free = egui::Rangef::new(path_room(width, 218.0), width - 218.0);
+            let middle = place(bar, free, false).map(|rect| rect.center().x);
+            assert_eq!(middle, Some(width / 2.0));
+        }
     }
 
     #[test]

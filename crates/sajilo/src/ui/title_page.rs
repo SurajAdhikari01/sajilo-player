@@ -267,7 +267,7 @@ fn under_the_hood(ui: &mut Ui, show: &ShowView) {
                         ui.horizontal(|ui| {
                             legend(ui, ACCENT, t("Downloaded"));
                             legend(ui, charts::empty(), t("Missing"));
-                            legend(ui, Color32::WHITE, t("Player position"));
+                            legend(ui, theme::ink(255), t("Player position"));
                         });
                     }
                 });

@@ -1,8 +1,8 @@
 //! The episode drawer: seasons, rows, readiness and what plays next.
 
 use super::{
-    ACCENT, Align2, Color32, DrawerEpisode, FontId, Icon, NOT_HELD, PlayerAction, Rect, Sense,
-    Stroke, Ui, access, alpha, egui, format_minutes, icons, menu_heading, pos2, theme, vec2,
+    ACCENT, Align2, DrawerEpisode, FontId, Icon, NOT_HELD, PlayerAction, Rect, Sense, Stroke, Ui,
+    access, alpha, egui, format_minutes, icons, menu_heading, pos2, theme, vec2,
 };
 use crate::ui::i18n::{t, tf};
 
@@ -25,11 +25,8 @@ pub(super) fn next_download_ring(ui: &Ui, rect: Rect, next: Option<&DrawerEpisod
         }
         Readiness::Downloading(done) => {
             let radius = 17.5;
-            ui.painter().circle_stroke(
-                center,
-                radius,
-                Stroke::new(2.0, Color32::from_white_alpha(28)),
-            );
+            ui.painter()
+                .circle_stroke(center, radius, Stroke::new(2.0, theme::ink(28)));
             progress_arc(
                 ui.painter(),
                 center,
@@ -68,7 +65,7 @@ pub(super) fn episode_heading(
         Align2::LEFT_CENTER,
         t("Episodes"),
         FontId::proportional(16.0),
-        Color32::WHITE,
+        theme::ink(255),
     );
     let mut changed = false;
     if seasons.len() > 1 {
@@ -122,9 +119,9 @@ pub(super) fn season_button(
         .on_hover_text(tip);
     let response = access::button(response, tip);
     let fill = if enabled && response.hovered() {
-        Color32::from_white_alpha(34)
+        theme::ink(34)
     } else {
-        Color32::from_white_alpha(14)
+        theme::ink(14)
     };
     ui.painter()
         .circle_filled(rect.center(), rect.width() / 2.0, fill);
@@ -133,7 +130,7 @@ pub(super) fn season_button(
         Align2::CENTER_CENTER,
         icons::icon(icon),
         FontId::proportional(16.0),
-        Color32::from_white_alpha(if enabled { 235 } else { 60 }),
+        theme::ink(if enabled { 235 } else { 60 }),
     );
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -228,11 +225,7 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
         );
         painter.rect_filled(bar, 2, ACCENT);
     } else if hover > 0.0 {
-        painter.rect_filled(
-            rect,
-            theme::RADIUS_MD,
-            Color32::from_white_alpha(alpha(14.0 * hover)),
-        );
+        painter.rect_filled(rect, theme::RADIUS_MD, theme::ink(alpha(14.0 * hover)));
     }
     let state = readiness(episode);
     let faded = episode.watched && !episode.playing;
@@ -243,16 +236,12 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
     let (mark, size, color) = if episode.playing {
         (icons::icon(Icon::AudioLines), 17.0, ACCENT)
     } else if hover > 0.5 {
-        (icons::icon(Icon::Play), 15.0, Color32::WHITE)
+        (icons::icon(Icon::Play), 15.0, theme::ink(255))
     } else {
         let number = episode
             .episode
             .map_or_else(|| episode.label.clone(), |n| n.to_string());
-        (
-            number,
-            15.0,
-            Color32::from_white_alpha(alpha(150.0 * strength)),
-        )
+        (number, 15.0, theme::ink(alpha(150.0 * strength)))
     };
     painter.text(
         number_at,
@@ -269,7 +258,7 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
         .title
         .clone()
         .unwrap_or_else(|| episode.label.clone());
-    let name_color = Color32::from_white_alpha(alpha(if episode.playing {
+    let name_color = theme::ink(alpha(if episode.playing {
         255.0
     } else {
         235.0 * strength
@@ -286,7 +275,7 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
     let galley = painter.layout_job(job);
-    painter.galley(pos2(left, rect.top() + 29.0), galley, Color32::WHITE);
+    painter.galley(pos2(left, rect.top() + 29.0), galley, theme::ink(255));
 
     // Right-hand mark: watched, on disk, or how much is downloaded.
     let mark = pos2(rect.right() - 18.0, rect.center().y);
@@ -328,7 +317,7 @@ pub(super) fn episode_row(ui: &mut Ui, episode: &DrawerEpisode, is_next: bool) -
             pos2(left, rect.bottom() - 6.0),
             pos2(right, rect.bottom() - 4.0),
         );
-        painter.rect_filled(track, 1, Color32::from_white_alpha(18));
+        painter.rect_filled(track, 1, theme::ink(18));
         let mut done = track;
         done.set_width(track.width() * episode.progress.clamp(0.0, 1.0));
         painter.rect_filled(done, 1, ACCENT);

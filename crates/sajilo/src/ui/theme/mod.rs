@@ -76,9 +76,17 @@ pub fn on_dark<R>(add: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The dark palette for a popup over the video, which doesn't get its style
-/// from what it opened from.
-pub fn darken(style: &mut egui::Style) {
+/// The chosen look's colours until `add` returns, for a menu opened from the
+/// controls over a video, which are themselves dark in either look.
+pub fn in_page_look<R>(add: impl FnOnce() -> R) -> R {
+    let before = OVER_VIDEO_NOW.replace(false);
+    let out = add();
+    OVER_VIDEO_NOW.set(before);
+    out
+}
+
+/// The dark palette, whichever look is chosen.
+fn darken(style: &mut egui::Style) {
     let before = OVER_VIDEO_NOW.replace(true);
     style.visuals = egui::Visuals::dark();
     color(&mut style.visuals);
@@ -180,6 +188,20 @@ pub fn wash(alpha: u8) -> Color32 {
         Color32::from_white_alpha(alpha)
     }
 }
+/// Text, icons and fine lines in the player's menus: white at `alpha` on the dark
+/// look, near black at about the same strength on the light one.
+#[must_use]
+pub fn ink(alpha: u8) -> Color32 {
+    let on_light = if alpha < 100 {
+        alpha.saturating_add(alpha / 2)
+    } else {
+        alpha.max(165)
+    };
+    pick(
+        Color32::from_white_alpha(alpha),
+        Color32::from_rgba_unmultiplied(23, 23, 28, on_light),
+    )
+}
 pub const ACCENT: Color32 = Color32::from_rgb(229, 72, 77);
 /// The accent, darkened for fills behind white text.
 #[expect(dead_code, reason = "palette token kept for dark accents")]
@@ -226,8 +248,28 @@ pub fn scrim(alpha: u8) -> Color32 {
 pub fn glass(alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(28, 28, 32, alpha)
 }
+/// Fades artwork towards the page so the page's own text reads on it, `alpha`
+/// of 255: dark in the dark look, light in the light one.
+#[must_use]
+pub fn veil(alpha: u8) -> Color32 {
+    pick(
+        scrim(alpha),
+        Color32::from_rgba_unmultiplied(250, 247, 248, alpha),
+    )
+}
 /// The fill of every player panel.
-pub const PLAYER_PANEL: Color32 = Color32::from_rgba_premultiplied(19, 22, 28, 246);
+#[must_use]
+pub fn player_panel() -> Color32 {
+    pick(
+        Color32::from_rgba_premultiplied(19, 22, 28, 246),
+        Color32::from_rgb(243, 240, 241),
+    )
+}
+/// A group of rows on a player panel.
+#[must_use]
+pub fn panel_card() -> Color32 {
+    pick(sidebar_bg(), Color32::WHITE)
+}
 /// Buttons laid over the video, which is dark in either look.
 pub const OVER_VIDEO: Color32 = Color32::from_rgb(20, 20, 24);
 /// Text on a white chip, in either look.
@@ -972,7 +1014,9 @@ pub fn paint_switch(ui: &Ui, rect: Rect, id: egui::Id, on: bool) {
     let t = ui
         .ctx()
         .animate_bool_with_time(id.with("switch"), on, HOVER_SECS);
-    let track = surface_highest().lerp_to_gamma(ACCENT, t);
+    // On the light look the off track is a grey that the white knob stands out on.
+    let off = pick(surface_highest(), Color32::from_rgb(190, 190, 198));
+    let track = off.lerp_to_gamma(ACCENT, t);
     ui.painter().rect_filled(rect, 11, track);
     let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
     // The knob stretches on its way across.
