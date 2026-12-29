@@ -263,13 +263,20 @@ impl Motion {
         (rect, opacity)
     }
 
+    /// Whether the video goes from its page into full screen. The page stays as
+    /// it was behind it, and only darkens.
+    fn leaves_page(&self) -> bool {
+        self.mode == Some(VideoMode::Full) && self.previous == Some(VideoMode::Page)
+    }
+
     /// How dark the full-screen backdrop behind the video is (0–1): it fades in on
     /// the way into full screen and out on the way back.
     fn backdrop(&self, now: f64) -> f32 {
-        let t = ease(self.progress(now));
+        let t = self.progress(now);
         match (self.previous, self.mode) {
-            (_, Some(VideoMode::Full)) => t,
-            (Some(VideoMode::Full), _) => 1.0 - t,
+            // Dark well before the video has grown over the page.
+            (_, Some(VideoMode::Full)) => 1.0 - (1.0 - t).powi(3),
+            (Some(VideoMode::Full), _) => 1.0 - ease(t),
             _ => 0.0,
         }
     }
@@ -920,6 +927,33 @@ fn launching_show_view(launch: &launch::Launch, snap: &Snapshot) -> torrent::con
         loading: true,
         episodes,
         ..torrent::controller::ShowView::default()
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::{Motion, VideoMode};
+
+    #[test]
+    fn the_page_stays_behind_a_video_going_full_screen() {
+        let mut motion = Motion::default();
+        motion.update(Some(VideoMode::Page), 0.0);
+        assert!(!motion.leaves_page());
+        motion.update(Some(VideoMode::Full), 10.0);
+        assert!(motion.leaves_page());
+        let dark = [10.0, 10.1, 10.2, 11.0].map(|now| motion.backdrop(now));
+        assert!(dark.is_sorted(), "{dark:?}");
+        assert!(
+            dark[0] < 0.01 && dark[1] > 0.5 && dark[3] > 0.99,
+            "{dark:?}"
+        );
+        motion.update(Some(VideoMode::Page), 20.0);
+        assert!(!motion.leaves_page());
+        assert!(motion.backdrop(20.0) > 0.99 && motion.backdrop(21.0) < 0.01);
+        // From the corner there is no such page: what was open stays.
+        motion.update(Some(VideoMode::Mini), 30.0);
+        motion.update(Some(VideoMode::Full), 40.0);
+        assert!(!motion.leaves_page());
     }
 }
 

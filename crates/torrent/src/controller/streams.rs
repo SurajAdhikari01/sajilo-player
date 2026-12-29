@@ -148,6 +148,7 @@ impl Controller {
         // A link found now helps the next search (names releases go by).
         self.ensure_anime_link_for(&title.id);
         let request = StreamRequest { title, ..request };
+        self.warn_not_out(&request);
         if request.auto_play
             && let Some(copy) = self.copy_here(&request)
         {
@@ -188,37 +189,56 @@ impl Controller {
         Ok(())
     }
 
+    /// Tells the viewer that the episode Play was pressed on isn't out yet: what
+    /// goes around by its name may be anything.
+    fn warn_not_out(&mut self, request: &StreamRequest) {
+        let title = &request.title;
+        let day = crate::library::parse_episode_key(&request.video_key)
+            .and_then(|(s, e)| title.metadata.as_ref()?.episode(s, e)?.coming());
+        if let Some(day) = day.filter(|_| request.auto_play) {
+            let when = crate::calendar::label(day, crate::calendar::today());
+            let label = episode_label(&request.video_key);
+            self.set_notice(
+                format!("{label} isn't out until {when}. A copy shared before that may be a leak or a fake."),
+                None,
+            );
+        }
+    }
+
     /// The copy of `request`'s video on this computer, when it can start now and
-    /// is in the language chosen. A version asked for by name is looked for.
+    /// is in the language chosen. With none chosen any will do, one in the
+    /// original language first. A version asked for by name is looked for.
     fn copy_here(&self, request: &StreamRequest) -> Option<crate::streams::Candidate> {
         if self.prefer_release.is_some() {
             return None;
         }
         let (title, key) = (&request.title.id, &request.video_key);
-        let copies = self.local_candidates(title, key);
-        self.in_chosen_audio(title, key, copies, false)
-            .into_iter()
-            .find(|copy| {
-                let crate::streams::Source::Torrent {
-                    infohash: Some(hash),
-                    file_idx: Some(file),
-                    ..
-                } = &copy.source
-                else {
-                    return false;
-                };
-                self.loaded.get(hash).is_some_and(|loaded| {
-                    let video = loaded.videos.iter().find(|v| v.file_id == *file);
-                    let len = video.map_or(0, |v| v.len);
-                    let have = Engine::stats(&loaded.handle)
-                        .file_progress
-                        .get(*file)
-                        .copied()
-                        .unwrap_or(0);
-                    let opening = self.engine.contiguous_from(&loaded.handle, *file, 0);
-                    crate::planner::starts_from_here(len, have, opening)
-                })
+        let mut copies = self.local_candidates(title, key);
+        if self.audio_asked(&request.title) {
+            copies = self.in_chosen_audio(title, key, copies, false);
+        }
+        self.sort_by_audio(title, key, &mut copies);
+        copies.into_iter().find(|copy| {
+            let crate::streams::Source::Torrent {
+                infohash: Some(hash),
+                file_idx: Some(file),
+                ..
+            } = &copy.source
+            else {
+                return false;
+            };
+            self.loaded.get(hash).is_some_and(|loaded| {
+                let video = loaded.videos.iter().find(|v| v.file_id == *file);
+                let len = video.map_or(0, |v| v.len);
+                let have = Engine::stats(&loaded.handle)
+                    .file_progress
+                    .get(*file)
+                    .copied()
+                    .unwrap_or(0);
+                let opening = self.engine.contiguous_from(&loaded.handle, *file, 0);
+                crate::planner::starts_from_here(len, have, opening)
             })
+        })
     }
 
     /// Plays the copy on this computer: nothing is looked for.
@@ -580,6 +600,12 @@ impl Controller {
         let lookahead = self.lookahead_for(title);
         let title = title.clone();
         for key in crate::planner::binge_next(&order, &current, &watched, &held, lookahead) {
+            let coming = crate::library::parse_episode_key(&key)
+                .and_then(|(s, e)| title.metadata.as_ref()?.episode(s, e)?.coming());
+            if coming.is_some() {
+                tracing::info!(title = %title.name, episode = %key, "not out yet; not fetching it ahead");
+                continue;
+            }
             self.fetch_ahead(&title, key, Some(binge.clone()), false);
         }
     }
@@ -672,6 +698,19 @@ impl Controller {
         });
     }
 
+    /// Ranks `candidates` for an episode ahead, and leaves those that may play.
+    fn keep_playable(
+        &self,
+        target: &StreamTarget,
+        candidates: &mut Vec<crate::streams::Candidate>,
+    ) {
+        let (title, key) = (&target.title, &target.video_key);
+        self.rank_streams(&title.id, key, candidates);
+        candidates.retain(|c| c.rejected.is_none() && c.blocked.is_none());
+        let ranked = std::mem::take(candidates);
+        *candidates = self.ahead_in_audio(title, key, target.binge.as_ref(), ranked);
+    }
+
     /// Streams came in for an episode ahead of a binge: fetches the one from the
     /// same release, if any.
     pub(super) async fn binge_found(
@@ -707,8 +746,7 @@ impl Controller {
                 )
             })
             .collect();
-        self.rank_streams(&target.title.id, &target.video_key, &mut candidates);
-        candidates.retain(|c| c.rejected.is_none() && c.blocked.is_none());
+        self.keep_playable(&target, &mut candidates);
         let locks: Vec<crate::planner::Binge> =
             candidates.iter().map(crate::streams::binge_of).collect();
         let offers: Vec<crate::planner::Offer<'_>> = candidates

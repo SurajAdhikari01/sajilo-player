@@ -273,8 +273,11 @@ pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<(usize, BingeMa
             .find(|(_, o)| pred(o))
             .map(|(i, _)| i)
     };
+    let speaks = |o: &Offer<'_>| languages_match(&binge.languages, o.languages);
+    // A group can be as wide as "1080p": it says nothing about a dub.
     if let Some(group) = binge.group.as_deref()
-        && let Some(i) = find(&|o| o.binge_group == Some(group))
+        && let Some(i) =
+            find(&|o| o.binge_group == Some(group) && (binge.languages.is_empty() || speaks(o)))
     {
         return Some((i, BingeMatch::SameGroup));
     }
@@ -291,7 +294,6 @@ pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<(usize, BingeMa
     {
         return Some((i, BingeMatch::SameRelease));
     }
-    let speaks = |o: &Offer<'_>| languages_match(&binge.languages, o.languages);
     if binge.quality.is_some() {
         let same_codec = |o: &Offer<'_>| binge.codec.is_some() && o.codec == binge.codec.as_deref();
         if let Some(i) = find(&|o| same_quality(o) && speaks(o) && same_codec(o))
@@ -2291,6 +2293,30 @@ mod tests {
             Some((1, BingeMatch::Nearest))
         );
         assert_eq!(pick_binge(&binge, &offers[..1]), None);
+    }
+
+    #[test]
+    fn a_wide_group_never_changes_the_language() {
+        let (english, russian) = (["en".to_owned()], ["ru".to_owned()]);
+        let binge = Binge {
+            group: Some("torrentio|1080p".into()),
+            quality: Some("1080p".into()),
+            languages: english.to_vec(),
+            ..Binge::default()
+        };
+        let dub = Offer {
+            languages: &russian,
+            ..offer(Some("torrentio|1080p"), None, Some("1080p"))
+        };
+        let original = Offer {
+            languages: &english,
+            ..dub
+        };
+        assert_eq!(
+            pick_binge(&binge, &[dub, original]),
+            Some((1, BingeMatch::SameGroup))
+        );
+        assert_eq!(pick_binge(&binge, &[dub]), None);
     }
 
     #[test]

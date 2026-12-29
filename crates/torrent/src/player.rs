@@ -798,7 +798,7 @@ const LANGUAGES: &[(&str, &[&str])] = &[
     ("uk", &["ukr", "ukrainian"]),
     ("ur", &["urd", "urdu"]),
     ("vi", &["vie", "vietnamese"]),
-    ("zh", &["chi", "zho", "zht", "zhs", "ze", "chinese"]),
+    ("zh", &["cn", "chi", "zho", "zht", "zhs", "ze", "chinese"]),
 ];
 
 /// Every way files write the language `code`, as a list for mpv.

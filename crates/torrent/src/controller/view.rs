@@ -1242,6 +1242,8 @@ pub struct EpisodeView {
     pub runtime_mins: Option<u32>,
     /// When it aired: `2024-03-01`.
     pub aired: Option<String>,
+    /// The day it comes out (see [`crate::calendar`]), when it isn't out yet.
+    pub coming: Option<i64>,
 }
 
 /// How one show looks right now.
@@ -2432,6 +2434,7 @@ impl Controller {
                         .filter(|o| !o.is_empty()),
                     runtime_mins: episode_meta.and_then(|e| e.runtime),
                     aired: episode_meta.and_then(|e| e.aired.clone()),
+                    coming: episode_meta.and_then(crate::metadata::EpisodeMeta::coming),
                 }
             })
             .collect::<Vec<EpisodeView>>();

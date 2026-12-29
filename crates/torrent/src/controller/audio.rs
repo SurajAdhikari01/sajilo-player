@@ -15,6 +15,12 @@ use super::{CatalogReply, Controller, StreamRequest};
 /// How long reading a file's tracks may take.
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 
+/// The languages a title is to be heard in.
+struct Wanted {
+    languages: Vec<String>,
+    original: Option<String>,
+}
+
 impl Controller {
     /// Hears `title_id` in `language` from now on; `None` follows Settings.
     pub(super) fn set_title_audio(&mut self, title_id: &str, language: Option<&str>) {
@@ -31,37 +37,48 @@ impl Controller {
         self.remark_streams(title_id);
     }
 
-    /// The language chosen for a title and the one it was made in.
-    fn audio_wanted(&self, title_id: &str) -> Option<(String, Option<String>)> {
+    /// The language chosen for a title, else the usual ones and the original.
+    fn audio_wanted(&self, title_id: &str) -> Option<Wanted> {
         let title = self.library.title(title_id).or_else(|| {
             let open = self.detail.title.as_ref();
             open.filter(|t| t.id == title_id)
         })?;
-        let chosen = audio::chosen(title, &self.library.settings.audio_languages)?;
-        Some((chosen, audio::original(title).map(str::to_owned)))
+        let usual = &self.library.settings.audio_languages;
+        let original = audio::original(title);
+        let languages = audio::chosen(title, usual)
+            .map_or_else(|| audio::unasked(usual, original), |chosen| vec![chosen]);
+        (!languages.is_empty()).then(|| Wanted {
+            languages,
+            original: original.map(str::to_owned),
+        })
     }
 
-    /// Whether `candidate` can be heard in the language chosen for the title.
+    /// Whether `candidate` can be heard in a language wanted for the title.
     fn audio_fit(
         &self,
         (title_id, video_key): (&str, &str),
-        (language, original): &(String, Option<String>),
+        wanted: &Wanted,
         candidate: &Candidate,
     ) -> Fit {
         // The tracks of a copy here are known, whatever its name says.
         if candidate.local
             && let Some(here) = self.audio_here(title_id, video_key)
         {
-            return if here.contains(language) {
+            return if wanted.languages.iter().any(|l| here.contains(l)) {
                 Fit::Yes
             } else {
                 Fit::No
             };
         }
-        audio::candidate_fit(candidate, language, original.as_deref())
+        wanted
+            .languages
+            .iter()
+            .map(|l| audio::candidate_fit(candidate, l, wanted.original.as_deref()))
+            .min()
+            .unwrap_or(Fit::Maybe)
     }
 
-    /// Puts the versions in the language chosen for the title first.
+    /// Puts the versions in the language wanted for the title first.
     pub(super) fn sort_by_audio(
         &self,
         title_id: &str,
@@ -78,8 +95,8 @@ impl Controller {
         }
     }
 
-    /// Leaves only the versions in the language chosen for the title. All of
-    /// them when it has none chosen, or, with `or_any`, when none has it.
+    /// Leaves only the versions in the language wanted for the title. All of
+    /// them when none is known, or, with `or_any`, when none has it.
     pub(super) fn in_chosen_audio(
         &self,
         title_id: &str,
@@ -99,6 +116,34 @@ impl Controller {
             return candidates;
         }
         candidates.into_iter().filter(|c| fits(c)).collect()
+    }
+
+    /// Whether a language was chosen for `title` on its page.
+    pub(super) fn audio_asked(&self, title: &Title) -> bool {
+        audio::chosen(title, &self.library.settings.audio_languages).is_some()
+    }
+
+    /// The versions to fetch an episode ahead from: in the language wanted,
+    /// unless the viewer watches the series in another (`binge`).
+    pub(super) fn ahead_in_audio(
+        &self,
+        title: &Title,
+        video_key: &str,
+        binge: Option<&crate::planner::Binge>,
+        candidates: Vec<Candidate>,
+    ) -> Vec<Candidate> {
+        let original = audio::original(title);
+        let usual = audio::unasked(&self.library.settings.audio_languages, original);
+        let in_a_dub = !self.audio_asked(title)
+            && binge.is_some_and(|binge| {
+                usual
+                    .iter()
+                    .all(|l| audio::fit(&binge.languages, l, original) == Fit::No)
+            });
+        if in_a_dub {
+            return candidates;
+        }
+        self.in_chosen_audio(&title.id, video_key, candidates, false)
     }
 
     /// The best version to play for `request`. Before the search is `done`, only
@@ -237,6 +282,60 @@ pub(super) fn heard(tracks: &[Track]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::codes;
+    use crate::controller::leave::tests::{controller, release, request};
+    use crate::library::{Settings, Title};
+    use crate::metadata::Metadata;
+    use crate::player::language_tags;
+
+    #[tokio::test]
+    async fn the_original_language_plays_unless_asked() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = controller(dir.path()).await?;
+        let title = Title {
+            metadata: Some(Metadata {
+                original_language: Some("en".to_owned()),
+                ..Metadata::default()
+            }),
+            ..request().title
+        };
+        let id = title.id.clone();
+        c.library.titles.push(title.clone());
+        let mut dub = release("Dexter.Resurrection.S02E10.1080p.ColdFilm.mkv", 'a');
+        dub.detail = "🇷🇺".to_owned();
+        let original = release("Dexter Resurrection S02E10 1080p WEB-DL", 'b');
+        let names = |found: Vec<crate::streams::Candidate>| -> Vec<String> {
+            found.into_iter().map(|c| c.title).collect()
+        };
+        let both = vec![dub.clone(), original.clone()];
+        let left = c.in_chosen_audio(&id, "movie", both.clone(), true);
+        assert_eq!(names(left), [original.title.as_str()]);
+        // Nothing else to play: the dub, once every answer is in.
+        let left = c.in_chosen_audio(&id, "movie", vec![dub.clone()], true);
+        assert_eq!(names(left), [dub.title.as_str()]);
+        let none = c.in_chosen_audio(&id, "movie", vec![dub.clone()], false);
+        assert_eq!(names(none), Vec::<String>::new());
+        // A series watched in a dub goes on in it.
+        let (ru, en) = (["ru".to_owned()], ["en".to_owned()]);
+        let ahead = |tags: &[String]| {
+            let binge = crate::planner::Binge {
+                languages: tags.to_vec(),
+                ..crate::planner::Binge::default()
+            };
+            names(c.ahead_in_audio(&title, "movie", Some(&binge), both.clone())).len()
+        };
+        assert_eq!((ahead(&ru), ahead(&en)), (2, 1));
+        // Inside one file the original track is asked for too.
+        assert_eq!(c.languages_for(Some(&title)).1, language_tags("en"));
+        c.library.settings = Settings {
+            audio_languages: "ru".to_owned(),
+            ..c.library.settings.clone()
+        };
+        assert_eq!(c.languages_for(Some(&title)).1, "ru");
+        c.set_title_audio(&id, Some("ru"));
+        let left = c.in_chosen_audio(&id, "movie", both, true);
+        assert_eq!(names(left), [dub.title.as_str()]);
+        Ok(())
+    }
 
     #[test]
     fn track_languages_are_listed_once() {

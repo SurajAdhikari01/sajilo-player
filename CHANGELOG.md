@@ -17,6 +17,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A film or series plays in the language it was made in. A dub that connected first
+  could win, and an episode fetched ahead could be one; now a dub plays only when you
+  choose it, or when there is nothing else.
+- Going full screen no longer flashes the sidebar behind the video: the page stays as it
+  was and darkens while the video fills the screen.
+- An episode that isn't out yet says so, with the day it comes out, in every list and
+  under the video. It is no longer fetched ahead, and playing one warns that the copy
+  may be a leak or a fake. Days now come from streaming, not only from television.
 - An episode no longer ends in the middle and jumps to the next one when the drive
   stops answering for a moment. Reads and writes are tried again for a few seconds, and
   an episode only counts as finished near its end.

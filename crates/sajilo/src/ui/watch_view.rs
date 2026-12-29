@@ -9,6 +9,7 @@ use torrent::controller::{Command, EpisodeView, ShowView, Snapshot, StreamReques
 use torrent::library::{MOVIE_KEY, episode_key};
 
 use super::Action;
+use super::episode_tile;
 use super::icons::{self, Icon};
 use super::player_view::{self, VideoFrame};
 use super::queue;
@@ -290,6 +291,18 @@ pub(super) fn details_bar(
                 }
             });
 
+            // An early copy: say so where its story would be.
+            if let Some(day) = playing_ep.and_then(|e| e.coming) {
+                let when = torrent::calendar::label(day, torrent::calendar::today());
+                let text = tf(format!(
+                    "Not out until {when}. This copy may be a leak or a fake."
+                ));
+                ui.add(
+                    egui::Label::new(RichText::new(text).size(12.5).color(theme::warn()))
+                        .truncate(),
+                );
+                return;
+            }
             let overview = playing_ep
                 .and_then(|e| e.overview.as_deref())
                 .filter(|o| !o.is_empty())
@@ -753,6 +766,13 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
     let number = ep
         .episode
         .map_or_else(|| ep.label.clone(), |n| tf(format!("Episode {n}")));
+    // The day it comes out takes the room of its length. For the one playing it
+    // stands under the video.
+    let coming = ep.coming.filter(|_| !ep.playing);
+    let number = match ep.episode {
+        Some(n) if coming.is_some() => format!("E{n}"),
+        _ => number,
+    };
     let font = FontId::proportional(12.0);
     let muted = egui::TextFormat::simple(
         font.clone(),
@@ -768,7 +788,10 @@ fn drawer_meta(ep: &EpisodeView, strength: f32) -> egui::text::LayoutJob {
     } else {
         job.append(&number, 0.0, muted.clone());
     }
-    if let Some(time) = time {
+    if let Some(day) = coming {
+        let soon = egui::TextFormat::simple(FontId::proportional(12.0), theme::warn());
+        job.append(&format!("·  {}", episode_tile::coming(day)), 6.0, soon);
+    } else if let Some(time) = time {
         job.append(&format!("·  {time}"), 6.0, muted);
     }
     job

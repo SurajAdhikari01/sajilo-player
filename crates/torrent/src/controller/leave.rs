@@ -115,7 +115,7 @@ pub(super) mod tests {
         }
     }
 
-    fn release(name: &str, digit: char) -> Candidate {
+    pub(in crate::controller) fn release(name: &str, digit: char) -> Candidate {
         let hash: String = std::iter::repeat_n(digit, 40).collect();
         Candidate {
             title: name.to_owned(),

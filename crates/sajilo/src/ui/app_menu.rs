@@ -49,7 +49,7 @@ impl SajiloApp {
                 let size = vec2(WIDTH - 30.0, height - 30.0);
                 ui.set_min_size(size);
                 ui.set_max_size(size);
-                self.sidebar(ui, snap, false, &mut None, button.width() + 4.0);
+                self.sidebar(ui, snap, false, &mut None, true);
                 // It stays where the toolbar has it while the menu slides under it.
                 let mut place = ui.new_child(egui::UiBuilder::new().max_rect(button));
                 chrome::nav_response(&mut place, Icon::Menu, true, super::i18n::t("Close"))

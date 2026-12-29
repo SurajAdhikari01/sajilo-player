@@ -66,6 +66,7 @@ pub(super) fn whole_series(snap: &Snapshot, show: &ShowView) -> ShowView {
                 overview: None,
                 runtime_mins: episode.runtime,
                 aired: episode.aired.clone(),
+                coming: episode.coming(),
                 watched: seen.is_some_and(|p| p.watched),
                 position_secs: seen.map_or(0.0, |p| p.position_secs),
                 duration_secs: seen.map_or(0.0, |p| p.duration_secs),

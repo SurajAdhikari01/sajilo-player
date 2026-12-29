@@ -450,7 +450,9 @@ impl SajiloApp {
                 .show(ui, |_| {});
         } else {
             let player_page = matches!(self.screen, Screen::Title(_))
-                && (mode == Some(VideoMode::Page) || self.launching.is_some());
+                && (mode == Some(VideoMode::Page)
+                    || self.motion.leaves_page()
+                    || self.launching.is_some());
             sidebar_hidden = player_page;
             let player_show = if player_page {
                 if let Screen::Title(id) = &self.screen {
@@ -477,7 +479,7 @@ impl SajiloApp {
                             &snap,
                             mode == Some(VideoMode::Mini),
                             &mut mini_dock,
-                            0.0,
+                            false,
                         );
                     });
             }
@@ -505,7 +507,7 @@ impl SajiloApp {
                         .inner_margin(vec2(0.0, 11.0)),
                 )
                 .show(ui, |ui| {
-                    let shown = mode == Some(VideoMode::Page);
+                    let shown = mode == Some(VideoMode::Page) || self.motion.leaves_page();
                     Self::status_bar(ui, &snap, player_show, shown, &mut actions);
                 });
 

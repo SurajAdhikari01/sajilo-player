@@ -29,6 +29,12 @@ impl Controller {
             ),
             title
                 .and_then(|t| crate::audio::chosen(t, &settings.audio_languages))
+                .or_else(|| {
+                    // Else a file that marks its dub as default plays the dub.
+                    let unset = settings.audio_languages.trim().is_empty();
+                    let original = title.and_then(crate::audio::original);
+                    original.filter(|_| unset).map(str::to_owned)
+                })
                 .map_or_else(
                     || settings.audio_languages.clone(),
                     |code| crate::player::language_tags(&code),

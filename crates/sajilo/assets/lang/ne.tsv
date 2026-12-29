@@ -1491,3 +1491,6 @@ Download {} episodes	{} एपिसोड डाउनलोड गर्नु
 Menu	मेनु
 {} streams	{} स्ट्रिम
 1 stream	१ स्ट्रिम
+Coming {}	{} मा आउँदै
+Not out until {}. This copy may be a leak or a fake.	{} सम्म निस्किएको छैन। यो प्रति चुहिएको वा नक्कली हुन सक्छ।
+{} isn't out until {}. A copy shared before that may be a leak or a fake.	{} {} सम्म निस्कँदैन। त्यसअघि बाँडिएको प्रति चुहिएको वा नक्कली हुन सक्छ।

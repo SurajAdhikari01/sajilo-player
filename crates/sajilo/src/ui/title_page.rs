@@ -683,7 +683,10 @@ fn tile_for<'a>(
         details.extend(runtime_label(ep));
     }
     details.extend(ep.aired.as_deref().and_then(episode_tile::aired));
-    let state = if ep.playing || ep.deleted {
+    let state = if ep.coming.is_some() {
+        ep.coming
+            .map(|day| (episode_tile::coming(day), theme::warn()))
+    } else if ep.playing || ep.deleted {
         None
     } else if ep.size > 0 && ep.downloaded >= ep.size {
         Some((t("Downloaded").to_owned(), theme::good()))

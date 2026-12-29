@@ -7,28 +7,21 @@ use crate::ui::i18n::{t, tf};
 const SIDEBAR_FOOT: f32 = 72.0;
 
 impl SajiloApp {
-    /// `beside` is room left before the logo, for the button that closes the menu.
+    /// `button` leaves the logo's place to the button that closes the menu.
     pub(super) fn sidebar(
         &mut self,
         ui: &mut egui::Ui,
         snap: &Snapshot,
         show_mini_dock: bool,
         mini_dock: &mut Option<Rect>,
-        beside: f32,
+        button: bool,
     ) {
         ui.vertical(|ui| {
             // In line with the button that closes the menu, where there is one.
-            let (above, below) = if beside > 0.0 {
-                (0.0, 20.0)
-            } else {
-                (4.0, 16.0)
-            };
+            let (above, below) = if button { (0.0, 20.0) } else { (4.0, 16.0) };
             ui.add_space(above);
             // Brand row
             ui.horizontal(|ui| {
-                if beside > 0.0 {
-                    ui.add_space(beside);
-                }
                 let logo = self.logo.get_or_insert_with(|| {
                     ui.ctx().load_texture(
                         "sajilo-logo",
@@ -39,9 +32,15 @@ impl SajiloApp {
                         egui::TextureOptions::LINEAR,
                     )
                 });
-                let (tile, tile_response) =
-                    ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
-                egui::Image::new((logo.id(), tile.size())).paint_at(ui, tile);
+                let sense = if button {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click()
+                };
+                let (tile, tile_response) = ui.allocate_exact_size(vec2(28.0, 28.0), sense);
+                if !button {
+                    egui::Image::new((logo.id(), tile.size())).paint_at(ui, tile);
+                }
                 ui.add_space(6.0);
                 let word = ui.add(
                     egui::Label::new(

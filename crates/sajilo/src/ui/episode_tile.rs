@@ -661,6 +661,12 @@ pub fn minutes(secs: f64) -> u32 {
     minutes
 }
 
+/// `Coming Fri 1 Jan`, for an episode that comes out on `day`.
+pub fn coming(day: i64) -> String {
+    let when = torrent::calendar::label(day, torrent::calendar::today());
+    tf(format!("Coming {when}"))
+}
+
 /// `2015-08-05` as `5 Aug 2015`.
 pub fn aired(date: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [

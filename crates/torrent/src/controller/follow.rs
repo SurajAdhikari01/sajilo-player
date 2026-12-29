@@ -82,6 +82,58 @@ impl Controller {
         });
     }
 
+    /// Asks once when the latest episodes of `title` come out: TMDB lists the day
+    /// on television, which can be later than the day it streams.
+    pub(super) fn find_air_times(&mut self, title: &crate::library::Title) {
+        let recent = crate::calendar::today() - UPCOMING_PAST_DAYS;
+        let still_airing = title.metadata.iter().flat_map(|m| &m.episodes).any(|e| {
+            e.season > 0
+                && e.airstamp.is_none()
+                && e.aired
+                    .as_deref()
+                    .and_then(crate::calendar::day_of)
+                    .is_none_or(|day| day >= recent)
+        });
+        let Some(imdb) = title.imdb_id.clone() else {
+            return;
+        };
+        if title.kind != TitleKind::Series
+            || !still_airing
+            || self.library.settings.offline_mode
+            || !self.air_times_asked.insert(title.id.clone())
+        {
+            return;
+        }
+        let (tx, id) = (self.catalog_tx.clone(), title.id.clone());
+        tokio::spawn(async move {
+            match crate::metadata::tvmaze_airstamps(&imdb).await {
+                Ok(stamps) => {
+                    let _closed_receiver_is_fine =
+                        tx.send(CatalogReply::AirTimes(id, stamps)).await;
+                }
+                Err(e) => tracing::debug!(error = format!("{e:#}"), "no TVmaze air times"),
+            }
+        });
+    }
+
+    /// The air times of series `id` came in.
+    pub(super) fn air_times_found(&mut self, id: &str, stamps: &[(u32, u32, i64)]) {
+        let open = self.detail.title.as_mut().filter(|t| t.id == id);
+        let kept = self.details_kept.get_mut(id).map(|(title, _)| title);
+        for title in self
+            .library
+            .title_mut(id)
+            .into_iter()
+            .chain(open)
+            .chain(kept)
+        {
+            if let Some(meta) = title.metadata.as_mut() {
+                crate::metadata::apply_airstamps(&mut meta.episodes, stamps);
+            }
+        }
+        self.dirty = true;
+    }
+
     /// A followed series' episode list came in: keeps it, then fetches what aired.
     pub(super) fn follow_refreshed(
         &mut self,

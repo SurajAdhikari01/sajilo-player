@@ -209,6 +209,46 @@ pub struct EpisodeMeta {
     pub airstamp: Option<i64>,
 }
 
+/// How far apart, in days, two sources may date the same episode. Streaming
+/// comes a few days before television; further apart they number differently.
+const SAME_EPISODE_DAYS: i64 = 8;
+
+impl EpisodeMeta {
+    /// The day it comes out, on the viewer's calendar, when it isn't out yet at
+    /// `now` (seconds since 1970) on day `today`.
+    #[must_use]
+    pub fn comes_out(&self, now: i64, today: i64) -> Option<i64> {
+        if let Some(stamp) = self.airstamp {
+            let day = crate::calendar::local_time(stamp).map(|(day, _)| day)?;
+            return (stamp > now).then_some(day);
+        }
+        let day = self.aired.as_deref().and_then(crate::calendar::day_of)?;
+        (day > today).then_some(day)
+    }
+
+    /// [`Self::comes_out`], as of now.
+    #[must_use]
+    pub fn coming(&self) -> Option<i64> {
+        let now = i64::try_from(crate::library::now_secs()).unwrap_or(i64::MAX);
+        self.comes_out(now, crate::calendar::today())
+    }
+
+    /// Takes the exact time from TVmaze, and its day, unless the days are too
+    /// far apart to mean the same episode.
+    fn set_airstamp(&mut self, stamp: i64) {
+        let Some((day, _)) = crate::calendar::local_time(stamp) else {
+            return;
+        };
+        let listed = self.aired.as_deref().and_then(crate::calendar::day_of);
+        if listed.is_some_and(|l| (l - day).abs() > SAME_EPISODE_DAYS) {
+            return;
+        }
+        let (year, month, date) = crate::calendar::ymd(day);
+        self.airstamp = Some(stamp);
+        self.aired = Some(format!("{year:04}-{month:02}-{date:02}"));
+    }
+}
+
 /// Exact air times of a series' episodes from TVmaze, found by its `IMDb` id:
 /// `(season, episode, seconds since 1970)`.
 ///
@@ -268,7 +308,7 @@ pub fn apply_airstamps(episodes: &mut [EpisodeMeta], stamps: &[(u32, u32, i64)])
             .iter()
             .find(|(s, e, _)| *s == episode.season && *e == episode.episode)
         {
-            episode.airstamp = Some(stamp);
+            episode.set_airstamp(stamp);
         }
     }
 }
@@ -276,10 +316,13 @@ pub fn apply_airstamps(episodes: &mut [EpisodeMeta], stamps: &[(u32, u32, i64)])
 /// Keeps the air times `old` had for `new` episodes that came without one.
 pub fn keep_airstamps(new: &mut [EpisodeMeta], old: &[EpisodeMeta]) {
     for episode in new.iter_mut().filter(|e| e.airstamp.is_none()) {
-        episode.airstamp = old
+        let known = old
             .iter()
             .find(|o| o.season == episode.season && o.episode == episode.episode)
             .and_then(|o| o.airstamp);
+        if let Some(stamp) = known {
+            episode.set_airstamp(stamp);
+        }
     }
 }
 
@@ -809,5 +852,29 @@ mod tests {
         assert!(parse_wikipedia(&film, Some(1999)).is_none());
         let other = json!({"type": "standard", "description": "Species of rabbit"});
         assert!(parse_wikipedia(&other, None).is_none());
+    }
+
+    #[test]
+    fn an_episode_is_coming_until_its_time() {
+        let day = crate::calendar::day_of("2027-01-01").unwrap_or_default();
+        let listed = EpisodeMeta {
+            season: 2,
+            episode: 10,
+            aired: Some("2027-01-03".to_owned()),
+            ..EpisodeMeta::default()
+        };
+        assert_eq!(listed.comes_out(0, day), Some(day + 2));
+        assert_eq!(listed.comes_out(0, day + 2), None);
+        // Streaming comes two days before television: that day is shown.
+        let stamp = 1_798_804_800;
+        let mut timed = [listed.clone()];
+        apply_airstamps(&mut timed, &[(2, 10, stamp)]);
+        let local = crate::calendar::local_time(stamp).map(|(day, _)| day);
+        assert_eq!(timed[0].comes_out(stamp - 1, day - 1), local);
+        assert_eq!(timed[0].comes_out(stamp, day), None);
+        // Months apart, it is another episode by the same number.
+        let mut other = [listed.clone()];
+        apply_airstamps(&mut other, &[(2, 10, stamp - 90 * 86_400)]);
+        assert_eq!(other[0], listed);
     }
 }

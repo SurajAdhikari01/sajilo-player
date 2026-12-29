@@ -162,6 +162,8 @@ enum CatalogReply {
     ),
     /// A followed series' details, refreshed in the background.
     FollowRefresh(String, anyhow::Result<Box<crate::library::Title>>),
+    /// The exact air times of a series' episodes.
+    AirTimes(String, Vec<(u32, u32, i64)>),
     /// "Because you watched" rows, to take the place of the last ones.
     Because(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// Details of a title looked up before its page was opened.
@@ -475,6 +477,7 @@ async fn build(
         grab_tried: HashMap::new(),
         refreshing: None,
         timed: HashSet::new(),
+        air_times_asked: HashSet::new(),
         logos_tried: HashSet::new(),
         last_grab_check: Instant::now(),
         planned: HashMap::new(),
@@ -675,6 +678,8 @@ struct Controller {
     refreshing: Option<String>,
     /// Followed series refreshed this session, so each gets its air times.
     timed: HashSet<String>,
+    /// Series whose air times were asked for since the app started.
+    air_times_asked: HashSet<String>,
     /// Titles whose logo was looked up this run.
     logos_tried: HashSet<String>,
     /// When followed series were last checked for episodes to fetch.
@@ -1881,6 +1886,7 @@ impl Controller {
             CatalogReply::Genre(name, found) => {
                 self.genre_found(&name, found);
             }
+            CatalogReply::AirTimes(id, stamps) => self.air_times_found(&id, &stamps),
             CatalogReply::FollowRefresh(id, found) => {
                 self.follow_refreshed(&id, found);
             }
@@ -2035,6 +2041,7 @@ impl Controller {
             | CatalogReply::TitleDetails(..)
             | CatalogReply::Genre(..)
             | CatalogReply::FollowRefresh(..)
+            | CatalogReply::AirTimes(..)
             | CatalogReply::AddonShelves(..)
             | CatalogReply::StreamLink(..)
             | CatalogReply::BingeStreams(..) => {}
