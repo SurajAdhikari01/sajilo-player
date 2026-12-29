@@ -12,7 +12,9 @@ use super::view::{
 };
 use crate::home::media::{self, ItemProgress, MediaItem};
 use crate::home::party::{self, COMPUTER, Followed, Local, Play, Step};
-use crate::home::routes::{Catalog, FIND_GRACE, Finder, Getting, HomeReport, Played};
+use crate::home::routes::{
+    Catalog, FIND_GRACE, Finder, Getting, HomeReport, Listed, Marked, Played,
+};
 use crate::home::sessions::Activity;
 use crate::home::{TitleAccess, Who};
 use crate::library::{Location, now_secs};
@@ -772,6 +774,7 @@ impl Controller {
             items,
             progress,
             titles,
+            lists: self.library.watchlists(),
         }
     }
 
@@ -781,7 +784,48 @@ impl Controller {
             HomeReport::Devices => self.refresh_home(),
             HomeReport::Get(getting) => self.on_home_get(*getting),
             HomeReport::Progress(played) => self.on_home_progress(&played),
+            HomeReport::Marked(marked) => self.on_home_marked(&marked),
+            HomeReport::Listed(listed) => self.on_home_listed(*listed),
         }
+    }
+
+    /// Someone marked a video watched, or not, on a device.
+    fn on_home_marked(&mut self, marked: &Marked) {
+        // For who uses the computer it also decides what is kept and fetched.
+        if marked.profile == self.library.active_profile
+            && let Some((show, file_id)) = &marked.download
+        {
+            if let Err(e) = self.set_watched(show, *file_id, marked.watched) {
+                tracing::warn!(error = format!("{e:#}"), "marking from a device");
+            }
+            return;
+        }
+        self.dirty |= self.library.set_watched_as(
+            &marked.profile,
+            &marked.title_id,
+            &marked.video_key,
+            marked.watched,
+            now_secs(),
+        );
+    }
+
+    /// Someone put a title on My list, or took it off, on a device.
+    fn on_home_listed(&mut self, listed: Listed) {
+        let Listed { profile, title, on } = listed;
+        let id = title.id.clone();
+        if on && self.library.title(&id).is_none() {
+            self.library.titles.push(crate::library::Title {
+                added_at: now_secs(),
+                ..title
+            });
+            self.dirty = true;
+        }
+        if profile == self.library.active_profile {
+            self.set_title_list(&id, super::TitleList::Watchlist, on);
+        } else {
+            self.dirty |= self.library.set_saved_watchlist(&profile, &id, on);
+        }
+        self.refresh_home();
     }
 
     /// Whether a device plays what is open in the player here: a download, or

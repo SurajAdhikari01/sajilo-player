@@ -138,7 +138,14 @@ section.row h2 { font-size: 17px; margin: 0 calc(16px + var(--right)) 10px calc(
 .hero h1 { margin: 0 0 4px; font-size: 24px; line-height: 1.15; }
 .overview { padding: 4px calc(16px + var(--right)) 0 calc(16px + var(--left)); color: #c9cdd4; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .overview.open { -webkit-line-clamp: unset; }
-.actions { padding: 14px calc(16px + var(--right)) 4px calc(16px + var(--left)); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px calc(16px + var(--right)) 4px calc(16px + var(--left)); }
+.actions .side { flex: 1 1 auto; }
+.actions .side[aria-pressed="true"] svg { color: #34c38f; }
+.episode-line { display: flex; align-items: center; gap: 2px; }
+.episode-line .episode { flex: 1; min-width: 0; }
+.tick { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; color: #4a4d56; }
+.tick svg { width: 20px; height: 20px; }
+.tick.on { color: #34c38f; }
 .chips { display: flex; gap: 8px; overflow-x: auto; padding: 14px calc(16px + var(--right)) 6px calc(16px + var(--left)); scrollbar-width: none; }
 .chip { flex: none; height: 34px; padding: 0 14px; border-radius: 17px; background: var(--surface); color: var(--muted); font-weight: 600; }
 .chip.on { background: var(--text); color: var(--bg); }
@@ -321,6 +328,7 @@ nav.tabs {
   .hero .info .thumb { width: 140px; }
   .episodes, .actions, .overview, .chips { max-width: 980px; }
   .actions .btn.wide { width: auto; min-width: 260px; }
+  .actions .side { flex: 0 0 auto; }
   nav.tabs { justify-content: center; gap: 40px; }
   .tab { flex: 0 0 auto; flex-direction: row; gap: 8px; font-size: 14px; padding: 8px 14px; }
 }

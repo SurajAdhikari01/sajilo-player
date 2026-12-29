@@ -1084,21 +1084,7 @@ impl Controller {
                 file_id,
                 watched,
             } => {
-                let entry = self.progress_mut(&show, file_id)?;
-                entry.watched = watched;
-                entry.last_watched_at = now_secs();
-                if !watched {
-                    entry.position_secs = 0.0;
-                    if self.private.is_none()
-                        && let Some(id) = self.library.title_of(&show).map(|t| t.id.clone())
-                        && let Some(key) =
-                            self.library.download(&show).map(|d| d.video_key(file_id))
-                    {
-                        self.library.note_unwatched(&id, &key);
-                    }
-                }
-                self.dirty = true;
-                self.apply_plan(&show);
+                self.set_watched(&show, file_id, watched)?;
             }
             Command::DeleteEpisode { show, file_id } => {
                 let handle = self

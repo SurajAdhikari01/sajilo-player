@@ -28,6 +28,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   language: those in the video, files that came with it, and a search online. Set their
   timing, size and backing; pick the sound track, speed and quality; skip the intro; open
   the list of episodes or go to the next one. A computer's browser has volume and keys.
+- Mark episodes and films watched, or not, on a phone or in a browser, and keep My list
+  there: it is the same list as the profile's Watchlist on the computer.
+- Watching in a browser at home no longer needs the internet: the piece that plays the
+  streams comes from Sajilo itself.
 - F11 for full screen: the video while one plays, else the window.
 - Every quality in the list of streams has a line under it, "12 streams", that opens the
   streams themselves. It stays closed until you press it.

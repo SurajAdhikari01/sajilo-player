@@ -324,25 +324,89 @@ impl Library {
             title.last_watched_at = now;
             return true;
         }
-        if self.title(title_id).is_none() {
-            return false;
-        }
-        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == profile_id) else {
+        let Some(state) = self.saved_state(profile_id, title_id) else {
             return false;
         };
-        let at = if let Some(at) = profile.titles.iter().position(|t| t.title_id == title_id) {
-            at
-        } else {
+        update(state.progress.entry(key.to_owned()).or_default());
+        state.last_watched_at = now;
+        true
+    }
+
+    /// What a profile that isn't in use has saved for a title, made if it has
+    /// nothing yet. `None` when the profile or title is gone.
+    fn saved_state(&mut self, profile_id: &str, title_id: &str) -> Option<&mut ProfileTitleState> {
+        self.title(title_id)?;
+        let profile = self.profiles.iter_mut().find(|p| p.id == profile_id)?;
+        let known = profile.titles.iter().position(|t| t.title_id == title_id);
+        let at = known.unwrap_or_else(|| {
             profile.titles.push(ProfileTitleState {
                 title_id: title_id.to_owned(),
                 ..ProfileTitleState::default()
             });
             profile.titles.len() - 1
+        });
+        profile.titles.get_mut(at)
+    }
+
+    /// Marks video `key` of title `title_id` watched, or not, for profile
+    /// `profile_id`. False when the profile or title is gone.
+    pub fn set_watched_as(
+        &mut self,
+        profile_id: &str,
+        title_id: &str,
+        key: &str,
+        watched: bool,
+        now: u64,
+    ) -> bool {
+        let progress = if profile_id == self.active_profile {
+            self.title_mut(title_id).map(|t| &mut t.progress)
+        } else {
+            self.saved_state(profile_id, title_id)
+                .map(|s| &mut s.progress)
         };
-        let state = &mut profile.titles[at];
-        update(state.progress.entry(key.to_owned()).or_default());
-        state.last_watched_at = now;
+        let Some(progress) = progress else {
+            return false;
+        };
+        let place = progress.entry(key.to_owned()).or_default();
+        place.watched = watched;
+        place.last_watched_at = now;
+        if !watched {
+            place.position_secs = 0.0;
+        }
         true
+    }
+
+    /// Puts title `title_id` on the Watchlist of a profile that isn't in use,
+    /// or takes it off. False when the profile or title is gone.
+    pub fn set_saved_watchlist(&mut self, profile_id: &str, title_id: &str, on: bool) -> bool {
+        self.saved_state(profile_id, title_id)
+            .map(|state| state.watchlist = on)
+            .is_some()
+    }
+
+    /// Every profile's Watchlist, by profile id.
+    #[must_use]
+    pub fn watchlists(
+        &self,
+    ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+        let ids = self.profiles.iter().map(|p| &p.id);
+        ids.map(|id| (id.clone(), self.watchlist_of(id))).collect()
+    }
+
+    /// The ids of the titles on a profile's Watchlist.
+    #[must_use]
+    pub fn watchlist_of(&self, profile_id: &str) -> std::collections::HashSet<String> {
+        if profile_id == self.active_profile {
+            let mine = self.titles.iter().filter(|t| t.watchlist);
+            return mine.map(|t| t.id.clone()).collect();
+        }
+        let saved = self.profiles.iter().find(|p| p.id == profile_id);
+        saved
+            .into_iter()
+            .flat_map(|p| &p.titles)
+            .filter(|t| t.watchlist)
+            .map(|t| t.title_id.clone())
+            .collect()
     }
 
     /// Deletes a non-default profile. If it was active, switches to `"default"` first.
@@ -409,6 +473,19 @@ mod tests {
                 .is_some_and(|p| p.watched)
         );
         assert!(!lib.record_progress_as(&mom, "gone", "1:1", 1.0, 2.0, 80));
+        // Marked on a phone, for its own profile only.
+        assert!(lib.set_watched_as(&mom, "tt1", "1:1", false, 90));
+        assert!(lib.set_watched_as("default", "tt1", "1:1", true, 90));
+        let watched = |who: &str| {
+            lib.progress_as(who, "tt1", "1:1")
+                .map(|p| (p.watched, p.position_secs))
+        };
+        assert_eq!(watched(&mom), Some((false, 0.0)));
+        assert_eq!(watched("default"), Some((true, 120.0)));
+        assert!(lib.set_saved_watchlist(&mom, "tt1", true));
+        assert!(lib.watchlist_of(&mom).contains("tt1"));
+        assert!(lib.watchlist_of("default").is_empty());
+        assert!(!lib.set_saved_watchlist(&mom, "gone", true));
         assert!(!lib.record_progress_as("nobody", "tt1", "1:1", 1.0, 2.0, 80));
     }
 

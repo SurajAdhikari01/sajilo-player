@@ -3,7 +3,7 @@
 "use strict";
 
 const COLORS = ["#e5484d", "#3b82f6", "#10b981", "#f59e0b", "#a855f7", "#ec4899", "#14b8a6", "#64748b"];
-const HLS_JS = "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js";
+const HLS_JS = "/hls.js?v=1.7.5";
 const app = document.getElementById("app");
 const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
@@ -172,6 +172,7 @@ async function loadLibrary(force) {
   if (!force && state.loaded && Date.now() - state.loaded < 4000) return;
   const data = await api("/api/library");
   state.items = data.items;
+  state.list = data.list || [];
   state.loaded = Date.now();
   state.titles = new Map();
   for (const item of state.items) {
@@ -335,6 +336,65 @@ function continueCard(title, next) {
     el("div.card-sub", { text: [item.episode, next.resume && p.duration_secs ? minutesLeft(p) : next.resume ? "" : "Up next"].filter(Boolean).join(" · ") }));
 }
 
+// ---------- watched marks and My list ----------
+
+const listed = (id) => (state.list || []).some((t) => t.id === id);
+
+async function mark(key, watched) {
+  await api(`/api/watched/${key}`, { json: { on: watched } });
+  const item = state.items.find((i) => i.key === key);
+  if (item) item.progress = { ...progressOf(item), watched, position_secs: watched ? progressOf(item).position_secs : 0, last_watched_at: Math.round(Date.now() / 1000) };
+}
+
+// Adds a title to My list or takes it off; not for guests, who have none.
+function listButton(card) {
+  if (state.me.guest) return null;
+  const button = el("button.btn.secondary.side");
+  const paint = () => {
+    const on = listed(card.id);
+    button.setAttribute("aria-pressed", String(on));
+    show(button, el("span", { html: icon(on ? "check" : "plus") }), "My list");
+  };
+  button.addEventListener("click", async () => {
+    const on = !listed(card.id);
+    const before = state.list;
+    state.list = on ? [card, ...(before || [])] : before.filter((t) => t.id !== card.id);
+    paint();
+    try { await api(`/api/list/${encodeURIComponent(card.id)}`, { json: { on } }); }
+    catch (e) { state.list = before; paint(); toast(e.message); }
+  });
+  paint();
+  return button;
+}
+
+// A film's own mark; episodes have a tick in their row.
+function watchedButton(key, isWatched) {
+  if (state.me.guest || !key) return null;
+  let on = isWatched;
+  const button = el("button.btn.secondary.side");
+  const paint = () => {
+    button.setAttribute("aria-pressed", String(on));
+    show(button, el("span", { html: icon("check") }), on ? "Watched" : "Mark watched");
+  };
+  button.addEventListener("click", async () => {
+    on = !on; paint();
+    try { await mark(key, on); route(); } catch (e) { on = !on; paint(); toast(e.message); }
+  });
+  paint();
+  return button;
+}
+
+// The tick at the end of an episode's row.
+function tick(key, isWatched, changed) {
+  if (state.me.guest || !key) return null;
+  return el(`button.tick${isWatched ? ".on" : ""}`, { html: icon("check"), "aria-pressed": String(isWatched),
+    "aria-label": isWatched ? "Mark not watched" : "Mark watched", onclick: async (e) => {
+      e.stopPropagation();
+      e.currentTarget.classList.toggle("on");
+      try { await mark(key, !isWatched); changed(!isWatched); } catch (err) { changed(isWatched); toast(err.message); }
+    } });
+}
+
 async function homeView() {
   if (!state.titles || !state.titles.size) show(app, topBar(), skeleton("rows"));
   await loadLibrary();
@@ -376,6 +436,10 @@ async function homeView() {
       body.push(el("section.row", {}, el("h2", { text: "Continue watching" }),
         el("div.strip", {}, watching.map(([t, next]) => continueCard(t, next)))));
     }
+    const mine = state.list || [];
+    if (mine.length) {
+      body.push(el("section.row", {}, el("h2", { text: "My list" }), el("div.strip.posters", {}, mine.map(cardTile))));
+    }
     body.push(el("section.row", {}, el("h2", { text: "Library" })), grid);
   }
   body.push(tabBar("home"));
@@ -403,12 +467,11 @@ async function titleView(id) {
     const shown = seasons.length > 1 ? title.items.filter((i) => i.season === season || i.season === null) : title.items;
     show(list, ...shown.map((item) => {
       const f = fraction(item);
-      return el("button.episode", { onclick: () => go(`/play/${item.key}`) },
+      return el("div.episode-line", {}, el("button.episode", { onclick: () => go(`/play/${item.key}`) },
         el("span.num", { text: item.number !== null && item.number !== undefined ? String(item.number) : "•" }),
         el("span.body", {},
           el("div.t", { text: item.episode || title.name }),
-          f > 0 && f < 1 ? el("div.bar", {}, el("i", { style: `width:${f * 100}%` })) : null),
-        finished(item) ? el("span.done", { html: icon("check") }) : null);
+          f > 0 && f < 1 ? el("div.bar", {}, el("i", { style: `width:${f * 100}%` })) : null)), tick(item.key, finished(item), () => fill()));
     }));
   };
   fill();
@@ -426,7 +489,9 @@ async function titleView(id) {
           el("div.muted", { text: [title.year, title.items.length > 1 ? `${title.items.length} episodes` : null].filter(Boolean).join(" · ") })))),
     overview,
     el("div.actions", {}, el("button.btn.wide", { onclick: () => go(`/play/${current.key}`) },
-      el("span", { html: icon("play", true) }), label)),
+      el("span", { html: icon("play", true) }), label),
+      title.items.length === 1 ? watchedButton(current.key, finished(current)) : null,
+      listButton({ id, name: title.name, poster: title.poster, year: title.year, kind: title.items.length > 1 ? "series" : "movie" })),
     title.items.length > 1 && seasons.length > 1 ? chips : null,
     title.items.length > 1 ? list : null);
 }
@@ -565,6 +630,7 @@ function epLabel(e) {
 async function fullTitleView(id) {
   startPing();
   show(app, skeleton("title"));
+  await loadLibrary();
   let page;
   try {
     page = await api(`/api/title/${encodeURIComponent(id)}`);
@@ -660,7 +726,7 @@ async function fullTitleView(id) {
     const p = e.progress;
     const f = p ? (p.watched ? 1 : p.duration_secs ? Math.min(1, p.position_secs / p.duration_secs) : 0) : 0;
     const side = e.item
-      ? (p && p.watched ? el("span.done", { html: icon("check") }) : el("span.go", { html: icon("play", true) }))
+      ? null
       : e.want === "finding" ? el("span.go", {}, el("div.spinner.tiny"))
         : e.upcoming ? null : el("span.go.get", { html: icon("download") });
     row.classList.toggle("muted-row", !!e.upcoming && !e.item);
@@ -700,7 +766,20 @@ async function fullTitleView(id) {
       const row = el("button.episode", { "data-key": e.key, onclick: () => playOrGet(e, row) });
       rows.set(e.key, row);
       paint(row, e);
-      return row;
+      const line = el("div.episode-line", {}, row);
+      const addTick = () => {
+        line.querySelector(".tick")?.remove();
+        const t = tick(e.item, !!(e.progress && e.progress.watched), (watched) => {
+          e.progress = { ...(e.progress || { position_secs: 0, duration_secs: 0 }), watched };
+          if (!watched) e.progress.position_secs = 0;
+          paint(row, e);
+          paintMain();
+          addTick();
+        });
+        if (t) line.append(t);
+      };
+      addTick();
+      return line;
     }));
   };
   fill();
@@ -719,7 +798,9 @@ async function fullTitleView(id) {
           page.genres.length ? el("div.muted.small", { text: page.genres.slice(0, 3).join(", ") }) : null))),
     page.overview ? el("p.overview", { text: page.overview, onclick: (e) => e.currentTarget.classList.toggle("open") }) : null,
     page.blocked ? el("p.banner", { text: "This isn't rated for Kids profiles." }) : null,
-    el("div.actions", {}, mainBtn),
+    el("div.actions", {}, mainBtn,
+      page.kind === "movie" && eps[0] ? watchedButton(eps[0].item, !!(eps[0].progress && eps[0].progress.watched)) : null,
+      page.blocked ? null : listButton({ id: page.id, name: page.name, poster: page.poster, year: page.year, kind: page.kind, rating: page.rating })),
     page.kind !== "movie" && seasons.length > 1 ? chips : null,
     page.kind !== "movie" ? list : null);
 }
@@ -772,7 +853,7 @@ function loadHls() {
     hlsLoading = new Promise((resolve, reject) => {
       const s = el("script", { src: HLS_JS });
       s.onload = resolve;
-      s.onerror = () => { hlsLoading = null; reject(new Error("The player needs the internet once to load. Check this phone's connection.")); };
+      s.onerror = () => { hlsLoading = null; reject(new Error("The player didn't load. Check that this device is on the same Wi-Fi as the computer.")); };
       document.head.append(s);
     });
   }
