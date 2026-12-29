@@ -3,9 +3,9 @@
 
 use super::player_view::{menu_card, mini_button};
 use super::{Align2, Color32, Icon, access, egui, theme, vec2};
-use crate::remote::Remote;
 use crate::ui::i18n::t;
 use egui::{FontId, Sense, Ui};
+use torrent::remote::Remote;
 
 const SLOWEST: f64 = 0.25;
 const FASTEST: f64 = 3.0;

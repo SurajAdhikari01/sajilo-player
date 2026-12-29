@@ -25,7 +25,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_SHELVES: usize = 8;
 
 /// A title in search results or a row.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TitleCard {
     /// Canonical id: `tt…` or `tmdb:{movie|tv}:{id}`.
     pub id: String,
@@ -45,9 +46,15 @@ pub struct TitleCard {
     /// else TMDB's score.
     pub rating: Option<u8>,
     /// Genres, by the names in [`crate::genres`]; empty when unknown.
+    #[serde(deserialize_with = "known_genres")]
     pub genres: Vec<&'static str>,
     /// How well known it is by TMDB's count; 0 when unknown.
     pub popularity: u32,
+}
+
+/// A card sent back names its genres; these are ours of the same names.
+fn known_genres<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<&'static str>, D::Error> {
+    Ok(crate::genres::from_names(&Vec::deserialize(from)?))
 }
 
 impl TitleCard {
@@ -269,7 +276,7 @@ struct MultiHit {
 }
 
 /// Someone found by a search, with what they made.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Person {
     /// Their name.
     pub name: String,

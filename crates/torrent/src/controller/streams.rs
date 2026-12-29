@@ -154,6 +154,11 @@ impl Controller {
         {
             return self.play_copy(request, copy).await;
         }
+        if request.auto_play
+            && let Some(same) = self.same_as_elsewhere(&request)
+        {
+            return self.play_same(request, same).await;
+        }
         self.auto_play = request.auto_play.then(|| request.clone());
         if !(underway && request.auto_play) {
             self.streams_search += 1;
@@ -257,6 +262,36 @@ impl Controller {
         self.last_error = None;
         self.begin_loading_state(&request);
         Box::pin(self.start_stream_race(request, vec![copy])).await
+    }
+
+    /// Carries on with the torrent the video was watched from on another device.
+    /// The usual search runs alongside, for something else should it stall.
+    async fn play_same(
+        &mut self,
+        request: StreamRequest,
+        same: crate::streams::Candidate,
+    ) -> anyhow::Result<()> {
+        tracing::info!(title = %request.title.name, video = %request.video_key, "carrying on with the other device's copy");
+        self.play_pressed();
+        if self.playing.is_some() || self.playing_direct.is_some() || self.playing_live.is_some() {
+            self.stop_playing()?;
+        }
+        self.auto_play = None;
+        self.last_error = None;
+        self.streams = StreamsView {
+            title_id: request.title.id.clone(),
+            video_key: request.video_key.clone(),
+            loading: true,
+            profile: self.library.profile_for(&request.title.id).name,
+            ..StreamsView::default()
+        };
+        self.begin_loading_state(&request);
+        if let Some(race) = self.loading_race.as_mut() {
+            race.show_source(&same.title);
+        }
+        Box::pin(self.play_stream(request.clone(), same)).await?;
+        self.search_streams(&request, false);
+        Ok(())
     }
 
     /// Plays `request` from what is already known: a warmed-up source, or the

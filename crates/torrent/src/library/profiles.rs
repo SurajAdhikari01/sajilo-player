@@ -334,7 +334,11 @@ impl Library {
 
     /// What a profile that isn't in use has saved for a title, made if it has
     /// nothing yet. `None` when the profile or title is gone.
-    fn saved_state(&mut self, profile_id: &str, title_id: &str) -> Option<&mut ProfileTitleState> {
+    pub(crate) fn saved_state(
+        &mut self,
+        profile_id: &str,
+        title_id: &str,
+    ) -> Option<&mut ProfileTitleState> {
         self.title(title_id)?;
         let profile = self.profiles.iter_mut().find(|p| p.id == profile_id)?;
         let known = profile.titles.iter().position(|t| t.title_id == title_id);

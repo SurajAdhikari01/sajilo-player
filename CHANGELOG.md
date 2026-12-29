@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Linked devices.** Link two devices once: type the six-digit PIN one shows on the other,
+  or scan its code (Settings, General, Linked devices). Add-ons, settings, lists and your
+  place in each video then stay the same on both while they are open on the same Wi-Fi;
+  accounts and keys only if you say so. Start on one and press Continue here on the other:
+  the first pauses, and the video comes straight from it over your Wi-Fi. Switch it off and
+  the video goes on from the same people it had it from. Everything between them is
+  encrypted, with no account or server.
 - The search box is in the middle of the top bar, on every page. Click it, or press /,
   and it widens into the search page; Escape empties it, then goes back. Long show and
   episode names beside it are cut short; point at one to read it whole. Home and "Series /"

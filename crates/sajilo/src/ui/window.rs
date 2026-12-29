@@ -589,7 +589,7 @@ impl SajiloApp {
         &mut self,
         ctx: &egui::Context,
         snap: &Snapshot,
-        mpv: &crate::remote::Remote,
+        mpv: &torrent::remote::Remote,
         player_state: &torrent::player::PlayerState,
         now: Instant,
     ) {

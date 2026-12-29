@@ -479,7 +479,7 @@ impl Controller {
         }
         let policy = self.library.settings.seeding_policy;
         let finished = transfer.finished && remaining == 0;
-        if is_playing || !finished {
+        if is_playing || !finished || self.linked.wants(show_id) {
             self.rested.remove(show_id);
             return false;
         }

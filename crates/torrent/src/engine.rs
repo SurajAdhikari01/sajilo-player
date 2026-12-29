@@ -1,6 +1,7 @@
 //! A thin layer over librqbit: adding torrents, choosing files, reading stats.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -198,6 +199,24 @@ pub struct Engine {
     streams: Arc<StreamCounters>,
     /// The VPN guard paused everything: nothing may start until it is over.
     held: Arc<std::sync::atomic::AtomicBool>,
+    /// People known to have a torrent, by its info hash, to ask right away.
+    known: Arc<Mutex<HashMap<String, Vec<SocketAddr>>>>,
+}
+
+/// The most people kept in mind for one torrent.
+const MOST_KNOWN: usize = 12;
+
+/// The info hash a magnet link names, as 40 lowercase hex characters.
+fn magnet_hash(source: &str) -> Option<String> {
+    let lower = source.to_ascii_lowercase();
+    let hash = lower
+        .strip_prefix("magnet:")?
+        .split_once("btih:")?
+        .1
+        .get(..40)?;
+    hash.bytes()
+        .all(|b| b.is_ascii_hexdigit())
+        .then(|| hash.to_owned())
 }
 
 /// Why nothing starts while the VPN guard holds the engine.
@@ -421,6 +440,7 @@ impl Engine {
     /// # Errors
     /// Fails when a folder cannot be created or the session cannot start (for
     /// example when the bound device does not exist).
+    #[expect(clippy::too_many_lines, reason = "one flat list of session options")]
     pub async fn start_with_vpn(
         download_dir: PathBuf,
         state_dir: PathBuf,
@@ -531,7 +551,69 @@ impl Engine {
             speculative: Arc::default(),
             held: Arc::default(),
             streams: Arc::default(),
+            known: Arc::default(),
         })
+    }
+
+    /// The port other people's torrent apps, and the viewer's other devices,
+    /// reach this one at.
+    #[must_use]
+    pub fn listen_port(&self) -> Option<u16> {
+        self.session.listen_addr().map(|at| at.port())
+    }
+
+    /// Says who is known to have the torrent `info_hash`. They are asked first:
+    /// at once when it runs, else as soon as it is added.
+    pub fn introduce(&self, info_hash: &str, peers: &[SocketAddr]) {
+        let hash = info_hash.to_ascii_lowercase();
+        if let Ok(mut known) = self.known.lock() {
+            let list = known.entry(hash.clone()).or_default();
+            list.retain(|at| !peers.contains(at));
+            list.splice(0..0, peers.iter().copied());
+            list.truncate(MOST_KNOWN);
+        }
+        let live = TorrentIdOrHash::parse(&hash)
+            .ok()
+            .and_then(|id| self.session.get(id))
+            .and_then(|handle| handle.live());
+        for peer in live.iter().flat_map(|_| peers) {
+            if let Some(Err(e)) = live.as_ref().map(|live| live.meet_peer(*peer)) {
+                tracing::debug!(error = %e, "asking a known peer");
+            }
+        }
+    }
+
+    /// Who is known to have the torrent of a magnet link.
+    fn known_for(&self, source: &str) -> Option<Vec<SocketAddr>> {
+        let hash = magnet_hash(source)?;
+        self.known.lock().ok()?.get(&hash).cloned()
+    }
+
+    /// A magnet link to a loaded torrent, with its trackers.
+    #[must_use]
+    pub fn magnet(handle: &TorrentHandle) -> String {
+        let mut link = format!("magnet:?xt=urn:btih:{}", handle.info_hash().as_string());
+        for tracker in &handle.shared().trackers {
+            link.push_str("&tr=");
+            link.push_str(&crate::deeplink::encode(tracker.as_str()));
+        }
+        link
+    }
+
+    /// The people who sent the most of a torrent and are still there.
+    #[must_use]
+    pub fn best_peers(handle: &TorrentHandle) -> Vec<SocketAddr> {
+        let mut peers = handle
+            .live()
+            .map(|live| live.working_peers())
+            .unwrap_or_default();
+        peers.retain(|(at, sent)| *sent > 0 && !crate::linked::is_home(at.ip()));
+        peers.sort_by_key(|(_, sent)| std::cmp::Reverse(*sent));
+        peers
+            .into_iter()
+            .take(MOST_KNOWN)
+            .map(|(at, _)| at)
+            .collect()
     }
 
     /// Opens a stream of `file_id` that reads it as it downloads, for playback.
@@ -624,6 +706,7 @@ impl Engine {
             paused: true,
             overwrite: true,
             only_files: Some(Vec::new()),
+            initial_peers: self.known_for(source),
             ..Default::default()
         };
         let handle = self
@@ -660,6 +743,7 @@ impl Engine {
             paused: false,
             overwrite: true,
             only_files: Some(Vec::new()),
+            initial_peers: self.known_for(source),
             ..Default::default()
         };
         let (handle, fresh) = match self.session.add_torrent(add, Some(opts)).await? {

@@ -153,7 +153,7 @@ fn fill_settings(ours: &mut Settings, theirs: &Settings) -> usize {
 }
 
 /// Moves the watch state out of `title`, leaving what every profile shares.
-fn take_state(title: &mut Title) -> ProfileTitleState {
+pub fn take_state(title: &mut Title) -> ProfileTitleState {
     ProfileTitleState {
         title_id: title.id.clone(),
         progress: std::mem::take(&mut title.progress),
@@ -167,6 +167,18 @@ fn take_state(title: &mut Title) -> ProfileTitleState {
     }
 }
 
+/// Puts the watch state [`take_state`] took back into `title`.
+pub fn put_state(title: &mut Title, state: ProfileTitleState) {
+    title.progress = state.progress;
+    title.last_watched_at = state.last_watched_at;
+    title.watchlist = state.watchlist;
+    title.favorite = state.favorite;
+    title.follow = state.follow;
+    title.followed_at = state.followed_at;
+    title.tracks = state.tracks;
+    title.continue_hidden_at = state.continue_hidden_at;
+}
+
 /// Joins `theirs` into what profile `viewer` did with title number `at`.
 /// Returns how many videos changed.
 fn join_state(library: &mut Library, viewer: &str, at: usize, theirs: ProfileTitleState) -> usize {
@@ -174,14 +186,7 @@ fn join_state(library: &mut Library, viewer: &str, at: usize, theirs: ProfileTit
         let title = &mut library.titles[at];
         let mut state = take_state(title);
         let changed = join(&mut state, theirs);
-        title.progress = state.progress;
-        title.last_watched_at = state.last_watched_at;
-        title.watchlist = state.watchlist;
-        title.favorite = state.favorite;
-        title.follow = state.follow;
-        title.followed_at = state.followed_at;
-        title.tracks = state.tracks;
-        title.continue_hidden_at = state.continue_hidden_at;
+        put_state(title, state);
         return changed;
     }
     let title_id = library.titles[at].id.clone();

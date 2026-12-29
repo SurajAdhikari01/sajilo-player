@@ -16,6 +16,7 @@
 //! torrent's file list is known. Duplicates are merged by info hash, keeping every source, and the
 //! list is ranked: already downloaded first, then quality, seeders and size.
 
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
@@ -104,7 +105,7 @@ impl Target {
 }
 
 /// How to play a candidate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     /// A direct link mpv opens itself.
     Http {
@@ -134,7 +135,7 @@ pub enum Source {
 }
 
 /// One way to watch, as shown in the stream picker.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     /// Release or stream name.
     pub title: String,

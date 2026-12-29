@@ -747,6 +747,32 @@ impl TorrentStateLive {
         Ok(true)
     }
 
+    /// Sajilo: connects to a peer known from elsewhere, at once even when it was
+    /// tried before and is resting. Returns whether it will be tried.
+    pub fn meet_peer(&self, addr: SocketAddr) -> crate::Result<bool> {
+        let resting = self.peers.with_peer(addr, |p| {
+            matches!(p.get_state(), PeerState::Dead | PeerState::NotNeeded)
+        });
+        if resting == Some(true) {
+            self.peers.drop_peer(addr);
+        }
+        self.add_peer_if_not_seen(addr)
+    }
+
+    /// Sajilo: the peers this torrent called itself and is connected to, with
+    /// the bytes each sent. One that called us has another port to call back.
+    pub fn working_peers(&self) -> Vec<(SocketAddr, u64)> {
+        self.peers
+            .states
+            .iter()
+            .filter(|p| p.get_live().is_some())
+            .filter_map(|p| {
+                let sent = p.stats.counters.fetched_bytes.load(Ordering::Relaxed);
+                Some((p.outgoing_address?, sent))
+            })
+            .collect()
+    }
+
     /// Sajilo: the first of `pieces` that isn't here and that no connected peer
     /// has. `None` when there is none, or no peer has said what it holds.
     pub fn first_unavailable(&self, pieces: std::ops::RangeInclusive<u32>) -> Option<u32> {

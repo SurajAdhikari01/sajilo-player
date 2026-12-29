@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A local network interface discovered from the OS.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VpnInterface {
     /// OS interface name (e.g. `utun4`, `wg0`, `en0`).
     pub name: String,
@@ -17,7 +17,7 @@ pub struct VpnInterface {
 }
 
 /// Result of an opt-in IP leak check against `api.ipify.org`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IpCheckResult {
     /// Public IP seen on a direct connection (if reachable).
     pub direct_ip: Option<String>,
@@ -26,7 +26,7 @@ pub struct IpCheckResult {
 }
 
 /// Status of the opt-in IP leak check shown in Settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub enum IpCheckStatus {
     /// Not run yet.
     #[default]

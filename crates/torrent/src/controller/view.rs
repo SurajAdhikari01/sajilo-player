@@ -3,6 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use crate::engine::Engine;
 use crate::lab::{self, PlayRecord, StrategySummary};
 use crate::library::{Download, Settings, watch as titles};
@@ -13,7 +15,7 @@ use crate::title::parse_release_name;
 use super::{Controller, episode_label, is_placeholder_name, ratio, shorten};
 
 /// A request from the window.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 #[expect(
     clippy::large_enum_variant,
     reason = "UpdateSettings carries the full settings struct"
@@ -100,6 +102,21 @@ pub enum Command {
     UpdateSettings(Settings),
     /// Stop the video and close the player.
     StopPlayback,
+    /// Shows a code that links another of the viewer's devices to this one.
+    ShowLinkCode {
+        /// API keys and accounts go along too.
+        sign_ins: bool,
+    },
+    /// Takes the code away again.
+    HideLinkCode,
+    /// Links to the device whose code holds this link.
+    LinkWith(String),
+    /// Links to the device on this network that shows this PIN.
+    LinkWithPin(String),
+    /// Unlinks the device with this link id.
+    Unlink(String),
+    /// Pauses what plays on this linked device and takes over its place.
+    TakeOver(String),
     /// Keep the sound delay for the speakers or headphones in use (or not).
     KeepOutputDelay(bool),
     /// Load the Discover rows (add-on catalogs and TMDB), if they are not loaded yet.
@@ -624,7 +641,7 @@ pub enum Command {
 }
 
 /// Transport action sent to an active DLNA renderer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub enum CastControlAction {
     /// Resume playback.
     Play,
@@ -643,7 +660,7 @@ pub enum CastControlAction {
 }
 
 /// A discovered DLNA renderer on the local network.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CastDeviceView {
     /// Unique device name.
     pub udn: String,
@@ -654,7 +671,7 @@ pub struct CastDeviceView {
 }
 
 /// Subtitles on the TV.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub enum CastSubtitles {
     /// None picked.
     #[default]
@@ -671,7 +688,7 @@ pub enum CastSubtitles {
 
 /// Current LAN casting and web-player state.
 #[expect(clippy::struct_excessive_bools, reason = "independent facts")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CastView {
     /// Whether SSDP discovery is currently running.
     pub discovering: bool,
@@ -708,6 +725,7 @@ pub struct CastView {
     pub error: Option<String>,
     /// When the phone player last reported that it was playing (it reports
     /// every 5 s); `None` once it reports a pause.
+    #[serde(skip)]
     pub phone_playing_at: Option<Instant>,
     /// The video the phone last reported a position for, and the position.
     pub phone_video: Option<String>,
@@ -719,7 +737,7 @@ pub struct CastView {
 
 /// Home sharing, for Settings and the phone button.
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct HomeView {
     /// Turned on in Settings.
     pub enabled: bool,
@@ -752,7 +770,7 @@ pub struct HomeView {
 }
 
 /// A device asking to join.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct KnockView {
     /// Id to answer it by.
     pub id: String,
@@ -765,7 +783,7 @@ pub struct KnockView {
 }
 
 /// A device allowed or blocked.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct KnownDeviceView {
     /// Id to change it by.
     pub id: String,
@@ -780,7 +798,7 @@ pub struct KnownDeviceView {
 }
 
 /// A group watching together.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts about one party, shown as they are"
@@ -834,7 +852,7 @@ impl PartyView {
 }
 
 /// Someone in a watch party.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PartyMemberView {
     /// Their name.
     pub name: String,
@@ -843,7 +861,7 @@ pub struct PartyMemberView {
 }
 
 /// How the computer plays a video it has.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum PlayHere {
     /// A file of a download.
     Download {
@@ -862,7 +880,7 @@ pub enum PlayHere {
 }
 
 /// Something the computer offers to watch together.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PartyPickView {
     /// The video's key.
     pub key: String,
@@ -894,7 +912,7 @@ impl HomeView {
 }
 
 /// A signed-in device.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DeviceView {
     /// Short id to sign it out by.
     pub id: String,
@@ -939,7 +957,7 @@ impl CastView {
 }
 
 /// A torrent whose metadata is loaded, waiting for the viewer to pick its videos.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FileChoice {
     /// The link being added.
     pub source: String,
@@ -952,7 +970,7 @@ pub struct FileChoice {
 }
 
 /// One video in a `FileChoice`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChoiceFile {
     /// File index in the torrent.
     pub file_id: usize,
@@ -965,7 +983,7 @@ pub struct ChoiceFile {
 }
 
 /// State of the subtitle search panel.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SubtitleSearchView {
     /// A search or download is in flight.
     pub loading: bool,
@@ -978,7 +996,7 @@ pub struct SubtitleSearchView {
 }
 
 /// One second of swarm activity for a torrent.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct SwarmSample {
     /// Download speed in MiB/s.
     pub down_mibps: f64,
@@ -996,7 +1014,7 @@ pub struct SwarmSample {
 pub const HISTORY_SECS: usize = 300;
 
 /// TMDB's rows on the Discover page. Add-on rows are in `Snapshot::addon_shelves`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DiscoverView {
     /// TMDB rows are loading.
     pub loading: bool,
@@ -1007,7 +1025,7 @@ pub struct DiscoverView {
 }
 
 /// State of the title search.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TitleSearchView {
     /// Query of the last search.
     pub query: String,
@@ -1024,7 +1042,7 @@ pub struct TitleSearchView {
 }
 
 /// A genre's page.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GenreView {
     /// Genre name; empty before one is opened.
     pub name: String,
@@ -1039,7 +1057,7 @@ pub struct GenreView {
 }
 
 /// The title page being shown.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DetailView {
     /// Title id.
     pub id: String,
@@ -1060,7 +1078,7 @@ pub struct DetailView {
 }
 
 /// A film or episode of a title held by one of its torrents.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalVideo {
     /// Video key (`1:2`, `movie`).
     pub key: String,
@@ -1075,7 +1093,7 @@ pub struct LocalVideo {
 }
 
 /// A film or episode to find streams for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamRequest {
     /// The title: added to the library when something is played, if it isn't yet.
     pub title: crate::library::Title,
@@ -1087,7 +1105,7 @@ pub struct StreamRequest {
 }
 
 /// State of the stream picker.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct StreamsView {
     /// The title searched.
     pub title_id: String,
@@ -1110,7 +1128,7 @@ pub struct StreamsView {
 /// An installed add-on as the window shows it. The manifest URL isn't included:
 /// it can hold the add-on's settings and tokens. `share_url` has it only when it
 /// can't (see [`crate::addon::shareable_url`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent flags shown as separate badges"
@@ -1153,7 +1171,7 @@ pub struct AddonView {
 }
 
 /// State of the add-on list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct AddonsView {
     /// Installed add-ons.
     pub installed: Vec<AddonView>,
@@ -1166,7 +1184,7 @@ pub struct AddonsView {
 }
 
 /// State of Sajilo's own Torznab API.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ServerStatus {
     /// The URL it serves, while running.
     pub listening: Option<String>,
@@ -1175,7 +1193,7 @@ pub struct ServerStatus {
 }
 
 /// State of the Lab page.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LabView {
     /// Results per prefetch strategy.
     pub summary: Vec<StrategySummary>,
@@ -1188,7 +1206,7 @@ pub struct LabView {
 }
 
 /// How one episode looks right now.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent flags the window reads directly"
@@ -1223,6 +1241,7 @@ pub struct EpisodeView {
     /// Episode number parsed from the file name.
     pub episode: Option<u32>,
     /// Pieces on disk, as cells from 0 (none) to 255 (all); empty when unknown.
+    #[serde(skip)]
     pub pieces: Vec<u8>,
     /// Number of pieces the file spans.
     pub piece_count: u32,
@@ -1247,7 +1266,7 @@ pub struct EpisodeView {
 }
 
 /// How one show looks right now.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts about one download, each shown on its own"
@@ -1299,6 +1318,7 @@ pub struct ShowView {
     /// Peers known from trackers, DHT and other peers.
     pub seen: u32,
     /// Swarm activity over the last few minutes, oldest first.
+    #[serde(skip)]
     pub history: Vec<SwarmSample>,
     /// Torrent error, if any.
     pub error: Option<String>,
@@ -1320,7 +1340,7 @@ pub struct ShowView {
 }
 
 /// The viewer's own title lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum TitleList {
     /// To watch later.
     Watchlist,
@@ -1331,7 +1351,7 @@ pub enum TitleList {
 }
 
 /// An episode of a followed series airing soon or lately, for Upcoming.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpcomingView {
     /// Title id.
     pub title_id: String,
@@ -1362,7 +1382,7 @@ pub struct UpcomingView {
 }
 
 /// One film or episode of a library title, for Home rows.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct VideoRef {
     /// Video key (`1:2`, `movie`, `f3`).
     pub key: String,
@@ -1385,7 +1405,7 @@ pub struct VideoRef {
     clippy::struct_excessive_bools,
     reason = "the title's own independent flags"
 )]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct TitleView {
     /// Title id.
     pub id: String,
@@ -1452,7 +1472,7 @@ pub struct TitleView {
 }
 
 /// A title whose torrents are being added.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AddingView {
     /// Its id; none for a link the viewer added.
     pub title: Option<String>,
@@ -1467,7 +1487,7 @@ pub struct AddingView {
 }
 
 /// A folder of the viewer's own videos, for Settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FolderView {
     /// Where it is.
     pub path: std::path::PathBuf,
@@ -1482,7 +1502,7 @@ pub struct FolderView {
 }
 
 /// Status of Trakt and Simkl tracker connections.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TrackersView {
     /// Whether Trakt is connected.
     pub trakt_connected: bool,
@@ -1499,7 +1519,7 @@ pub struct TrackersView {
 }
 
 /// A speech model in Settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WhisperModelView {
     /// Which.
     pub model: crate::transcribe::WhisperModel,
@@ -1512,7 +1532,7 @@ pub struct WhisperModelView {
 }
 
 /// Subtitles from speech: the models and what is happening (`E5`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct WhisperView {
     /// This build includes speech-to-text.
     pub available: bool,
@@ -1533,7 +1553,7 @@ pub struct WhisperView {
 }
 
 /// `AniList` and `MyAnimeList` sign-in state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct AnimeView {
     /// Signed in to `AniList`.
     pub anilist_connected: bool,
@@ -1550,7 +1570,7 @@ pub struct AnimeView {
 }
 
 /// Status of a one-click Stremio account or add-ons import.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct StremioImportView {
     /// True while fetching from Stremio.
     pub busy: bool,
@@ -1675,6 +1695,8 @@ pub struct Snapshot {
     pub detail: DetailView,
     /// Rows from add-on catalogs, for Discover.
     pub addon_shelves: Vec<(String, Vec<crate::discovery::TitleCard>)>,
+    /// Those rows are being fetched.
+    pub addon_shelves_loading: bool,
     /// Title id and video key of a direct (HTTP) stream playing now.
     pub now_playing_direct: Option<(String, String)>,
     /// Prefetch experiment results.
@@ -1776,10 +1798,12 @@ pub struct Snapshot {
     pub sound_output: Option<super::SoundOutput>,
     /// The download can't keep up with the video on screen.
     pub pace: Option<PaceView>,
+    /// The viewer's other devices.
+    pub linked: super::LinkedView,
 }
 
 /// What to do about a download slower than its video.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum PaceChoice {
     /// Hold playback until the rest comes in in time.
     Wait,
@@ -1788,7 +1812,7 @@ pub enum PaceChoice {
 }
 
 /// The offer the player makes while a download can't keep up.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PaceView {
     /// Playback is being held.
     pub waiting: bool,
@@ -1799,7 +1823,7 @@ pub struct PaceView {
 }
 
 /// High-level phase of the parallel stream startup race.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum LoadingPhase {
     /// Discovering peers and fetching metadata across top ranked candidates.
     RacingSources,
@@ -1816,7 +1840,7 @@ pub enum LoadingPhase {
 }
 
 /// Decoupled startup progress published on [`Snapshot`] for the video loading overlay.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoadingSnapshot {
     /// Title being started.
     pub title_id: String,
@@ -1845,7 +1869,7 @@ pub struct LoadingSnapshot {
 }
 
 /// Summary of one local household profile.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ProfileView {
     /// Profile identifier.
     pub id: String,
@@ -1862,7 +1886,7 @@ pub struct ProfileView {
 }
 
 /// A Live TV channel shown on the TV screen.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TvChannelView {
     /// Channel identifier.
     pub id: String,
@@ -1891,7 +1915,7 @@ pub struct TvChannelView {
 }
 
 /// Snapshot of the Live TV catalog.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TvView {
     /// Whether a catalog refresh is in flight.
     pub loading: bool,
@@ -1908,7 +1932,7 @@ pub struct TvView {
 }
 
 /// Something done for the viewer, such as failing over from a stalled stream.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Notice {
     /// Tells the window a new notice from an old one.
     pub id: u64,
@@ -1919,7 +1943,7 @@ pub struct Notice {
 }
 
 /// What a notice's Undo button takes back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Undo {
     /// The block of a release: title id and release key.
     Block(String, String),
@@ -2236,6 +2260,7 @@ impl Controller {
             title_search: self.title_search.clone(),
             detail: self.detail_view(),
             // Add-on catalogs carry no age ratings: a Kids profile skips them.
+            addon_shelves_loading: self.addon_shelves_loading,
             addon_shelves: if self.library.is_kids_profile() {
                 Vec::new()
             } else {
@@ -2304,6 +2329,7 @@ impl Controller {
             subsync_status: self.subsync_status.clone(),
             sound_output: self.sound_output(),
             pace: self.pace_view(),
+            linked: self.linked_view(),
         };
         self.show_snapshot(next);
     }

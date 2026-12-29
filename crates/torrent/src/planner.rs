@@ -478,7 +478,7 @@ pub fn to_grab(episodes: &[Airing<'_>], today: i64, followed_on: i64, ahead: usi
 }
 
 /// What the viewer asked to download from a series' episode list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum GrabScope {
     /// Every aired, unwatched episode of this season.
     Season(u32),
@@ -997,7 +997,7 @@ impl QualityProfile {
 }
 
 /// How long a title marked for offline playback stays protected from cache eviction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum OfflineExpiry {
     /// Keep offline for `N` days from now.
     Days(u32),

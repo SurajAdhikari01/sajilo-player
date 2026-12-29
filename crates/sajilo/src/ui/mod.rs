@@ -58,7 +58,6 @@ use eframe::egui::{
     TextEdit, ViewportCommand, Window, vec2,
 };
 
-use crate::remote::Remote;
 use crate::video::VideoSurface;
 use access::Named as _;
 use icons::Icon;
@@ -66,6 +65,7 @@ use player_view::{PlayerAction, VideoFrame};
 use tokio::sync::{mpsc, watch};
 use torrent::controller::{Command, Snapshot};
 use torrent::library::Settings;
+use torrent::remote::Remote;
 use torrent::subtitles::SubtitleQuery;
 
 use theme::{ACCENT, MARGIN};

@@ -129,7 +129,10 @@ impl Controller {
     /// Downloads the episodes of a series the viewer asked for: from a torrent
     /// already added when it has them, else from one it looks for.
     pub(super) fn download_episodes(&mut self, title_id: &str, scope: GrabScope) {
-        let Some(title) = self.series_in_library(title_id) else {
+        let Some(title) = self
+            .title_put_in_library(title_id)
+            .filter(|t| t.kind == TitleKind::Series)
+        else {
             return;
         };
         let missing = self.not_coming(title_id);
@@ -185,7 +188,7 @@ impl Controller {
     /// Downloads the episodes of a series the viewer ticked, less those here or
     /// on their way, and keeps its files once watched if asked to.
     pub(super) fn download_chosen(&mut self, title_id: &str, keys: Vec<String>, keep: bool) {
-        let Some(title) = self.series_in_library(title_id) else {
+        let Some(title) = self.title_put_in_library(title_id) else {
             return;
         };
         if keep && let Some(title) = self.library.title_mut(title_id) {
@@ -206,8 +209,8 @@ impl Controller {
         }
     }
 
-    /// The series, put in the library first when only its page is open.
-    fn series_in_library(&mut self, title_id: &str) -> Option<crate::library::Title> {
+    /// The title, put in the library first when only its page is open.
+    fn title_put_in_library(&mut self, title_id: &str) -> Option<crate::library::Title> {
         if self.library.title(title_id).is_none()
             && let Some(title) = self
                 .detail
@@ -220,10 +223,7 @@ impl Controller {
             self.library.add_title(title);
             self.dirty = true;
         }
-        self.library
-            .title(title_id)
-            .filter(|t| t.kind == TitleKind::Series)
-            .cloned()
+        self.library.title(title_id).cloned()
     }
 
     /// Fetches these episodes: from a torrent already added when it has them,
@@ -245,20 +245,17 @@ impl Controller {
             .max_by_key(|d| d.added_at)
             .and_then(|d| d.binge.clone());
         tracing::info!(title = %title.name, episodes = wanted.len(), "downloading episodes the viewer asked for");
-        self.set_notice(
-            format!(
-                "{} {} episode{} of {}.",
-                if to_find.is_empty() {
-                    "Downloading"
-                } else {
-                    "Looking for"
-                },
-                wanted.len(),
-                if wanted.len() == 1 { "" } else { "s" },
-                title.name
-            ),
-            None,
-        );
+        let doing = if to_find.is_empty() {
+            "Downloading"
+        } else {
+            "Looking for"
+        };
+        let what = match (title.kind, wanted.len()) {
+            (TitleKind::Movie, _) => String::new(),
+            (TitleKind::Series, 1) => "1 episode of ".to_owned(),
+            (TitleKind::Series, n) => format!("{n} episodes of "),
+        };
+        self.set_notice(format!("{doing} {what}{}.", title.name), None);
         self.ask_for(&here);
         for key in to_find {
             self.fetch_ahead(title, key, binge.clone(), true);

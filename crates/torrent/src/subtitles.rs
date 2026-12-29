@@ -4,6 +4,7 @@
 //! Needs the viewer's own free API key. Requests identify the app generically
 //! (`Sajilo v0.1`) and carry no personal details.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ const API: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = concat!("Sajilo v", env!("CARGO_PKG_VERSION"));
 
 /// One subtitle found by a search.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubtitleHit {
     /// OpenSubtitles file id, used to download it.
     pub file_id: i64,
@@ -303,7 +304,7 @@ async fn search_by_id_then_words(
 }
 
 /// What to search for.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SubtitleQuery {
     /// Free text: a title or release name.
     pub text: String,

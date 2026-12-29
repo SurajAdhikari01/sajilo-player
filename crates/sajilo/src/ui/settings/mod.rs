@@ -5,7 +5,7 @@ use crate::ui::i18n::{t, tf};
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, RichText, Sense, TextEdit, Ui, pos2, vec2,
 };
-use torrent::controller::{AddonView, AddonsView, Command, ServerStatus, Snapshot};
+use torrent::controller::{AddonView, AddonsView, Command, LinkedDevice, ServerStatus, Snapshot};
 
 use super::Action;
 use super::access::Named as _;
@@ -21,7 +21,10 @@ use super::theme::{self, ACCENT, MARGIN};
 mod storage;
 use storage::{backup_and_sync_ui, folders, schedule_and_seeding, space_limit, storage_usage_bar};
 mod household;
+mod linked;
 use household::{blocklist, home_sharing, household_profiles};
+use linked::linked_devices;
+pub use linked::playing_elsewhere;
 mod indexers;
 use indexers::{hint, indexers, server, sized_field};
 mod addons;
@@ -925,6 +928,7 @@ fn draw(ui: &mut Ui, id: Id, page: &mut Page<'_>) {
         Id::LanStreaming => entry_row(ui, id, |ui| {
             theme::switch(ui, &mut draft.lan_streaming);
         }),
+        Id::LinkedDevices => linked_devices(ui, snap, actions),
         Id::HomeSharing => home_sharing(ui, snap, actions),
         Id::Speech => speech_ui(ui, draft, snap, actions),
     }

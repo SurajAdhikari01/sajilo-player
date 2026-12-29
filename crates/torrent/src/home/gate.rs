@@ -58,7 +58,7 @@ pub struct Known {
 }
 
 /// What to do with a known device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Verdict {
     /// Let it in.
     Allow,

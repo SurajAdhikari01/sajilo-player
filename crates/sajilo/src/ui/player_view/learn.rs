@@ -7,9 +7,9 @@ use torrent::library::Learning;
 use torrent::words::{Lookup, Reader, SavedWord, pieces};
 
 use super::{Icon, Learn, PlayerAction, VideoFrame, menu_card, menu_heading, switch_row};
-use crate::remote::Remote;
 use crate::ui::player_menu::{action_row, panel_frame};
 use crate::ui::{access, icons, notices, theme};
+use torrent::remote::Remote;
 
 /// Text size at 100%, as a share of the picture's height: about mpv's own.
 const TEXT: f32 = 0.05;

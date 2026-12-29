@@ -3,10 +3,10 @@
 //! Controls talk to mpv directly (pause, seek, volume, tracks); everything that
 //! affects downloading goes through the controller.
 
-use crate::remote::Remote;
 use crate::ui::i18n::{t, tf};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use resting::{pointer_resting, still_since_landing};
+use torrent::remote::Remote;
 
 use super::access;
 use super::icons::{self, Icon};

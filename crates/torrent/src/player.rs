@@ -21,7 +21,7 @@ use crate::subtitle_switch::{Show, SubtitleLine, fold_copy};
     clippy::struct_excessive_bools,
     reason = "independent mpv property flags"
 )]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlayerState {
     /// Current playback position in seconds.
     pub position: f64,
@@ -46,8 +46,10 @@ pub struct PlayerState {
     /// True while a seek is in progress.
     pub seeking: bool,
     /// When that seek began, to log slow ones.
+    #[serde(skip)]
     pub seek_began: Option<std::time::Instant>,
     /// When the current file was opened.
+    #[serde(skip)]
     pub opened_at: Option<std::time::Instant>,
     /// The current file's first picture is ready and it plays.
     pub shown: bool,
@@ -126,7 +128,7 @@ impl ShaderPreset {
 }
 
 /// Detected HDR format for HUD badges (`E2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum HdrKind {
     /// Standard dynamic range (SDR).
     #[default]
@@ -297,7 +299,7 @@ pub enum PlayerEvent {
 }
 
 /// A chapter of the file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Chapter {
     /// Where it starts, in seconds.
     pub start: f64,
@@ -306,7 +308,7 @@ pub struct Chapter {
 }
 
 /// The parts of a file worth skipping, found from its chapter names.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct Marks {
     /// The opening titles, as (start, end) seconds.
     pub intro: Option<(f64, f64)>,
@@ -317,7 +319,7 @@ pub struct Marks {
 }
 
 /// Where the opening's times came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum IntroSource {
     /// The file's own chapters.
     Chapters,
@@ -422,7 +424,7 @@ pub fn parse_chapters(json: &str) -> Vec<Chapter> {
 }
 
 /// What a track carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum TrackKind {
     /// Sound.
     Audio,
@@ -433,7 +435,7 @@ pub enum TrackKind {
 }
 
 /// One track of the file, as mpv lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "mirrors the independent flags in mpv's track list"
@@ -931,6 +933,17 @@ const OPTIONS: &[(&str, &str)] = &[
     ("terminal", "no"),
 ];
 
+/// What libmpv before 0.39 called an option; empty if it had nothing like it, or
+/// was built without scripts, as on phones, and so has nothing to turn off.
+fn older_name(option: &str) -> Option<&'static str> {
+    match option {
+        "sub-outline-size" => Some("sub-border-size"),
+        "sub-outline-color" => Some("sub-border-color"),
+        "sub-border-style" | "ytdl" | "osc" => Some(""),
+        _ => None,
+    }
+}
+
 /// HDR to SDR tone-mapping (`E2`). Set best-effort: an older libmpv that lacks one
 /// of these must still play.
 const HDR_OPTIONS: &[(&str, &str)] = &[
@@ -1112,7 +1125,17 @@ impl Player {
     pub fn new(events: mpsc::Sender<PlayerEvent>) -> anyhow::Result<Self> {
         let mpv = Mpv::with_initializer(|init| {
             for (name, value) in OPTIONS {
-                init.set_option(name, *value)?;
+                if let Err(e) = init.set_option(name, *value) {
+                    // An older libmpv, as on phones, knows it by another name.
+                    match older_name(name) {
+                        Some("") => {}
+                        Some(name) => init.set_option(name, *value)?,
+                        None => {
+                            tracing::error!(option = name, error = %e, "mpv option");
+                            return Err(e);
+                        }
+                    }
+                }
             }
             for (name, value) in HDR_OPTIONS {
                 if let Err(e) = init.set_option(name, *value) {
@@ -1398,9 +1421,13 @@ impl Player {
     /// Fails when mpv rejects a property.
     pub fn style_subtitles(&self, style: &SubtitleStyle) -> anyhow::Result<()> {
         for (name, value) in subtitle_properties(style) {
-            self.mpv
-                .set_property(name, value.as_str())
-                .map_err(|e| anyhow::anyhow!("setting {name}: {e}"))?;
+            let set = self.mpv.set_property(name, value.as_str());
+            match (set, older_name(name)) {
+                (Ok(()), _) | (Err(_), Some("")) => Ok(()),
+                (Err(_), Some(name)) => self.mpv.set_property(name, value.as_str()),
+                (Err(e), None) => Err(e),
+            }
+            .map_err(|e| anyhow::anyhow!("setting {name}: {e}"))?;
         }
         Ok(())
     }

@@ -22,6 +22,7 @@ mod home;
 mod iptv;
 mod leave;
 mod library;
+mod linked;
 mod local;
 mod pace;
 mod picks;
@@ -62,6 +63,7 @@ use crate::player::{Player, PlayerEvent};
 use crate::stream_server;
 use crate::subtitles::{self, SubtitleHit};
 
+pub use linked::{LinkedDevice, LinkedView};
 pub use sync::SoundOutput;
 pub use view::{
     AddingView, AddonView, AddonsView, CastControlAction, CastDeviceView, CastSubtitles, CastView,
@@ -265,6 +267,7 @@ pub async fn run(
     Box::pin(controller.event_loop(commands, player_rx, replies)).await;
     controller.finish_measurement();
     controller.end_sittings(true);
+    controller.close_linked();
     controller.close_trackers();
     controller.close_servers().await;
     controller.shutdown_speculative().await;
@@ -455,6 +458,7 @@ async fn build(
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
         sync_status: None,
+        linked: linked::Linked::beside(&data_dir),
         settings_rev: 0,
         lan_sync: None,
         lan_sync_task: None,
@@ -777,6 +781,8 @@ struct Controller {
     /// The lists last read for Home, and when.
     mdblist_read: Option<(Vec<crate::mdblist::MdblistList>, Instant)>,
     sync_status: Option<String>,
+    /// The viewer's other devices.
+    linked: linked::Linked,
     /// Counts settings changed other than on the Settings page.
     settings_rev: u32,
     lan_sync: Option<(String, u16)>,
@@ -991,6 +997,10 @@ impl Controller {
                     self.on_home_report(report);
                     Ok(())
                 }
+                event = self.linked.next() => {
+                    let _step = slow::Step::named("linked device");
+                    self.on_linked(event).await
+                }
                 _ = tick.tick() => {
                     let _step = slow::Step::named("tick");
                     Box::pin(self.on_tick()).await
@@ -1176,6 +1186,12 @@ impl Controller {
             Command::ClearPrewarms => self.clear_prewarms(),
             Command::KeepWarm(title) => self.keep_warm(&title),
             Command::ChooseStream => self.give_up_start().await?,
+            Command::ShowLinkCode { sign_ins } => self.show_link_code(sign_ins).await,
+            Command::HideLinkCode => self.hide_link_code(),
+            Command::LinkWith(url) => self.link_with(&url).await,
+            Command::LinkWithPin(pin) => self.link_with_pin(&pin),
+            Command::Unlink(id) => self.unlink(&id),
+            Command::TakeOver(id) => self.take_over(&id),
             Command::KeepOutputDelay(keep) => self.keep_output_delay(keep),
             Command::SetTitleProfile { title, profile } => {
                 if let Some(t) = self.library.title_mut(&title) {
@@ -2006,6 +2022,7 @@ impl Controller {
         self.tick_trackers();
         self.tick_servers();
         self.tick_home();
+        self.tick_linked().await;
         self.follow_party();
         slow::watch("tick: prewarms", self.tick_prewarms()).await;
         slow::watch("tick: undo", self.tick_undo()).await?;
@@ -2160,6 +2177,7 @@ impl Controller {
         let library = self.library_to_save();
         let path = self.library_path.clone();
         self.dirty = false;
+        self.linked.stale = true;
         self.built.library_saved = true;
         self.journal.saving();
         self.last_save = Instant::now();
