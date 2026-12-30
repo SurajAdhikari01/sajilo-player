@@ -248,17 +248,15 @@ pub struct Meta {
 
 /// One episode or part of a title.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, from = "VideoAnswer")]
 pub struct Video {
     /// Video id, e.g. `tt1234567:1:2`.
     pub id: String,
-    /// Episode title; some add-ons call it `name`.
-    #[serde(alias = "name")]
+    /// Episode title.
     pub title: String,
     /// Season number.
     pub season: Option<u32>,
     /// Episode number.
-    #[serde(alias = "number")]
     pub episode: Option<u32>,
     /// Release date (ISO 8601).
     pub released: Option<String>,
@@ -268,9 +266,43 @@ pub struct Video {
     pub overview: Option<String>,
 }
 
+/// A [`Video`] as add-ons write it. Some call the title `name` and the episode
+/// `number`, and some send both spellings, which a serde alias would refuse.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct VideoAnswer {
+    id: String,
+    title: Option<String>,
+    name: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
+    number: Option<u32>,
+    released: Option<String>,
+    thumbnail: Option<String>,
+    overview: Option<String>,
+}
+
+impl From<VideoAnswer> for Video {
+    fn from(v: VideoAnswer) -> Self {
+        Self {
+            id: v.id,
+            title: v
+                .title
+                .filter(|t| !t.is_empty())
+                .or(v.name)
+                .unwrap_or_default(),
+            season: v.season,
+            episode: v.episode.or(v.number),
+            released: v.released,
+            thumbnail: v.thumbnail,
+            overview: v.overview,
+        }
+    }
+}
+
 /// One way to watch a video.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", from = "StreamParts")]
 pub struct Stream {
     /// A direct HTTP(S) URL.
     pub url: Option<String>,
@@ -285,10 +317,40 @@ pub struct Stream {
     /// Short label, often the add-on and quality.
     pub name: Option<String>,
     /// Longer description (older add-ons put it in `title`).
-    #[serde(alias = "title")]
     pub description: Option<String>,
     /// Hints such as the file name and size.
     pub behavior_hints: StreamHints,
+}
+
+/// A [`Stream`] as add-ons write it: some send `title`, some `description`, and
+/// some both, which a serde alias would refuse.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StreamParts {
+    url: Option<String>,
+    info_hash: Option<String>,
+    file_idx: Option<usize>,
+    sources: Vec<String>,
+    external_url: Option<String>,
+    name: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+    behavior_hints: StreamHints,
+}
+
+impl From<StreamParts> for Stream {
+    fn from(s: StreamParts) -> Self {
+        Self {
+            url: s.url,
+            info_hash: s.info_hash,
+            file_idx: s.file_idx,
+            sources: s.sources,
+            external_url: s.external_url,
+            name: s.name,
+            description: s.description.filter(|d| !d.is_empty()).or(s.title),
+            behavior_hints: s.behavior_hints,
+        }
+    }
 }
 
 /// URLs can carry account tokens, so they stay out of debug output.
@@ -567,6 +629,30 @@ pub fn resource_path(resource: &str, kind: &str, id: &str, extra: &[(&str, &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_spellings_of_a_field_at_once_are_fine() -> anyhow::Result<()> {
+        let meta: MetaAnswer = from_json(
+            r#"{"meta": {"id": "tt1", "type": "series", "name": "X", "videos": [
+                {"id": "tt1:1:2", "name": "Two", "season": 1, "number": 2, "episode": 2},
+                {"id": "tt1:1:3", "title": "Three", "name": "3", "season": 1, "number": 3}]}}"#,
+        )?;
+        let videos = meta.meta.unwrap_or_default().videos;
+        assert_eq!(
+            (videos[0].title.as_str(), videos[0].episode),
+            ("Two", Some(2))
+        );
+        assert_eq!(
+            (videos[1].title.as_str(), videos[1].episode),
+            ("Three", Some(3))
+        );
+        let streams: StreamAnswer = from_json(
+            r#"{"streams": [{"title": "old", "description": "new"}, {"title": "only"}]}"#,
+        )?;
+        assert_eq!(streams.streams[0].description.as_deref(), Some("new"));
+        assert_eq!(streams.streams[1].description.as_deref(), Some("only"));
+        Ok(())
+    }
 
     const MANIFEST: &str = r#"{
         "id": "org.example.everything", "version": "1.4.0", "name": "Example",

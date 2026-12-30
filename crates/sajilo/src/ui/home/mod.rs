@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         (today, now),
         actions,
     );
-    if snap.linked.devices.iter().any(|d| d.playing.is_some()) {
+    if torrent::linked::CARRY_ON && snap.linked.devices.iter().any(|d| d.playing.is_some()) {
         indented(ui, |ui| {
             ui.set_max_width(content_width(ui) - MARGIN);
             super::settings::playing_elsewhere(ui, snap, actions);

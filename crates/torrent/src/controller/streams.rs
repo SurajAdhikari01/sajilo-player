@@ -154,7 +154,8 @@ impl Controller {
         {
             return self.play_copy(request, copy).await;
         }
-        if request.auto_play
+        if crate::linked::CARRY_ON
+            && request.auto_play
             && let Some(same) = self.same_as_elsewhere(&request)
         {
             return self.play_same(request, same).await;

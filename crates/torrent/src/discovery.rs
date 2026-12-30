@@ -742,6 +742,7 @@ pub async fn shelves(addons: Vec<Addon>) -> Vec<(String, Vec<TitleCard>)> {
                 .await
                 .unwrap_or(Err(crate::indexer::SourceError::TimedOut));
                 let cards: Vec<TitleCard> = metas
+                    .inspect_err(|e| tracing::warn!(addon = %addon.name, catalog = %catalog.id, error = %e, "add-on catalog"))
                     .unwrap_or_default()
                     .into_iter()
                     .filter_map(|m| card_from_meta(m, &addon.name))
@@ -1129,17 +1130,26 @@ pub async fn details(
     addons: Vec<Addon>,
 ) -> anyhow::Result<Title> {
     let kind = title.kind.stremio();
+    let mut failed = false;
     for addon in addons
         .iter()
         .filter(|a| a.manifest.supports("meta", kind, &title.id))
     {
         match tokio::time::timeout(TIMEOUT, addon.target().meta(kind, &title.id)).await {
             Ok(Ok(Some(meta))) if !meta.name.is_empty() => return Ok(from_meta(title, meta)),
-            Ok(Err(e)) => tracing::warn!(addon = %addon.name, error = %e, "add-on meta"),
-            _ => {}
+            Ok(Err(e)) => {
+                failed = true;
+                tracing::warn!(addon = %addon.name, error = %e, "add-on meta");
+            }
+            Err(_) => failed = true,
+            Ok(Ok(_)) => {}
         }
     }
-    let key = tmdb_key.context("no add-on knows this title, and there's no TMDB key")?;
+    let key = tmdb_key.context(if failed {
+        "Couldn't load the details. Try again in a moment."
+    } else {
+        "None of your add-ons know this title. A TMDB key in Settings may help."
+    })?;
     let tmdb_id = match tmdb_id_of(&title.id) {
         Some(id) => id,
         None => find_by_imdb(&key, &title.id, title.kind)

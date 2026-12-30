@@ -127,7 +127,8 @@ fn device(ui: &mut Ui, device: &LinkedDevice, actions: &mut Vec<Action>) {
         if theme::secondary_button(ui, t("Unlink")).clicked() {
             actions.push(Action::Send(Command::Unlink(device.id.clone())));
         }
-        if let Some(playing) = &device.playing
+        if torrent::linked::CARRY_ON
+            && let Some(playing) = &device.playing
             && theme::primary_button(ui, t("Continue here")).clicked()
         {
             carry_on(device, playing, actions);
