@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-30
+
 ### Added
 
 - **Linked devices.** Link two devices once: type the six-digit PIN one shows on the other,
@@ -1322,7 +1324,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.2...v0.8.0
