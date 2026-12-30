@@ -30,9 +30,11 @@ use tokio::sync::{mpsc, oneshot};
 use crate::device_sync::Change;
 use crate::link_pin::{self, Offer};
 
-/// Whether a video can be carried on from another device: the button for it, and
-/// playing the other device's copy first. Off until a picture has been seen to
-/// come up on the second device; places in videos are shared either way.
+/// Whether a video can be carried on from another device.
+///
+/// That is the button for it, and playing the other device's copy first. Off
+/// until a picture has been seen to come up on the second device; places in
+/// videos are shared either way.
 pub const CARRY_ON: bool = false;
 
 /// The ports tried in turn. A device that moved is looked for on the first.

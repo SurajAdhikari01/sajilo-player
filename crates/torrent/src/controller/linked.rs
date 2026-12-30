@@ -115,6 +115,9 @@ pub(super) struct Linked {
     calling: HashSet<String>,
     /// Calls in a row a device didn't answer, and when the last one was.
     missed: HashMap<String, (u32, Instant)>,
+    /// Unlinked devices that called and were told so in the answer. One that
+    /// got it no longer knows the link, and answers no more calls.
+    told: HashSet<String>,
     looked: Option<Instant>,
     /// Devices to tell that their video goes on here.
     take_over: HashSet<String>,
@@ -162,6 +165,7 @@ impl Linked {
             heard: HashMap::new(),
             calling: HashSet::new(),
             missed: HashMap::new(),
+            told: HashSet::new(),
             looked: None,
             take_over: HashSet::new(),
             lent: HashMap::new(),
@@ -254,6 +258,15 @@ impl Linked {
                 .map(|l| (l.id.clone(), l.key.clone()))
                 .collect();
         }
+    }
+
+    /// Drops an unlinked device that knows it is unlinked.
+    fn forget(&mut self, id: &str) {
+        self.told.remove(id);
+        self.missed.remove(id);
+        self.links.links.retain(|l| l.id != id);
+        self.hand_out_keys();
+        self.unsaved = true;
     }
 
     /// Whether `link` should be called on now.
@@ -875,7 +888,10 @@ impl Controller {
         self.hear(&id, at, meet).await?;
         let words = self.words_for(&id, n, Some(read));
         self.linked.take_over.remove(&id);
-        let _it_left_is_fine = answer.send(words);
+        let gone = words.gone;
+        if answer.send(words).is_ok() && gone {
+            self.linked.told.insert(id);
+        }
         self.publish();
         Ok(())
     }
@@ -901,13 +917,12 @@ impl Controller {
                     if !told_gone {
                         return Ok(());
                     }
-                    self.linked.links.links.retain(|l| l.id != id);
-                    self.linked.hand_out_keys();
-                    self.linked.unsaved = true;
+                    self.linked.forget(&id);
                     return Ok(());
                 }
                 self.hear(&id, at, meet).await?;
             }
+            Err(_) if self.linked.told.contains(&id) => self.linked.forget(&id),
             Err(e) => {
                 let missed = self
                     .linked
