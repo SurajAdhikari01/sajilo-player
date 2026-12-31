@@ -1,5 +1,6 @@
 //! The last days, a year or all of watching, summed up from the watch history.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::library::{Library, MOVIE_KEY, WatchEvent};
@@ -11,7 +12,7 @@ const TOP: usize = 5;
 const LOOK_SECS: u64 = 5 * 60;
 
 /// The time summed up.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Period {
     /// This many days, today the last.
     Days(u16),
@@ -23,7 +24,7 @@ pub enum Period {
 }
 
 /// A bar of the chart over time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Step {
     /// A day (since 1970).
     Day(i64),
@@ -34,7 +35,7 @@ pub enum Step {
 }
 
 /// What a profile watched in a period.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Review {
     /// What is summed up.
     pub period: Period,
@@ -69,7 +70,7 @@ pub struct Review {
 }
 
 /// A title and how long it was watched.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TopTitle {
     /// Title id.
     pub id: String,

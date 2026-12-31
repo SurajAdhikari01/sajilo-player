@@ -326,7 +326,7 @@ fn title(ui: &mut Ui, text: &str) {
     ui.add_space(10.0);
 }
 
-/// The hours, large, over the darkened art of the title watched most, with its
+/// The hours, large, over the faded art of the title watched most, with its
 /// poster beside them.
 fn hero(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
     const HEIGHT: f32 = 300.0;
@@ -337,11 +337,11 @@ fn hero(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
     if let Some(url) = first.and_then(|f| f.poster_url.as_deref()) {
         theme::paint_cover(ui, url, rect, 2.0 / 3.0, RADIUS);
     }
-    // Dark in either look, so the white text reads over any poster.
-    ui.painter().rect_filled(rect, RADIUS, theme::scrim(110));
-    theme::rounded_sideways(ui, rect, RADIUS, theme::scrim(235), theme::scrim(60));
-    let white = egui::Color32::WHITE;
-    let soft = egui::Color32::from_white_alpha(190);
+    // Faded towards the page, so its text reads over any poster.
+    ui.painter().rect_filled(rect, RADIUS, theme::veil(110));
+    theme::rounded_sideways(ui, rect, RADIUS, theme::veil(235), theme::veil(60));
+    let strong = theme::ink(255);
+    let soft = theme::ink(190);
     let inner = rect.shrink(32.0);
     let poster_w = 157.0;
     let beside = width >= 640.0 && first.is_some();
@@ -360,7 +360,7 @@ fn hero(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
         period if name.is_empty() || name == "Default" => period_name(period),
         period => format!("{name} · {}", period_name(period)),
     };
-    let whose = line(whose, FontId::new(20.0, theme::semibold()), white);
+    let whose = line(whose, FontId::new(20.0, theme::semibold()), strong);
     let (amount, unit) = if review.secs < 3600 {
         (review.secs / 60, t("minutes watched"))
     } else if review.secs < 5400 {
@@ -371,12 +371,16 @@ fn hero(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
     let amount = line(
         amount.to_string(),
         FontId::new(92.0, theme::semibold()),
-        white,
+        strong,
     );
-    let unit = line(unit.to_owned(), FontId::new(22.0, theme::semibold()), white);
+    let unit = line(
+        unit.to_owned(),
+        FontId::new(22.0, theme::semibold()),
+        strong,
+    );
     let in_films = aside(review).map(|said| line(said, FontId::proportional(15.0), soft));
     let painter = ui.painter();
-    painter.galley(inner.min, whose, white);
+    painter.galley(inner.min, whose, strong);
     let mut y = inner.bottom();
     if let Some(like) = in_films {
         y -= like.size().y;
@@ -384,9 +388,9 @@ fn hero(ui: &mut Ui, review: &Review, name: &str, width: f32) -> Rect {
         y -= 4.0;
     }
     y -= unit.size().y;
-    painter.galley(pos2(inner.left(), y), unit, white);
+    painter.galley(pos2(inner.left(), y), unit, strong);
     y -= amount.size().y - 8.0;
-    painter.galley(pos2(inner.left() - 4.0, y), amount, white);
+    painter.galley(pos2(inner.left() - 4.0, y), amount, strong);
     if let Some(first) = first.filter(|_| beside) {
         let poster = Rect::from_min_size(
             pos2(inner.right() - poster_w, inner.top()),

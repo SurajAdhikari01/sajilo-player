@@ -22,6 +22,7 @@ mod home;
 mod iptv;
 mod leave;
 mod library;
+mod linked;
 mod local;
 mod pace;
 mod picks;
@@ -62,6 +63,7 @@ use crate::player::{Player, PlayerEvent};
 use crate::stream_server;
 use crate::subtitles::{self, SubtitleHit};
 
+pub use linked::{LinkedDevice, LinkedView};
 pub use sync::SoundOutput;
 pub use view::{
     AddingView, AddonView, AddonsView, CastControlAction, CastDeviceView, CastSubtitles, CastView,
@@ -162,6 +164,8 @@ enum CatalogReply {
     ),
     /// A followed series' details, refreshed in the background.
     FollowRefresh(String, anyhow::Result<Box<crate::library::Title>>),
+    /// The exact air times of a series' episodes.
+    AirTimes(String, Vec<(u32, u32, i64)>),
     /// "Because you watched" rows, to take the place of the last ones.
     Because(Vec<(String, Vec<crate::discovery::TitleCard>)>),
     /// Details of a title looked up before its page was opened.
@@ -263,6 +267,7 @@ pub async fn run(
     Box::pin(controller.event_loop(commands, player_rx, replies)).await;
     controller.finish_measurement();
     controller.end_sittings(true);
+    controller.close_linked();
     controller.close_trackers();
     controller.close_servers().await;
     controller.shutdown_speculative().await;
@@ -453,6 +458,7 @@ async fn build(
         addon_shelves: Vec::new(),
         addon_shelves_loading: false,
         sync_status: None,
+        linked: linked::Linked::beside(&data_dir),
         settings_rev: 0,
         lan_sync: None,
         lan_sync_task: None,
@@ -475,6 +481,7 @@ async fn build(
         grab_tried: HashMap::new(),
         refreshing: None,
         timed: HashSet::new(),
+        air_times_asked: HashSet::new(),
         logos_tried: HashSet::new(),
         last_grab_check: Instant::now(),
         planned: HashMap::new(),
@@ -675,6 +682,8 @@ struct Controller {
     refreshing: Option<String>,
     /// Followed series refreshed this session, so each gets its air times.
     timed: HashSet<String>,
+    /// Series whose air times were asked for since the app started.
+    air_times_asked: HashSet<String>,
     /// Titles whose logo was looked up this run.
     logos_tried: HashSet<String>,
     /// When followed series were last checked for episodes to fetch.
@@ -772,6 +781,8 @@ struct Controller {
     /// The lists last read for Home, and when.
     mdblist_read: Option<(Vec<crate::mdblist::MdblistList>, Instant)>,
     sync_status: Option<String>,
+    /// The viewer's other devices.
+    linked: linked::Linked,
     /// Counts settings changed other than on the Settings page.
     settings_rev: u32,
     lan_sync: Option<(String, u16)>,
@@ -986,6 +997,10 @@ impl Controller {
                     self.on_home_report(report);
                     Ok(())
                 }
+                event = self.linked.next() => {
+                    let _step = slow::Step::named("linked device");
+                    self.on_linked(event).await
+                }
                 _ = tick.tick() => {
                     let _step = slow::Step::named("tick");
                     Box::pin(self.on_tick()).await
@@ -1079,21 +1094,7 @@ impl Controller {
                 file_id,
                 watched,
             } => {
-                let entry = self.progress_mut(&show, file_id)?;
-                entry.watched = watched;
-                entry.last_watched_at = now_secs();
-                if !watched {
-                    entry.position_secs = 0.0;
-                    if self.private.is_none()
-                        && let Some(id) = self.library.title_of(&show).map(|t| t.id.clone())
-                        && let Some(key) =
-                            self.library.download(&show).map(|d| d.video_key(file_id))
-                    {
-                        self.library.note_unwatched(&id, &key);
-                    }
-                }
-                self.dirty = true;
-                self.apply_plan(&show);
+                self.set_watched(&show, file_id, watched)?;
             }
             Command::DeleteEpisode { show, file_id } => {
                 let handle = self
@@ -1185,6 +1186,12 @@ impl Controller {
             Command::ClearPrewarms => self.clear_prewarms(),
             Command::KeepWarm(title) => self.keep_warm(&title),
             Command::ChooseStream => self.give_up_start().await?,
+            Command::ShowLinkCode { sign_ins } => self.show_link_code(sign_ins).await,
+            Command::HideLinkCode => self.hide_link_code(),
+            Command::LinkWith(url) => self.link_with(&url).await,
+            Command::LinkWithPin(pin) => self.link_with_pin(&pin),
+            Command::Unlink(id) => self.unlink(&id),
+            Command::TakeOver(id) => self.take_over(&id),
             Command::KeepOutputDelay(keep) => self.keep_output_delay(keep),
             Command::SetTitleProfile { title, profile } => {
                 if let Some(t) = self.library.title_mut(&title) {
@@ -1443,6 +1450,13 @@ impl Controller {
                     return Ok(());
                 }
                 self.clear_prewarms();
+                // What plays now must not go on under the loading screen.
+                if self.playing.is_some()
+                    || self.playing_direct.is_some()
+                    || self.playing_live.is_some()
+                {
+                    self.stop_playing()?;
+                }
                 self.play_stream(*request, *candidate).await?;
             }
             Command::BlockStream { request, candidate } => {
@@ -1632,8 +1646,12 @@ impl Controller {
                         .collect();
                     (kind, video_id, addons)
                 });
-                let has_addons = addon_ask.as_ref().is_some_and(|(_, _, a)| !a.is_empty());
-                if key.is_empty() && subdl_key.is_empty() && !has_addons {
+                let sources = subtitles::Sources {
+                    opensubtitles_key: key,
+                    subdl_key,
+                    addons: addon_ask,
+                };
+                if !sources.any() {
                     self.subtitle_search.error = Some(
                         "Add a free OpenSubtitles or SubDL API key in Settings, or install a subtitles add-on, to search subtitles."
                             .to_owned(),
@@ -1643,57 +1661,7 @@ impl Controller {
                 self.subtitle_search.loading = true;
                 let tx = self.catalog_tx.clone();
                 tokio::spawn(async move {
-                    let online = async {
-                        if key.is_empty() {
-                            Ok(Vec::new())
-                        } else {
-                            auto_subtitles::search_by_id_then_words(&key, &query).await
-                        }
-                    };
-                    let subdl = async {
-                        if subdl_key.is_empty() {
-                            Ok(Vec::new())
-                        } else {
-                            subtitles::search_subdl(&subdl_key, &query).await
-                        }
-                    };
-                    let from_addons = async {
-                        match addon_ask {
-                            Some((kind, video_id, addons)) if !addons.is_empty() => {
-                                subtitles::from_addons(
-                                    addons,
-                                    kind.stremio(),
-                                    &video_id,
-                                    &query.languages,
-                                )
-                                .await
-                            }
-                            _ => Vec::new(),
-                        }
-                    };
-                    let (online, subdl, from_addons) = tokio::join!(online, subdl, from_addons);
-                    let mut combined = Vec::new();
-                    let mut err = None;
-                    match online {
-                        Ok(hits) => combined.extend(hits),
-                        Err(e) => err = Some(e),
-                    }
-                    match subdl {
-                        Ok(hits) => combined.extend(hits),
-                        Err(e) => {
-                            if err.is_none() {
-                                err = Some(e);
-                            }
-                        }
-                    }
-                    combined.extend(from_addons);
-                    let found = if combined.is_empty()
-                        && let Some(e) = err
-                    {
-                        Err(e)
-                    } else {
-                        Ok(combined)
-                    };
+                    let found = subtitles::search_everywhere(sources, &query).await;
                     let _closed_receiver_is_fine =
                         tx.send(CatalogReply::SubtitleSearch(found)).await;
                 });
@@ -1881,6 +1849,7 @@ impl Controller {
             CatalogReply::Genre(name, found) => {
                 self.genre_found(&name, found);
             }
+            CatalogReply::AirTimes(id, stamps) => self.air_times_found(&id, &stamps),
             CatalogReply::FollowRefresh(id, found) => {
                 self.follow_refreshed(&id, found);
             }
@@ -2035,6 +2004,7 @@ impl Controller {
             | CatalogReply::TitleDetails(..)
             | CatalogReply::Genre(..)
             | CatalogReply::FollowRefresh(..)
+            | CatalogReply::AirTimes(..)
             | CatalogReply::AddonShelves(..)
             | CatalogReply::StreamLink(..)
             | CatalogReply::BingeStreams(..) => {}
@@ -2052,6 +2022,7 @@ impl Controller {
         self.tick_trackers();
         self.tick_servers();
         self.tick_home();
+        self.tick_linked().await;
         self.follow_party();
         slow::watch("tick: prewarms", self.tick_prewarms()).await;
         slow::watch("tick: undo", self.tick_undo()).await?;
@@ -2206,6 +2177,7 @@ impl Controller {
         let library = self.library_to_save();
         let path = self.library_path.clone();
         self.dirty = false;
+        self.linked.stale = true;
         self.built.library_saved = true;
         self.journal.saving();
         self.last_save = Instant::now();

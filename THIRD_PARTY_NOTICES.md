@@ -24,6 +24,12 @@ distributed under the terms of the GPL**. Sajilo's MIT source is compatible
 with this. On request, the exact source of every bundled library version is
 available from the project's GitHub issues.
 
+### hls.js
+
+- Plays home-sharing streams in phone, tablet and computer browsers. The light
+  build of version 1.7.5 is part of the app and served from the computer.
+- License: Apache-2.0. Source: <https://github.com/video-dev/hls.js>.
+
 ### FFmpeg and other mpv dependencies
 
 - Pulled in by mpv (FFmpeg, libass, libplacebo, LuaJIT and others), each under

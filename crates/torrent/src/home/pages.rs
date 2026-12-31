@@ -3,6 +3,9 @@
 
 /// The app's script.
 pub const SCRIPT: &str = include_str!("web/app.js");
+/// hls.js, which plays the streams in browsers that can't by themselves (all
+/// but Safari). Built in, so watching at home needs no internet.
+pub const HLS_SCRIPT: &str = include_str!("web/hls.light.min.js");
 /// The app's style.
 pub const STYLE: &str = include_str!("web/app.css");
 /// The home-screen icon.
@@ -77,6 +80,14 @@ pub fn manifest(server: &str) -> String {
 #[expect(clippy::expect_used, reason = "test fixtures and assertions")]
 mod tests {
     use super::*;
+
+    /// Watching at home works with the internet down.
+    #[test]
+    fn the_page_loads_nothing_from_elsewhere() {
+        assert!(!SCRIPT.contains("https://cdn"));
+        assert!(SCRIPT.contains("/hls.js?v=1.7.5") && HLS_SCRIPT.contains("hls.js 1.7.5"));
+        assert!(!shell("Home").contains("src=\"http"));
+    }
 
     #[test]
     fn names_are_escaped_in_the_page() {

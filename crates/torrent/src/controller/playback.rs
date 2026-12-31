@@ -29,6 +29,12 @@ impl Controller {
             ),
             title
                 .and_then(|t| crate::audio::chosen(t, &settings.audio_languages))
+                .or_else(|| {
+                    // Else a file that marks its dub as default plays the dub.
+                    let unset = settings.audio_languages.trim().is_empty();
+                    let original = title.and_then(crate::audio::original);
+                    original.filter(|_| unset).map(str::to_owned)
+                })
                 .map_or_else(
                     || settings.audio_languages.clone(),
                     |code| crate::player::language_tags(&code),
@@ -392,6 +398,18 @@ impl Controller {
         Ok(())
     }
 
+    /// Plays `file_id` when `show` has loaded. That can take a while: what plays
+    /// now stops, rather than going on under the loading screen.
+    fn play_once_loaded(&mut self, show: &str, file_id: usize) -> anyhow::Result<()> {
+        let before = self.playing.clone();
+        self.stop_playing()?;
+        if let Some((before, _)) = before {
+            self.apply_plan(&before);
+        }
+        self.pending_play = Some((show.to_owned(), file_id));
+        Ok(())
+    }
+
     fn leave_playing_for(&mut self, show: &str, file_id: usize) {
         if self
             .playing
@@ -461,6 +479,13 @@ impl Controller {
             let _ = player.seek_to(seek_to);
         }
         self.settle_tracks();
+    }
+
+    /// The player is opening this video again after it ended too early.
+    fn ended_early(&self, show: &str, file_id: usize) -> bool {
+        self.false_end
+            .as_ref()
+            .is_some_and(|(s, f, ..)| s == show && *f == file_id)
     }
 
     /// When the player stopped short of the end because the stream starved,
@@ -898,8 +923,7 @@ impl Controller {
         // first; otherwise every read of the stream fails and mpv closes at once.
         self.revive_failed(true).await;
         if self.loading.contains(show) {
-            self.pending_play = Some((show.to_owned(), file_id));
-            return Ok(());
+            return self.play_once_loaded(show, file_id);
         }
         self.mark_used(show);
         let was_deleted = self.library.is_deleted(show, file_id);
@@ -946,7 +970,9 @@ impl Controller {
         let local_path = (downloaded >= video.len && video.len > 0)
             .then(|| Engine::file_path(&loaded.handle, file_id))
             .flatten()
-            .filter(|p| p.is_file());
+            // After an early end it is read through the stream server, which
+            // waits for a drive that doesn't answer; mpv gives up at once.
+            .filter(|p| !self.ended_early(show, file_id) && p.is_file());
         let url = local_path.as_ref().map_or_else(
             || stream_server::url(self.stream_addr, torrent_id, file_id, &video.path),
             |p| p.to_string_lossy().into_owned(),

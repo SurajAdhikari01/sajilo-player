@@ -42,6 +42,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
     // Hover grows the picture a little instead of outlining it.
     let image = Rect::from_center_size(image.center(), image.size() * 0.04f32.mul_add(hover, 1.0));
 
+    let from = theme::mark(ui);
     let (top, bottom) = theme::title_colors(card.title);
     if let Some(url) = card.image.url {
         theme::cover_or_colors(
@@ -141,6 +142,7 @@ pub fn card(ui: &mut Ui, row: &str, card: &Card<'_>) -> (Response, Rect) {
             );
         });
     }
+    theme::sink(ui, from, &response);
     (
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
         image,

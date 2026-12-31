@@ -1055,7 +1055,34 @@ pub struct Library {
     /// Words kept while learning a language from subtitles, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<crate::words::SavedWord>,
+    /// The torrents videos were last watched from, here or on a linked device,
+    /// to carry on with the same one; the latest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<Origin>,
 }
+
+/// The torrent a video was last watched from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Origin {
+    /// The title, by its id here.
+    pub title_id: String,
+    /// `movie`, or `season:episode`.
+    pub video_key: String,
+    /// The torrent's info hash.
+    pub hash: String,
+    /// Its name.
+    pub name: String,
+    /// A magnet link to it, with its trackers.
+    pub link: String,
+    /// The video's file in it.
+    pub file: usize,
+    /// People who sent the most of it, to ask first.
+    pub peers: Vec<std::net::SocketAddr>,
+}
+
+/// The most [`Origin`]s kept.
+const MAX_ORIGINS: usize = 60;
 
 /// Where a [`LocalFile`] lives: on disk or on a media server / `WebDAV` share.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1129,6 +1156,7 @@ impl Default for Library {
             debrid_added: Vec::new(),
             files: Vec::new(),
             words: Vec::new(),
+            origins: Vec::new(),
         }
     }
 }
@@ -1184,6 +1212,28 @@ pub struct Loaded {
 }
 
 impl Library {
+    /// The torrent video `key` of `title` was last watched from.
+    #[must_use]
+    pub fn origin(&self, title: &str, key: &str) -> Option<&Origin> {
+        self.origins
+            .iter()
+            .find(|o| o.title_id == title && o.video_key == key)
+    }
+
+    /// Remembers `origin`, in place of the video's last one. Returns whether
+    /// that is news.
+    pub fn set_origin(&mut self, origin: Origin) -> bool {
+        if self.origins.contains(&origin) {
+            return false;
+        }
+        self.origins
+            .retain(|o| o.title_id != origin.title_id || o.video_key != origin.video_key);
+        self.origins.push(origin);
+        let excess = self.origins.len().saturating_sub(MAX_ORIGINS);
+        self.origins.drain(..excess);
+        true
+    }
+
     /// Appends a watch event to `history`, capping at [`MAX_HISTORY_ENTRIES`]
     /// and ignoring events during a private session.
     pub fn record_watch_event(&mut self, event: WatchEvent, is_private: bool) {

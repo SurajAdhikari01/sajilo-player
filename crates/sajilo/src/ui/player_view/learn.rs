@@ -7,9 +7,9 @@ use torrent::library::Learning;
 use torrent::words::{Lookup, Reader, SavedWord, pieces};
 
 use super::{Icon, Learn, PlayerAction, VideoFrame, menu_card, menu_heading, switch_row};
-use crate::remote::Remote;
 use crate::ui::player_menu::{action_row, panel_frame};
 use crate::ui::{access, icons, notices, theme};
+use torrent::remote::Remote;
 
 /// Text size at 100%, as a share of the picture's height: about mpv's own.
 const TEXT: f32 = 0.05;
@@ -188,12 +188,12 @@ fn card(
     mpv: &Remote,
     actions: &mut Vec<PlayerAction>,
 ) {
-    egui::Area::new(egui::Id::NULL.with("learn-card"))
+    let area = egui::Area::new(egui::Id::NULL.with("learn-card"))
         .order(egui::Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM)
-        .fixed_pos(bottom)
-        .show(ui.ctx(), |ui| {
-            theme::darken(ui.style_mut());
+        .fixed_pos(bottom);
+    theme::in_page_look(|| {
+        area.show(ui.ctx(), |ui| {
             panel_frame().show(ui, |ui| {
                 ui.set_width(360.0);
                 ui.horizontal(|ui| {
@@ -254,7 +254,8 @@ fn card(
                     }
                 });
             });
-        });
+        })
+    });
 }
 
 /// A small ✕; true when clicked.

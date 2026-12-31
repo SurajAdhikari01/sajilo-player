@@ -12,7 +12,9 @@ use super::view::{
 };
 use crate::home::media::{self, ItemProgress, MediaItem};
 use crate::home::party::{self, COMPUTER, Followed, Local, Play, Step};
-use crate::home::routes::{Catalog, FIND_GRACE, Finder, Getting, HomeReport, Played};
+use crate::home::routes::{
+    Catalog, FIND_GRACE, Finder, Getting, HomeReport, Listed, Marked, Played,
+};
 use crate::home::sessions::Activity;
 use crate::home::{TitleAccess, Who};
 use crate::library::{Location, now_secs};
@@ -494,11 +496,21 @@ impl Controller {
             view.pair_url = Some(server.pair_url(None));
             view.continue_url = self
                 .playing_item_key()
-                .map(|key| server.pair_url(Some((&key, 0.0))));
+                .map(|key| server.pair_url(Some(&key)));
             server.home.set_directory(directory.clone());
             server.home.set_finder(Finder {
                 tmdb_key: crate::metadata::tmdb_key(&self.library.settings.tmdb_api_key),
                 addons: self.discovery_addons(),
+                subtitles_dir: Some(self.subtitles_dir.clone()),
+                subdl_key: self.library.settings.subdl_api_key.trim().to_owned(),
+                subtitles_key: self
+                    .library
+                    .settings
+                    .opensubtitles_api_key
+                    .trim()
+                    .to_owned(),
+                subtitle_languages: self.library.settings.subtitle_languages.clone(),
+                skip_lookup: self.library.settings.skip_lookup,
             });
             let catalog = self.home_catalog();
             self.settle_wants(&catalog);
@@ -629,11 +641,43 @@ impl Controller {
 
     /// The key devices know the video playing on the computer by.
     fn playing_item_key(&self) -> Option<String> {
-        let (download_id, file_id) = self.playing.as_ref()?;
-        Some(media::item_key(download_id, *file_id))
+        if let Some((download_id, file_id)) = &self.playing {
+            return Some(media::item_key(download_id, *file_id));
+        }
+        let (title, key) = self.playing_direct.as_ref()?;
+        let file = self
+            .library
+            .files
+            .iter()
+            .find(|f| f.title_id == *title && f.key == *key)?;
+        let source = match file.location() {
+            Location::Path(path) => path.to_string_lossy().into_owned(),
+            Location::Url(url) => url,
+        };
+        Some(media::item_key(&source, 0))
     }
 
     /// Every video the computer can serve, and each profile's place in it.
+    /// The subtitle files that came with a video, the viewer's languages first.
+    fn shipped_subtitles(&self, loaded: &super::Loaded, file_id: usize) -> Vec<(String, String)> {
+        let languages = &self.library.settings.subtitle_languages;
+        let mut subs: Vec<_> = loaded
+            .subtitles
+            .get(&file_id)
+            .into_iter()
+            .flatten()
+            .collect();
+        subs.sort_by_key(|s| crate::subtitles::bundled_rank(&s.path, languages));
+        subs.into_iter()
+            .map(|s| {
+                let name = s.path.rsplit('/').next().unwrap_or(&s.path).to_owned();
+                let torrent = loaded.handle.id();
+                let url = stream_server::url(self.stream_addr, torrent, s.file_id, &s.path);
+                (name, url)
+            })
+            .collect()
+    }
+
     fn home_catalog(&self) -> Catalog {
         let mut items = Vec::new();
         for (download_id, loaded) in &self.loaded {
@@ -671,6 +715,7 @@ impl Controller {
                     item.episode = video.label();
                 }
                 item.download = Some((download_id.clone(), video.file_id));
+                item.subtitle_files = self.shipped_subtitles(loaded, video.file_id);
                 items.push(item);
             }
         }
@@ -729,6 +774,7 @@ impl Controller {
             items,
             progress,
             titles,
+            lists: self.library.watchlists(),
         }
     }
 
@@ -738,7 +784,48 @@ impl Controller {
             HomeReport::Devices => self.refresh_home(),
             HomeReport::Get(getting) => self.on_home_get(*getting),
             HomeReport::Progress(played) => self.on_home_progress(&played),
+            HomeReport::Marked(marked) => self.on_home_marked(&marked),
+            HomeReport::Listed(listed) => self.on_home_listed(*listed),
         }
+    }
+
+    /// Someone marked a video watched, or not, on a device.
+    fn on_home_marked(&mut self, marked: &Marked) {
+        // For who uses the computer it also decides what is kept and fetched.
+        if marked.profile == self.library.active_profile
+            && let Some((show, file_id)) = &marked.download
+        {
+            if let Err(e) = self.set_watched(show, *file_id, marked.watched) {
+                tracing::warn!(error = format!("{e:#}"), "marking from a device");
+            }
+            return;
+        }
+        self.dirty |= self.library.set_watched_as(
+            &marked.profile,
+            &marked.title_id,
+            &marked.video_key,
+            marked.watched,
+            now_secs(),
+        );
+    }
+
+    /// Someone put a title on My list, or took it off, on a device.
+    fn on_home_listed(&mut self, listed: Listed) {
+        let Listed { profile, title, on } = listed;
+        let id = title.id.clone();
+        if on && self.library.title(&id).is_none() {
+            self.library.titles.push(crate::library::Title {
+                added_at: now_secs(),
+                ..title
+            });
+            self.dirty = true;
+        }
+        if profile == self.library.active_profile {
+            self.set_title_list(&id, super::TitleList::Watchlist, on);
+        } else {
+            self.dirty |= self.library.set_saved_watchlist(&profile, &id, on);
+        }
+        self.refresh_home();
     }
 
     /// Whether a device plays what is open in the player here: a download, or
@@ -820,5 +907,6 @@ fn media_item(
         video_key,
         download: None,
         source,
+        subtitle_files: Vec::new(),
     }
 }

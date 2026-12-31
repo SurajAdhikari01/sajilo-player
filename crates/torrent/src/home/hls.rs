@@ -29,8 +29,12 @@ struct Job {
     viewer: String,
     /// Which video.
     item_key: String,
-    /// Where in the video it started, in seconds.
+    /// Where in the video it was asked to start, in seconds.
+    asked_secs: f64,
+    /// Where it did: at the whole picture before that, when copying.
     start_secs: f64,
+    /// Where ffmpeg was told to start, which is what subtitle times count from.
+    subtitle_secs: f64,
     /// The choices it was started with.
     caps: Caps,
     audio: Option<usize>,
@@ -66,6 +70,8 @@ pub struct Started {
     pub job: String,
     /// Seconds into the video that the playlist's 0 stands for.
     pub offset_secs: f64,
+    /// Seconds into the video that the subtitle files' 0 stands for.
+    pub subtitle_offset_secs: f64,
     /// The video's length, when known.
     pub duration_secs: f64,
     /// Sound tracks to choose from.
@@ -77,6 +83,10 @@ pub struct Started {
     /// The picture is being converted, not copied: it may take a moment.
     pub converting: bool,
 }
+
+/// How far past a whole picture to start copying: ffmpeg goes back a little
+/// from the time it is given, and would land on the one before.
+const PAST_KEYFRAME: f64 = 0.2;
 
 /// How a conversion is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,18 +138,33 @@ impl HlsJobs {
             .filter(|i| probe.audio.iter().any(|t| t.index == *i))
             .or_else(|| (!probe.audio.is_empty()).then(|| probe.default_audio()));
         let plan = media::video_plan(&probe, request.caps);
-        let started = |job: String, offset_secs: f64| Started {
+        let started = |job: String, (offset_secs, subtitle_offset_secs): (f64, f64)| Started {
             job,
             offset_secs,
+            subtitle_offset_secs,
             duration_secs: probe.duration_secs,
             audio: probe.audio.clone(),
             audio_index: audio,
-            subtitles: probe.subtitles.clone(),
+            // Only those written alongside: another could be picked, but never came.
+            subtitles: probe
+                .subtitles
+                .iter()
+                .take(media::MAX_SUBTITLES)
+                .cloned()
+                .collect(),
             converting: matches!(plan, VideoPlan::Encode { .. }),
         };
-        if let Some((id, start_secs)) = self.reusable(viewer, &item.key, at, request.caps, audio) {
-            return Ok(started(id, start_secs));
+        if let Some((id, starts)) = self.reusable(viewer, &item.key, at, request.caps, audio) {
+            return Ok(started(id, starts));
         }
+        // A copy can only start with a whole picture. Without this the picture
+        // came from up to ten seconds before the sound, and the place shown was
+        // wrong by as much.
+        let keyframe = match plan {
+            VideoPlan::Copy { .. } if at > 0.5 => keyframe_before(item, at).await,
+            _ => None,
+        };
+        let (start_secs, from) = keyframe.map_or((at, at), |k| (k, k + PAST_KEYFRAME));
         let ffmpeg = crate::tools::find("ffmpeg").context(
             "ffmpeg isn't installed, so videos can't be prepared for phones. \
              On a Mac: brew install ffmpeg",
@@ -166,7 +191,7 @@ impl HlsJobs {
             subtitles: &subtitles,
         };
         let child = tokio::process::Command::from(crate::tools::quiet(&ffmpeg))
-            .args(media::ffmpeg_args(&job, at, &dir))
+            .args(media::ffmpeg_args(&job, from, &dir))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log))
@@ -176,6 +201,7 @@ impl HlsJobs {
         tracing::info!(
             item = item.key,
             at,
+            start_secs,
             plan = ?plan,
             encoder = ?encoder,
             "preparing a video for a device"
@@ -184,7 +210,9 @@ impl HlsJobs {
             Job {
                 viewer: viewer.to_owned(),
                 item_key: item.key.clone(),
-                start_secs: at,
+                asked_secs: at,
+                start_secs,
+                subtitle_secs: from,
                 caps: request.caps,
                 audio,
                 dir,
@@ -193,7 +221,7 @@ impl HlsJobs {
             },
             &id,
         )?;
-        Ok(started(id, at))
+        Ok(started(id, (start_secs, from)))
     }
 
     /// `viewer`'s conversion of `key` if it already does what's asked.
@@ -208,17 +236,17 @@ impl HlsJobs {
         at: f64,
         caps: Caps,
         audio: Option<usize>,
-    ) -> Option<(String, f64)> {
+    ) -> Option<(String, (f64, f64))> {
         let mut jobs = self.jobs.lock().ok()?;
         let (id, job) = jobs.iter_mut().find(|(_, j)| {
             j.viewer == viewer
                 && j.item_key == key
-                && (j.start_secs - at).abs() < 1.0
+                && (j.asked_secs - at).abs() < 1.0
                 && j.caps == caps
                 && j.audio == audio
         })?;
         job.last_used = Instant::now();
-        Some((id.clone(), job.start_secs))
+        Some((id.clone(), (job.start_secs, job.subtitle_secs)))
     }
 
     /// Adds `job` as `id`, replacing the viewer's other conversion and the
@@ -339,6 +367,24 @@ impl HlsJobs {
         }
         Ok(probe)
     }
+}
+
+/// The whole picture before `at` in `item`. `None` when it can't be found
+/// soon; the copy then starts about there.
+async fn keyframe_before(item: &MediaItem, at: f64) -> Option<f64> {
+    let ffprobe = crate::tools::find("ffprobe")?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::from(crate::tools::quiet(ffprobe))
+            .args(media::keyframe_args(&item.source, at))
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    media::parse_keyframe(&String::from_utf8_lossy(&output.stdout), at)
 }
 
 /// The best H.264 encoder this ffmpeg has (`Encoder::pick`).

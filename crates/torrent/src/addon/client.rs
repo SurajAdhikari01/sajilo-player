@@ -8,21 +8,59 @@ use super::{
 };
 use crate::indexer::{SourceError, guard};
 
+/// How many times an add-on may send a request on to another address.
+const MAX_REDIRECTS: usize = 4;
+
 /// GETs `url` and reads the JSON answer.
 ///
+/// Follows redirects, putting every address through the guard, so a public
+/// add-on can't lead to something on the local network.
+///
 /// # Errors
-/// Fails when the guard refuses the address, on network or HTTP errors, an
+/// Fails when the guard refuses an address, on network or HTTP errors, an
 /// oversized answer, or JSON that doesn't fit `T`.
 pub async fn get_json<T: DeserializeOwned>(url: &str, allow_local: bool) -> Result<T, SourceError> {
-    let parsed = reqwest::Url::parse(url)
+    let mut at = reqwest::Url::parse(url)
         .map_err(|e| SourceError::Blocked(format!("the URL isn't valid ({e})")))?;
-    let addrs = guard::check(&parsed, allow_local).await?;
-    let client = guard::pinned_client(&parsed, &addrs)?;
-    let request = client
-        .get(parsed)
-        .header(reqwest::header::ACCEPT, "application/json");
-    let body = crate::indexer::fetch(request).await?;
-    super::from_json(&body).map_err(|e| SourceError::Malformed(format!("unexpected JSON ({e})")))
+    for _ in 0..=MAX_REDIRECTS {
+        let addrs = guard::check(&at, allow_local).await?;
+        let response = guard::pinned_client(&at, &addrs)?
+            .get(at.clone())
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await?;
+        if let Some(next) = redirect(&at, &response) {
+            at = next?;
+            continue;
+        }
+        let body = crate::indexer::read_answer(response).await?;
+        return super::from_json(&body)
+            .map_err(|e| SourceError::Malformed(format!("unexpected JSON ({e})")));
+    }
+    Err(SourceError::Blocked(
+        "it redirected too many times".to_owned(),
+    ))
+}
+
+/// Where `response` sends the request on to, if it does.
+fn redirect(
+    from: &reqwest::Url,
+    response: &reqwest::Response,
+) -> Option<Result<reqwest::Url, SourceError>> {
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let to = response.headers().get(reqwest::header::LOCATION)?;
+    let next = to.to_str().ok().and_then(|to| from.join(to).ok());
+    Some(match next {
+        Some(next) if from.scheme() == "https" && next.scheme() != "https" => Err(
+            SourceError::Blocked("it redirected to an address without encryption".to_owned()),
+        ),
+        Some(next) => Ok(next),
+        None => Err(SourceError::Malformed(
+            "it redirected to an address that isn't valid".to_owned(),
+        )),
+    })
 }
 
 /// Fetches and checks a manifest.
@@ -119,6 +157,7 @@ impl Target<'_> {
 mod tests {
     use std::net::SocketAddr;
 
+    use anyhow::Context as _;
     use axum::Router;
     use axum::extract::Path;
     use axum::routing::get;
@@ -134,6 +173,16 @@ mod tests {
     async fn stub() -> anyhow::Result<SocketAddr> {
         let app = Router::new()
             .route("/cfg/manifest.json", get(|| async { MANIFEST }))
+            .route(
+                "/moved/catalog/{kind}/{rest}",
+                get(|Path((kind, rest)): Path<(String, String)>| async move {
+                    axum::response::Redirect::temporary(&format!("/cfg/catalog/{kind}/{rest}"))
+                }),
+            )
+            .route(
+                "/round/manifest.json",
+                get(|| async { axum::response::Redirect::temporary("/round/manifest.json") }),
+            )
             .route("/bad/manifest.json", get(|| async { r#"{"id": "x"}"# }))
             .route(
                 "/cfg/catalog/{kind}/{rest}",
@@ -184,6 +233,42 @@ mod tests {
         );
         let streams = target.streams("series", "tt0944947:1:2").await?;
         assert_eq!(streams[0].name.as_deref(), Some("tt0944947:1:2.json"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn follows_redirects_through_the_guard() -> anyhow::Result<()> {
+        let addr = stub().await?;
+        let base = format!("http://{addr}/moved");
+        let moved = Target {
+            base: &base,
+            allow_local: true,
+        };
+        assert_eq!(
+            moved.catalog("movie", "open", &[]).await?[0].name,
+            "open.json"
+        );
+        let round = manifest(&format!("http://{addr}/round/manifest.json"), true).await;
+        assert!(matches!(round, Err(SourceError::Blocked(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refuses_a_redirect_that_drops_encryption() -> anyhow::Result<()> {
+        let from = reqwest::Url::parse("https://example.org/a")?;
+        let to = |location: &str| -> anyhow::Result<reqwest::Response> {
+            Ok(axum::http::Response::builder()
+                .status(307)
+                .header("location", location)
+                .body(String::new())?
+                .into())
+        };
+        assert!(matches!(
+            redirect(&from, &to("http://example.org/b")?),
+            Some(Err(SourceError::Blocked(_)))
+        ));
+        let next = redirect(&from, &to("/b")?).context("a redirect")??;
+        assert_eq!(next.as_str(), "https://example.org/b");
         Ok(())
     }
 

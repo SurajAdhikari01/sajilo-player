@@ -533,6 +533,7 @@ Did you mean {}?	{} भन्न खोज्नुभएको हो?
 In the player: {}	प्लेयरमा: {}
 v{} available.	v{} उपलब्ध छ।
 Downloading & installing v{}…	v{} डाउनलोड गरी राख्दै…
+1 episode	१ एपिसोड
 {} episodes	{} एपिसोड
 Code: {}	कोड: {}
 Open {}	{} खोल्नुहोस्
@@ -873,6 +874,8 @@ Undo a jump	फड्को फिर्ता
 Double speed	दोब्बर गति
 Hold the mouse	माउस थिचिराख्नुहोस्
 Slower or faster	ढिलो वा छिटो
+Slower	ढिलो
+Faster	छिटो
 Fine speed steps	गतिको सानो फेरबदल
 Previous or next frame	अघिल्लो वा अर्को फ्रेम
 Skip intro (when shown)	सुरुवात छोड्नुहोस् (देखिएको बेला)
@@ -1367,6 +1370,7 @@ Uses less data. Good on slow internet.	कम डाटा लाग्छ। �
 A simple picture that plays anywhere.	जहाँ पनि चल्ने साधारण चित्र।
 Standard	साधारण
 Ready on this computer	यो कम्प्युटरमा तयार
+{}% on this computer	यो कम्प्युटरमा {}%
 Starts right away	तुरुन्तै सुरु हुन्छ
 Starts fast	छिटो सुरु हुन्छ
 Starts in a moment	एकै छिनमा सुरु हुन्छ
@@ -1487,3 +1491,32 @@ About {} · {} free	करिब {} · {} खाली
 Keep what is here	यहाँ भएको राख्नुहोस्
 Download 1 episode	१ एपिसोड डाउनलोड गर्नुहोस्
 Download {} episodes	{} एपिसोड डाउनलोड गर्नुहोस्
+Menu	मेनु
+{} streams	{} स्ट्रिम
+1 stream	१ स्ट्रिम
+Coming {}	{} मा आउँदै
+Not out until {}. This copy may be a leak or a fake.	{} सम्म निस्किएको छैन। यो प्रति चुहिएको वा नक्कली हुन सक्छ।
+{} isn't out until {}. A copy shared before that may be a leak or a fake.	{} {} सम्म निस्कँदैन। त्यसअघि बाँडिएको प्रति चुहिएको वा नक्कली हुन सक्छ।
+Search movies, series, people	फिल्म, सिरिज, व्यक्ति खोज्नुहोस्
+This video	यो भिडियो
+This channel	यो च्यानल
+Add subtitles	उपशीर्षक थप्नुहोस्
+Adjust	मिलाउनुहोस्
+More for subtitles	उपशीर्षकका थप कुरा
+Unknown language	भाषा थाहा छैन
+Linked devices	जोडिएका उपकरण
+Your own phones and computers, kept the same as this one while both are open: add-ons, settings, subtitles, lists and where you are in a video. Start on one and carry on with the other.	तपाईंका आफ्नै फोन र कम्प्युटर, दुवै खुला हुँदा यही जस्तै राखिन्छ: एड-अन, सेटिङ, उपशीर्षक, सूची र भिडियो कहाँ पुग्यो। एउटामा सुरु गर्नुहोस्, अर्कोमा जारी राख्नुहोस्।
+Link a device	उपकरण जोड्नुहोस्
+Type this PIN on the other device, or scan the code	यो PIN अर्को उपकरणमा टाइप गर्नुहोस्, वा कोड स्क्यान गर्नुहोस्
+There: Sajilo, Settings, Linked devices. Both must be on the same Wi-Fi.	त्यहाँ: Sajilo, Settings, Linked devices। दुवै एउटै Wi-Fi मा हुनुपर्छ।
+Share my accounts and API keys too	मेरा खाता र API key पनि बाँड्नुहोस्
+Unlink	जोडाइ हटाउनुहोस्
+Continue here	यहीँ जारी राख्नुहोस्
+Type a PIN	PIN टाइप गर्नुहोस्
+The six digits another device shows	अर्को उपकरणले देखाएको छ अङ्क
+Link	जोड्नुहोस्
+Looking for the other device…	अर्को उपकरण खोज्दै…
+A PIN has six digits.	PIN मा छ अङ्क हुन्छ।
+That PIN isn't right. Check it and try again.	PIN मिलेन। हेरेर फेरि प्रयास गर्नुहोस्।
+No device showing a PIN was found. Are both on the same Wi-Fi?	PIN देखाउने उपकरण भेटिएन। दुवै एउटै Wi-Fi मा छन्?
+That PIN was tried too often. Show a new one.	त्यो PIN धेरै पटक प्रयास भयो। नयाँ देखाउनुहोस्।

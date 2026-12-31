@@ -503,6 +503,7 @@ pub(super) fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64)
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     if hover > 0.0 {
         ui.painter().circle_filled(
             rect.center(),
@@ -510,12 +511,20 @@ pub(super) fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64)
             Color32::from_white_alpha(alpha(28.0 * hover)),
         );
     }
-    ui.painter().text(
+    // The arrow goes once around the way it jumps.
+    let around = theme::since_click(ui, &response, 0.35)
+        .map_or(0.0, |t| (1.0 - (1.0 - t).powi(3)) * std::f32::consts::TAU);
+    theme::turned(
+        ui,
         rect.center(),
-        Align2::CENTER_CENTER,
-        icons::icon(icon),
-        FontId::proportional(26.0),
+        &icons::icon(icon),
+        26.0,
         Color32::WHITE,
+        if matches!(icon, Icon::RotateCcw) {
+            -around
+        } else {
+            around
+        },
     );
     ui.painter().text(
         rect.center() + vec2(0.0, 0.5),
@@ -524,6 +533,7 @@ pub(super) fn jump_button(ui: &Ui, rect: Rect, icon: Icon, tip: &str, secs: f64)
         FontId::proportional(8.5),
         Color32::WHITE,
     );
+    theme::sink(ui, from, &response);
     response
 }
 

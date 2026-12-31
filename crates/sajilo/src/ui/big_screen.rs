@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Key, Modifiers};
 
-use super::{SajiloApp, Screen, VideoMode, ViewportCommand, access};
+use super::{SajiloApp, Screen, VideoMode, access};
 use crate::gamepad::{Gamepads, Press, player_key};
 
 /// How much larger everything gets.
@@ -64,7 +64,7 @@ impl SajiloApp {
             return;
         }
         access::set_big(ctx, on);
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+        crate::full_screen::set(ctx, on);
     }
 
     /// Turns what was pressed on a game controller into keys, or does it.

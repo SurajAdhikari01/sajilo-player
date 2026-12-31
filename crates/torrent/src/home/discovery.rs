@@ -39,7 +39,7 @@ pub fn home_address(
 }
 
 /// Tunnels, and networks that exist only inside this computer.
-fn is_virtual(name: &str) -> bool {
+pub(crate) fn is_virtual(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     crate::vpn::is_vpn_interface(name)
         || [

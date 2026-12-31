@@ -535,13 +535,13 @@ impl LanServer {
     }
 
     /// The link in the computer's code: it signs a phone in as the profile in
-    /// use, then opens `play` (an item key) at `at` seconds, if given.
+    /// use, then opens `play` (an item key), if given, where the profile left it.
     #[must_use]
-    pub fn pair_url(&self, play: Option<(&str, f64)>) -> String {
+    pub fn pair_url(&self, play: Option<&str>) -> String {
         let code = self.home.pair_code();
         let base = format!("{}/pair/{code}", self.ip_url());
         match play {
-            Some((key, at)) => format!("{base}?play={key}&at={at:.0}"),
+            Some(key) => format!("{base}?play={key}"),
             None => base,
         }
     }

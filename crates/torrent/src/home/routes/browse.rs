@@ -35,6 +35,16 @@ pub struct Finder {
     pub tmdb_key: Option<String>,
     /// Enabled add-ons.
     pub addons: Vec<crate::discovery::Addon>,
+    /// Where subtitles found online are saved.
+    pub subtitles_dir: Option<std::path::PathBuf>,
+    /// OpenSubtitles' key, if any.
+    pub subtitles_key: String,
+    /// `SubDL`'s key, if any.
+    pub subdl_key: String,
+    /// The languages subtitles are wanted in, such as `en,ne`.
+    pub subtitle_languages: String,
+    /// Openings may be looked up online, to offer skipping them.
+    pub skip_lookup: bool,
 }
 
 /// An episode a device asked the computer to get.
@@ -107,6 +117,19 @@ fn card(c: &TitleCard) -> serde_json::Value {
         "poster": c.poster,
         "overview": c.overview,
         "rating": c.rating.map(|r| f32::from(r) / 10.0),
+    })
+}
+
+/// A title of the library as such a card.
+pub(super) fn title_card(title: &Title) -> serde_json::Value {
+    let meta = title.metadata.as_ref();
+    serde_json::json!({
+        "id": title.id,
+        "kind": title.kind.stremio(),
+        "name": title.name,
+        "year": meta.and_then(|m| m.year),
+        "poster": meta.and_then(|m| m.poster_url.as_deref()),
+        "rating": meta.and_then(|m| m.rating),
     })
 }
 
@@ -212,7 +235,7 @@ pub(super) async fn search(
 
 /// Title `id` with its details: kept from earlier, else looked up from what
 /// a row, a search or the library said about it.
-async fn title_for(s: &HomeShared, id: &str) -> Option<Title> {
+pub(super) async fn title_for(s: &HomeShared, id: &str) -> Option<Title> {
     let now = now_secs();
     let saved = s.library_title(id);
     if let Some(title) = &saved
@@ -432,7 +455,7 @@ pub(super) async fn title(
     no_store(json(&page))
 }
 
-fn kids_allowed(title: &Title) -> bool {
+pub(super) fn kids_allowed(title: &Title) -> bool {
     title
         .metadata
         .as_ref()

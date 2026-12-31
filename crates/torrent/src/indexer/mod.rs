@@ -576,7 +576,11 @@ pub(crate) async fn read_capped_body(
 /// Sends a request and returns the body of a successful answer, read up to
 /// [`MAX_RESPONSE_BYTES`].
 pub(crate) async fn fetch(request: reqwest::RequestBuilder) -> Result<String, SourceError> {
-    let response = request.send().await?;
+    read_answer(request.send().await?).await
+}
+
+/// The body of a successful answer, read up to [`MAX_RESPONSE_BYTES`].
+pub(crate) async fn read_answer(response: reqwest::Response) -> Result<String, SourceError> {
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(SourceError::Rejected("check the API key".to_owned()));

@@ -3,7 +3,7 @@
 "use strict";
 
 const COLORS = ["#e5484d", "#3b82f6", "#10b981", "#f59e0b", "#a855f7", "#ec4899", "#14b8a6", "#64748b"];
-const HLS_JS = "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js";
+const HLS_JS = "/hls.js?v=1.7.5";
 const app = document.getElementById("app");
 const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
@@ -34,6 +34,13 @@ const ICONS = {
   discover: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   wifi: '<path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5 12a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/>',
+  next: '<path d="M5 5v14l10-7z"/><path d="M19 5v14"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+  volume: '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>',
+  muted: '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/>',
+  minus: '<path d="M5 12h14"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>',
   people: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 6 4.8"/>',
 };
 
@@ -65,6 +72,12 @@ function el(spec, attrs, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+// Shows `children` in `host`, leaving out blanks: the browser's own
+// replaceChildren writes a missing one as the word "null".
+function show(host, ...children) {
+  host.replaceChildren(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
 }
 
 // Grey shapes where content is about to be, so the page doesn't jump
@@ -100,7 +113,7 @@ function minutesLeft(p) {
 
 function toast(text) {
   const t = el("div.toast", { text });
-  document.body.append(t);
+  (document.fullscreenElement || document.body).append(t);
   setTimeout(() => t.remove(), 3200);
 }
 
@@ -159,6 +172,7 @@ async function loadLibrary(force) {
   if (!force && state.loaded && Date.now() - state.loaded < 4000) return;
   const data = await api("/api/library");
   state.items = data.items;
+  state.list = data.list || [];
   state.loaded = Date.now();
   state.titles = new Map();
   for (const item of state.items) {
@@ -218,7 +232,7 @@ async function signInView() {
   try {
     data = await api("/api/profiles");
   } catch (e) {
-    app.replaceChildren(el("div.center", {}, el("p", { text: e.message }), el("button.btn", { onclick: () => route() }, "Try again")));
+    show(app, el("div.center", {}, el("p", { text: e.message }), el("button.btn", { onclick: () => route() }, "Try again")));
     return;
   }
   if (data.door && data.door !== "open") { doorView(data); return; }
@@ -234,7 +248,7 @@ async function signInView() {
       el("div.avatar.guest", { html: icon("play") }), el("span", { text: "Guest" })));
   }
   const nobody = !data.profiles.length && !data.guest;
-  app.replaceChildren(el("div.who", {},
+  show(app, el("div.who", {},
     el("div.muted", { text: data.server }),
     el("h1", { text: "Who's watching?" }),
     expired ? el("p.banner", { text: "That code has expired. Pick a profile, or scan the new code on the computer." }) : null,
@@ -322,8 +336,67 @@ function continueCard(title, next) {
     el("div.card-sub", { text: [item.episode, next.resume && p.duration_secs ? minutesLeft(p) : next.resume ? "" : "Up next"].filter(Boolean).join(" · ") }));
 }
 
+// ---------- watched marks and My list ----------
+
+const listed = (id) => (state.list || []).some((t) => t.id === id);
+
+async function mark(key, watched) {
+  await api(`/api/watched/${key}`, { json: { on: watched } });
+  const item = state.items.find((i) => i.key === key);
+  if (item) item.progress = { ...progressOf(item), watched, position_secs: watched ? progressOf(item).position_secs : 0, last_watched_at: Math.round(Date.now() / 1000) };
+}
+
+// Adds a title to My list or takes it off; not for guests, who have none.
+function listButton(card) {
+  if (state.me.guest) return null;
+  const button = el("button.btn.secondary.side");
+  const paint = () => {
+    const on = listed(card.id);
+    button.setAttribute("aria-pressed", String(on));
+    show(button, el("span", { html: icon(on ? "check" : "plus") }), "My list");
+  };
+  button.addEventListener("click", async () => {
+    const on = !listed(card.id);
+    const before = state.list;
+    state.list = on ? [card, ...(before || [])] : before.filter((t) => t.id !== card.id);
+    paint();
+    try { await api(`/api/list/${encodeURIComponent(card.id)}`, { json: { on } }); }
+    catch (e) { state.list = before; paint(); toast(e.message); }
+  });
+  paint();
+  return button;
+}
+
+// A film's own mark; episodes have a tick in their row.
+function watchedButton(key, isWatched) {
+  if (state.me.guest || !key) return null;
+  let on = isWatched;
+  const button = el("button.btn.secondary.side");
+  const paint = () => {
+    button.setAttribute("aria-pressed", String(on));
+    show(button, el("span", { html: icon("check") }), on ? "Watched" : "Mark watched");
+  };
+  button.addEventListener("click", async () => {
+    on = !on; paint();
+    try { await mark(key, on); route(); } catch (e) { on = !on; paint(); toast(e.message); }
+  });
+  paint();
+  return button;
+}
+
+// The tick at the end of an episode's row.
+function tick(key, isWatched, changed) {
+  if (state.me.guest || !key) return null;
+  return el(`button.tick${isWatched ? ".on" : ""}`, { html: icon("check"), "aria-pressed": String(isWatched),
+    "aria-label": isWatched ? "Mark not watched" : "Mark watched", onclick: async (e) => {
+      e.stopPropagation();
+      e.currentTarget.classList.toggle("on");
+      try { await mark(key, !isWatched); changed(!isWatched); } catch (err) { changed(isWatched); toast(err.message); }
+    } });
+}
+
 async function homeView() {
-  if (!state.titles || !state.titles.size) app.replaceChildren(topBar(), skeleton("rows"));
+  if (!state.titles || !state.titles.size) show(app, topBar(), skeleton("rows"));
   await loadLibrary();
   startPing();
   const titles = [...state.titles.values()];
@@ -338,7 +411,7 @@ async function homeView() {
     const q = state.query.trim().toLowerCase();
     const shown = titles.filter((t) => !q || t.name.toLowerCase().includes(q) ||
       t.items.some((i) => i.episode.toLowerCase().includes(q)));
-    grid.replaceChildren(...shown.map((t) => {
+    show(grid, ...shown.map((t) => {
       const eps = t.items.length;
       const sub = eps > 1 ? `${eps} episodes` : (t.year ? String(t.year) : "Film");
       return el("a", { href: `/t/${encodeURIComponent(t.id)}`, onclick: link(`/t/${encodeURIComponent(t.id)}`) },
@@ -351,7 +424,7 @@ async function homeView() {
   const body = [topBar(), el("div.search", { html: icon("search") }, searchInput)];
   const parties = el("div");
   body.push(parties);
-  partiesRow().then((row) => { if (row) parties.replaceChildren(row); });
+  partiesRow().then((row) => { if (row) show(parties, row); });
   if (!titles.length) {
     body.push(el("div.empty", { text: state.me.guest
       ? "There's nothing here for guests yet."
@@ -363,10 +436,14 @@ async function homeView() {
       body.push(el("section.row", {}, el("h2", { text: "Continue watching" }),
         el("div.strip", {}, watching.map(([t, next]) => continueCard(t, next)))));
     }
+    const mine = state.list || [];
+    if (mine.length) {
+      body.push(el("section.row", {}, el("h2", { text: "My list" }), el("div.strip.posters", {}, mine.map(cardTile))));
+    }
     body.push(el("section.row", {}, el("h2", { text: "Library" })), grid);
   }
   body.push(tabBar("home"));
-  app.replaceChildren(...body);
+  show(app, ...body);
 }
 
 async function titleView(id) {
@@ -374,7 +451,7 @@ async function titleView(id) {
   startPing();
   const title = state.titles.get(id);
   if (!title) {
-    app.replaceChildren(el("div.center", {}, el("p", { text: "That isn't here any more." }),
+    show(app, el("div.center", {}, el("p", { text: "That isn't here any more." }),
       el("button.btn", { onclick: () => go("/") }, "Back to the library")));
     return;
   }
@@ -385,17 +462,16 @@ async function titleView(id) {
   const list = el("div.episodes");
   const chips = el("div.chips");
   const fill = () => {
-    chips.replaceChildren(...seasons.map((s) => el(`button.chip${s === season ? ".on" : ""}`,
+    show(chips, ...seasons.map((s) => el(`button.chip${s === season ? ".on" : ""}`,
       { onclick: () => { season = s; fill(); } }, `Season ${s}`)));
     const shown = seasons.length > 1 ? title.items.filter((i) => i.season === season || i.season === null) : title.items;
-    list.replaceChildren(...shown.map((item) => {
+    show(list, ...shown.map((item) => {
       const f = fraction(item);
-      return el("button.episode", { onclick: () => go(`/play/${item.key}`) },
+      return el("div.episode-line", {}, el("button.episode", { onclick: () => go(`/play/${item.key}`) },
         el("span.num", { text: item.number !== null && item.number !== undefined ? String(item.number) : "•" }),
         el("span.body", {},
           el("div.t", { text: item.episode || title.name }),
-          f > 0 && f < 1 ? el("div.bar", {}, el("i", { style: `width:${f * 100}%` })) : null),
-        finished(item) ? el("span.done", { html: icon("check") }) : null);
+          f > 0 && f < 1 ? el("div.bar", {}, el("i", { style: `width:${f * 100}%` })) : null)), tick(item.key, finished(item), () => fill()));
     }));
   };
   fill();
@@ -404,7 +480,7 @@ async function titleView(id) {
   if (next && next.resume) label = `Resume ${next.item.episode ? next.item.episode.split(" · ")[0] : ""}`.trim();
   else if (next && title.items.length > 1) label = `Play ${next.item.episode.split(" · ")[0]}`;
   const overview = title.overview ? el("p.overview", { text: title.overview, onclick: (e) => e.currentTarget.classList.toggle("open") }) : null;
-  app.replaceChildren(
+  show(app, 
     el("div.hero", {},
       el("div.bg", { style: img ? `background-image:url("${img.replace(/"/g, "%22")}")` : "" }),
       el("button.icon-btn.back", { onclick: () => (depth > 0 ? history.back() : go("/", true)), html: icon("back"), "aria-label": "Back" }),
@@ -413,7 +489,9 @@ async function titleView(id) {
           el("div.muted", { text: [title.year, title.items.length > 1 ? `${title.items.length} episodes` : null].filter(Boolean).join(" · ") })))),
     overview,
     el("div.actions", {}, el("button.btn.wide", { onclick: () => go(`/play/${current.key}`) },
-      el("span", { html: icon("play", true) }), label)),
+      el("span", { html: icon("play", true) }), label),
+      title.items.length === 1 ? watchedButton(current.key, finished(current)) : null,
+      listButton({ id, name: title.name, poster: title.poster, year: title.year, kind: title.items.length > 1 ? "series" : "movie" })),
     title.items.length > 1 && seasons.length > 1 ? chips : null,
     title.items.length > 1 ? list : null);
 }
@@ -428,16 +506,16 @@ function doorView(data) {
   const draw = (door) => {
     const head = [el("div.muted", { text: data.server }), el("h1", { text: door === "denied" ? "This device is blocked" : "Ask to join" })];
     if (door === "ask") {
-      body.replaceChildren(...head,
+      show(body, ...head,
         el("p.note.muted", { text: "This computer asks before new devices join. Whoever is at it sees your request pop up." }),
         el("button.btn", { onclick: ask }, "Ask to join"),
         el("p.note.muted.small", { text: "Or scan the code on the computer's screen to come straight in." }));
     } else if (door === "waiting") {
-      body.replaceChildren(...head,
+      show(body, ...head,
         el("div.spinner.inline"),
         el("p.note.muted", { text: "Waiting for someone at the computer to allow this device…" }));
     } else {
-      body.replaceChildren(...head,
+      show(body, ...head,
         el("p.note.muted", { text: "The computer turned this device away. Someone there can unblock it in Settings, Home sharing, or you can scan the code on its screen." }),
         el("button.btn.secondary", { onclick: () => route() }, "Check again"));
     }
@@ -463,7 +541,7 @@ function doorView(data) {
   leave = () => clearInterval(timer);
   draw(data.door);
   if (data.door === "waiting") poll();
-  app.replaceChildren(body);
+  show(app, body);
 }
 
 // ---------- browsing ----------
@@ -487,17 +565,17 @@ function cardTile(c) {
 async function discoverView() {
   startPing();
   const rows = el("div");
-  app.replaceChildren(topBar(), rows, tabBar("discover"));
+  show(app, topBar(), rows, tabBar("discover"));
   rows.append(skeleton("rows"));
   const data = state.discover && Date.now() - state.discover.at < 10 * 60 * 1000
     ? state.discover.data
     : await api("/api/discover");
   state.discover = { at: Date.now(), data };
   if (!data.rows.length) {
-    rows.replaceChildren(el("div.empty", { text: "Couldn't load anything to discover. Check the computer's internet connection." }));
+    show(rows, el("div.empty", { text: "Couldn't load anything to discover. Check the computer's internet connection." }));
     return;
   }
-  rows.replaceChildren(...data.rows.map((r) => el("section.row", {},
+  show(rows, ...data.rows.map((r) => el("section.row", {},
     el("h2", { text: r.heading }),
     el("div.strip.posters", {}, r.cards.map(cardTile)))));
 }
@@ -514,30 +592,30 @@ async function searchView() {
     state.searchQ = input.value;
     const low = q.toLowerCase();
     const have = q ? [...state.titles.values()].filter((t) => t.name.toLowerCase().includes(low)) : [];
-    mine.replaceChildren(...(have.length ? [el("h2", { text: "On the computer" }),
+    show(mine, ...(have.length ? [el("h2", { text: "On the computer" }),
       el("div.grid-posters", {}, have.map((t) => {
         const href = `/t/${encodeURIComponent(t.id)}`;
         return el("a", { href, onclick: link(href) }, posterThumb(t), el("div.card-title", { text: t.name }));
       }))] : []));
     clearTimeout(timer);
-    if (q.length < 2) { online.replaceChildren(); return; }
-    online.replaceChildren(skeleton("list"));
+    if (q.length < 2) { show(online); return; }
+    show(online, skeleton("list"));
     timer = setTimeout(async () => {
       const mineAsk = ++asked;
       try {
         const r = await api(`/api/search?q=${encodeURIComponent(q)}`);
         if (mineAsk !== asked) return;
         state.searchResults = { q, results: r.results };
-        online.replaceChildren(...(r.results.length
+        show(online, ...(r.results.length
           ? [el("h2", { text: "Everywhere" }), el("div.grid-posters", {}, r.results.map(cardTile))]
           : [el("div.empty", { text: "Nothing found." })]));
       } catch (e) {
-        if (mineAsk === asked) online.replaceChildren(el("div.empty", { text: e.message }));
+        if (mineAsk === asked) show(online, el("div.empty", { text: e.message }));
       }
     }, 350);
   };
   input.addEventListener("input", fill);
-  app.replaceChildren(topBar(), el("div.search", { html: icon("search") }, input), el("div.results", {}, mine, online), tabBar("search"));
+  show(app, topBar(), el("div.search", { html: icon("search") }, input), el("div.results", {}, mine, online), tabBar("search"));
   fill();
   if (!input.value) setTimeout(() => input.focus(), 50);
 }
@@ -551,7 +629,8 @@ function epLabel(e) {
 // A title's page with every episode, for profiles that may get new ones.
 async function fullTitleView(id) {
   startPing();
-  app.replaceChildren(skeleton("title"));
+  show(app, skeleton("title"));
+  await loadLibrary();
   let page;
   try {
     page = await api(`/api/title/${encodeURIComponent(id)}`);
@@ -647,11 +726,11 @@ async function fullTitleView(id) {
     const p = e.progress;
     const f = p ? (p.watched ? 1 : p.duration_secs ? Math.min(1, p.position_secs / p.duration_secs) : 0) : 0;
     const side = e.item
-      ? (p && p.watched ? el("span.done", { html: icon("check") }) : el("span.go", { html: icon("play", true) }))
+      ? null
       : e.want === "finding" ? el("span.go", {}, el("div.spinner.tiny"))
         : e.upcoming ? null : el("span.go.get", { html: icon("download") });
     row.classList.toggle("muted-row", !!e.upcoming && !e.item);
-    row.replaceChildren(
+    show(row, 
       e.still ? el("div.still", {}, el("img", { src: e.still, alt: "", loading: "lazy" })) : el("span.num", { text: e.number !== null && e.number !== undefined ? String(e.number) : "•" }),
       el("span.body", {},
         el("div.t", { text: e.season === null || e.season === undefined ? e.name : (e.name || `Episode ${e.number}`) }),
@@ -671,7 +750,7 @@ async function fullTitleView(id) {
     else if (current.upcoming) label = "Not out yet";
     else label = `Get & play ${code}`.trim();
     mainBtn.disabled = current.want === "finding" || (!current.item && current.upcoming);
-    mainBtn.replaceChildren(el("span", { html: current.want === "finding" ? "" : icon("play", true) }), label);
+    show(mainBtn, el("span", { html: current.want === "finding" ? "" : icon("play", true) }), label);
   }
   mainBtn.addEventListener("click", () => {
     const row = list.querySelector(`[data-key="${CSS.escape(current.key)}"]`);
@@ -680,14 +759,27 @@ async function fullTitleView(id) {
 
   const rows = new Map();
   const fill = () => {
-    chips.replaceChildren(...seasons.map((s) => el(`button.chip${s === season ? ".on" : ""}`,
+    show(chips, ...seasons.map((s) => el(`button.chip${s === season ? ".on" : ""}`,
       { onclick: () => { season = s; fill(); } }, s === 0 ? "Specials" : `Season ${s}`)));
     const shown = seasons.length > 1 ? eps.filter((e) => e.season === season || e.season === null || e.season === undefined) : eps;
-    list.replaceChildren(...shown.map((e) => {
+    show(list, ...shown.map((e) => {
       const row = el("button.episode", { "data-key": e.key, onclick: () => playOrGet(e, row) });
       rows.set(e.key, row);
       paint(row, e);
-      return row;
+      const line = el("div.episode-line", {}, row);
+      const addTick = () => {
+        line.querySelector(".tick")?.remove();
+        const t = tick(e.item, !!(e.progress && e.progress.watched), (watched) => {
+          e.progress = { ...(e.progress || { position_secs: 0, duration_secs: 0 }), watched };
+          if (!watched) e.progress.position_secs = 0;
+          paint(row, e);
+          paintMain();
+          addTick();
+        });
+        if (t) line.append(t);
+      };
+      addTick();
+      return line;
     }));
   };
   fill();
@@ -697,7 +789,7 @@ async function fullTitleView(id) {
   const img = page.backdrop || page.poster;
   const facts = [page.year, page.certification, page.rating ? `★ ${page.rating.toFixed(1)}` : null,
     page.kind === "movie" ? "Film" : `${seasons.filter((s) => s > 0).length || 1} season${seasons.filter((s) => s > 0).length === 1 ? "" : "s"}`].filter(Boolean);
-  app.replaceChildren(
+  show(app, 
     el("div.hero", {},
       el("div.bg", { style: img ? `background-image:url("${img.replace(/"/g, "%22")}")` : "" }),
       el("button.icon-btn.back", { onclick: () => (depth > 0 ? history.back() : go("/", true)), html: icon("back"), "aria-label": "Back" }),
@@ -706,7 +798,9 @@ async function fullTitleView(id) {
           page.genres.length ? el("div.muted.small", { text: page.genres.slice(0, 3).join(", ") }) : null))),
     page.overview ? el("p.overview", { text: page.overview, onclick: (e) => e.currentTarget.classList.toggle("open") }) : null,
     page.blocked ? el("p.banner", { text: "This isn't rated for Kids profiles." }) : null,
-    el("div.actions", {}, mainBtn),
+    el("div.actions", {}, mainBtn,
+      page.kind === "movie" && eps[0] ? watchedButton(eps[0].item, !!(eps[0].progress && eps[0].progress.watched)) : null,
+      page.blocked ? null : listButton({ id: page.id, name: page.name, poster: page.poster, year: page.year, kind: page.kind, rating: page.rating })),
     page.kind !== "movie" && seasons.length > 1 ? chips : null,
     page.kind !== "movie" ? list : null);
 }
@@ -759,7 +853,7 @@ function loadHls() {
     hlsLoading = new Promise((resolve, reject) => {
       const s = el("script", { src: HLS_JS });
       s.onload = resolve;
-      s.onerror = () => { hlsLoading = null; reject(new Error("The player needs the internet once to load. Check this phone's connection.")); };
+      s.onerror = () => { hlsLoading = null; reject(new Error("The player didn't load. Check that this device is on the same Wi-Fi as the computer.")); };
       document.head.append(s);
     });
   }
@@ -788,20 +882,27 @@ async function playerView(key) {
   await loadLibrary();
   const item = state.items.find((i) => i.key === key);
   if (!item) {
-    app.replaceChildren(el("div.center", {}, el("p", { text: "That video isn't here any more." }),
+    show(app, el("div.center", {}, el("p", { text: "That video isn't here any more." }),
       el("button.btn", { onclick: () => go("/") }, "Back to the library")));
     return;
   }
   stopPing();
   const params = new URLSearchParams(location.search);
   const p = progressOf(item);
-  let startAt = params.has("at") ? parseFloat(params.get("at")) || 0 : (started(item) ? Math.max(0, p.position_secs - 5) : 0);
+  const asked = parseFloat(params.get("at"));
+  let startAt = asked >= 1 ? asked : (started(item) ? Math.max(0, p.position_secs - 5) : 0);
+  if (params.has("at")) {
+    // Once only: opened again later, the page goes on from the saved place.
+    params.delete("at");
+    history.replaceState(history.state, "", location.pathname + (params.size ? `?${params}` : ""));
+  }
 
   const P = { offset: 0, duration: p.duration_secs || 0, job: null, hls: null, audio: [], audioIndex: null,
-    subs: [], sub: localStorage.getItem("sub") || "", track: null, cueKeys: new Set(), subTimer: null,
+    subs: [], files: [], canSearch: false, languages: [], sub: null, cues: [], cueKeys: new Set(), subTimer: null,
+    subOffset: 0, subDelay: 0, subShown: "", track: null, skips: null, skipped: new Set(), startRel: 0,
     reportTimer: null, hideTimer: null, restarting: false, nextTimer: null, dead: false, lastReport: 0, wantPlay: true,
     party: null, partyInfo: null, partyTimer: null, remotePaused: null, lastRestart: 0,
-    selfPaused: false, rtt: 0, nudging: false, ledToast: false };
+    selfPaused: false, speed: parseFloat(localStorage.getItem("speed")) || 1, rtt: 0, nudging: false, ledToast: false };
   if (params.has("party")) {
     try {
       const joined = await api(`/api/party/${encodeURIComponent(params.get("party"))}/join`, { method: "POST" });
@@ -827,29 +928,36 @@ async function playerView(key) {
   const timeNow = el("span", { text: clock(startAt) }), timeEnd = el("span", { text: P.duration ? clock(P.duration) : "--:--" });
   const flashL = el("div.flash.left", { text: "−10" }), flashR = el("div.flash.right", { text: "+10" });
   const menuHost = el("div");
-  const ccBtn = el("button.icon-btn", { html: icon("cc"), "aria-label": "Subtitles" });
-  const soundBtn = el("button.icon-btn", { html: icon("sound"), "aria-label": "Sound" });
-  const gearBtn = el("button.icon-btn", { html: icon("gear"), "aria-label": "Quality" });
+  const ccBtn = el("button.icon-btn", { html: icon("cc"), "aria-label": "Subtitles and sound" });
+  const gearBtn = el("button.icon-btn", { html: icon("gear"), "aria-label": "Settings" });
   const partyBtn = el("button.icon-btn.party-btn", { html: icon("people"), "aria-label": "Watch together" });
   const pipBtn = el("button.icon-btn", { html: icon("pip"), "aria-label": "Picture in picture" });
   const fullBtn = el("button.icon-btn", { html: icon("full"), "aria-label": "Full screen" });
   const nextUpHost = el("div");
+  const subBox = el("div.subs", { "aria-live": "off" });
+  const skipHost = el("div.skip-host");
+  const listBtn = el("button.icon-btn", { html: icon("list"), "aria-label": "Episodes" });
+  const nextBtn = el("button.icon-btn", { html: icon("next"), "aria-label": "Next episode" });
+  const muteBtn = el("button.icon-btn", { html: icon("volume"), "aria-label": "Mute" });
+  const volume = el("input.volume", { type: "range", min: "0", max: "1", step: "0.02", "aria-label": "Volume" });
   const backBtn = el("button.icon-btn", { html: icon("back"), "aria-label": "Back" });
   const layer = el("div.layer", {},
     el("div.bar-top", {}, backBtn,
       el("div.label", {}, el("b", { text: item.title }), item.episode ? el("span", { text: item.episode }) : null),
-      partyBtn, ccBtn, soundBtn, gearBtn),
+      partyBtn, listBtn, ccBtn, gearBtn),
     el("div.middle", {},
       el("button.skip", { html: icon("rewind") + "<span>10</span>", onclick: (e) => { e.stopPropagation(); jump(-10); } }),
       playBtn,
       el("button.skip", { html: icon("forward") + "<span>10</span>", onclick: (e) => { e.stopPropagation(); jump(10); } })),
-    el("div.bar-bottom", {}, seek, el("div.times", {}, timeNow, el("div.tools", {}, pipBtn, fullBtn), timeEnd)));
-  const root = el("div.player", {}, video, status, flashL, flashR, layer, menuHost, nextUpHost);
-  app.replaceChildren(root);
+    el("div.bar-bottom", {}, seek, el("div.times", {}, timeNow, timeEnd),
+      el("div.tools", {}, el("div.volume-box", {}, muteBtn, volume), el("div.grow"), nextBtn, pipBtn, fullBtn)));
+  const root = el("div.player", {}, video, subBox, status, flashL, flashR, layer, skipHost, menuHost, nextUpHost);
+  show(app, root);
   const pipOk = (document.pictureInPictureEnabled && !video.disablePictureInPicture) || typeof video.webkitSetPresentationMode === "function";
   pipBtn.classList.toggle("hidden", !pipOk);
-  ccBtn.classList.add("hidden");
-  soundBtn.classList.add("hidden");
+  const title = state.titles.get(item.title_id);
+  listBtn.classList.toggle("hidden", !title || title.items.length < 2);
+  nextBtn.classList.toggle("hidden", !nextAfter(item));
 
   const absolute = () => P.offset + (video.currentTime || 0);
   const readyEnd = () => {
@@ -867,8 +975,10 @@ async function playerView(key) {
   function hideStatus() { status.classList.add("hidden"); }
 
   function draw() {
-    const at = absolute();
+    const at = P.jumpTo === null || P.jumpTo === undefined ? absolute() : P.jumpTo;
     const total = P.duration || 0;
+    drawSubs();
+    drawSkip();
     timeNow.textContent = clock(at);
     timeEnd.textContent = total ? "-" + clock(total - at) : "--:--";
     const pct = total ? Math.min(100, (at / total) * 100) : 0;
@@ -886,7 +996,7 @@ async function playerView(key) {
   function poke() {
     root.classList.remove("idle");
     clearTimeout(P.hideTimer);
-    P.hideTimer = setTimeout(() => { if (!video.paused && !menuHost.firstChild) root.classList.add("idle"); }, 3200);
+    P.hideTimer = setTimeout(() => { if (!video.paused && !menuHost.firstChild && !root.querySelector(".sheet-back")) root.classList.add("idle"); }, 3200);
   }
 
   function report(force) {
@@ -982,12 +1092,13 @@ async function playerView(key) {
     if (P.dead) return;
     P.job = started.job;
     P.offset = started.offset_secs;
+    P.subOffset = started.subtitle_offset_secs || 0;
+    // A copy starts at the whole picture before the place asked for.
+    P.startRel = Math.max(0, at - P.offset);
     P.duration = started.duration_secs || P.duration;
     P.audio = started.audio || [];
     P.audioIndex = started.audio_index;
     P.subs = started.subtitles || [];
-    ccBtn.classList.toggle("hidden", !P.subs.length);
-    soundBtn.classList.toggle("hidden", P.audio.length < 2);
     P.converting = !!started.converting;
     if (started.converting) statusMsg.textContent = "Converting this video for your phone. It starts in a few seconds…";
     watchStart(at);
@@ -1002,9 +1113,26 @@ async function playerView(key) {
   }
 
   function jump(delta) {
-    const target = Math.max(0, Math.min(absolute() + delta, (P.duration || Infinity) - 1));
-    seekTo(target);
+    const from = P.jumpTo === null || P.jumpTo === undefined ? absolute() : P.jumpTo;
+    const target = Math.max(0, Math.min(from + delta, (P.duration || Infinity) - 1));
+    // Past what has been prepared, the computer starts again from there: wait
+    // until the presses stop, so five of them are one start and not five.
+    clearTimeout(P.jumpTimer);
+    const rel = target - P.offset;
+    if (rel >= 0 && rel <= readyEnd() - 0.5 && !P.restarting) {
+      P.jumpTo = null;
+      seekTo(target);
+    } else {
+      P.jumpTo = target;
+      timeNow.textContent = clock(target);
+      P.jumpTimer = setTimeout(() => { P.jumpTo = null; seekTo(target); }, 450);
+    }
     const f = delta < 0 ? flashL : flashR;
+    const total = Math.round(target - (P.jumpFrom === undefined ? from : P.jumpFrom));
+    if (P.jumpFrom === undefined) P.jumpFrom = from;
+    clearTimeout(P.jumpShown);
+    P.jumpShown = setTimeout(() => { P.jumpFrom = undefined; }, 800);
+    if (total) f.textContent = (total > 0 ? "+" : "−") + Math.abs(total);
     f.classList.add("show");
     setTimeout(() => f.classList.remove("show"), 350);
   }
@@ -1115,11 +1243,12 @@ async function playerView(key) {
 
   function endParty(message) {
     clearInterval(P.partyTimer);
+    const was = P.party;
     if (P.party) navigator.sendBeacon(`/api/party/${P.party}/leave`);
     P.party = null;
     P.partyInfo = null;
     P.selfPaused = false;
-    setRate(1);
+    if (was) setRate(P.speed);
     paintParty();
     if (message) toast(message);
   }
@@ -1170,7 +1299,7 @@ async function playerView(key) {
       const row = () => togetherRow(together, true, (on) => {
         together = on;
         localStorage.setItem("partyTogether", on ? "1" : "0");
-        holder.replaceChildren(row());
+        show(holder, row());
       });
       const holder = el("div", {}, row());
       sheet.append(el("div.grabber"), el("h2", { text: "Watch together" }),
@@ -1181,7 +1310,7 @@ async function playerView(key) {
       const info = P.partyInfo || { members: [] };
       const host = info.host_me;
       const holder = el("div");
-      const paint = () => holder.replaceChildren(togetherRow(info.together !== false, host, async (on) => {
+      const paint = () => show(holder, togetherRow(info.together !== false, host, async (on) => {
         try {
           const st = await api(`/api/party/${P.party}`, { json: { together: on } });
           Object.assign(info, st);
@@ -1201,93 +1330,413 @@ async function playerView(key) {
         el("button.btn.secondary.wide", { onclick: () => { back.remove(); endParty(); } }, "Leave the party"));
     }
     back.append(sheet);
-    document.body.append(back);
+    root.append(back);
   }
   partyBtn.addEventListener("click", (e) => { e.stopPropagation(); partySheet(); });
   if (P.party) startPartyLoop(); else paintParty();
 
   // ----- subtitles -----
-  function resetSubtitles() {
-    clearInterval(P.subTimer);
+  // Sajilo draws the lines itself: the browser's own ones get lost when the
+  // video recovers from a hiccup, can't be moved clear of the controls, and
+  // can't be shifted in time. Every line keeps its place in the whole video,
+  // so jumping around never loses or moves one.
+  const SIZES = { small: "S", medium: "M", large: "L", huge: "XL" };
+  const look = () => localStorage.getItem("subSize") || "medium";
+  function paintLook() {
+    subBox.className = `subs ${look()}${localStorage.getItem("subBack") === "0" ? " bare" : ""}`;
+  }
+  paintLook();
+
+  const languageOf = (label) => label.split(" · ")[0].trim().toLowerCase();
+
+  // Everything that can be turned on: tracks in the video, then files.
+  function choices() {
+    return [
+      ...P.subs.map((s) => ({ id: `track${s.index}`, label: s.label, note: "In the video", index: s.index })),
+      ...P.files.map((f) => {
+        const [name, ...rest] = f.label.split(" · ");
+        const from = f.id.startsWith("file") ? ["Came with the video"] : [];
+        return { id: f.id, label: name, note: [...rest, ...from].join(" · "), file: f.id };
+      }),
+    ];
+  }
+  const chosenSub = () => choices().find((c) => c.id === P.sub) || null;
+
+  function pickSub(choice) {
+    P.sub = choice ? choice.id : "";
+    // By language: another episode's third track may be another language.
+    localStorage.setItem("subLanguage", choice ? languageOf(choice.label) : "");
+    if (choice) P.lastSub = choice.id;
+    P.cues = [];
     P.cueKeys = new Set();
-    if (!P.track) {
-      P.track = video.addTextTrack("subtitles", "Subtitles", "und");
-    }
-    if (P.track.cues) for (const cue of [...P.track.cues]) P.track.removeCue(cue);
-    const chosen = P.subs.find((s) => String(s.index) === P.sub);
-    P.track.mode = chosen ? "showing" : "disabled";
-    if (chosen) {
-      const pull = () => fetchSubs(chosen.index);
-      pull();
-      P.subTimer = setInterval(pull, 6000);
-    }
+    resetSubtitles();
   }
 
-  async function fetchSubs(index) {
-    const job = P.job;
+  function toggleSubs() {
+    const all = choices();
+    if (!all.length) { toast("This video has no subtitles yet."); return; }
+    const choice = chosenSub() ? null : all.find((c) => c.id === P.lastSub) || all[0];
+    pickSub(choice);
+    toast(choice ? `Subtitles: ${choice.label}` : "Subtitles off");
+  }
+
+  function shiftSubs(by) {
+    P.subDelay = Math.round((P.subDelay + by) * 10) / 10;
+    drawSubs();
+    toast(`Subtitles ${delayText()}`);
+  }
+  const delayText = () => (P.subDelay === 0 ? "in sync"
+    : `${Math.abs(P.subDelay).toFixed(1)} s ${P.subDelay > 0 ? "later" : "earlier"}`);
+
+  function resetSubtitles() {
+    clearInterval(P.subTimer);
+    if (P.sub === null) {
+      const wanted = localStorage.getItem("subLanguage");
+      const found = wanted && choices().find((c) => languageOf(c.label) === wanted);
+      if (found) P.sub = found.id;
+    }
+    const choice = chosenSub();
+    ccBtn.classList.toggle("on", !!choice);
+    drawSubs();
+    if (!choice) return;
+    if (choice.file) { pullFile(choice); return; }
+    // The video's own come as it is prepared: often at first, then now and then.
+    let tries = 0;
+    const pull = async () => {
+      tries += 1;
+      if (tries < 8 || tries % 4 === 0) await pullTrack(choice.index);
+    };
+    pull();
+    P.subTimer = setInterval(pull, 1500);
+  }
+
+  function addCues(text, shift) {
+    let more = false;
+    for (const cue of parseVtt(text)) {
+      if (!Number.isFinite(cue.start) || !Number.isFinite(cue.end)) continue;
+      const start = cue.start + shift, end = cue.end + shift;
+      const k = start.toFixed(1) + cue.text;
+      if (P.cueKeys.has(k)) continue;
+      P.cueKeys.add(k);
+      P.cues.push({ start, end, text: cue.text });
+      more = true;
+    }
+    if (!more) return;
+    P.cues.sort((a, b) => a.start - b.start);
+    drawSubs();
+    if (P.nativeSubs) nativeSubs(true);
+  }
+
+  async function pullTrack(index) {
+    const job = P.job, shift = P.subOffset, id = P.sub;
+    if (!job) return;
     try {
       const res = await fetch(`/hls/${job}/sub${index}.vtt`, { credentials: "same-origin" });
-      if (!res.ok || job !== P.job) return;
-      const Cue = window.VTTCue || window.TextTrackCue;
-      for (const cue of parseVtt(await res.text())) {
-        const k = cue.start.toFixed(2) + cue.text;
-        if (P.cueKeys.has(k)) continue;
-        P.cueKeys.add(k);
-        try { P.track.addCue(new Cue(cue.start, cue.end, cue.text)); } catch (_) { /* bad cue */ }
-      }
+      if (!res.ok) return;
+      const text = await res.text();
+      if (job === P.job && id === P.sub) addCues(text, shift);
     } catch (_) { /* tries again soon */ }
   }
 
-  // ----- menus -----
-  function openMenu(sections) {
-    if (menuHost.firstChild) { menuHost.replaceChildren(); return; }
-    const menu = el("div.menu");
-    for (const s of sections) {
-      menu.append(el("h3", { text: s.title }));
-      for (const o of s.options) {
-        menu.append(el("button", { onclick: () => { menuHost.replaceChildren(); o.pick(); } },
-          el("span.tick", { html: o.on ? icon("check") : "" }), el("span", { text: o.label })));
-      }
+  async function pullFile(choice) {
+    try {
+      const res = await fetch(`/api/subs/${key}/${choice.file}`, { credentials: "same-origin" });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Those subtitles couldn't be read.");
+      const text = await res.text();
+      if (P.sub === choice.id) addCues(text, 0);
+    } catch (e) {
+      if (P.sub === choice.id && !P.dead) toast(e.message);
     }
-    menuHost.replaceChildren(menu);
-    poke();
   }
 
-  ccBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openMenu([{ title: "Subtitles", options: [
-      { label: "Off", on: !P.subs.some((s) => String(s.index) === P.sub), pick: () => { P.sub = ""; localStorage.setItem("sub", ""); resetSubtitles(); } },
-      ...P.subs.map((s) => ({ label: s.label, on: String(s.index) === P.sub,
-        pick: () => { P.sub = String(s.index); localStorage.setItem("sub", P.sub); resetSubtitles(); } })),
-    ] }]);
-  });
-  soundBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openMenu([{ title: "Sound", options: P.audio.map((a) => ({ label: a.label, on: a.index === P.audioIndex,
-      pick: () => { if (a.index !== P.audioIndex) { P.audioIndex = a.index; begin(absolute(), video.paused); } } })) }]);
-  });
-  gearBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
+  function drawSubs() {
+    let text = "";
+    if (P.sub) {
+      const at = absolute() - P.subDelay;
+      const lines = new Set();
+      for (const cue of P.cues) {
+        if (cue.start > at) break;
+        if (cue.end > at) lines.add(cue.text);
+      }
+      text = [...lines].join("\n");
+    }
+    if (text === P.subShown) return;
+    P.subShown = text;
+    show(subBox, text ? el("span", { text }) : null);
+  }
+  // The clock turns with the subtitles: the browser's own time event is up to
+  // a quarter of a second late.
+  let second = -1;
+  P.drawTimer = setInterval(() => {
+    if (video.paused) return;
+    drawSubs();
+    drawSkip();
+    const at = Math.floor(absolute());
+    if (at !== second) { second = at; draw(); }
+  }, 100);
+
+  // The iPhone's own full screen and floating windows show only the browser's
+  // lines, so they get a copy.
+  function nativeSubs(on) {
+    P.nativeSubs = on;
+    if (!on && !P.track) return;
+    if (!P.track) P.track = video.addTextTrack("subtitles", "Subtitles", "und");
+    P.track.mode = "hidden";
+    if (P.track.cues) for (const cue of [...P.track.cues]) P.track.removeCue(cue);
+    if (!on || !P.sub) { P.track.mode = "disabled"; return; }
+    const Cue = window.VTTCue || window.TextTrackCue;
+    const shift = P.subDelay - P.offset;
+    for (const c of P.cues) {
+      if (c.end + shift <= 0) continue;
+      try { P.track.addCue(new Cue(Math.max(0, c.start + shift), c.end + shift, c.text)); } catch (_) { /* bad cue */ }
+    }
+    P.track.mode = "showing";
+  }
+  video.addEventListener("webkitbeginfullscreen", () => nativeSubs(true));
+  video.addEventListener("webkitendfullscreen", () => nativeSubs(false));
+  video.addEventListener("enterpictureinpicture", () => nativeSubs(true));
+  video.addEventListener("leavepictureinpicture", () => nativeSubs(false));
+
+  async function loadSubtitleFiles() {
+    try {
+      const r = await api(`/api/subs/${key}`);
+      if (P.dead) return;
+      P.files = r.files;
+      P.canSearch = r.can_search;
+      P.languages = r.languages;
+      if (P.sub === null) resetSubtitles();
+    } catch (_) { /* the video's own are still there */ }
+  }
+
+  // ----- skipping the opening -----
+  async function loadSkips() {
+    try { P.skips = await api(`/api/skip/${key}`); } catch (_) { /* no buttons then */ }
+  }
+
+  function drawSkip() {
+    const at = absolute();
+    const part = P.skips && !P.party && ["recap", "intro"].find((name) => {
+      const span = P.skips[name];
+      return span && at >= span[0] && at < span[1] - 1;
+    });
+    if ((part || "") === (P.skipShown || "")) return;
+    P.skipShown = part || "";
+    show(skipHost, part ? el("button.btn.skip-btn", { onclick: (e) => { e.stopPropagation(); seekTo(P.skips[part][1]); } },
+      part === "intro" ? "Skip intro" : "Skip recap") : null);
+  }
+
+  // ----- menus: the same groups as on the computer -----
+  const closeMenu = () => { menuHost.replaceChildren(); P.menu = null; poke(); };
+
+  function openMenu(name, page) {
+    if (P.menu === name && !page) { closeMenu(); return; }
+    P.menu = name;
+    const menu = el("div.menu", { onclick: (e) => e.stopPropagation() });
+    show(menuHost, el("div.menu-back", { onclick: (e) => { e.stopPropagation(); closeMenu(); } }), menu);
+    (page || MENUS[name])(menu);
+    clearTimeout(P.hideTimer);
+    root.classList.remove("idle");
+  }
+
+  const heading = (text) => el("h3", { text });
+  const card = (...rows) => el("div.card", {}, ...rows);
+  const choiceRow = (on, label, note, pick) => el(`button.row${on ? ".on" : ""}`, { onclick: pick, "aria-pressed": String(!!on) },
+    el("span.radio"), el("span.words", {}, el("b", { text: label }), note ? el("small", { text: note }) : null));
+  const linkRow = (name, label, value, open) => el("button.row", { onclick: open },
+    el("span", { html: icon(name) }), el("span.words", {}, el("b", { text: label })),
+    value ? el("span.value", { text: value }) : null, el("span.value", { html: icon("chevron") }));
+  const pageHead = (label, back) => el("button.page-head", { onclick: back }, el("span", { html: icon("back") }), el("b", { text: label }));
+
+  function tabs(menu, on) {
+    const tab = (name, label) => el(`button${on === name ? ".on" : ""}`, { onclick: () => openMenu("cc", name === "subs" ? subsPage : audioPage) }, label);
+    menu.append(el("div.menu-tabs", {}, tab("subs", "Subtitles"), tab("audio", "Audio")));
+  }
+
+  function subsPage(menu) {
+    tabs(menu, "subs");
+    const again = () => openMenu("cc", subsPage);
+    const now = chosenSub();
+    const all = choices();
+    menu.append(card(choiceRow(!now, "Off", "", () => { pickSub(null); again(); }),
+      ...all.map((c) => choiceRow(now && now.id === c.id, c.label, c.note, () => { pickSub(c); again(); }))));
+    if (!all.length) menu.append(el("p.muted.small.note-in", { text: "This video came without subtitles." }));
+    if (P.canSearch) menu.append(heading("Add subtitles"), card(linkRow("search", "Search online", "", () => openMenu("cc", findPage))));
+    const value = el("span.value.wide", { text: delayText() });
+    const step = (by, name, label) => el("button.step", { "aria-label": label, html: icon(name), onclick: () => {
+      P.subDelay = Math.round((P.subDelay + by) * 10) / 10;
+      value.textContent = delayText();
+      drawSubs();
+    } });
+    const sizes = el("div.sizes");
+    const paint = () => show(sizes, Object.entries(SIZES).map(([size, label]) => el(`button${look() === size ? ".on" : ""}`,
+      { "aria-label": `${size} subtitles`, onclick: () => { localStorage.setItem("subSize", size); paintLook(); paint(); } }, label)));
+    paint();
+    const back = el("input", { type: "checkbox" });
+    back.checked = localStorage.getItem("subBack") !== "0";
+    back.addEventListener("change", () => { localStorage.setItem("subBack", back.checked ? "1" : "0"); paintLook(); });
+    menu.append(heading("Adjust"), card(
+      el("div.row", {}, el("span.words", {}, el("b", { text: "Timing" })),
+        step(-0.1, "minus", "Subtitles earlier"), value, step(0.1, "plus", "Subtitles later")),
+      el("div.row", {}, el("span.words", {}, el("b", { text: "Size" })), sizes),
+      el("label.row", {}, el("span.words", {}, el("b", { text: "Dark backing" })), el("span.switch", {}, back, el("span.slider")))));
+  }
+
+  function audioPage(menu) {
+    tabs(menu, "audio");
+    if (!P.audio.length) { menu.append(el("p.muted.small.note-in", { text: "This video has no sound tracks." })); return; }
+    menu.append(card(...P.audio.map((a) => choiceRow(a.index === P.audioIndex, a.label, "", () => {
+      if (a.index !== P.audioIndex) { P.audioIndex = a.index; begin(absolute(), video.paused); }
+      closeMenu();
+    }))));
+  }
+
+  const MORE_LANGUAGES = [["en", "English"], ["ne", "Nepali"], ["hi", "Hindi"], ["es", "Spanish"], ["fr", "French"],
+    ["de", "German"], ["pt", "Portuguese"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"], ["zh", "Chinese"],
+    ["ar", "Arabic"], ["ru", "Russian"], ["tr", "Turkish"], ["nl", "Dutch"], ["pl", "Polish"], ["sv", "Swedish"]];
+
+  function findPage(menu) {
+    const known = P.languages.map((l) => [l.code, l.name]);
+    const all = [...known, ...MORE_LANGUAGES.filter(([, name]) => !known.some(([, n]) => n === name))];
+    let language = all[0][0];
+    let asked = 0;
+    const picker = el("select.field", { "aria-label": "Language" }, all.map(([code, name]) => el("option", { value: code }, name)));
+    const results = el("div");
+    const search = async () => {
+      const mine = ++asked;
+      show(results, el("div.spinner.inline"));
+      let hits;
+      try {
+        hits = (await api(`/api/subs/${key}/find?lang=${encodeURIComponent(language)}`)).hits;
+      } catch (e) {
+        if (mine === asked) show(results, el("p.muted.small.note-in", { text: e.message }));
+        return;
+      }
+      if (mine !== asked) return;
+      if (!hits.length) { show(results, el("p.muted.small.note-in", { text: "Nothing found in this language." })); return; }
+      show(results, card(...hits.map((h) => {
+        const facts = [h.source, h.downloads ? `${h.downloads.toLocaleString()} downloads` : "", h.hearing_impaired ? "with sound descriptions" : ""];
+        const row = el("button.row", { onclick: async () => {
+          if (results.classList.contains("busy")) return;
+          results.classList.add("busy");
+          row.append(el("div.spinner.tiny"));
+          try {
+            const file = await api(`/api/subs/${key}`, { json: { n: h.n } });
+            await loadSubtitleFiles();
+            if (P.dead) return;
+            const added = choices().find((c) => c.id === file.id);
+            if (added) pickSub(added);
+            toast(`Subtitles: ${file.label}`);
+            closeMenu();
+          } catch (e) {
+            toast(e.message);
+            row.lastChild.remove();
+          }
+          results.classList.remove("busy");
+        } }, el("span.words", {}, el("b.wrap", { text: h.name }), el("small", { text: facts.filter(Boolean).join(" · ") })));
+        return row;
+      })));
+    };
+    picker.addEventListener("change", () => { language = picker.value; search(); });
+    menu.append(pageHead("Search online", () => openMenu("cc", subsPage)), el("div.pad", {}, picker), results);
+    search();
+  }
+
+  const SPEEDS = [1, 1.25, 1.5, 2, 3];
+
+  // The speed in figures, a slider with fine steps at its ends, the usual ones below.
+  function speedCard() {
+    const figure = el("b.speed-now");
+    const slider = el("input.range", { type: "range", min: "0.25", max: "3", step: "0.05", "aria-label": "Playback speed" });
+    const chips = SPEEDS.map((s) => el("button", { onclick: () => set(s) },
+      el("b", { text: s % 1 ? String(s) : s.toFixed(1) }), s === 1 ? el("small", { text: "Normal" }) : null));
+    const paint = () => {
+      figure.textContent = `${P.speed.toFixed(2)}×`;
+      slider.value = P.speed;
+      slider.style.setProperty("--done", `${((P.speed - 0.25) / 2.75) * 100}%`);
+      chips.forEach((c, i) => c.classList.toggle("on", Math.abs(P.speed - SPEEDS[i]) < 0.01));
+    };
+    const set = (s) => {
+      P.speed = Math.min(3, Math.max(0.25, Math.round(s * 20) / 20));
+      localStorage.setItem("speed", String(P.speed));
+      setRate(P.speed);
+      paint();
+    };
+    slider.addEventListener("input", () => set(parseFloat(slider.value)));
+    const step = (sign, label, by) => el("button.step", { "aria-label": label, onclick: () => set(P.speed + by) }, sign);
+    paint();
+    return el("div.card.speed", {}, figure,
+      el("div.speed-line", {}, step("−", "Slower", -0.05), slider, step("+", "Faster", 0.05)),
+      el("div.speeds", {}, chips));
+  }
+
+  function gearPage(menu) {
     const saver = localStorage.getItem("saver") === "1";
-    const set = (on) => () => { if (on !== saver) { localStorage.setItem("saver", on ? "1" : "0"); begin(absolute(), video.paused); } };
-    openMenu([{ title: "Quality", options: [
-      { label: "Best", on: !saver, pick: set(false) },
-      { label: "Data saver (720p)", on: saver, pick: set(true) },
-    ] }]);
-  });
+    const quality = (on, label, note, want) => choiceRow(on, label, note, () => {
+      closeMenu();
+      if (want !== saver) { localStorage.setItem("saver", want ? "1" : "0"); begin(absolute(), video.paused); }
+    });
+    menu.append(heading("Speed"));
+    if (P.party) menu.append(el("p.muted.small.note-in", { text: "Everyone in a watch party plays at normal speed." }));
+    else menu.append(speedCard());
+    menu.append(heading("Quality"), card(
+      quality(!saver, "Best", "As good as the video is", false),
+      quality(saver, "Data saver", "720p, for weak Wi-Fi", true)));
+  }
+
+  function episodesPage(menu) {
+    const seasons = [...new Set(title.items.map((i) => i.season).filter((n) => n !== null && n !== undefined))];
+    let season = item.season;
+    const picks = el("div.sizes.wrap");
+    const rows = el("div.card");
+    const fill = () => {
+      show(picks, seasons.length > 1 ? seasons.map((n) => el(`button${n === season ? ".on" : ""}`, { onclick: () => { season = n; fill(); } }, `Season ${n}`)) : null);
+      const shown = seasons.length > 1 ? title.items.filter((i) => i.season === season) : title.items;
+      show(rows, shown.map((i) => choiceRow(i.key === key, i.episode || i.title,
+        i.key === key ? "Playing" : finished(i) ? "Watched" : started(i) ? minutesLeft(progressOf(i)) : "",
+        () => { if (i.key === key) closeMenu(); else go(`/play/${i.key}`, true); })));
+    };
+    fill();
+    menu.append(heading("Episodes"), picks, rows);
+    const on = rows.querySelector(".on");
+    if (on) setTimeout(() => on.scrollIntoView({ block: "center" }), 0);
+  }
+
+  const MENUS = { cc: subsPage, gear: gearPage, list: episodesPage };
+  const opens = (button, name) => button.addEventListener("click", (e) => { e.stopPropagation(); openMenu(name); });
+  opens(ccBtn, "cc");
+  opens(gearBtn, "gear");
+  opens(listBtn, "list");
+  nextBtn.addEventListener("click", (e) => { e.stopPropagation(); go(`/play/${nextAfter(item).key}`, true); });
+
+  // ----- volume: on a computer; phones have their own buttons -----
+  function paintVolume() {
+    muteBtn.innerHTML = icon(video.muted || video.volume === 0 ? "muted" : "volume");
+    volume.value = video.muted ? 0 : video.volume;
+  }
+  function setVolume(to) {
+    video.volume = Math.max(0, Math.min(1, to));
+    video.muted = false;
+    localStorage.setItem("volume", String(video.volume));
+  }
+  const kept = parseFloat(localStorage.getItem("volume"));
+  if (Number.isFinite(kept)) video.volume = Math.max(0, Math.min(1, kept));
+  video.addEventListener("volumechange", paintVolume);
+  volume.addEventListener("input", (e) => { e.stopPropagation(); setVolume(parseFloat(volume.value)); poke(); });
+  muteBtn.addEventListener("click", (e) => { e.stopPropagation(); video.muted = !video.muted; });
+  paintVolume();
 
   // ----- next episode -----
-  function clearNextUp() { clearInterval(P.nextTimer); nextUpHost.replaceChildren(); }
+  function clearNextUp() { clearInterval(P.nextTimer); show(nextUpHost); }
   function offerNext() {
-    if (P.party) return;
+    if (P.party || P.stay) return;
     const next = nextAfter(item);
     if (!next || nextUpHost.firstChild) return;
     let left = 10;
     const count = el("span", { text: `in ${left} s` });
-    nextUpHost.replaceChildren(el("div.next-up", {},
+    show(nextUpHost, el("div.next-up", {},
       el("div", {}, el("div.muted", {}, "Next episode ", count), el("b", { text: next.episode || next.title })),
       el("div.row-btns", {},
-        el("button.btn.secondary", { onclick: (e) => { e.stopPropagation(); clearNextUp(); } }, "Cancel"),
+        el("button.btn.secondary", { onclick: (e) => { e.stopPropagation(); P.stay = true; clearNextUp(); } }, "Cancel"),
         el("button.btn", { onclick: (e) => { e.stopPropagation(); go(`/play/${next.key}`, true); } }, "Play now"))));
     P.nextTimer = setInterval(() => {
       left -= 1;
@@ -1313,7 +1762,9 @@ async function playerView(key) {
 
   // ----- events -----
   video.addEventListener("loadedmetadata", () => {
-    if (video.currentTime > 1) video.currentTime = 0;
+    const to = P.startRel > 0.5 && P.startRel < readyEnd() ? P.startRel : 0;
+    if (Math.abs(video.currentTime - to) > 0.5) video.currentTime = to;
+    video.playbackRate = P.party ? 1 : P.speed;
     if (P.wantPlay) {
       video.play().catch(() => { hideStatus(); draw(); });
     } else {
@@ -1338,7 +1789,10 @@ async function playerView(key) {
   video.addEventListener("timeupdate", () => {
     draw();
     report(false);
-    if (P.duration && P.duration - absolute() < 25 && absolute() > 60) offerNext();
+    const credits = P.skips && P.skips.credits;
+    const over = credits ? absolute() >= credits : P.duration - absolute() < 25;
+    if (P.duration && over && absolute() > 60) offerNext();
+    else if (nextUpHost.firstChild && !video.ended) clearNextUp();
   });
   video.addEventListener("ended", () => { report(true); offerNext(); });
   video.addEventListener("error", () => {
@@ -1356,8 +1810,8 @@ async function playerView(key) {
   // Tap shows or hides the controls; a double tap on either side skips 10 s.
   let lastTap = 0, tapTimer = null;
   root.addEventListener("click", (e) => {
-    if (e.target.closest(".menu, .next-up, button, .seek")) return;
-    if (menuHost.firstChild) { menuHost.replaceChildren(); return; }
+    if (e.target.closest(".menu, .sheet-back, .next-up, button, input, .seek")) return;
+    if (menuHost.firstChild) { closeMenu(); return; }
     const now = Date.now();
     const third = root.clientWidth / 3;
     if (now - lastTap < 300) {
@@ -1372,7 +1826,9 @@ async function playerView(key) {
       if (root.classList.contains("idle")) poke(); else if (!video.paused) root.classList.add("idle");
     }, 280);
   });
-  root.addEventListener("mousemove", poke);
+  // A tap also sends a made-up mouse move, which showed the controls just
+  // before the tap itself hid them again. Only a real mouse counts here.
+  root.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") poke(); });
 
   // Dragging the seek bar.
   const seekAt = (e) => {
@@ -1432,10 +1888,17 @@ async function playerView(key) {
   });
 
   const onKey = (e) => {
+    if (e.target.closest && e.target.closest("input, select")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === " " || e.key === "k") { e.preventDefault(); playBtn.click(); }
     else if (e.key === "ArrowLeft") jump(-10);
     else if (e.key === "ArrowRight") jump(10);
     else if (e.key === "f") fullBtn.click();
+    else if (e.key === "m") muteBtn.click();
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setVolume(video.volume + (e.key === "ArrowUp" ? 0.05 : -0.05)); poke(); }
+    else if (e.key === "c") toggleSubs();
+    else if (e.key === "n" && !nextBtn.classList.contains("hidden")) nextBtn.click();
+    else if (e.key === "z" || e.key === "x") shiftSubs(e.key === "z" ? -0.1 : 0.1);
     else if (e.key === "Escape" && !document.fullscreenElement) close();
   };
   document.addEventListener("keydown", onKey);
@@ -1452,6 +1915,9 @@ async function playerView(key) {
     report("beacon");
     P.dead = true;
     clearInterval(P.subTimer);
+    clearInterval(P.drawTimer);
+    clearTimeout(P.jumpTimer);
+    clearInterval(P.startWatch);
     clearInterval(P.reportTimer);
     clearTimeout(P.hideTimer);
     clearNextUp();
@@ -1465,6 +1931,8 @@ async function playerView(key) {
     state.loaded = 0;
   };
 
+  loadSubtitleFiles();
+  loadSkips();
   // Joining a paused party: wait paused with everyone, don't start it.
   begin(startAt, !!P.party && P.remotePaused === true);
 }
@@ -1508,7 +1976,7 @@ async function route() {
       await signInView();
       return;
     }
-    app.replaceChildren(el("div.center", {}, el("p", { text: e.message || "Couldn't reach the computer." }),
+    show(app, el("div.center", {}, el("p", { text: e.message || "Couldn't reach the computer." }),
       el("button.btn", { onclick: () => route() }, "Try again")));
   }
 }

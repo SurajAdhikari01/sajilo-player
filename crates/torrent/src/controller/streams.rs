@@ -148,6 +148,18 @@ impl Controller {
         // A link found now helps the next search (names releases go by).
         self.ensure_anime_link_for(&title.id);
         let request = StreamRequest { title, ..request };
+        self.warn_not_out(&request);
+        if request.auto_play
+            && let Some(copy) = self.copy_here(&request)
+        {
+            return self.play_copy(request, copy).await;
+        }
+        if crate::linked::CARRY_ON
+            && request.auto_play
+            && let Some(same) = self.same_as_elsewhere(&request)
+        {
+            return self.play_same(request, same).await;
+        }
         self.auto_play = request.auto_play.then(|| request.clone());
         if !(underway && request.auto_play) {
             self.streams_search += 1;
@@ -180,6 +192,106 @@ impl Controller {
             }
         }
         self.search_streams(&request, warm);
+        Ok(())
+    }
+
+    /// Tells the viewer that the episode Play was pressed on isn't out yet: what
+    /// goes around by its name may be anything.
+    fn warn_not_out(&mut self, request: &StreamRequest) {
+        let title = &request.title;
+        let day = crate::library::parse_episode_key(&request.video_key)
+            .and_then(|(s, e)| title.metadata.as_ref()?.episode(s, e)?.coming());
+        if let Some(day) = day.filter(|_| request.auto_play) {
+            let when = crate::calendar::label(day, crate::calendar::today());
+            let label = episode_label(&request.video_key);
+            self.set_notice(
+                format!("{label} isn't out until {when}. A copy shared before that may be a leak or a fake."),
+                None,
+            );
+        }
+    }
+
+    /// The copy of `request`'s video on this computer, when it can start now and
+    /// is in the language chosen. With none chosen any will do, one in the
+    /// original language first. A version asked for by name is looked for.
+    fn copy_here(&self, request: &StreamRequest) -> Option<crate::streams::Candidate> {
+        if self.prefer_release.is_some() {
+            return None;
+        }
+        let (title, key) = (&request.title.id, &request.video_key);
+        let mut copies = self.local_candidates(title, key);
+        if self.audio_asked(&request.title) {
+            copies = self.in_chosen_audio(title, key, copies, false);
+        }
+        self.sort_by_audio(title, key, &mut copies);
+        copies.into_iter().find(|copy| {
+            let crate::streams::Source::Torrent {
+                infohash: Some(hash),
+                file_idx: Some(file),
+                ..
+            } = &copy.source
+            else {
+                return false;
+            };
+            self.loaded.get(hash).is_some_and(|loaded| {
+                let video = loaded.videos.iter().find(|v| v.file_id == *file);
+                let len = video.map_or(0, |v| v.len);
+                let have = Engine::stats(&loaded.handle)
+                    .file_progress
+                    .get(*file)
+                    .copied()
+                    .unwrap_or(0);
+                let opening = self.engine.contiguous_from(&loaded.handle, *file, 0);
+                crate::planner::starts_from_here(len, have, opening)
+            })
+        })
+    }
+
+    /// Plays the copy on this computer: nothing is looked for.
+    async fn play_copy(
+        &mut self,
+        request: StreamRequest,
+        copy: crate::streams::Candidate,
+    ) -> anyhow::Result<()> {
+        tracing::info!(title = %request.title.name, video = %request.video_key, "playing the copy on this computer");
+        self.play_pressed();
+        if self.playing.is_some() || self.playing_direct.is_some() || self.playing_live.is_some() {
+            self.stop_playing()?;
+        }
+        self.auto_play = None;
+        self.streams.auto_play = false;
+        self.last_error = None;
+        self.begin_loading_state(&request);
+        Box::pin(self.start_stream_race(request, vec![copy])).await
+    }
+
+    /// Carries on with the torrent the video was watched from on another device.
+    /// The usual search runs alongside, for something else should it stall.
+    async fn play_same(
+        &mut self,
+        request: StreamRequest,
+        same: crate::streams::Candidate,
+    ) -> anyhow::Result<()> {
+        tracing::info!(title = %request.title.name, video = %request.video_key, "carrying on with the other device's copy");
+        self.play_pressed();
+        if self.playing.is_some() || self.playing_direct.is_some() || self.playing_live.is_some() {
+            self.stop_playing()?;
+        }
+        self.auto_play = None;
+        self.last_error = None;
+        self.streams = StreamsView {
+            title_id: request.title.id.clone(),
+            video_key: request.video_key.clone(),
+            loading: true,
+            profile: self.library.profile_for(&request.title.id).name,
+            ..StreamsView::default()
+        };
+        self.begin_loading_state(&request);
+        if let Some(race) = self.loading_race.as_mut() {
+            race.show_source(&same.title);
+        }
+        Box::pin(self.play_stream(request.clone(), same)).await?;
+        self.search_streams(&request, false);
         Ok(())
     }
 
@@ -524,6 +636,12 @@ impl Controller {
         let lookahead = self.lookahead_for(title);
         let title = title.clone();
         for key in crate::planner::binge_next(&order, &current, &watched, &held, lookahead) {
+            let coming = crate::library::parse_episode_key(&key)
+                .and_then(|(s, e)| title.metadata.as_ref()?.episode(s, e)?.coming());
+            if coming.is_some() {
+                tracing::info!(title = %title.name, episode = %key, "not out yet; not fetching it ahead");
+                continue;
+            }
             self.fetch_ahead(&title, key, Some(binge.clone()), false);
         }
     }
@@ -616,6 +734,19 @@ impl Controller {
         });
     }
 
+    /// Ranks `candidates` for an episode ahead, and leaves those that may play.
+    fn keep_playable(
+        &self,
+        target: &StreamTarget,
+        candidates: &mut Vec<crate::streams::Candidate>,
+    ) {
+        let (title, key) = (&target.title, &target.video_key);
+        self.rank_streams(&title.id, key, candidates);
+        candidates.retain(|c| c.rejected.is_none() && c.blocked.is_none());
+        let ranked = std::mem::take(candidates);
+        *candidates = self.ahead_in_audio(title, key, target.binge.as_ref(), ranked);
+    }
+
     /// Streams came in for an episode ahead of a binge: fetches the one from the
     /// same release, if any.
     pub(super) async fn binge_found(
@@ -651,8 +782,7 @@ impl Controller {
                 )
             })
             .collect();
-        self.rank_streams(&target.title.id, &target.video_key, &mut candidates);
-        candidates.retain(|c| c.rejected.is_none() && c.blocked.is_none());
+        self.keep_playable(&target, &mut candidates);
         let locks: Vec<crate::planner::Binge> =
             candidates.iter().map(crate::streams::binge_of).collect();
         let offers: Vec<crate::planner::Offer<'_>> = candidates

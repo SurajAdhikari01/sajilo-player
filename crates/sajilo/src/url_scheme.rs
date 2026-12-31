@@ -46,7 +46,7 @@ pub fn listen(mailbox: &Mailbox) {
 fn desktop_entry(exe: &str) -> String {
     let quoted = format!("\"{}\"", exe.replace('\\', "\\\\").replace('"', "\\\""));
     format!(
-        "[Desktop Entry]\nType=Application\nName=Sajilo\nComment=Stream shows from torrents\nExec={quoted} %u\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/sajilo;x-scheme-handler/magnet;\nNoDisplay=false\n"
+        "[Desktop Entry]\nType=Application\nName=Sajilo\nComment=Stream shows from torrents\nExec={quoted} %u\nIcon=sajilo\nStartupWMClass=sajilo\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/sajilo;x-scheme-handler/magnet;\nNoDisplay=false\n"
     )
 }
 
@@ -124,7 +124,26 @@ mod windows {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux {
+    use std::path::Path;
     use std::process::Command;
+
+    /// Puts the app's icon where desktops look for the one the entry names.
+    fn save_icon(data: &Path) {
+        for size in [48, 128, 256, 512] {
+            let dir = data.join(format!("icons/hicolor/{size}x{size}/apps"));
+            let path = dir.join("sajilo.png");
+            if path.exists() {
+                continue;
+            }
+            let saved = std::fs::create_dir_all(&dir)
+                .map_err(anyhow::Error::from)
+                .and_then(|()| Ok(std::fs::write(&path, crate::app_icon::png(size)?)?));
+            if let Err(e) = saved {
+                tracing::warn!(error = %e, "couldn't save the app's icon");
+                return;
+            }
+        }
+    }
 
     pub fn register() {
         let (Ok(exe), Some(data)) = (
@@ -137,6 +156,7 @@ mod linux {
         ) else {
             return;
         };
+        save_icon(&data);
         let dir = data.join("applications");
         let path = dir.join("sajilo.desktop");
         let entry = super::desktop_entry(&exe.to_string_lossy());
@@ -235,6 +255,8 @@ mod tests {
         let entry = desktop_entry("/opt/Sajilo App/sajilo");
         assert!(entry.contains("Exec=\"/opt/Sajilo App/sajilo\" %u\n"));
         assert!(entry.contains("MimeType=x-scheme-handler/sajilo;"));
+        // The icon is found by name, the window by its class.
+        assert!(entry.contains("Icon=sajilo\n") && entry.contains("StartupWMClass=sajilo\n"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! conversion's files are reached by its random id alone, because iPhones
 //! fetch them from their own video player.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -22,9 +22,12 @@ use tokio::sync::mpsc;
 
 mod browse;
 mod gate;
+mod marks;
 mod party;
+mod subs;
 
 pub use browse::{FIND_GRACE, Finder, Getting, Want};
+pub use marks::{Listed, Marked};
 
 use super::gate::{DEVICE_COOKIE, Door, Gate, Knock, Known, Verdict};
 use super::hls::{self, HlsJobs, JobState, Request};
@@ -48,6 +51,8 @@ pub struct Catalog {
     pub progress: HashMap<String, HashMap<String, ItemProgress>>,
     /// The library's titles, by id, for their pages.
     pub titles: HashMap<String, crate::library::Title>,
+    /// Each profile's Watchlist, by title id. Devices call it My list.
+    pub lists: HashMap<String, HashSet<String>>,
 }
 
 /// What a device reported, for the controller.
@@ -60,6 +65,10 @@ pub enum HomeReport {
     Devices,
     /// Someone asked the computer to get an episode.
     Get(Box<Getting>),
+    /// Someone marked a video watched or not.
+    Marked(Marked),
+    /// Someone put a title on My list, or took it off.
+    Listed(Box<Listed>),
 }
 
 /// Where someone is in a video.
@@ -100,6 +109,10 @@ pub struct HomeShared {
     found: Mutex<browse::Found>,
     /// Episodes devices asked for: (title id, key) → how it goes.
     wants: Mutex<HashMap<(String, String), Want>>,
+    /// Subtitles found online for a video, by its key, until one is picked.
+    subtitle_hits: Mutex<HashMap<String, Vec<crate::subtitles::SubtitleHit>>>,
+    /// Openings and credits looked up this run, by video key.
+    skips: Mutex<HashMap<String, crate::skipdb::Segments>>,
 }
 
 impl HomeShared {
@@ -127,6 +140,8 @@ impl HomeShared {
             finder: RwLock::new(Finder::default()),
             found: Mutex::new(browse::Found::default()),
             wants: Mutex::new(HashMap::new()),
+            subtitle_hits: Mutex::new(HashMap::new()),
+            skips: Mutex::new(HashMap::new()),
         }
     }
 
@@ -592,6 +607,7 @@ pub fn router(shared: Shared) -> Router {
         .route("/search", get(app))
         .route("/play/{key}", get(app))
         .route("/app.js", get(script))
+        .route("/hls.js", get(hls_script))
         .route("/app.css", get(style))
         .route("/manifest.webmanifest", get(manifest))
         .route("/icon.png", get(icon))
@@ -603,6 +619,8 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/library", get(library))
         .route("/api/start/{key}", post(start))
         .route("/api/played/{key}", post(progress))
+        .route("/api/watched/{key}", post(marks::watched))
+        .route("/api/list/{id}", post(marks::list))
         .route("/api/ping", post(ping))
         .route("/api/knock", post(gate::knock))
         .route("/api/discover", get(browse::discover))
@@ -610,6 +628,10 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/title/{id}", get(browse::title))
         .route("/api/get", post(browse::get_episode))
         .route("/api/want", get(browse::want))
+        .route("/api/subs/{key}", get(subs::list).post(subs::add))
+        .route("/api/subs/{key}/find", get(subs::find))
+        .route("/api/subs/{key}/{id}", get(subs::file))
+        .route("/api/skip/{key}", get(subs::skip))
         .route("/api/party", post(party::start))
         .route("/api/parties", get(party::list))
         .route("/api/party/{id}", get(party::check).post(party::set))
@@ -711,6 +733,19 @@ async fn script() -> Response {
         web_file("app.js", pages::SCRIPT),
         "text/javascript; charset=utf-8",
     ))
+}
+
+async fn hls_script() -> Response {
+    let mut response = typed(
+        pages::HLS_SCRIPT.into_response(),
+        "text/javascript; charset=utf-8",
+    );
+    // The page asks for it by version, so it never has to be asked for twice.
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    response
 }
 
 async fn style() -> Response {
@@ -989,7 +1024,18 @@ async fn library(State(s): State<Shared>, ConnectInfo(from): From, headers: Head
             progress: mine.get(&item.key).copied(),
         })
         .collect();
-    let response = no_store(json(&serde_json::json!({ "items": entries })));
+    let list = catalog.lists.get(auth.who.profile().unwrap_or_default());
+    let mut listed: Vec<&crate::library::Title> = list
+        .into_iter()
+        .flatten()
+        .filter(|id| auth.access.allows(id))
+        .filter_map(|id| catalog.titles.get(id))
+        .collect();
+    listed.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(a.name.cmp(&b.name)));
+    let listed: Vec<serde_json::Value> = listed.into_iter().map(browse::title_card).collect();
+    let response = no_store(json(
+        &serde_json::json!({ "items": entries, "list": listed }),
+    ));
     drop(catalog);
     response
 }

@@ -45,9 +45,22 @@ pub struct MediaItem {
     /// What ffmpeg reads: a local stream URL or a file path.
     #[serde(skip)]
     pub source: String,
+    /// Subtitle files that came with it: their names, and where to read them.
+    #[serde(skip)]
+    pub subtitle_files: Vec<(String, String)>,
 }
 
 impl MediaItem {
+    /// The name its subtitles are kept under: the same as in the computer's
+    /// own player, so what was found on one is there on the other.
+    #[must_use]
+    pub fn token(&self) -> String {
+        self.download.as_ref().map_or_else(
+            || format!("{}#{}", self.title_id, self.video_key),
+            |(download, file)| format!("{download}#{file}"),
+        )
+    }
+
     /// "Title · S01E04 · Name", or the title alone for a film.
     #[must_use]
     pub fn label(&self) -> String {
@@ -181,28 +194,11 @@ impl Track {
 /// A readable name for an ISO 639 code; anything else comes back as given.
 #[must_use]
 pub fn language_name(code: &str) -> String {
-    let name = match code.trim().to_ascii_lowercase().as_str() {
-        "en" | "eng" => "English",
-        "es" | "spa" => "Spanish",
-        "fr" | "fre" | "fra" => "French",
-        "de" | "ger" | "deu" => "German",
-        "it" | "ita" => "Italian",
-        "pt" | "por" => "Portuguese",
-        "ru" | "rus" => "Russian",
-        "ja" | "jpn" => "Japanese",
-        "ko" | "kor" => "Korean",
-        "zh" | "chi" | "zho" => "Chinese",
-        "hi" | "hin" => "Hindi",
-        "ne" | "nep" => "Nepali",
-        "ar" | "ara" => "Arabic",
-        "tr" | "tur" => "Turkish",
-        "nl" | "dut" | "nld" => "Dutch",
-        "pl" | "pol" => "Polish",
-        "sv" | "swe" => "Swedish",
-        "und" | "" => "",
-        other => return other.to_owned(),
-    };
-    name.to_owned()
+    let code = code.trim();
+    if code.eq_ignore_ascii_case("und") {
+        return String::new();
+    }
+    crate::player::language_title(code).unwrap_or_else(|| code.to_ascii_lowercase())
 }
 
 /// What ffprobe found.
@@ -350,7 +346,7 @@ pub const SEGMENT_SECS: u32 = 4;
 const TEXT_SUBTITLES: [&str; 6] = ["subrip", "ass", "ssa", "webvtt", "mov_text", "text"];
 
 /// Subtitle tracks written alongside, at most.
-pub const MAX_SUBTITLES: usize = 8;
+pub const MAX_SUBTITLES: usize = 40;
 
 /// One conversion's choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,6 +427,10 @@ pub fn ffmpeg_args(job: &Job<'_>, start_secs: f64, out_dir: &Path) -> Vec<String
         args.extend(strings(&[
             "-c:s",
             "webvtt",
+            // Times stay as they are, counted from where the conversion starts;
+            // else the first line's would become 0.
+            "-avoid_negative_ts",
+            "disabled",
             "-flush_packets",
             "1",
             "-f",
@@ -444,6 +444,55 @@ pub fn ffmpeg_args(job: &Job<'_>, start_secs: f64, out_dir: &Path) -> Vec<String
         );
     }
     args
+}
+
+/// ffprobe's arguments to find the picture that a copy from `at` has to start
+/// with: the last whole one before it.
+#[must_use]
+pub fn keyframe_args(input: &str, at: f64) -> Vec<String> {
+    let mut args: Vec<String> = strings(&[
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time:format=start_time",
+        "-of",
+        "json",
+        "-read_intervals",
+    ])
+    .collect();
+    args.push(format!("{at:.3}%+#1"));
+    args.push(input.to_owned());
+    args
+}
+
+/// Where that picture is, in seconds from the video's start, from ffprobe's
+/// JSON. `None` when it isn't before `at`.
+#[must_use]
+pub fn parse_keyframe(text: &str, at: f64) -> Option<f64> {
+    #[derive(Deserialize)]
+    struct Packet {
+        pts_time: String,
+    }
+    #[derive(Deserialize)]
+    struct Start {
+        #[serde(default)]
+        start_time: String,
+    }
+    #[derive(Deserialize)]
+    struct Found {
+        packets: Vec<Packet>,
+        format: Option<Start>,
+    }
+    let found: Found = serde_json::from_str(text).ok()?;
+    let pts: f64 = found.packets.first()?.pts_time.trim().parse().ok()?;
+    let start = found
+        .format
+        .and_then(|f| f.start_time.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let secs = pts - start;
+    (secs >= 0.0 && secs <= at + 0.5).then_some(secs)
 }
 
 /// ffprobe's arguments to read the streams and length of `input` as JSON.
@@ -715,6 +764,16 @@ mod tests {
         let joined = ffmpeg_args(&job, 0.0, Path::new("/tmp/j")).join(" ");
         assert!(joined.contains("-c:v h264_mf"));
         assert!(joined.contains("-b:v 6M"));
+    }
+
+    #[test]
+    fn a_copy_starts_at_the_whole_picture_before() {
+        let json = r#"{"packets":[{"pts_time":"50.100000"}],"format":{"start_time":"0.100000"}}"#;
+        let at = parse_keyframe(json, 57.0).expect("keyframe");
+        assert!((at - 50.0).abs() < 1e-6);
+        assert_eq!(parse_keyframe(json, 20.0), None, "after what was asked for");
+        assert_eq!(parse_keyframe(r#"{"packets":[]}"#, 57.0), None);
+        assert!(keyframe_args("/v.mkv", 57.0).contains(&"57.000%+#1".to_owned()));
     }
 
     #[test]

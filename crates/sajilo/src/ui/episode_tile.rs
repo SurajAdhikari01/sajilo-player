@@ -130,6 +130,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     let painter = ui.painter();
     let active = tile.up_next || tile.playing || tile.selected;
     if active {
@@ -293,6 +294,7 @@ pub fn show_row(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         );
     }
 
+    theme::sink(ui, from, &response);
     if hover > 0.0 {
         let spot = |x: f32| Rect::from_center_size(pos2(x, thumb.top() + 18.0), vec2(26.0, 26.0));
         let tip = if tile.watched {
@@ -355,6 +357,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     let thumb = Rect::from_min_size(rect.min, vec2(width, still_height));
+    let from = theme::mark(ui);
     let painter = ui.painter();
 
     if let Some(url) = tile.still.as_deref().or(tile.artwork) {
@@ -506,6 +509,7 @@ pub fn show(ui: &mut Ui, tile: &Tile<'_>, width: f32) -> Clicked {
         );
     }
 
+    theme::sink(ui, from, &response);
     // Quick actions on the still while hovered. Added after the tile, so they
     // take clicks first.
     if hover > 0.0 {
@@ -622,6 +626,7 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
     } else {
         Color32::BLACK.gamma_multiply(0.15f32.mul_add(hover, 0.55))
     };
+    let from = theme::mark(ui);
     ui.painter()
         .circle_filled(rect.center(), rect.width() / 2.0, fill);
     let color = if on {
@@ -636,6 +641,8 @@ pub fn round_toggle(ui: &Ui, rect: Rect, icon: Icon, on: bool, tip: &str) -> egu
         FontId::proportional(16.0),
         color,
     );
+    theme::sink(ui, from, &response);
+    theme::pop(ui, from, &response, on);
     response
 }
 
@@ -659,6 +666,12 @@ pub fn minutes(secs: f64) -> u32 {
     )]
     let minutes = (secs.max(0.0) / 60.0).round() as u32;
     minutes
+}
+
+/// `Coming Fri 1 Jan`, for an episode that comes out on `day`.
+pub fn coming(day: i64) -> String {
+    let when = torrent::calendar::label(day, torrent::calendar::today());
+    tf(format!("Coming {when}"))
 }
 
 /// `2015-08-05` as `5 Aug 2015`.

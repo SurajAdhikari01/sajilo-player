@@ -5,6 +5,102 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-30
+
+### Added
+
+- **Linked devices.** Link two devices once: type the six-digit PIN one shows on the other,
+  or scan its code (Settings, General, Linked devices). Add-ons, settings, lists and your
+  place in each video then stay the same on both while they are open on the same Wi-Fi;
+  accounts and keys only if you say so. Everything between them is encrypted, with no
+  account or server.
+- The search box is in the middle of the top bar, on every page. Click it, or press /,
+  and it widens into the search page; Escape empties it, then goes back. Long show and
+  episode names beside it are cut short; point at one to read it whole. Home and "Series /"
+  are gone from the bar, as the sidebar and the menu have them.
+- Controls answer the pointer: buttons, posters, episodes and cards sink while pressed,
+  hearts and ticks pop, the sidebar's highlight slides to the page you open, pages rise
+  into place, and notices slide out as they came. The player's icons move too: the gear
+  turns as its menu opens, and Next hops forward. Settings, Reduce motion turns it off.
+- Pick the season from a menu in the list of episodes beside the video, or with the
+  arrows on either side of it, all in one line with how many are watched. The line that
+  filled up under it is gone; the count says it.
+- The player's menus are sorted. Audio & subtitles has a tab for each: pick a subtitle,
+  add one, adjust it, with the rarely used options under More; loudness and audio sync
+  sit with the audio tracks. Settings is in three groups: Playback, This video, Window.
+  A track with no language says so, in place of "Track 1".
+- Playback speed is easier to set: large figures, a slider with − and + for fine steps,
+  and 1.0, 1.25, 1.5, 2.0 and 3.0 one press away. It now goes up to 3×.
+- **The browser and phone player has everything within reach.** Subtitles are listed by
+  language: those in the video, files that came with it, and a search online. Set their
+  timing, size and backing; pick the sound track, speed and quality; skip the intro; open
+  the list of episodes or go to the next one. A computer's browser has volume and keys.
+- Mark episodes and films watched, or not, on a phone or in a browser, and keep My list
+  there: it is the same list as the profile's Watchlist on the computer.
+- Watching in a browser at home no longer needs the internet: the piece that plays the
+  streams comes from Sajilo itself.
+- F11 for full screen: the video while one plays, else the window.
+- Every quality in the list of streams has a line under it, "12 streams", that opens the
+  streams themselves. It stays closed until you press it.
+- A menu button at the top left beside the video slides the sidebar in, with the rest
+  darkened. Press the same button again, beside the menu, or Escape, to go back to the
+  video.
+
+### Changed
+
+- The bar at the bottom links to Sajilo on GitHub, in place of who made it.
+- The player's menus are nearly solid in both looks, so they read well over any picture.
+
+### Fixed
+
+- Without a TMDB key, Home's rows from Cinemeta and the episodes of its series were missing
+  after that service changed. Sajilo now follows an add-on that has moved, with the same
+  safety checks on the new address, and reads episodes and streams that name something twice.
+- Playing something else while a video is in the small player, or from a title's page, no
+  longer shows the old video's picture for a few seconds, or an empty page. The loading
+  screen comes at once and stays until the new video has a picture, and the old one stops.
+- After backing out of a video that was still starting, the next one opened within two
+  minutes was stopped at once, and its loading screen stayed up for good. It plays now.
+- Picking a version of the video that is already starting no longer opens an empty page
+  with the video in the small player.
+- "Ready on this computer" is said only of a whole copy; one that is still downloading says
+  how much of it is here.
+- The line beside the sidebar no longer shows a resize cursor: it can't be moved.
+- A video that plays from a link or from your own files gets the player's page as well.
+- The loading screen's text is readable in the light look, and it fills the screen when a
+  video is started in full screen. The list beside it keeps its watched ticks meanwhile.
+- A film or series plays in the language it was made in. A dub that connected first
+  could win, and an episode fetched ahead could be one; now a dub plays only when you
+  choose it, or when there is nothing else.
+- The "Who's watching?" page, the banner on the Stats page, the player's menus and the
+  charts of a download follow the light look; they were dark, or white on white.
+- A switch that is off can be seen on the light look; it was white on pale pink.
+- Going on with a video on the phone starts where you are on the computer. The code it
+  scans always said "from the start".
+- The phone's pages no longer show the word "null", its controls come up with a tap and
+  stay up, and its subtitles load every time, in step with the sound after any jump.
+- Going full screen no longer flashes the sidebar behind the video, or goes dark on the
+  way. On a Mac the window itself now grows with the video playing in it, instead of
+  macOS fading from one picture to another.
+- An episode that isn't out yet says so, with the day it comes out, in every list and
+  under the video. It is no longer fetched ahead, and playing one warns that the copy
+  may be a leak or a fake. Days now come from streaming, not only from television.
+- An episode no longer ends in the middle and jumps to the next one when the drive
+  stops answering for a moment. Reads and writes are tried again for a few seconds, and
+  an episode only counts as finished near its end.
+- An episode already on the computer plays from there at once. A series that comes as
+  one torrent for each episode had it look for a stream first ("connecting to peers").
+  One press on it in the list beside the video plays it, whichever torrent it is in.
+- The list of episodes beside the video shows what is watched and downloaded in every
+  torrent of the series, not only the one playing, and Next goes on in the others.
+- When a video ends, the page of its title opens with all its episodes, not a page of
+  that one download.
+- Linux and Windows: full screen fills the screen from a maximized window too. The
+  title bar stayed on top.
+- Linux: the app has its icon in menus, the dock and the task switcher.
+- In a low window the links in the sidebar no longer run into the profile at the bottom:
+  they sit closer, then scroll.
+
 ## [0.8.2] - 2026-12-26
 
 ### Added
@@ -1228,7 +1324,8 @@ First release, with packages for macOS (Apple silicon), Windows (x64) and Linux 
   (TMDB optional), and a Settings page.
 - Resume position, autoplay of the next episode, and watched tracking.
 
-[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SurajAdhikari01/sajilo-player/compare/v0.7.2...v0.8.0

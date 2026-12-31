@@ -125,7 +125,9 @@ pub(super) fn episodes(
         if !list_view {
             details.extend(episode.aired.as_deref().and_then(episode_tile::aired));
         }
+        let coming = episode.coming();
         let state = match on_disk {
+            _ if coming.is_some() => coming.map(|day| (episode_tile::coming(day), theme::warn())),
             Some(v) if v.deleted => None,
             Some(v) => Some(match downloaded(snap, v) {
                 Some(f) if f < 0.999 => (tf(format!("Downloading {:.0}%", f * 100.0)), ACCENT),

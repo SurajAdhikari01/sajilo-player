@@ -114,7 +114,7 @@ pub(super) fn cast_header(ui: &mut Ui, discovering: bool) -> bool {
         Align2::LEFT_CENTER,
         t("Cast"),
         FontId::proportional(16.0),
-        Color32::WHITE,
+        theme::ink(255),
     );
     let button =
         Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(30.0, 30.0));
@@ -155,7 +155,7 @@ pub(super) fn cast_status_row(ui: &mut Ui, looking: bool, title: &str, detail: &
         vec2(32.0, 32.0),
     );
     ui.painter()
-        .rect_filled(icon_box, theme::RADIUS_SM, Color32::from_white_alpha(10));
+        .rect_filled(icon_box, theme::RADIUS_SM, theme::ink(10));
     if looking {
         egui::Spinner::new().color(theme::muted()).paint_at(
             ui,
@@ -231,7 +231,7 @@ pub(super) fn phone_card(ui: &mut Ui, url: &str) {
             ui.label(
                 egui::RichText::new(t("Watch on your phone"))
                     .size(14.0)
-                    .color(Color32::WHITE),
+                    .color(theme::ink(255)),
             );
             ui.add_space(2.0);
             ui.label(
@@ -252,7 +252,7 @@ pub(super) fn phone_card(ui: &mut Ui, url: &str) {
                 icons::with_label(Icon::Copy, t("Copy link"))
             };
             let button = egui::Button::new(egui::RichText::new(label).size(12.5))
-                .fill(Color32::from_white_alpha(14))
+                .fill(theme::ink(14))
                 .corner_radius(theme::RADIUS_SM);
             if ui.add(button).on_hover_text(url).clicked() {
                 ui.ctx().copy_text(url.to_owned());

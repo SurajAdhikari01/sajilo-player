@@ -2,8 +2,8 @@
 //! rows, and the audio and subtitle track lists.
 
 use super::{
-    ACCENT, Align2, Color32, FontId, Icon, PlayerAction, Rect, Remote, Sense, Stroke, Ui, Vec2,
-    access, alpha, egui, icons, player_menu, pos2, theme, vec2,
+    ACCENT, Align2, FontId, Icon, PlayerAction, Rect, Remote, Sense, Stroke, Ui, Vec2, access,
+    alpha, egui, icons, player_menu, pos2, theme, vec2,
 };
 use crate::ui::i18n::{t, tf};
 
@@ -35,17 +35,28 @@ pub(super) fn menu_settled<T>(ctx: &egui::Context, shown: Option<&egui::InnerRes
 
 /// Every player menu opens above its button in the same panel, and stays above
 /// it (it never flips down over the control bar).
-pub(super) fn popup(button: &egui::Response, width: f32) -> egui::Popup<'static> {
-    egui::Popup::menu(button)
-        .align(egui::RectAlign::TOP_END)
-        .align_alternatives(&[])
-        .gap(10.0)
-        .width(width)
-        .frame(player_menu::panel_frame())
-        .style(|style: &mut egui::Style| {
-            egui::containers::menu::menu_style(style);
-            theme::darken(style);
-        })
+pub(super) fn popup(button: &egui::Response, width: f32) -> Menu {
+    Menu(
+        egui::Popup::menu(button)
+            .align(egui::RectAlign::TOP_END)
+            .align_alternatives(&[])
+            .gap(10.0)
+            .width(width),
+    )
+}
+
+/// A player menu. It has the look chosen for the app, light or dark, unlike the
+/// controls it opens from.
+pub(super) struct Menu(egui::Popup<'static>);
+
+impl Menu {
+    pub(super) fn close_behavior(self, close: egui::PopupCloseBehavior) -> Self {
+        Self(self.0.close_behavior(close))
+    }
+
+    pub(super) fn show<R>(self, add: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+        theme::in_page_look(|| self.0.frame(player_menu::panel_frame()).show(add))
+    }
 }
 
 /// `42 min`, or `1 h 5 min`.
@@ -72,7 +83,7 @@ pub(super) fn capsule(ui: &Ui, rect: Rect) {
 /// A rounded card that groups a menu's rows, as Settings groups its own.
 pub(in crate::ui) fn menu_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(theme::sidebar_bg())
+        .fill(theme::panel_card())
         .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(theme::RADIUS_MD)
         .inner_margin(egui::Margin::same(4))
@@ -107,7 +118,7 @@ pub(in crate::ui) fn menu_divider(ui: &mut Ui) {
     ui.painter().hline(
         rect.x_range().shrink(8.0),
         rect.top(),
-        Stroke::new(1.0, Color32::from_white_alpha(14)),
+        Stroke::new(1.0, theme::ink(14)),
     );
     ui.add_space(5.0);
 }
@@ -139,32 +150,26 @@ pub(in crate::ui) fn menu_row(
             .rect_filled(rect, theme::RADIUS_SM, ACCENT.gamma_multiply(0.12));
     }
     if hover > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            theme::RADIUS_SM,
-            Color32::from_white_alpha(alpha(14.0 * hover)),
-        );
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_SM, theme::ink(alpha(14.0 * hover)));
     }
     let mark = pos2(rect.left() + 20.0, rect.center().y);
     if let Some(icon) = icon {
         let icon_tile = Rect::from_center_size(mark, vec2(28.0, 28.0));
         ui.painter()
-            .rect_filled(icon_tile, theme::RADIUS_SM, Color32::from_white_alpha(12));
+            .rect_filled(icon_tile, theme::RADIUS_SM, theme::ink(12));
         ui.painter().text(
             mark,
             Align2::CENTER_CENTER,
             icons::icon(icon),
             FontId::proportional(14.0),
-            Color32::from_white_alpha(220),
+            theme::ink(220),
         );
     } else {
         ui.painter().circle_stroke(
             mark,
             7.5,
-            Stroke::new(
-                1.5,
-                Color32::from_white_alpha(70).lerp_to_gamma(ACCENT, chosen),
-            ),
+            Stroke::new(1.5, theme::ink(70).lerp_to_gamma(ACCENT, chosen)),
         );
         if chosen > 0.0 {
             ui.painter().circle_filled(mark, 4.0 * chosen, ACCENT);
@@ -173,9 +178,9 @@ pub(in crate::ui) fn menu_row(
     let left = rect.left() + 42.0;
     let max_width = rect.right() - left - 10.0;
     let title_color = if selected {
-        Color32::WHITE
+        theme::ink(255)
     } else {
-        Color32::from_white_alpha(225)
+        theme::ink(225)
     };
     let mut job = egui::text::LayoutJob::simple_singleline(
         title.to_owned(),
@@ -214,46 +219,51 @@ pub(in crate::ui) fn menu_row(
 pub(in crate::ui) fn switch_row(ui: &mut Ui, on: bool, title: &str, detail: &str) -> bool {
     let title = crate::ui::i18n::t(title);
     let detail = crate::ui::i18n::t(detail);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    // What it does may take a second line; it is never cut short in the first.
+    let max_width = ui.available_width() - 70.0;
+    let mut job = egui::text::LayoutJob::simple(
+        detail.to_owned(),
+        FontId::proportional(11.5),
+        theme::muted(),
+        max_width,
+    );
+    job.wrap.max_rows = 2;
+    let detail = ui.painter().layout_job(job);
+    let more = if detail.rows.len() > 1 {
+        detail.size().y / 2.0
+    } else {
+        0.0
+    };
+    let size = vec2(ui.available_width(), 46.0 + more);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response =
         access::switch(response, title, on).on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
     if hover > 0.0 {
-        ui.painter().rect_filled(
-            rect,
-            theme::RADIUS_SM,
-            Color32::from_white_alpha(alpha(14.0 * hover)),
-        );
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_SM, theme::ink(alpha(14.0 * hover)));
     }
     let knob = Rect::from_center_size(pos2(rect.right() - 29.0, rect.center().y), vec2(38.0, 22.0));
     theme::paint_switch(ui, knob, response.id, on);
     let left = rect.left() + 12.0;
-    let max_width = knob.left() - left - 10.0;
-    for (text, size, color, top) in [
-        (title, 14.0, theme::text(), true),
-        (detail, 11.5, theme::muted(), false),
-    ] {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            text.to_owned(),
-            FontId::proportional(size),
-            color,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
-        let galley = ui.painter().layout_job(job);
-        let y = if top {
-            rect.top() + 6.0
-        } else {
-            rect.bottom() - 8.0 - galley.size().y
-        };
-        ui.painter().galley(pos2(left, y), galley, color);
-    }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        title.to_owned(),
+        FontId::proportional(14.0),
+        theme::text(),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let title = ui.painter().layout_job(job);
+    ui.painter()
+        .galley(pos2(left, rect.top() + 6.0), title, theme::text());
+    let top = rect.bottom() - 8.0 - detail.size().y;
+    ui.painter().galley(pos2(left, top), detail, theme::muted());
     response.clicked()
 }
 
 /// A small round button with an icon, for the timing stepper.
-pub(super) fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
+pub(in crate::ui) fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
     let response = access::button(response, tip)
         .on_hover_text(tip)
@@ -264,14 +274,14 @@ pub(super) fn mini_button(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response 
     ui.painter().circle_filled(
         rect.center(),
         15.0,
-        Color32::from_white_alpha(alpha(22.0f32.mul_add(hover, 14.0))),
+        theme::ink(alpha(22.0f32.mul_add(hover, 14.0))),
     );
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         icons::icon(icon),
         FontId::proportional(14.0),
-        Color32::WHITE,
+        theme::ink(255),
     );
     response
 }
@@ -287,7 +297,7 @@ pub(super) fn adjust_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(13.5),
-            Color32::from_white_alpha(225),
+            theme::ink(225),
         );
         add(ui);
     });
@@ -313,7 +323,7 @@ pub(in crate::ui) fn adjust_delay(
         let color = if delay.abs() < 0.05 {
             theme::text_soft()
         } else {
-            Color32::WHITE
+            theme::ink(255)
         };
         ui.painter().text(
             value.center(),
@@ -564,7 +574,10 @@ pub(super) fn track_text(track: &Track) -> (String, String) {
         (None, Some(title)) => title.to_owned(),
         (None, None) if !track.lang.is_empty() => track.lang.clone(),
         (None, None) if track.external => t("Loaded subtitles").to_owned(),
-        (None, None) => tf(format!("Track {}", track.id)),
+        (None, None) => {
+            detail.push(tf(format!("Track {}", track.id)));
+            t("Unknown language").to_owned()
+        }
     };
     if let Some(kind) = codec_name(&track.codec) {
         detail.push(kind);

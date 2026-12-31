@@ -89,6 +89,13 @@ pub(super) struct LoadingRace {
 }
 
 impl LoadingRace {
+    /// Only one source is tried: names it, with no race to watch.
+    pub(super) fn show_source(&mut self, name: &str) {
+        self.phase = LoadingPhase::StartingDecoder;
+        name.clone_into(&mut self.source_name);
+        self.advance_progress(0.85);
+    }
+
     /// A source sent its file list: note when the first did, and move the bar
     /// on from racing to buffering.
     fn on_metadata(&mut self) {
@@ -426,9 +433,7 @@ impl Controller {
         if first.local || in_library || matches!(first.source, Source::Http { .. }) {
             self.drop_adopted();
             if let Some(race) = self.loading_race.as_mut() {
-                race.phase = LoadingPhase::StartingDecoder;
-                race.source_name.clone_from(&first.title);
-                race.advance_progress(0.85);
+                race.show_source(&first.title);
             }
             return Box::pin(self.play_stream(request, first)).await;
         }

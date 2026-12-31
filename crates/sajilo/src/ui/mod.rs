@@ -2,6 +2,7 @@
 
 mod access;
 mod addon_link;
+mod app_menu;
 mod big_screen;
 mod calendar;
 mod carousel;
@@ -28,12 +29,15 @@ mod player_menu;
 mod player_view;
 mod posters;
 mod profiles;
+mod queue;
 mod review;
 mod scroll_lock;
 mod search;
+mod search_bar;
 mod settings;
 mod settings_index;
 mod sleep;
+mod speed_page;
 mod splash;
 pub mod stats;
 mod stream_picker;
@@ -54,7 +58,6 @@ use eframe::egui::{
     TextEdit, ViewportCommand, Window, vec2,
 };
 
-use crate::remote::Remote;
 use crate::video::VideoSurface;
 use access::Named as _;
 use icons::Icon;
@@ -62,6 +65,7 @@ use player_view::{PlayerAction, VideoFrame};
 use tokio::sync::{mpsc, watch};
 use torrent::controller::{Command, Snapshot};
 use torrent::library::Settings;
+use torrent::remote::Remote;
 use torrent::subtitles::SubtitleQuery;
 
 use theme::{ACCENT, MARGIN};
@@ -72,9 +76,10 @@ mod frame;
 mod notices;
 mod palette;
 use frame::{
-    VolumeSaver, dim_picture, local_key_matches, next_episode, now_playing_info, playing_title_id,
+    VolumeSaver, dim_picture, local_key_matches, now_playing_info, playing_title_id,
     subtitle_query_for, timer_card,
 };
+use queue::next_episode;
 mod window;
 use window::PopOut;
 mod chrome;
@@ -195,7 +200,7 @@ const MOVE_SECS: f64 = 0.42;
 #[derive(Default)]
 struct Motion {
     mode: Option<VideoMode>,
-    /// The mode before the current move, to fade the full-screen backdrop out.
+    /// The mode before the current move.
     previous: Option<VideoMode>,
     /// Where the move started; `None` grows it in from its target (opening).
     from: Option<Rect>,
@@ -234,6 +239,11 @@ impl Motion {
         ((now - self.start) / MOVE_SECS).clamp(0.0, 1.0) as f32
     }
 
+    /// Puts the video where it was going, for a move something else makes.
+    const fn land(&mut self) {
+        self.start = f64::NEG_INFINITY;
+    }
+
     fn moving(&self, now: f64) -> bool {
         self.mode.is_some() && self.progress(now) < 1.0
     }
@@ -260,15 +270,10 @@ impl Motion {
         (rect, opacity)
     }
 
-    /// How dark the full-screen backdrop behind the video is (0–1): it fades in on
-    /// the way into full screen and out on the way back.
-    fn backdrop(&self, now: f64) -> f32 {
-        let t = ease(self.progress(now));
-        match (self.previous, self.mode) {
-            (_, Some(VideoMode::Full)) => t,
-            (Some(VideoMode::Full), _) => 1.0 - t,
-            _ => 0.0,
-        }
+    /// Whether the video goes from its page into full screen. The page stays as
+    /// it was, and the growing video covers it.
+    fn leaves_page(&self) -> bool {
+        self.mode == Some(VideoMode::Full) && self.previous == Some(VideoMode::Page)
     }
 
     /// The closed video's last spot and how far its fade-out is (0–1), while it lasts.
@@ -284,6 +289,8 @@ impl Motion {
 /// not jump on their first frame.
 /// How long a page takes to fade in after switching to it.
 const PAGE_FADE_SECS: f32 = 0.18;
+/// How far it rises as it does.
+const PAGE_RISE: f32 = 12.0;
 
 fn ease(t: f32) -> f32 {
     if t < 0.5 {
@@ -348,6 +355,14 @@ impl Screen {
     reason = "independent window flags, each set by its own control"
 )]
 pub struct SajiloApp {
+    /// The sidebar is open over the player's page (see `app_menu`).
+    app_menu: bool,
+    /// Where the toolbar's menu button is: the open menu keeps one there to close it.
+    app_menu_at: Rect,
+    /// The cursor was in the search box last frame (see `search_bar`).
+    search_typing: bool,
+    /// The search page was open last frame.
+    search_open: bool,
     /// One direction per scroll gesture (see `scroll_lock`).
     scroll_lock: scroll_lock::ScrollLock,
     /// Game controllers, listened to from the first frame on.
@@ -432,6 +447,8 @@ pub struct SajiloApp {
     motion: Motion,
     /// Video full screen put the window into full screen, so leaving it should undo that.
     window_made_fullscreen: bool,
+    /// The window is on its way in or out of full screen, on a Mac.
+    zoom: Option<window::Zoom>,
     /// The window floats small on top of others, showing only the video.
     popped: Option<PopOut>,
     /// Float on top was asked for in full screen: waiting for the window to leave it.
@@ -528,12 +545,17 @@ impl SajiloApp {
             video,
             render_px: [1280, 720],
             fullscreen: false,
+            app_menu: false,
+            app_menu_at: Rect::NOTHING,
+            search_typing: false,
+            search_open: false,
             last_playing: None,
             subtitle_query: None,
             thumbnails: crate::thumbnails::Thumbnailer::new(),
             picking: None,
             motion: Motion::default(),
             window_made_fullscreen: false,
+            zoom: None,
             popped: None,
             pop_out_pending: None,
             link_watch: None,
@@ -848,69 +870,120 @@ fn launch_for_show(
     Some(launch::Launch::new(&title, &video_key, snap))
 }
 
-fn launching_show_view(launch: &launch::Launch, snap: &Snapshot) -> torrent::controller::ShowView {
-    let ep = torrent::library::parse_episode_key(&launch.video_key);
-    let title_meta = snap
-        .detail
-        .title
-        .as_ref()
-        .filter(|t| t.id == launch.title_id)
-        .and_then(|t| t.metadata.as_ref());
-    let overview = title_meta.map(|m| m.overview.clone()).unwrap_or_default();
-    let poster_url = title_meta.and_then(|m| m.poster_url.clone());
-    let backdrop_url = title_meta.and_then(|m| m.backdrop_url.clone());
-    let episodes = ep.map_or_else(Vec::new, |(s, e)| {
-        let this = title_meta.and_then(|m| {
-            m.episodes
-                .iter()
-                .find(|mep| mep.season == s && mep.episode == e)
-        });
-        title_meta.filter(|m| !m.episodes.is_empty()).map_or_else(
-            || {
-                vec![torrent::controller::EpisodeView {
-                    file_id: usize::MAX,
-                    label: format!("S{s:02}E{e:02}"),
-                    file_name: launch.detail.clone(),
-                    season: Some(s),
-                    episode: Some(e),
-                    title: this.map(|ep| ep.name.clone()),
-                    overview: this.map(|ep| ep.overview.clone()).filter(|o| !o.is_empty()),
-                    still_url: this.and_then(|ep| ep.still_url.clone()),
-                    playing: true,
-                    ..torrent::controller::EpisodeView::default()
-                }]
-            },
-            |meta| {
-                meta.episodes
-                    .iter()
-                    .map(|mep| torrent::controller::EpisodeView {
-                        file_id: usize::MAX,
-                        label: format!("S{:02}E{:02}", mep.season, mep.episode),
-                        file_name: mep.name.clone(),
-                        season: Some(mep.season),
-                        episode: Some(mep.episode),
-                        title: (!mep.name.is_empty()).then(|| mep.name.clone()),
-                        overview: (!mep.overview.is_empty()).then(|| mep.overview.clone()),
-                        still_url: mep.still_url.clone(),
-                        playing: mep.season == s && mep.episode == e,
-                        ..torrent::controller::EpisodeView::default()
-                    })
-                    .collect()
-            },
-        )
+/// What the player's page of `id` is about: the torrent, or, for a video that is
+/// still starting or plays from a link or a file, the title it belongs to.
+fn player_page_show(
+    launch: Option<&launch::Launch>,
+    snap: &Snapshot,
+    id: &str,
+) -> Option<torrent::controller::ShowView> {
+    if let Some(show) = snap.shows.iter().find(|s| s.id == id) {
+        return Some(show.clone());
+    }
+    if let Some(l) = launch {
+        return Some(show_without_torrent(
+            snap,
+            &l.title_id,
+            &l.video_key,
+            &l.name,
+            &l.detail,
+        ));
+    }
+    let (title, key) = snap.now_playing_direct.as_ref().filter(|(t, _)| t == id)?;
+    let name = snap.titles.iter().find(|t| &t.id == title)?.name.as_str();
+    Some(show_without_torrent(snap, title, key, name, name))
+}
+
+/// Only the episode playing is in it; the list beside the video adds the rest,
+/// with what was watched (see `queue::whole_series`).
+fn show_without_torrent(
+    snap: &Snapshot,
+    title_id: &str,
+    video_key: &str,
+    name: &str,
+    detail: &str,
+) -> torrent::controller::ShowView {
+    let number = torrent::library::parse_episode_key(video_key);
+    let title = snap.detail.title.as_ref().filter(|t| t.id == title_id);
+    let meta = title.and_then(|t| t.metadata.as_ref());
+    let progress = title.and_then(|t| t.progress.get(video_key));
+    let episodes = number.map_or_else(Vec::new, |(s, e)| {
+        let this = meta.and_then(|m| m.episode(s, e));
+        vec![torrent::controller::EpisodeView {
+            file_id: queue::ELSEWHERE,
+            label: format!("S{s:02}E{e:02}"),
+            file_name: detail.to_owned(),
+            season: Some(s),
+            episode: Some(e),
+            title: this.map(|ep| ep.name.clone()).filter(|n| !n.is_empty()),
+            overview: this.map(|ep| ep.overview.clone()).filter(|o| !o.is_empty()),
+            still_url: this.and_then(|ep| ep.still_url.clone()),
+            runtime_mins: this.and_then(|ep| ep.runtime),
+            watched: progress.is_some_and(|p| p.watched),
+            position_secs: progress.map_or(0.0, |p| p.position_secs),
+            duration_secs: progress.map_or(0.0, |p| p.duration_secs),
+            playing: true,
+            ..torrent::controller::EpisodeView::default()
+        }]
     });
     torrent::controller::ShowView {
-        id: launch.title_id.clone(),
-        title_id: Some(launch.title_id.clone()),
-        name: launch.name.clone(),
-        title: launch.name.clone(),
-        is_series: ep.is_some(),
-        overview,
-        poster_url,
-        backdrop_url,
+        id: title_id.to_owned(),
+        title_id: Some(title_id.to_owned()),
+        name: name.to_owned(),
+        title: name.to_owned(),
+        is_series: number.is_some(),
+        overview: meta.map(|m| m.overview.clone()).unwrap_or_default(),
+        poster_url: meta.and_then(|m| m.poster_url.clone()),
+        backdrop_url: meta.and_then(|m| m.backdrop_url.clone()),
         loading: true,
         episodes,
         ..torrent::controller::ShowView::default()
+    }
+}
+
+/// Whether the player's page `id` is of the video playing.
+fn plays_on(snap: &Snapshot, id: &str) -> bool {
+    snap.now_playing
+        .as_ref()
+        .is_some_and(|(show, _)| show == id)
+        || snap
+            .now_playing_direct
+            .as_ref()
+            .is_some_and(|(title, _)| title == id)
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::{Motion, VideoMode};
+
+    #[test]
+    fn a_landed_video_is_where_it_was_going_at_once() {
+        let mut motion = Motion::default();
+        motion.update(Some(VideoMode::Page), 0.0);
+        motion.update(Some(VideoMode::Full), 10.0);
+        assert!(motion.moving(10.0));
+        motion.land();
+        assert!(!motion.moving(10.0));
+        let screen = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(800.0, 500.0),
+        );
+        assert_eq!(motion.place(screen, 10.0), (screen, 1.0));
+    }
+
+    #[test]
+    fn the_page_stays_behind_a_video_going_full_screen() {
+        let mut motion = Motion::default();
+        motion.update(Some(VideoMode::Page), 0.0);
+        assert!(!motion.leaves_page());
+        motion.update(Some(VideoMode::Full), 10.0);
+        assert!(motion.leaves_page());
+        motion.update(Some(VideoMode::Page), 20.0);
+        assert!(!motion.leaves_page());
+        // From the corner there is no such page: what was open stays.
+        motion.update(Some(VideoMode::Mini), 30.0);
+        motion.update(Some(VideoMode::Full), 40.0);
+        assert!(!motion.leaves_page());
     }
 }
 

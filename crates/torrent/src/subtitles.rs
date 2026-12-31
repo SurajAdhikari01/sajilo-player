@@ -4,6 +4,7 @@
 //! Needs the viewer's own free API key. Requests identify the app generically
 //! (`Sajilo v0.1`) and carry no personal details.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ const API: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = concat!("Sajilo v", env!("CARGO_PKG_VERSION"));
 
 /// One subtitle found by a search.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubtitleHit {
     /// OpenSubtitles file id, used to download it.
     pub file_id: i64,
@@ -141,6 +142,19 @@ pub fn bundled_rank(path: &str, languages: &str) -> usize {
         .unwrap_or(wanted.len())
 }
 
+/// The language a subtitle file's name ends with (`Show.S01E01.es.srt`), in
+/// English. A word earlier in the name may belong to the title.
+#[must_use]
+pub fn named_language(name: &str) -> Option<String> {
+    let (stem, _) = name.rsplit_once('.')?;
+    let last = stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .skip(1)
+        .filter(|word| !["sdh", "cc", "forced"].contains(&word.to_ascii_lowercase().as_str()))
+        .last()?;
+    crate::player::language_title(last)
+}
+
 /// Whether the file already has a subtitle track in one of `languages`.
 ///
 /// Forced tracks (only the foreign-language lines) don't count; an unlabelled
@@ -206,8 +220,91 @@ fn release_tokens(release: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where to search for subtitles.
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    /// OpenSubtitles' key; empty when there is none.
+    pub opensubtitles_key: String,
+    /// `SubDL`'s key; empty when there is none.
+    pub subdl_key: String,
+    /// Add-ons, and what they know the video by: its kind and id.
+    pub addons: Option<(TitleKind, String, Vec<AddonSource>)>,
+}
+
+impl Sources {
+    /// Whether there is anywhere to search.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        !self.opensubtitles_key.is_empty()
+            || !self.subdl_key.is_empty()
+            || self.addons.as_ref().is_some_and(|(_, _, a)| !a.is_empty())
+    }
+}
+
+/// Searches every source at once.
+///
+/// # Errors
+/// Fails with the first source's reason when none of them found anything.
+pub async fn search_everywhere(
+    sources: Sources,
+    query: &SubtitleQuery,
+) -> anyhow::Result<Vec<SubtitleHit>> {
+    let online = async {
+        if sources.opensubtitles_key.is_empty() {
+            Ok(Vec::new())
+        } else {
+            search_by_id_then_words(&sources.opensubtitles_key, query).await
+        }
+    };
+    let subdl = async {
+        if sources.subdl_key.is_empty() {
+            Ok(Vec::new())
+        } else {
+            search_subdl(&sources.subdl_key, query).await
+        }
+    };
+    let addons = async {
+        match sources.addons.clone() {
+            Some((kind, video_id, addons)) if !addons.is_empty() => {
+                from_addons(addons, kind.stremio(), &video_id, &query.languages).await
+            }
+            _ => Vec::new(),
+        }
+    };
+    let (online, subdl, addons) = tokio::join!(online, subdl, addons);
+    let mut combined = Vec::new();
+    let mut failed = None;
+    for found in [online, subdl, Ok(addons)] {
+        match found {
+            Ok(hits) => combined.extend(hits),
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    match failed {
+        Some(e) if combined.is_empty() => Err(e),
+        _ => Ok(combined),
+    }
+}
+
+/// Searches OpenSubtitles for exactly this title, or by its name when it has
+/// nothing under the title's id.
+async fn search_by_id_then_words(
+    api_key: &str,
+    query: &SubtitleQuery,
+) -> anyhow::Result<Vec<SubtitleHit>> {
+    let hits = search(api_key, query).await?;
+    if !hits.is_empty() || query.imdb_id.is_none() {
+        return Ok(hits);
+    }
+    let words = SubtitleQuery {
+        imdb_id: None,
+        ..query.clone()
+    };
+    search(api_key, &words).await
+}
+
 /// What to search for.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SubtitleQuery {
     /// Free text: a title or release name.
     pub text: String,
@@ -521,6 +618,50 @@ pub fn kept(dir: &Path, video: &str, language: Option<&str>) -> Option<PathBuf> 
         .map(|entry| entry.path())
 }
 
+/// Every subtitle file kept for `video`, with its language, newest first.
+#[must_use]
+pub fn all_kept(dir: &Path, video: &str) -> Vec<(String, PathBuf)> {
+    let stem = kept_stem(video);
+    let mut found: Vec<_> = std::fs::read_dir(kept_dir(dir))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let mut parts = name.to_str()?.split('.');
+            if parts.next() != Some(stem.as_str()) {
+                return None;
+            }
+            let language = parts.next()?.to_owned();
+            let at = entry.metadata().and_then(|m| m.modified()).ok();
+            Some((at, language, entry.path()))
+        })
+        .collect();
+    found.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    found.into_iter().map(|(_, l, p)| (l, p)).collect()
+}
+
+/// Downloads `hit` into `dir`. `allow_local`: its add-on may be on this network.
+///
+/// # Errors
+/// Fails when its link isn't safe to open, or nothing usable comes back.
+pub async fn fetch_hit(
+    api_key: &str,
+    hit: &SubtitleHit,
+    allow_local: bool,
+    dir: &Path,
+) -> anyhow::Result<PathBuf> {
+    let Some(url) = &hit.url else {
+        return download(api_key, hit, dir).await;
+    };
+    let parsed =
+        reqwest::Url::parse(url).map_err(|_| anyhow::anyhow!("the subtitle's link isn't valid"))?;
+    crate::indexer::guard::check(&parsed, allow_local)
+        .await
+        .map_err(|e| anyhow::anyhow!("won't open that subtitle: {e}"))?;
+    download_url(hit, dir).await
+}
+
 /// Keeps the subtitle file at `path` for `video`, in place of the one before.
 ///
 /// # Errors
@@ -788,6 +929,12 @@ mod tests {
         assert_eq!(super::bundled_rank("Show.S01E02.srt", wanted), 3);
         // A longer word that merely starts like a code isn't a language.
         assert_eq!(super::bundled_rank("Encore.srt", wanted), 3);
+        let named = |name| super::named_language(name).unwrap_or_default();
+        assert_eq!(named("Show.S01E01.es.srt"), "Spanish");
+        assert_eq!(named("2_English.srt"), "English");
+        assert_eq!(named("Film.en.SDH.srt"), "English");
+        assert_eq!(named("It.srt"), "");
+        assert_eq!(named("Show.S01E01.srt"), "");
     }
 
     use super::*;

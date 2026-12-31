@@ -39,7 +39,7 @@ pub struct SavedWord {
 }
 
 /// A word being looked up, or what was found.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Lookup {
     /// The word clicked.
     pub word: String,

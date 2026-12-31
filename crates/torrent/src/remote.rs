@@ -6,15 +6,19 @@
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use crate::subtitle_switch::{Show, SubtitleLine};
 use libmpv2::Mpv;
-use torrent::subtitle_switch::{Show, SubtitleLine};
 
 /// A property's new value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// On or off.
     Flag(bool),
+    /// A whole number, such as a track's id.
     Int(i64),
+    /// Any number.
     Number(f64),
+    /// A word.
     Text(String),
 }
 
@@ -128,6 +132,7 @@ impl Remote {
 
     /// mpv itself, for reading. This does wait for mpv: only for the stats
     /// overlay.
+    #[must_use]
     pub const fn mpv(&self) -> &'static Mpv {
         self.mpv
     }
@@ -144,7 +149,7 @@ fn pass_on(mpv: &Mpv, inbox: &Receiver<Order>) {
         let waiting = std::iter::once(first).chain(inbox.try_iter()).collect();
         for order in without_replaced(waiting) {
             if matches!(&order, Order::Set(name, _) if name == "aid") {
-                torrent::player::hold_on(mpv);
+                crate::player::hold_on(mpv);
             }
             let done = match &order {
                 Order::Set(name, Value::Flag(v)) => mpv.set_property(name, *v),

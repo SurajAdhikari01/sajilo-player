@@ -98,7 +98,7 @@ pub fn models_on_disk(dir: &Path) -> u64 {
 }
 
 /// The language subtitles are made in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Output {
     /// What is spoken.
     Spoken,

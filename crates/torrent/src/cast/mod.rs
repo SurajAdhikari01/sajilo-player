@@ -1,5 +1,7 @@
 //! LAN casting to Chromecasts, DLNA TVs and mobile web browsers.
 
+use serde::Serialize;
+
 pub mod chromecast;
 pub mod dlna;
 pub mod handoff;
@@ -8,7 +10,7 @@ pub mod subtitle;
 pub mod web_player;
 
 /// How loud a TV is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Volume {
     /// 0 to 100.
     pub level: u8,

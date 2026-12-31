@@ -79,7 +79,7 @@ pub fn strategy_label(lookahead: usize, whole_show: bool) -> String {
 }
 
 /// Aggregated results for one strategy.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StrategySummary {
     /// Strategy label.
     pub strategy: String,

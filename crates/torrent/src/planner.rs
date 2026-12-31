@@ -273,8 +273,11 @@ pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<(usize, BingeMa
             .find(|(_, o)| pred(o))
             .map(|(i, _)| i)
     };
+    let speaks = |o: &Offer<'_>| languages_match(&binge.languages, o.languages);
+    // A group can be as wide as "1080p": it says nothing about a dub.
     if let Some(group) = binge.group.as_deref()
-        && let Some(i) = find(&|o| o.binge_group == Some(group))
+        && let Some(i) =
+            find(&|o| o.binge_group == Some(group) && (binge.languages.is_empty() || speaks(o)))
     {
         return Some((i, BingeMatch::SameGroup));
     }
@@ -291,7 +294,6 @@ pub fn pick_binge(binge: &Binge, offers: &[Offer<'_>]) -> Option<(usize, BingeMa
     {
         return Some((i, BingeMatch::SameRelease));
     }
-    let speaks = |o: &Offer<'_>| languages_match(&binge.languages, o.languages);
     if binge.quality.is_some() {
         let same_codec = |o: &Offer<'_>| binge.codec.is_some() && o.codec == binge.codec.as_deref();
         if let Some(i) = find(&|o| same_quality(o) && speaks(o) && same_codec(o))
@@ -476,7 +478,7 @@ pub fn to_grab(episodes: &[Airing<'_>], today: i64, followed_on: i64, ahead: usi
 }
 
 /// What the viewer asked to download from a series' episode list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum GrabScope {
     /// Every aired, unwatched episode of this season.
     Season(u32),
@@ -995,7 +997,7 @@ impl QualityProfile {
 }
 
 /// How long a title marked for offline playback stays protected from cache eviction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum OfflineExpiry {
     /// Keep offline for `N` days from now.
     Days(u32),
@@ -1631,6 +1633,17 @@ pub fn watched_on_leaving(position: f64, duration: f64, credits: Option<f64>) ->
 pub const REAL_END_SECS: f64 = 90.0;
 /// Share of a video past which mpv reaching the end is believed.
 pub const REAL_END_SHARE: f64 = 0.92;
+/// Bytes from the start of a video that must be here for it to play from this
+/// computer without looking for a stream.
+const OPENING_HERE: u64 = 8 * 1024 * 1024;
+
+/// Whether a copy on this computer is played rather than a stream looked for:
+/// all of its `len` bytes are here, or its opening is (`opening` bytes in a row).
+#[must_use]
+pub const fn starts_from_here(len: u64, have: u64, opening: u64) -> bool {
+    len > 0 && (have >= len || opening >= OPENING_HERE)
+}
+
 /// How many times one video reloads after ending too early before the end is
 /// believed after all, so a file shorter than it says can't loop forever.
 pub const FALSE_END_RELOADS: u32 = 3;
@@ -1639,16 +1652,14 @@ pub const FALSE_END_RELOADS: u32 = 3;
 ///
 /// When a stream starves for long enough, the player gives up reading and
 /// reports the end of the file. That must not mark the episode watched or skip
-/// to the next one. It is the real end when the whole file is on disk, or when
+/// to the next one. The same goes for a file that is all here: a drive that
+/// stops answering for a moment ends it just as early. It is the real end when
 /// playback reached the last 90 s or the last 8%. With an unknown length, only
 /// a complete file counts.
 #[must_use]
 pub fn is_real_end(position: f64, duration: f64, file_complete: bool) -> bool {
-    if file_complete {
-        return true;
-    }
     if duration <= 0.0 {
-        return false;
+        return file_complete;
     }
     position >= duration - REAL_END_SECS || position >= duration * REAL_END_SHARE
 }
@@ -2061,10 +2072,23 @@ mod tests {
         use super::is_real_end;
         let length = 2580.0;
         assert!(!is_real_end(600.0, length, false), "stalled at 10 minutes");
-        assert!(is_real_end(600.0, length, true), "the file is all here");
+        assert!(!is_real_end(600.0, length, true), "the drive didn't answer");
         assert!(is_real_end(2500.0, length, false), "in the last 90 s");
         assert!(is_real_end(2400.0, length, false), "past 92%");
         assert!(!is_real_end(2300.0, length, false), "before the credits");
+    }
+
+    #[test]
+    fn a_copy_here_plays_once_its_opening_is_here() {
+        use super::starts_from_here;
+        let (len, mb) = (600 << 20, 1 << 20);
+        assert!(
+            starts_from_here(len, len, 0),
+            "all of it, however it was read"
+        );
+        assert!(starts_from_here(len, 20 * mb, 20 * mb));
+        assert!(!starts_from_here(len, 20 * mb, 0), "only a later part");
+        assert!(!starts_from_here(0, 0, 0), "not known yet");
     }
 
     #[test]
@@ -2269,6 +2293,30 @@ mod tests {
             Some((1, BingeMatch::Nearest))
         );
         assert_eq!(pick_binge(&binge, &offers[..1]), None);
+    }
+
+    #[test]
+    fn a_wide_group_never_changes_the_language() {
+        let (english, russian) = (["en".to_owned()], ["ru".to_owned()]);
+        let binge = Binge {
+            group: Some("torrentio|1080p".into()),
+            quality: Some("1080p".into()),
+            languages: english.to_vec(),
+            ..Binge::default()
+        };
+        let dub = Offer {
+            languages: &russian,
+            ..offer(Some("torrentio|1080p"), None, Some("1080p"))
+        };
+        let original = Offer {
+            languages: &english,
+            ..dub
+        };
+        assert_eq!(
+            pick_binge(&binge, &[dub, original]),
+            Some((1, BingeMatch::SameGroup))
+        );
+        assert_eq!(pick_binge(&binge, &[dub]), None);
     }
 
     #[test]

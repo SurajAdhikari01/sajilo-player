@@ -95,6 +95,7 @@ pub enum Id {
     BackupSync,
     About,
     LanStreaming,
+    LinkedDevices,
     HomeSharing,
     Speech,
 }
@@ -301,7 +302,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::LevelLoudness,
         "Level loudness",
         "Even out quiet dialogue and loud scenes.",
-        "Player menu → Sound",
+        "Player menu → Audio & subtitles → Audio",
         &[
             "volume",
             "dialogue",
@@ -357,7 +358,7 @@ pub const ENTRIES: &[Entry] = &[
         Id::AudioSync,
         "Audio sync",
         "Move the sound earlier or later than the picture.",
-        "Player menu → Sound",
+        "Player menu → Audio & subtitles → Audio",
         &["audio delay", "lip sync", "out of sync"],
     ),
     in_player(
@@ -702,6 +703,16 @@ pub const ENTRIES: &[Entry] = &[
             "licenses",
             "credits",
             "version",
+        ],
+    ),
+    basic(
+        Id::LinkedDevices,
+        Tab::General,
+        "Linked devices",
+        "Your own phones and computers, kept the same as this one while both are open: add-ons, settings, subtitles, lists and where you are in a video. Start on one and carry on with the other.",
+        &[
+            "phone", "mobile", "sync", "link", "pair", "qr", "scan", "devices", "continue",
+            "handoff",
         ],
     ),
     basic(

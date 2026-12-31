@@ -13,12 +13,12 @@
 
 mod app_icon;
 mod artwork;
+mod full_screen;
 mod gamepad;
 mod lid_hold;
 mod logging;
 mod media_controls;
 mod menubar;
-mod remote;
 mod single_instance;
 mod sleep_guard;
 mod thumbnails;
@@ -95,6 +95,8 @@ fn main() -> anyhow::Result<()> {
         return lid_hold::hold_until_input_closes();
     }
     torrent::update::clean_up();
+    // A second library remembers its own window, not this one's.
+    let persistence_path = args.data_dir.as_ref().map(|dir| dir.join("app.ron"));
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     migrate_old_data_dir(&data_dir);
     logging::init(&data_dir);
@@ -144,13 +146,18 @@ fn main() -> anyhow::Result<()> {
         })
         .context("starting the core")?;
 
+    let viewport = eframe::egui::ViewportBuilder::default();
+    // Linux desktops match the window with its menu entry, and so its icon, by this.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("sajilo");
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Sajilo")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0])
             .with_icon(std::sync::Arc::new(app_icon::icon_data())),
         renderer: eframe::Renderer::Glow,
+        persistence_path,
         ..Default::default()
     };
     let runtime_handle = runtime.handle().clone();
@@ -208,7 +215,7 @@ fn main() -> anyhow::Result<()> {
 /// What the window needs of the video player.
 struct Playback {
     mpv: &'static libmpv2::Mpv,
-    remote: &'static remote::Remote,
+    remote: &'static torrent::remote::Remote,
     state: watch::Receiver<torrent::player::PlayerState>,
 }
 
@@ -231,7 +238,7 @@ fn start_core(
     let playback = player.as_ref().ok().and_then(|player| {
         let mpv = player.mpv();
         // One player for the whole run, so its remote can live as long.
-        let remote = remote::Remote::new(mpv, player.subtitles().clone())
+        let remote = torrent::remote::Remote::new(mpv, player.subtitles().clone())
             .inspect_err(|e| tracing::error!(error = %e, "the player takes no orders"))
             .ok()?;
         sleep_guard::start(mpv, snapshot_rx);

@@ -140,6 +140,7 @@ impl Controller {
         }
         if let Some(title) = kept {
             self.merge_details(&card.id, &title);
+            self.find_air_times(&title);
             return;
         }
         let key = metadata::tmdb_key(&self.library.settings.tmdb_api_key);
@@ -170,6 +171,7 @@ impl Controller {
             Ok(title) => {
                 self.merge_details(id, &title);
                 self.detail.title = Some((*title).clone());
+                self.find_air_times(&title);
                 self.keep_details(*title);
             }
             Err(e) => {

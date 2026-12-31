@@ -152,9 +152,24 @@ impl About {
 }
 
 impl Launch {
-    /// Takes note once mpv plays a file it opened after Play was pressed.
-    pub fn follow(&mut self, player: &torrent::player::PlayerState) {
+    /// Takes note once mpv shows a file it opened after Play was pressed.
+    /// Returns whether that is news.
+    pub fn follow(&mut self, player: &torrent::player::PlayerState) -> bool {
+        let before = self.shown;
         self.shown = player.shown && player.opened_at.is_some_and(|at| at >= self.since);
+        self.shown && !before
+    }
+
+    /// Whether mpv shows this video. Until then its picture is of the one before.
+    #[must_use]
+    pub const fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether this starts the same video as `other`.
+    #[must_use]
+    pub fn same_video(&self, other: &Self) -> bool {
+        self.title_id == other.title_id && self.video_key == other.video_key
     }
 
     /// How long since Play was pressed.
@@ -277,7 +292,19 @@ pub enum Outcome {
 }
 
 /// Renders the loading overlay strictly inside `video_rect`, in proportion to it.
+/// It lies on a darkened picture, so its text is light in either look.
 pub fn show_in_video_rect(
+    ui: &mut Ui,
+    rect: Rect,
+    launch: &mut Launch,
+    snap: &Snapshot,
+    video_fresh_frame: bool,
+    stats_for_nerds: bool,
+) -> Outcome {
+    theme::on_dark(|| draw(ui, rect, launch, snap, video_fresh_frame, stats_for_nerds))
+}
+
+fn draw(
     ui: &mut Ui,
     rect: Rect,
     launch: &mut Launch,
@@ -294,9 +321,8 @@ pub fn show_in_video_rect(
         .filter(|s| s.title_id == launch.title_id && s.video_key == launch.video_key);
 
     let playing = snap.now_playing.is_some() || snap.now_playing_direct.is_some();
-    let is_ready = video_fresh_frame
-        && ((playing && launch.shown)
-            || state.map_or(playing, |s| matches!(s.phase, LoadingPhase::Ready)));
+    // `playing` alone can still mean the video before this one.
+    let is_ready = video_fresh_frame && playing && launch.shown;
     if is_ready {
         launch.ready_at.get_or_insert_with(Instant::now);
         launch.lerped_progress = 1.0;
@@ -750,6 +776,27 @@ mod tests {
         let late = choose_mark(None, false, LOGO_WITHIN_SECS);
         assert_eq!(late, Some(Mark::Name));
         assert_eq!(choose_mark(late, true, 3.0), Some(Mark::Name));
+    }
+
+    #[test]
+    fn the_video_before_never_ends_the_loading_screen() {
+        let snap = torrent::controller::Snapshot::default();
+        let opened = std::time::Instant::now();
+        let mut player = torrent::player::PlayerState {
+            shown: true,
+            opened_at: Some(opened),
+            ..Default::default()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let mut launch = super::Launch::new(&Title::default(), "movie", &snap);
+        assert!(!launch.follow(&player), "that is the one still playing");
+        assert!(!launch.shown());
+        player.opened_at = Some(std::time::Instant::now());
+        player.shown = false;
+        assert!(!launch.follow(&player), "opened, but no picture yet");
+        player.shown = true;
+        assert!(launch.follow(&player) && launch.shown());
+        assert!(!launch.follow(&player), "told once");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Subtitle timing and audio sync, remembered per video and per release, and
 //! the sound's delay on each output.
 
+use serde::Serialize;
 use std::time::{Duration, Instant};
 
 use crate::library::{SyncOffsets, sync_for};
@@ -8,7 +9,7 @@ use crate::library::{SyncOffsets, sync_for};
 use super::{CatalogReply, Controller};
 
 /// The output the sound goes to, and the delay kept for it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SoundOutput {
     /// What the system calls it.
     pub name: String,

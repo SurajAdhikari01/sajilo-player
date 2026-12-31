@@ -56,6 +56,22 @@ pub fn candidate_fit(candidate: &Candidate, code: &str, original: Option<&str>) 
     )
 }
 
+/// The languages to hear a title in when none was chosen for it: those in
+/// Settings, and the one it was made in. None when that isn't known.
+#[must_use]
+pub fn unasked(usual: &str, original: Option<&str>) -> Vec<String> {
+    let Some(original) = original.map(language_key).filter(|o| !o.is_empty()) else {
+        return Vec::new();
+    };
+    let mut codes: Vec<String> = Vec::new();
+    for code in usual.split(',').map(language_key).chain([original]) {
+        if !code.is_empty() && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
 /// The languages to offer, the original first.
 ///
 /// Then come those on this computer, then those most versions have. `here`
@@ -145,6 +161,13 @@ mod tests {
 
     fn tags(list: &[&str]) -> Vec<String> {
         list.iter().map(|t| (*t).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_title_is_heard_in_the_original_unless_asked() {
+        assert_eq!(unasked("", Some("en")), ["en"]);
+        assert_eq!(unasked("eng, es", Some("ja")), ["en", "es", "ja"]);
+        assert_eq!(unasked("en", None), Vec::<String>::new());
     }
 
     #[test]

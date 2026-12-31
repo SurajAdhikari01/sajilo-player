@@ -46,6 +46,18 @@ impl SajiloApp {
         self.send(command);
     }
 
+    /// Shows the loading screen of a start. One already up for the same video
+    /// (its details had to load first) goes on instead of beginning again.
+    fn launch(&mut self, new: launch::Launch) {
+        if !self
+            .launching
+            .as_ref()
+            .is_some_and(|old| !old.shown() && old.same_video(&new))
+        {
+            self.launching = Some(new);
+        }
+    }
+
     pub(super) fn apply(&mut self, ctx: &egui::Context, snap: &Snapshot, action: Action) {
         match action {
             Action::Home => self.go(Screen::Home),
@@ -151,6 +163,16 @@ impl SajiloApp {
                 self.send(Command::ForgetWord(word));
             }
             Action::Video(PlayerAction::FindEpisode { season, episode }) => {
+                let playing = snap
+                    .now_playing
+                    .as_ref()
+                    .and_then(|(id, _)| snap.shows.iter().find(|s| &s.id == id));
+                if let Some((show, file_id)) =
+                    playing.and_then(|s| super::queue::copy_of(snap, s, (season, episode), false))
+                {
+                    self.apply(ctx, snap, Action::Play { show, file_id });
+                    return;
+                }
                 let title = snap.detail.title.as_ref().filter(|t| {
                     snap.now_playing.as_ref().is_some_and(|(show, _)| {
                         snap.shows
@@ -159,13 +181,13 @@ impl SajiloApp {
                     })
                 });
                 if let Some(title) = title {
-                    self.send(Command::FindStreams(Box::new(
-                        torrent::controller::StreamRequest {
-                            title: title.clone(),
-                            video_key: torrent::library::episode_key(season, episode),
-                            auto_play: true,
-                        },
-                    )));
+                    let request = torrent::controller::StreamRequest {
+                        title: title.clone(),
+                        video_key: torrent::library::episode_key(season, episode),
+                        auto_play: true,
+                    };
+                    let play = Action::Send(Command::FindStreams(Box::new(request)));
+                    self.apply(ctx, snap, play);
                 }
             }
             Action::Video(PlayerAction::PlayEpisode(file_id)) => {
@@ -201,7 +223,7 @@ impl SajiloApp {
                 if let Some((show, _)) = &snap.now_playing {
                     self.visit(Screen::Title(show.clone()));
                 } else if let Some((title, _)) = &snap.now_playing_direct {
-                    self.visit(Screen::Detail(title.clone()));
+                    self.visit(Screen::Title(title.clone()));
                 } else if snap.now_playing_live.is_some() {
                     self.go(Screen::Tv);
                 }
@@ -258,9 +280,11 @@ impl SajiloApp {
                     video.clear();
                 }
                 if let Some(l) = launch_for_show(snap, &show, Some(file_id)) {
-                    self.launching = Some(l);
+                    self.launch(l);
+                    // Straight to the player, where the loading screen shows.
+                    self.visit(Screen::Title(show.clone()));
+                    self.season = None;
                 }
-                // The page with the player opens once it starts.
                 self.awaiting_play = Some(Instant::now());
                 self.send(Command::Play { show, file_id });
             }
@@ -290,7 +314,7 @@ impl SajiloApp {
                         video.clear();
                     }
                     self.awaiting_play = Some(Instant::now());
-                    self.launching = Some(launch::Launch::new(&r.title, &r.video_key, snap));
+                    self.launch(launch::Launch::new(&r.title, &r.video_key, snap));
                     self.go(Screen::Title(r.title.id.clone()));
                 } else if matches!(command, Command::PlayChannel(_) | Command::StopPlayback)
                     && let Some(video) = &mut self.video
@@ -306,6 +330,11 @@ impl SajiloApp {
             Action::PlayFile { title, key } => {
                 if let Some(video) = &mut self.video {
                     video.clear();
+                }
+                if let Some(view) = snap.titles.iter().find(|t| t.id == title) {
+                    let known = snap.detail.title.clone().filter(|t| t.id == title);
+                    let of = known.unwrap_or_else(|| library::card_of(view).to_title());
+                    self.launch(launch::Launch::new(&of, &key, snap));
                 }
                 self.awaiting_play = Some(Instant::now());
                 self.go(Screen::Title(title.clone()));
@@ -597,9 +626,7 @@ impl SajiloApp {
         let Screen::Title(id) = screen else {
             return true;
         };
-        snap.now_playing
-            .as_ref()
-            .is_some_and(|(show, _)| show == id)
+        super::plays_on(snap, id)
             || snap
                 .shows
                 .iter()

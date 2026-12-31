@@ -14,6 +14,7 @@ use crate::{
 
 use crate::storage::{StorageFactory, TorrentStorage};
 
+use super::hiccup::patiently;
 use super::opened_file::OpenedFile;
 
 #[derive(Default, Clone, Copy)]
@@ -61,7 +62,7 @@ impl TorrentStorage for FilesystemStorage {
     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
         let of = self.opened_files.get(file_id).context("no such file")?;
         let (file, late) = of.file_and_late()?;
-        late.read(&file, offset, buf)
+        patiently(|| late.read(&file, offset, buf))
     }
 
     fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
@@ -79,7 +80,7 @@ impl TorrentStorage for FilesystemStorage {
         #[cfg(windows)]
         of.try_mark_sparse()?;
         let (file, late) = of.file_and_late()?;
-        late.write(&file, offset, bufs)
+        patiently(|| late.write(&file, offset, bufs))
     }
 
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {

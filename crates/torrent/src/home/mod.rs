@@ -132,6 +132,17 @@ pub enum Who {
     Guest,
 }
 
+impl Who {
+    /// The profile's id, for one.
+    #[must_use]
+    pub fn profile(&self) -> Option<&str> {
+        match self {
+            Self::Profile(id) => Some(id),
+            Self::Guest => None,
+        }
+    }
+}
+
 /// A profile as devices see it on the sign-in page, with what the server
 /// needs to check its PIN and filter the library.
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]

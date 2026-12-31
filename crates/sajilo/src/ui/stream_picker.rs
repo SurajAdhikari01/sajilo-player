@@ -98,7 +98,7 @@ pub fn show(ui: &mut Ui, snap: &Snapshot, request: &StreamRequest, actions: &mut
     ui.add_space(14.0);
     let choices = choices(&streams.candidates);
     if !choices.is_empty() {
-        cards(ui, request, &choices, actions);
+        cards(ui, snap, request, &streams.candidates, &choices, actions);
         ui.add_space(14.0);
         let label = if all {
             t("Show fewer").to_owned()
@@ -194,17 +194,27 @@ fn heading(
     });
 }
 
-/// What a quality means, and how soon a version starts, in plain words.
-fn in_words(c: &Candidate) -> (&'static str, &'static str, (&'static str, Color32)) {
-    let (name, means) = match c.quality.as_deref() {
+/// What a quality is called and means, in plain words.
+fn in_words(c: &Candidate) -> (&'static str, &'static str) {
+    match c.quality.as_deref() {
         Some("2160p") => ("4K", "The sharpest picture. Needs fast internet."),
         Some("1080p") => ("Full HD", "A sharp picture on any screen."),
         Some("720p") => ("HD", "Uses less data. Good on slow internet."),
         _ => ("Standard", "A simple picture that plays anywhere."),
-    };
-    let start = if c.local {
-        ("Ready on this computer", theme::good())
-    } else if matches!(c.source, Source::Http { .. }) {
+    }
+}
+
+/// How soon a version starts, `here` of it (0 to 1) being on this computer.
+fn starts(c: &Candidate, here: f32) -> (String, Color32) {
+    if here >= 0.999 {
+        return (t("Ready on this computer").to_owned(), theme::good());
+    }
+    // One that only began to download is no readier than any other.
+    if here >= 0.01 {
+        let part = tf(format!("{:.0}% on this computer", (here * 100.0).floor()));
+        return (part, theme::text_soft());
+    }
+    let (words, color) = if matches!(c.source, Source::Http { .. }) {
         ("Starts right away", theme::good())
     } else {
         match c.seeders {
@@ -213,42 +223,139 @@ fn in_words(c: &Candidate) -> (&'static str, &'static str, (&'static str, Color3
             _ => ("Starts in a moment", theme::text_soft()),
         }
     };
-    (name, means, start)
+    (t(words).to_owned(), color)
+}
+
+/// `part` of `whole`, 0 to 1; 0 when the size isn't known.
+#[expect(clippy::cast_precision_loss, reason = "a share to show")]
+fn share(part: u64, whole: u64) -> f32 {
+    if whole == 0 {
+        return 0.0;
+    }
+    (part as f32 / whole as f32).min(1.0)
+}
+
+/// How much of the version's video is on this computer, 0 to 1.
+fn part_here(snap: &Snapshot, c: &Candidate, video_key: &str) -> f32 {
+    let Source::Torrent {
+        infohash: Some(hash),
+        file_idx,
+        ..
+    } = &c.source
+    else {
+        return 0.0;
+    };
+    snap.shows
+        .iter()
+        .find(|s| &s.id == hash)
+        .and_then(|s| {
+            s.episodes.iter().find(|e| {
+                file_idx.map_or_else(
+                    || super::local_key_matches(e, video_key, s),
+                    |file| e.file_id == file,
+                )
+            })
+        })
+        .filter(|e| !e.deleted)
+        .map_or(0.0, |e| share(e.downloaded, e.size))
 }
 
 const CARD_H: f32 = 124.0;
+/// The line under a card that opens the streams of its quality.
+const LIST_H: f32 = 36.0;
 
-/// The plain choices side by side, as many as fit.
-fn cards(ui: &mut Ui, request: &StreamRequest, choices: &[&Candidate], actions: &mut Vec<Action>) {
+/// What was pressed on a card.
+#[derive(PartialEq, Eq)]
+enum Pressed {
+    Play,
+    List,
+}
+
+/// The streams of the same quality as `card`, and their places among all.
+fn alike<'a>(
+    candidates: &'a [Candidate],
+    card: &'a Candidate,
+) -> impl Iterator<Item = (usize, &'a Candidate)> {
+    let name = in_words(card).0;
+    candidates
+        .iter()
+        .enumerate()
+        .filter(move |(_, c)| in_words(c).0 == name)
+}
+
+/// The plain choices side by side, as many as fit. Each opens a list of the
+/// streams of its quality, closed until asked for, under its own row.
+fn cards(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    request: &StreamRequest,
+    candidates: &[Candidate],
+    choices: &[&Candidate],
+    actions: &mut Vec<Action>,
+) {
     const GAP: f32 = 12.0;
     let width = ui.available_width();
     let columns = super::home::columns_for(width + GAP, 252.0, choices.len().max(1));
     #[expect(clippy::cast_precision_loss, reason = "1–4 columns")]
     let each = (GAP.mul_add(-(columns as f32 - 1.0), width) / columns as f32).min(360.0);
+    let open_id = egui::Id::NULL.with(("streams-open", &request.title.id, &request.video_key));
+    let mut open: Option<&'static str> = ui.data(|d| d.get_temp(open_id)).flatten();
     let mut index = 0;
-    for row in choices.chunks(columns) {
+    for line in choices.chunks(columns) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
-            for candidate in row {
-                if card(ui, candidate, index, each) {
-                    actions.push(Action::PlayStream {
+            for candidate in line {
+                let name = in_words(candidate).0;
+                let streams = alike(candidates, candidate).count();
+                let start = starts(candidate, part_here(snap, candidate, &request.video_key));
+                let shown = open == Some(name);
+                match card(ui, candidate, index, each, (streams, shown), start) {
+                    Some(Pressed::Play) => actions.push(Action::PlayStream {
                         request: Box::new(request.clone()),
                         candidate: Box::new((*candidate).clone()),
-                    });
+                    }),
+                    Some(Pressed::List) => {
+                        open = (open != Some(name)).then_some(name);
+                        ui.data_mut(|d| d.insert_temp(open_id, open));
+                    }
+                    None => {}
                 }
                 index += 1;
             }
         });
         ui.add_space(GAP);
+        if let Some(card) = line.iter().find(|c| open == Some(in_words(c).0)) {
+            ui.push_id(("streams-of", in_words(card).0), |ui| {
+                for (place, candidate) in alike(candidates, card) {
+                    row(ui, request, candidate, place, width, false, actions);
+                    ui.add_space(8.0);
+                }
+            });
+            ui.add_space(GAP - 8.0);
+        }
     }
 }
 
-/// One choice; the whole card plays it. True when it was pressed.
-fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
-    let (name, means, (start, start_color)) = in_words(candidate);
-    let (name, means, start) = (t(name), t(means), t(start));
+/// One choice; the card plays it, and the line under it lists the `streams` of
+/// that quality.
+fn card(
+    ui: &mut Ui,
+    candidate: &Candidate,
+    index: usize,
+    width: f32,
+    (streams, open): (usize, bool),
+    (start, start_color): (String, Color32),
+) -> Option<Pressed> {
+    let (name, means) = in_words(candidate);
+    let (name, means) = (t(name), t(means));
     let best = index == 0 && candidate.rejected.is_none();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_H), Sense::click());
+    let (whole, _) = ui.allocate_exact_size(vec2(width, CARD_H + LIST_H), Sense::hover());
+    let (rect, below) = whole.split_top_bottom_at_y(whole.top() + CARD_H);
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("stream-card", index)),
+        Sense::click(),
+    );
     let spoken = format!("{name}. {start}");
     let response = super::access::button(response, &spoken)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -256,9 +363,10 @@ fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), theme::HOVER_SECS);
+    let from = theme::mark(ui);
     let painter = ui.painter();
     painter.rect_filled(
-        rect,
+        whole,
         ROW_RADIUS,
         theme::surface().lerp_to_gamma(theme::surface_hover(), hover),
     );
@@ -268,7 +376,7 @@ fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
         theme::border().lerp_to_gamma(theme::muted(), hover)
     };
     painter.rect_stroke(
-        rect,
+        whole,
         ROW_RADIUS,
         egui::Stroke::new(1.0, edge),
         egui::StrokeKind::Inside,
@@ -323,11 +431,8 @@ fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
         means,
         theme::muted(),
     );
-    let mut foot = egui::text::LayoutJob::simple_singleline(
-        start.to_owned(),
-        FontId::proportional(13.0),
-        start_color,
-    );
+    let mut foot =
+        egui::text::LayoutJob::simple_singleline(start, FontId::proportional(13.0), start_color);
     if let Some(size) = candidate.size {
         foot.append(
             &format!("  ·  {}", theme::format_bytes(size)),
@@ -342,7 +447,66 @@ fn card(ui: &mut Ui, candidate: &Candidate, index: usize, width: f32) -> bool {
         foot,
         theme::muted(),
     );
-    response.clicked()
+    theme::sink(ui, from, &response);
+    let listed = streams_line(ui, below, index, streams, open);
+    if response.clicked() {
+        Some(Pressed::Play)
+    } else {
+        listed.then_some(Pressed::List)
+    }
+}
+
+/// The line under a card: how many streams its quality has, and an arrow that
+/// opens them. True when it was pressed.
+fn streams_line(ui: &Ui, rect: Rect, index: usize, streams: usize, open: bool) -> bool {
+    let several = streams > 1;
+    let sense = if several {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let label = if several {
+        tf(format!("{streams} streams"))
+    } else {
+        t("1 stream").to_owned()
+    };
+    let response = ui.interact(rect, ui.scope_id().with(("stream-list", index)), sense);
+    let ink = if several && (open || response.hovered()) {
+        theme::text()
+    } else {
+        theme::muted()
+    };
+    let painter = ui.painter();
+    painter.hline(
+        rect.left() + 16.0..=rect.right() - 16.0,
+        rect.top(),
+        egui::Stroke::new(1.0, theme::border()),
+    );
+    painter.text(
+        pos2(rect.left() + 16.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &label,
+        FontId::proportional(13.0),
+        ink,
+    );
+    if !several {
+        return false;
+    }
+    let arrow = if open {
+        Icon::ChevronUp
+    } else {
+        Icon::ChevronDown
+    };
+    painter.text(
+        pos2(rect.right() - 24.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        icons::icon(arrow),
+        FontId::proportional(16.0),
+        ink,
+    );
+    super::access::button(response, &label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// Nothing was found, and what to do about it.
@@ -627,7 +791,7 @@ fn row(
         chips.push((t("Top pick"), ACCENT));
     }
     if candidate.local {
-        chips.push((t("On this computer"), theme::good()));
+        chips.push((t("In your library"), theme::text_soft()));
     }
     if candidate.is_pack() {
         chips.push((t("Season pack"), theme::text_soft()));
@@ -812,6 +976,28 @@ mod tests {
             blocked: None,
             why_won: None,
         }
+    }
+
+    #[test]
+    fn only_a_whole_copy_is_called_ready() {
+        let c = version("1080p", 40);
+        assert_eq!(super::starts(&c, 1.0).0, "Ready on this computer");
+        assert_eq!(super::starts(&c, 0.429).0, "42% on this computer");
+        assert_eq!(super::starts(&c, 0.0).0, "Starts fast", "just begun");
+    }
+
+    #[test]
+    fn a_card_lists_only_the_streams_of_its_quality() {
+        let found = [
+            version("1080p", 40),
+            version("2160p", 90),
+            version("1080p", 9),
+            version("480p", 3),
+        ];
+        let places = |card: &Candidate| alike(&found, card).map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(places(&found[0]), [0, 2]);
+        assert_eq!(places(&found[1]), [1]);
+        assert_eq!(places(&found[3]), [3]);
     }
 
     #[test]
