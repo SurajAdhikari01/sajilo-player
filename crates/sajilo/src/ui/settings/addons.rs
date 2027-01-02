@@ -22,8 +22,10 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
     );
     ui.add_space(10.0);
     let id = ui.scope_id().with("addon-install");
-    let (mut url, mut allow_local) = ui
-        .data_mut(|d| d.get_temp::<(String, bool)>(id))
+    // `was_installing` is `view.installing` as of the last frame. A finished install's
+    // message stays in the view, so the box may only empty on the frame it finishes.
+    let (mut url, mut allow_local, was_installing) = ui
+        .data_mut(|d| d.get_temp::<(String, bool, bool)>(id))
         .unwrap_or_default();
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 130.0).max(240.0);
@@ -71,11 +73,11 @@ pub(super) fn addons(ui: &mut Ui, view: &AddonsView, actions: &mut Vec<Action>) 
                 .size(12.5)
                 .color(color),
         );
-        if *ok {
+        if *ok && was_installing {
             url.clear();
         }
     }
-    ui.data_mut(|d| d.insert_temp(id, (url, allow_local)));
+    ui.data_mut(|d| d.insert_temp(id, (url, allow_local, view.installing)));
     super::super::addon_link::share_block(ui, view);
     ui.add_space(10.0);
     for addon in &view.installed {
